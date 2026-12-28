@@ -403,6 +403,8 @@ pub struct ServerClient {
     timer_store: Arc<crate::timer::AgentTimerStore>,
     /// Single canonical Timer Executor Registry & durable Run Manager (#3809).
     timer_run_manager: Arc<crate::timer::run_manager::TimerRunManager>,
+    /// Agent-owned Telemetry Capability controller (#4851).
+    telemetry_controller: Arc<crate::telemetry_controller::AgentTelemetryController>,
 }
 
 /// The Session identity fields carried by an inventory update (#4601).
@@ -853,6 +855,11 @@ impl ServerClient {
             Arc::clone(&timer_store),
             Arc::new(crate::timer::executor::ExecutorRegistry::empty()),
         ));
+        let telemetry_controller = Arc::new(
+            crate::telemetry_controller::AgentTelemetryController::default_for_node(
+                agent_id_str.clone(),
+            ),
+        );
         Self {
             server_url: server_url.into(),
             connect_attempt_timeout: DEFAULT_CONNECT_ATTEMPT_TIMEOUT,
@@ -886,6 +893,7 @@ impl ServerClient {
             event_outbox,
             timer_store,
             timer_run_manager,
+            telemetry_controller,
         }
     }
 
@@ -969,6 +977,14 @@ impl ServerClient {
         timer_run_manager: Arc<crate::timer::run_manager::TimerRunManager>,
     ) -> Self {
         self.timer_run_manager = timer_run_manager;
+        self
+    }
+
+    pub fn with_telemetry_controller(
+        mut self,
+        telemetry_controller: Arc<crate::telemetry_controller::AgentTelemetryController>,
+    ) -> Self {
+        self.telemetry_controller = telemetry_controller;
         self
     }
 
@@ -6285,6 +6301,67 @@ core_routes!(agent, msg, responses;
                     if let Some(obj) = body.as_object_mut() {
                         obj.insert("request_id".into(), serde_json::Value::String(request_id));
                         obj.insert("command".into(), serde_json::Value::String("timer.keep-session".into()));
+                    }
+                    let response = serde_json::json!({
+                        "msg_type": "server.agent.command-response",
+                        "id": uuid::Uuid::new_v4().to_string(),
+                        "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                        "payload": body,
+                    });
+                    responses.send(WsMessage::Text(response.to_string())).await?;
+    }
+    "agent.telemetry.apply" => "agent.telemetry.apply" => 1 => Inline => {
+                    let request_id = str_field(&msg.payload, "request_id");
+                    let reply = match serde_json::from_value::<
+                        nession_protocol::contracts::telemetry::v1::AgentTelemetryApplyPayload,
+                    >(msg.payload.clone())
+                    {
+                        Ok(payload) => agent.telemetry_controller.apply(payload).await,
+                        Err(e) => nession_protocol::contracts::telemetry::v1::AgentTelemetryApplyResponsePayload {
+                            ok: false,
+                            applied_revision: agent.telemetry_controller.telemetry().applied_revision(),
+                            plan_generation: agent.telemetry_controller.telemetry().preview().generation,
+                            enabled: agent.telemetry_controller.telemetry().is_enabled(),
+                            error: Some(format!("malformed agent.telemetry.apply payload: {e}")),
+                            error_kind: Some("invalid".to_owned()),
+                        },
+                    };
+                    let mut body = serde_json::to_value(&reply).unwrap_or_default();
+                    if let Some(obj) = body.as_object_mut() {
+                        obj.insert("request_id".into(), serde_json::Value::String(request_id));
+                        obj.insert("command".into(), serde_json::Value::String("telemetry.apply".into()));
+                    }
+                    let response = serde_json::json!({
+                        "msg_type": "server.agent.command-response",
+                        "id": uuid::Uuid::new_v4().to_string(),
+                        "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                        "payload": body,
+                    });
+                    responses.send(WsMessage::Text(response.to_string())).await?;
+    }
+    "agent.telemetry.snapshot" => "agent.telemetry.snapshot" => 1 => Query => {
+                    let request_id = str_field(&msg.payload, "request_id");
+                    let reply = agent.telemetry_controller.snapshot();
+                    let mut body = serde_json::to_value(&reply).unwrap_or_default();
+                    if let Some(obj) = body.as_object_mut() {
+                        obj.insert("request_id".into(), serde_json::Value::String(request_id));
+                        obj.insert("command".into(), serde_json::Value::String("telemetry.snapshot".into()));
+                    }
+                    let response = serde_json::json!({
+                        "msg_type": "server.agent.command-response",
+                        "id": uuid::Uuid::new_v4().to_string(),
+                        "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                        "payload": body,
+                    });
+                    responses.send(WsMessage::Text(response.to_string())).await?;
+    }
+    "agent.telemetry.status" => "agent.telemetry.status" => 1 => Query => {
+                    let request_id = str_field(&msg.payload, "request_id");
+                    let reply = agent.telemetry_controller.status();
+                    let mut body = serde_json::to_value(&reply).unwrap_or_default();
+                    if let Some(obj) = body.as_object_mut() {
+                        obj.insert("request_id".into(), serde_json::Value::String(request_id));
+                        obj.insert("command".into(), serde_json::Value::String("telemetry.status".into()));
                     }
                     let response = serde_json::json!({
                         "msg_type": "server.agent.command-response",

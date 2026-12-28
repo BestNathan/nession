@@ -98,6 +98,8 @@ pub struct WebSocketServer {
     image_registry: Arc<crate::image::registry::ServerRegistry>,
     /// Operator-owned Sandbox policy catalog for resolving Project defaults (#5559).
     sandbox_policies: Arc<crate::sandbox_policy::SandboxPolicyCatalog>,
+    /// Shared Telemetry Capability controller (#4851).
+    telemetry_controller: Arc<crate::telemetry::ServerTelemetryController>,
     listener: Option<TcpListener>,
 }
 
@@ -107,7 +109,28 @@ impl WebSocketServer {
     }
 
     pub(crate) async fn open(config: ServerConfig) -> anyhow::Result<Self> {
-        Self::with_builtin_catalog(config, None).await
+        Self::with_canonical_and_telemetry(
+            config,
+            None,
+            nession_mcp::canonical::CanonicalOwnerCatalog::builtin()
+                .context("the built-in canonical owner-contract inventory is invalid")?,
+            None,
+        )
+        .await
+    }
+
+    pub(crate) async fn open_with_telemetry(
+        config: ServerConfig,
+        telemetry: nession_telemetry::Telemetry,
+    ) -> anyhow::Result<Self> {
+        Self::with_canonical_and_telemetry(
+            config,
+            None,
+            nession_mcp::canonical::CanonicalOwnerCatalog::builtin()
+                .context("the built-in canonical owner-contract inventory is invalid")?,
+            Some(telemetry),
+        )
+        .await
     }
 
     async fn with_builtin_catalog(
@@ -146,6 +169,15 @@ impl WebSocketServer {
         config: ServerConfig,
         db: Option<Arc<Database>>,
         canonical: nession_mcp::canonical::CanonicalOwnerCatalog,
+    ) -> anyhow::Result<Self> {
+        Self::with_canonical_and_telemetry(config, db, canonical, None).await
+    }
+
+    async fn with_canonical_and_telemetry(
+        config: ServerConfig,
+        db: Option<Arc<Database>>,
+        canonical: nession_mcp::canonical::CanonicalOwnerCatalog,
+        injected_telemetry: Option<nession_telemetry::Telemetry>,
     ) -> anyhow::Result<Self> {
         // The bind is the exposed boundary: validate the effective config here
         // as well as in `runtime::run`, so a caller that constructs the
@@ -198,6 +230,42 @@ impl WebSocketServer {
             .load_from_db()
             .await
             .context("restore Session registry")?;
+
+        let server_telemetry_tokens: Vec<String> = if config.auth_token.is_empty() {
+            Vec::new()
+        } else {
+            vec![config.auth_token.clone()]
+        };
+        let telemetry_controller = {
+            let scopes = vec![nession_runtime::telemetry_sink::ws_runtime_scope_spec()];
+            let telemetry = match injected_telemetry {
+                Some(t) => t,
+                None => nession_telemetry::TelemetryBuilder::new(
+                    nession_telemetry::ResourceConfig::new(
+                        nession_telemetry::ServiceRole::Server,
+                        env!("CARGO_PKG_VERSION"),
+                        nession_telemetry::DeploymentEnvironment::Development,
+                    ),
+                    nession_telemetry::TelemetryConfig::disabled(),
+                )
+                .with_scopes(scopes.clone())
+                .build()?,
+            };
+            Arc::new(crate::telemetry::ServerTelemetryController::open(
+                telemetry,
+                &config.db_path,
+                scopes,
+                server_telemetry_tokens,
+            )?)
+        };
+        if let Ok(addr) = listener.local_addr() {
+            let scheme = if config.tls_cert_path.is_empty() {
+                "http"
+            } else {
+                "https"
+            };
+            telemetry_controller.set_self_endpoints(vec![format!("{scheme}://{addr}")]);
+        }
 
         let command_broker = Arc::new(CommandBroker::new());
         // One owner for Extension-contributed MCP Tool manifests (#3778):
@@ -344,6 +412,7 @@ impl WebSocketServer {
             image_http,
             image_registry,
             sandbox_policies,
+            telemetry_controller,
             listener: Some(listener),
         })
     }
@@ -734,6 +803,7 @@ impl WebSocketServer {
                         mcp: self.mcp.clone(),
                         extension_tools: Arc::clone(&self.extension_tools),
                         sandbox_policies: Arc::clone(&self.sandbox_policies),
+                        telemetry_controller: Arc::clone(&self.telemetry_controller),
                         mcp_enabled: self.config.mcp.enabled,
                         mcp_path: self.config.mcp.path.clone(),
                         image_manager: Arc::clone(&self.image_manager),
@@ -898,6 +968,8 @@ struct ServerContext {
     extension_tools: Arc<super::extension_tools::ExtensionToolCatalog>,
     /// Operator-owned Sandbox policy catalog (#5559).
     sandbox_policies: Arc<crate::sandbox_policy::SandboxPolicyCatalog>,
+    /// Shared Telemetry Capability controller (#4851).
+    telemetry_controller: Arc<crate::telemetry::ServerTelemetryController>,
     /// Whether `[mcp] enabled = true` (#3600). Stated separately from the
     /// mounted service so the protocol answer is the configuration that was
     /// actually applied at startup.
@@ -1088,7 +1160,10 @@ fn http_router(
         .route(
             crate::events::EVENTS_SUBSCRIPTION_RESET_PATH,
             axum::routing::post(events_http_subscription_reset).options(events_http_preflight),
-        );
+        )
+        .route("/v1/logs", axum::routing::post(otlp_http_logs))
+        .route("/v1/metrics", axum::routing::post(otlp_http_metrics))
+        .route("/v1/traces", axum::routing::post(otlp_http_traces));
     if let Some(path) = mcp_path.as_deref() {
         router = router.route(path, any(mcp_http));
     }
@@ -1186,6 +1261,141 @@ fn origin_policy_allows(allowed_origins: &[String], headers: &HeaderMap) -> bool
 /// readiness. The browser Origin policy is the same gate the WS upgrade applies
 /// (#4066), so an unapproved browser is refused exactly as it would be there;
 /// an approved Origin is echoed (never a credentialed wildcard).
+async fn otlp_http_logs(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    otlp_http_dispatch(state, headers, body, true).await
+}
+
+async fn otlp_http_metrics(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    otlp_http_dispatch(state, headers, body, false).await
+}
+
+async fn otlp_http_traces() -> Response {
+    (
+        StatusCode::NOT_IMPLEMENTED,
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        r#"{"error":"unsupported_signal","message":"OTLP /v1/traces ingest is disabled on this server"}"#,
+    )
+        .into_response()
+}
+
+async fn otlp_http_dispatch(
+    state: HttpState,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+    is_logs: bool,
+) -> Response {
+    let auth_header = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok());
+    let agent_id_header = headers
+        .get("x-nession-agent-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let authed_server_token = state
+        .ctx
+        .telemetry_controller
+        .verify_ingest_bearer(auth_header);
+    let authed_agent_token = if !authed_server_token {
+        if let (Some(agent_id), Some(raw_auth)) = (agent_id_header, auth_header) {
+            let token = raw_auth
+                .strip_prefix("Bearer ")
+                .or_else(|| raw_auth.strip_prefix("bearer "))
+                .unwrap_or("")
+                .trim();
+            if !token.is_empty() {
+                state
+                    .ctx
+                    .agent_registry
+                    .get(agent_id)
+                    .await
+                    .and_then(|info| info.agent_token)
+                    .is_some_and(|expected| expected.verify(token))
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+
+    if !authed_server_token && !authed_agent_token {
+        return (
+            StatusCode::UNAUTHORIZED,
+            [(axum::http::header::CONTENT_TYPE, "application/json")],
+            r#"{"error":"unauthorized"}"#.to_owned(),
+        )
+            .into_response();
+    }
+
+    let sender = nession_telemetry::AuthenticatedSender {
+        agent_id: agent_id_header.unwrap_or("server").to_owned(),
+        is_local_server: authed_server_token && agent_id_header.is_none(),
+    };
+    let content_encoding = headers
+        .get(axum::http::header::CONTENT_ENCODING)
+        .and_then(|v| v.to_str().ok());
+    let hop_header = headers
+        .get(nession_telemetry::TELEMETRY_HOP_HEADER)
+        .and_then(|v| v.to_str().ok());
+
+    let res = if is_logs {
+        state.ctx.telemetry_controller.handle_otlp_logs(
+            &sender,
+            &body,
+            content_encoding,
+            hop_header,
+        )
+    } else {
+        state.ctx.telemetry_controller.handle_otlp_metrics(
+            &sender,
+            &body,
+            content_encoding,
+            hop_header,
+        )
+    };
+
+    match res {
+        Ok(ok) => (
+            StatusCode::from_u16(ok.status_code).unwrap_or(StatusCode::OK),
+            [(axum::http::header::CONTENT_TYPE, ok.content_type)],
+            ok.body,
+        )
+            .into_response(),
+        Err(err) => {
+            let status = match err {
+                nession_telemetry::TelemetryError::Unauthorized(_) => StatusCode::UNAUTHORIZED,
+                nession_telemetry::TelemetryError::ForbiddenSender(_) => StatusCode::FORBIDDEN,
+                nession_telemetry::TelemetryError::PayloadTooLarge { .. } => {
+                    StatusCode::PAYLOAD_TOO_LARGE
+                }
+                nession_telemetry::TelemetryError::RouteLoopDetected { .. } => StatusCode::CONFLICT,
+                nession_telemetry::TelemetryError::UnsupportedIngestSignal(_) => {
+                    StatusCode::NOT_IMPLEMENTED
+                }
+                _ => StatusCode::BAD_REQUEST,
+            };
+            (
+                status,
+                [(axum::http::header::CONTENT_TYPE, "application/json")],
+                serde_json::json!({ "error": err.to_string() }).to_string(),
+            )
+                .into_response()
+        }
+    }
+}
+
 async fn http_probe(State(state): State<HttpState>, headers: HeaderMap) -> Response {
     if !origin_policy_allows(&state.ctx.allowed_origins, &headers) {
         debug!("refusing a reachability probe: its browser Origin is not allowed");
@@ -1701,6 +1911,7 @@ async fn handle_ws_stream(
         mcp: _,
         extension_tools,
         sandbox_policies,
+        telemetry_controller,
         mcp_enabled,
         mcp_path,
         image_http: _,
@@ -1751,7 +1962,8 @@ async fn handle_ws_stream(
             mcp_enabled,
             mcp_path,
         },
-    );
+    )
+    .with_telemetry_controller(telemetry_controller);
     handler.set_client_sender(sender.clone());
 
     // Spawn a relay task that drains the queue and forwards to the actual
@@ -2490,9 +2702,13 @@ async fn claim_agent_channel(
             .await;
         if let Some(reconcile_agent_id) = handler.take_pending_timer_reconcile() {
             let reconcile_handler = handler.clone();
+            let reconcile_tel_agent = reconcile_agent_id.clone();
             tokio::spawn(async move {
                 reconcile_handler
                     .reconcile_agent_timers(&reconcile_agent_id)
+                    .await;
+                reconcile_handler
+                    .reconcile_agent_telemetry(&reconcile_tel_agent)
                     .await;
             });
         }
@@ -5905,6 +6121,10 @@ mod tests {
         let db = Arc::new(Database::new(":memory:").await.unwrap());
         let agent_registry = Arc::new(AgentRegistry::new(30, Arc::clone(&db)));
         let session_registry = Arc::new(SessionRegistry::new(Arc::clone(&db)));
+        let telemetry_controller = Arc::new(
+            crate::telemetry::ServerTelemetryController::open_default(":memory:").unwrap(),
+        );
+
         let command_broker = Arc::new(CommandBroker::new());
         let extension_tools = Arc::new(
             crate::server::extension_tools::ExtensionToolCatalog::new(
@@ -5944,6 +6164,7 @@ mod tests {
             query_concurrency: 4,
             ws_auth_timeout: std::time::Duration::from_secs(10),
             tls: false,
+            telemetry_controller,
         }
     }
 

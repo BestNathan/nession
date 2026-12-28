@@ -9,6 +9,10 @@ opentelemetry_sdk.workspace = true
 opentelemetry-proto.workspace = true
 prost.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+rusqlite = { version = "0.37", default-features = false, features = ["backup"] }
+flate2.workspace = true
+sha2.workspace = true
+chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -21,6 +25,7 @@ rand.workspace = true
 axum.workspace = true
 libc = "0.2"
 opentelemetry-otlp.workspace = true
+tempfile = "3"
 
 [lints]
 workspace = true

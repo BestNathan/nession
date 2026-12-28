@@ -2219,3 +2219,503 @@ async fn chrome_auth_relay_stamps_server_principal_and_blocks_unauthenticated_57
     let revoke_reply = parse_reply(revoke_task.await.unwrap());
     assert_eq!(revoke_reply["payload"]["outcome"], "ok");
 }
+
+// ---- Telemetry Capability handlers (#4851) ----
+
+fn valid_telemetry_doc() -> serde_json::Value {
+    json!({
+        "revision": 0,
+        "enabled": true,
+        "policies": {
+            "runtime-mem": {
+                "id": "runtime-mem",
+                "name": "Runtime Memory",
+                "revision": 1,
+                "enabled": true,
+                "local_snapshot": true,
+                "interval": { "secs": 30, "nanos": 0 },
+                "delivery": "best_effort",
+                "temporality": "cumulative",
+                "signals": { "metrics": true, "logs": true, "traces": false },
+                "destinations": []
+            }
+        },
+        "destinations": {},
+        "global_bindings": {
+            "runtime": "runtime-mem",
+            "business": "runtime-mem"
+        },
+        "node_overrides": {}
+    })
+}
+
+async fn authenticate_client_handler(h: &mut ConnectionHandler, token: &str) {
+    let _reply = parse_reply(
+        h.handle_message(proto_msg("server.auth", json!({ "auth_token": token })))
+            .await
+            .unwrap(),
+    );
+    assert!(h.authenticated_client);
+}
+
+#[tokio::test]
+async fn telemetry_handlers_reject_unauthenticated_clients() {
+    let mut h = test_handler("secret-token").await;
+    let replies = [
+        h.handle_message(proto_msg("server.telemetry.status", json!({})))
+            .await
+            .unwrap(),
+        h.handle_message(proto_msg("server.telemetry.config.get", json!({})))
+            .await
+            .unwrap(),
+        h.handle_message(proto_msg(
+            "server.telemetry.config.update",
+            json!({ "expected_revision": 0, "document": valid_telemetry_doc(), "secrets": [] }),
+        ))
+        .await
+        .unwrap(),
+        h.handle_message(proto_msg(
+            "server.telemetry.preview",
+            json!({ "document": valid_telemetry_doc() }),
+        ))
+        .await
+        .unwrap(),
+        h.handle_message(proto_msg(
+            "server.telemetry.test-destination",
+            json!({ "destination_id": "d1", "destination": {} }),
+        ))
+        .await
+        .unwrap(),
+        h.handle_message(proto_msg("server.telemetry.snapshot", json!({})))
+            .await
+            .unwrap(),
+        h.handle_message(proto_msg("server.telemetry.history", json!({})))
+            .await
+            .unwrap(),
+    ];
+    for action in replies {
+        let reply = parse_reply(action);
+        assert_eq!(reply["payload"]["ok"], false);
+        assert_eq!(reply["payload"]["error_kind"], "unauthorized");
+    }
+}
+
+#[tokio::test]
+async fn telemetry_handlers_cover_config_preview_probe_snapshot_and_history() {
+    let mut h = test_handler("secret-token").await;
+    authenticate_client_handler(&mut h, "secret-token").await;
+
+    // Initial config.get & status
+    let got = parse_reply(
+        h.handle_message(proto_msg("server.telemetry.config.get", json!({})))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(got["payload"]["revision"], 0);
+
+    let st = parse_reply(
+        h.handle_message(proto_msg("server.telemetry.status", json!({})))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(st["payload"]["history_available"], true);
+
+    // Malformed update payload & invalid doc
+    let bad_payload = parse_reply(
+        h.handle_message(proto_msg(
+            "server.telemetry.config.update",
+            json!({ "wrong": 1 }),
+        ))
+        .await
+        .unwrap(),
+    );
+    assert_eq!(bad_payload["payload"]["ok"], false);
+
+    let bad_doc = parse_reply(
+        h.handle_message(proto_msg(
+            "server.telemetry.config.update",
+            json!({ "expected_revision": 0, "document": "not-an-object", "secrets": [] }),
+        ))
+        .await
+        .unwrap(),
+    );
+    assert_eq!(bad_doc["payload"]["ok"], false);
+
+    // Valid update + secret ref + ingest_mode
+    let updated = parse_reply(
+        h.handle_message(proto_msg(
+            "server.telemetry.config.update",
+            json!({
+                "expected_revision": 0,
+                "document": valid_telemetry_doc(),
+                "secrets": [{
+                    "ref_id": "tok-1",
+                    "scheme": "bearer",
+                    "header_name": null,
+                    "value": "never-expose-me"
+                }],
+                "ingest_mode": "store_and_forward"
+            }),
+        ))
+        .await
+        .unwrap(),
+    );
+    assert_eq!(updated["payload"]["ok"], true);
+    assert_eq!(updated["payload"]["revision"], 1);
+    assert!(!updated.to_string().contains("never-expose-me"));
+
+    // Stale revision conflict
+    let stale = parse_reply(
+        h.handle_message(proto_msg(
+            "server.telemetry.config.update",
+            json!({
+                "expected_revision": 0,
+                "document": valid_telemetry_doc(),
+                "secrets": []
+            }),
+        ))
+        .await
+        .unwrap(),
+    );
+    assert_eq!(stale["payload"]["ok"], false);
+
+    // Preview: malformed, invalid doc, valid with policy_id impact
+    let p_bad = parse_reply(
+        h.handle_message(proto_msg("server.telemetry.preview", json!({ "bad": 1 })))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(p_bad["payload"]["valid"], false);
+
+    let p_doc = parse_reply(
+        h.handle_message(proto_msg(
+            "server.telemetry.preview",
+            json!({ "document": 42 }),
+        ))
+        .await
+        .unwrap(),
+    );
+    assert_eq!(p_doc["payload"]["valid"], false);
+
+    let p_ok = parse_reply(
+        h.handle_message(proto_msg(
+            "server.telemetry.preview",
+            json!({
+                "document": valid_telemetry_doc(),
+                "node_id": "server",
+                "policy_id": "runtime-mem"
+            }),
+        ))
+        .await
+        .unwrap(),
+    );
+    assert_eq!(p_ok["payload"]["valid"], true);
+    assert!(p_ok["payload"]["preview"].is_object());
+    assert!(p_ok["payload"]["impact"].is_object());
+
+    // test-destination: malformed, forbidden SSRF metadata IP
+    let probe_bad = parse_reply(
+        h.handle_message(proto_msg(
+            "server.telemetry.test-destination",
+            json!({ "bad": true }),
+        ))
+        .await
+        .unwrap(),
+    );
+    assert_eq!(probe_bad["payload"]["ok"], false);
+
+    let probe_ssrf = parse_reply(
+        h.handle_message(proto_msg(
+            "server.telemetry.test-destination",
+            json!({
+                "destination_id": "meta",
+                "destination": {
+                    "endpoint": "http://169.254.169.254/latest/meta-data",
+                    "allow_insecure_loopback": false,
+                    "signals": { "metrics": true, "logs": false, "traces": false }
+                }
+            }),
+        ))
+        .await
+        .unwrap(),
+    );
+    assert_eq!(probe_ssrf["payload"]["ok"], false);
+
+    // Local server snapshot
+    let snap_srv = parse_reply(
+        h.handle_message(proto_msg("server.telemetry.snapshot", json!({})))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(snap_srv["payload"]["node_id"], "server");
+
+    // Unregistered agent snapshot -> offline
+    let snap_missing = parse_reply(
+        h.handle_message(proto_msg(
+            "server.telemetry.snapshot",
+            json!({ "agent_id": "ghost-agent" }),
+        ))
+        .await
+        .unwrap(),
+    );
+    assert_eq!(snap_missing["payload"]["quality"], "offline");
+
+    // History query
+    let hist = parse_reply(
+        h.handle_message(proto_msg(
+            "server.telemetry.history",
+            json!({ "limit": 10 }),
+        ))
+        .await
+        .unwrap(),
+    );
+    assert_eq!(hist["payload"]["history_available"], true);
+    assert!(hist["payload"]["events"].is_array());
+}
+
+#[tokio::test]
+async fn telemetry_agent_status_snapshot_and_reconcile_cover_all_states() {
+    let deps = TestDeps::new().await;
+    let mut h = deps.handler("secret-token");
+    authenticate_client_handler(&mut h, "secret-token").await;
+
+    let ctrl = Arc::clone(h.telemetry_controller());
+    let doc: nession_telemetry::TelemetryConfigDocument =
+        serde_json::from_value(valid_telemetry_doc()).unwrap();
+    let (rev, _) = ctrl
+        .apply_config_update(0, doc.clone(), &[], Some("store_only"))
+        .await
+        .unwrap();
+    let mut persisted = doc;
+    persisted.revision = rev;
+
+    // 1. Offline agent (stale heartbeat -> check_offline_agents transitions it to Offline)
+    register_agent_id(&h, "agent-offline", None).await;
+    {
+        let mut info = deps.agent_registry.get("agent-offline").await.unwrap();
+        info.last_heartbeat = chrono::Utc::now() - chrono::Duration::seconds(3600);
+        deps.agent_registry.register(info).await;
+        let _ = deps.agent_registry.check_offline_agents().await;
+    }
+    h.reconcile_agent_telemetry("agent-offline").await;
+    let snap_off = parse_reply(
+        h.handle_message(proto_msg(
+            "server.telemetry.snapshot",
+            json!({ "agent_id": "agent-offline" }),
+        ))
+        .await
+        .unwrap(),
+    );
+    assert_eq!(snap_off["payload"]["quality"], "offline");
+
+    // 2. Online agent with manifest lacking telemetry units -> unsupported
+    let no_tel_manifest = ProtocolManifest::from_descriptors(
+        "nession-agent",
+        &[nession_protocol::ProtocolDescriptor::new(
+            "agent.ping",
+            "nession-agent",
+            vec![nession_protocol::ContractDescriptor::new(
+                nession_protocol::ContractVersion::V1,
+                &["agent.ping"],
+            )],
+        )
+        .unwrap()],
+    );
+    register_agent_id(&h, "agent-legacy", Some(no_tel_manifest)).await;
+    h.reconcile_agent_telemetry_with_doc("agent-legacy", &persisted)
+        .await;
+    let snap_unsup = parse_reply(
+        h.handle_message(proto_msg(
+            "server.telemetry.snapshot",
+            json!({ "agent_id": "agent-legacy" }),
+        ))
+        .await
+        .unwrap(),
+    );
+    assert_eq!(snap_unsup["payload"]["quality"], "unsupported");
+
+    // 3. Online agent supporting telemetry, no channel -> pending on reconcile & stale on snapshot
+    let tel_manifest = ProtocolManifest::from_descriptors(
+        "nession-agent",
+        &[
+            nession_protocol::ProtocolDescriptor::new(
+                "agent.telemetry.apply",
+                "nession-agent",
+                vec![nession_protocol::ContractDescriptor::new(
+                    nession_protocol::ContractVersion::V1,
+                    &["agent.telemetry.apply"],
+                )],
+            )
+            .unwrap(),
+            nession_protocol::ProtocolDescriptor::new(
+                "agent.telemetry.snapshot",
+                "nession-agent",
+                vec![nession_protocol::ContractDescriptor::new(
+                    nession_protocol::ContractVersion::V1,
+                    &["agent.telemetry.snapshot"],
+                )],
+            )
+            .unwrap(),
+            nession_protocol::ProtocolDescriptor::new(
+                "agent.telemetry.status",
+                "nession-agent",
+                vec![nession_protocol::ContractDescriptor::new(
+                    nession_protocol::ContractVersion::V1,
+                    &["agent.telemetry.status"],
+                )],
+            )
+            .unwrap(),
+        ],
+    );
+    register_agent_id(&h, "agent-tel", Some(tel_manifest)).await;
+    h.reconcile_agent_telemetry_with_doc("agent-tel", &persisted)
+        .await;
+    let nodes = ctrl.nodes_dto();
+    assert!(nodes
+        .iter()
+        .any(|n| n.node_id == "agent-tel" && n.sync_state == "pending"));
+
+    // 4. Attach broker sender and answer status, apply (ok + error + malformed), and snapshot
+    let (sender, mut rx) = crate::server::outbound::WsMessageSender::new();
+    let gen = h.command_broker.new_connection_generation();
+    let broker = Arc::clone(&deps.command_broker);
+    broker.claim_agent("agent-tel", gen, sender).await;
+
+    // status refresh -> applied
+    let st_reply = {
+        let mut status_task =
+            std::pin::pin!(h.handle_message(proto_msg("server.telemetry.status", json!({}))));
+        let frame = tokio::select! {
+            _ = &mut status_task => panic!("expected agent.telemetry.status dispatch"),
+            f = rx.recv() => f.expect("status frame"),
+        };
+        let WsFrame::Text(raw) = frame.message else {
+            panic!("expected text frame");
+        };
+        let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let req_id = parsed["payload"]["request_id"].as_str().unwrap();
+        assert!(
+            broker
+                .resolve_command(
+                    "agent-tel",
+                    req_id,
+                    json!({
+                        "enabled": true,
+                        "applied_revision": rev,
+                        "plan_generation": 1,
+                        "snapshot_quality": "no_data",
+                        "scopes": [],
+                        "destinations": []
+                    })
+                )
+                .await
+        );
+        parse_reply(status_task.await.unwrap())
+    };
+    assert!(st_reply["payload"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|n| n["node_id"] == "agent-tel" && n["sync_state"] == "applied"));
+
+    // snapshot relay success
+    let snap_ok = {
+        let mut snap_task = std::pin::pin!(h.handle_message(proto_msg(
+            "server.telemetry.snapshot",
+            json!({ "agent_id": "agent-tel" }),
+        )));
+        let frame = tokio::select! {
+            _ = &mut snap_task => panic!("expected agent.telemetry.snapshot dispatch"),
+            f = rx.recv() => f.expect("snapshot frame"),
+        };
+        let WsFrame::Text(raw) = frame.message else {
+            panic!("expected text frame");
+        };
+        let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let req_id = parsed["payload"]["request_id"].as_str().unwrap();
+        assert!(
+            broker
+                .resolve_command(
+                    "agent-tel",
+                    req_id,
+                    json!({
+                        "quality": "no_data",
+                        "generation": 1,
+                        "age_ms": 0,
+                        "truncated": false,
+                        "metrics": []
+                    })
+                )
+                .await
+        );
+        parse_reply(snap_task.await.unwrap())
+    };
+    assert_eq!(snap_ok["payload"]["node_id"], "agent-tel");
+    assert_eq!(snap_ok["payload"]["quality"], "no_data");
+
+    // reconcile apply ACK ok, ACK error, and malformed ACK
+    for (ack, expected_state) in [
+        (
+            json!({
+                "ok": true,
+                "applied_revision": rev,
+                "plan_generation": 1,
+                "enabled": true
+            }),
+            "applied",
+        ),
+        (
+            json!({
+                "ok": false,
+                "applied_revision": 0,
+                "plan_generation": 0,
+                "enabled": false,
+                "error": "rejected"
+            }),
+            "error",
+        ),
+        (json!({ "unexpected": true }), "error"),
+    ] {
+        let mut rec_task =
+            std::pin::pin!(h.reconcile_agent_telemetry_with_doc("agent-tel", &persisted));
+        let frame = tokio::select! {
+            _ = &mut rec_task => panic!("expected agent.telemetry.apply dispatch"),
+            f = rx.recv() => f.expect("apply frame"),
+        };
+        let WsFrame::Text(raw) = frame.message else {
+            panic!("expected text frame");
+        };
+        let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let req_id = parsed["payload"]["request_id"].as_str().unwrap();
+        assert!(broker.resolve_command("agent-tel", req_id, ack).await);
+        rec_task.await;
+        let nodes = ctrl.nodes_dto();
+        assert!(
+            nodes
+                .iter()
+                .any(|n| n.node_id == "agent-tel" && n.sync_state == expected_state),
+            "expected sync_state={expected_state}, got {nodes:?}"
+        );
+    }
+}
+
+#[test]
+fn telemetry_controller_helpers_cover_ingest_mode_and_bearer_verification() {
+    let ctrl = crate::telemetry::ServerTelemetryController::open_default(":memory:").unwrap();
+    assert!(!ctrl.verify_ingest_bearer(None));
+    assert!(!ctrl.verify_ingest_bearer(Some("Bearer anything")));
+    assert!(ctrl.set_ingest_mode("store_only").is_ok());
+    assert!(ctrl.set_ingest_mode("forward_only").is_ok());
+    assert!(ctrl.set_ingest_mode("store_and_forward").is_ok());
+    assert!(ctrl.set_ingest_mode("off").is_ok());
+    assert!(ctrl.set_ingest_mode("bogus").is_err());
+    assert!(crate::telemetry::ServerTelemetryController::is_valid_class(
+        "runtime"
+    ));
+    assert!(!crate::telemetry::ServerTelemetryController::is_valid_class("INVALID CLASS!"));
+    ctrl.set_self_endpoints(vec!["http://127.0.0.1:8080".to_owned()]);
+    assert_eq!(ctrl.self_endpoints(), vec!["http://127.0.0.1:8080"]);
+    assert!(ctrl.configured_forward_sinks().is_empty());
+    let shared = crate::telemetry::shared_default(":memory:").unwrap();
+    assert_eq!(shared.status_dto().ingest_mode, "store_only");
+}

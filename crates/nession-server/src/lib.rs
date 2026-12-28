@@ -11,6 +11,7 @@ pub mod runtime;
 mod runtime_handoff;
 pub mod sandbox_policy;
 pub mod server;
+pub mod telemetry;
 pub mod timer;
 
 use std::sync::OnceLock;

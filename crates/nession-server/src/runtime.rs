@@ -138,12 +138,14 @@ pub async fn run(config: ServerConfig, ready: Readiness) -> anyhow::Result<()> {
                 crate::agent_ingress::AgentIngress::new(&config, handoff, ingress).await?;
             ingress.run(config, ready, shutdown).await
         } else {
-            let mut server = WebSocketServer::open(config).await?;
+            let mut server =
+                WebSocketServer::open_with_telemetry(config, telemetry.handle().clone()).await?;
             info!("Starting WebSocket server");
             server.run_until(ready, shutdown).await
         }
     } else {
-        let mut server = WebSocketServer::open(config).await?;
+        let mut server =
+            WebSocketServer::open_with_telemetry(config, telemetry.handle().clone()).await?;
         info!("Starting WebSocket server");
         server.run_until(ready, shutdown).await
     };

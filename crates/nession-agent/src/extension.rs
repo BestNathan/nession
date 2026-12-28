@@ -1578,9 +1578,11 @@ mod tests {
         // expose the canonical Executor Registry and Run Manager controls.
         // Up by one for #5675: `agent.timer.keep-session` atomically detaches
         // managed Session lifecycle and fences auto-reclaim.
+        // Up by three for #4851: `agent.telemetry.{apply,snapshot,status}` own
+        // dynamic policy reconciliation and backend-free cumulative snapshots.
         assert_eq!(
             manifest.protocols.len(),
-            63,
+            66,
             "the surface is {:?}",
             manifest.protocols.keys().collect::<Vec<_>>()
         );

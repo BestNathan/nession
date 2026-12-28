@@ -202,15 +202,100 @@ impl DestinationWorkerHandle {
     }
 }
 
+/// Dynamic swappable fan-out log processor allowing zero-restart policy updates.
+#[derive(Debug, Clone)]
+pub(crate) struct DynamicLogRouter {
+    processors: Arc<std::sync::RwLock<Vec<Arc<ScopedLogProcessor>>>>,
+}
+
+impl DynamicLogRouter {
+    pub(crate) fn new() -> Self {
+        Self {
+            processors: Arc::new(std::sync::RwLock::new(Vec::new())),
+        }
+    }
+
+    pub(crate) fn replace(&self, next: Vec<Arc<ScopedLogProcessor>>) {
+        if let Ok(mut guard) = self.processors.write() {
+            *guard = next;
+        }
+    }
+}
+
+impl LogProcessor for DynamicLogRouter {
+    fn emit(&self, data: &mut SdkLogRecord, instrumentation: &InstrumentationScope) {
+        if let Ok(guard) = self.processors.read() {
+            for proc in guard.iter() {
+                proc.emit(data, instrumentation);
+            }
+        }
+    }
+
+    fn force_flush(&self) -> OTelSdkResult {
+        Ok(())
+    }
+
+    fn shutdown_with_timeout(&self, _timeout: Duration) -> OTelSdkResult {
+        Ok(())
+    }
+}
+
+/// Dynamic swappable fan-out span processor allowing zero-restart policy updates.
+#[derive(Debug, Clone)]
+pub(crate) struct DynamicSpanRouter {
+    processors: Arc<std::sync::RwLock<Vec<Arc<ScopedSpanProcessor>>>>,
+}
+
+impl DynamicSpanRouter {
+    pub(crate) fn new() -> Self {
+        Self {
+            processors: Arc::new(std::sync::RwLock::new(Vec::new())),
+        }
+    }
+
+    pub(crate) fn replace(&self, next: Vec<Arc<ScopedSpanProcessor>>) {
+        if let Ok(mut guard) = self.processors.write() {
+            *guard = next;
+        }
+    }
+}
+
+impl SpanProcessor for DynamicSpanRouter {
+    fn on_start(&self, _span: &mut SdkSpan, _cx: &opentelemetry::Context) {}
+
+    fn on_end(&self, span: SpanData) {
+        if let Ok(guard) = self.processors.read() {
+            if let Some((last, rest)) = guard.split_last() {
+                for proc in rest {
+                    proc.on_end(span.clone());
+                }
+                last.on_end(span);
+            }
+        }
+    }
+
+    fn force_flush(&self) -> OTelSdkResult {
+        Ok(())
+    }
+
+    fn shutdown_with_timeout(&self, _timeout: Duration) -> OTelSdkResult {
+        Ok(())
+    }
+}
+
 pub(crate) struct OtlpWorkerParts {
     pub(crate) handle: DestinationWorkerHandle,
+    #[allow(dead_code)]
     pub(crate) metric_reader: Option<SharedManualReader>,
     pub(crate) log_processor: Option<ScopedLogProcessor>,
     pub(crate) span_processor: Option<ScopedSpanProcessor>,
 }
 
-/// Construct and spawn one independent OTLP HTTP/protobuf destination worker.
-pub(crate) fn spawn_otlp_worker(
+/// Construct and spawn one independent OTLP HTTP/protobuf destination worker
+/// optionally sharing an existing cumulative `ManualReader` for zero-restart
+/// dynamic plan swaps.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn spawn_otlp_worker_with_reader(
     diag: Arc<DestinationDiagnostics>,
     otlp: &OtlpHttpConfig,
     endpoint: CanonicalEndpoint,
@@ -218,6 +303,7 @@ pub(crate) fn spawn_otlp_worker(
     signals: SignalSet,
     allowed_scopes: BTreeSet<String>,
     resource: Resource,
+    shared_metric_reader: Option<SharedManualReader>,
 ) -> Result<OtlpWorkerParts, TelemetryError> {
     let runtime_handle = tokio::runtime::Handle::try_current().map_err(|_| {
         TelemetryError::TransportBuild(
@@ -239,7 +325,7 @@ pub(crate) fn spawn_otlp_worker(
     let limits = otlp.limits.clone();
 
     let metric_reader = if signals.metrics {
-        Some(SharedManualReader::cumulative())
+        Some(shared_metric_reader.unwrap_or_else(SharedManualReader::cumulative))
     } else {
         None
     };
@@ -306,6 +392,29 @@ pub(crate) fn spawn_otlp_worker(
         log_processor,
         span_processor,
     })
+}
+
+/// Construct and spawn one independent OTLP HTTP/protobuf destination worker.
+#[allow(dead_code)]
+pub(crate) fn spawn_otlp_worker(
+    diag: Arc<DestinationDiagnostics>,
+    otlp: &OtlpHttpConfig,
+    endpoint: CanonicalEndpoint,
+    interval: Duration,
+    signals: SignalSet,
+    allowed_scopes: BTreeSet<String>,
+    resource: Resource,
+) -> Result<OtlpWorkerParts, TelemetryError> {
+    spawn_otlp_worker_with_reader(
+        diag,
+        otlp,
+        endpoint,
+        interval,
+        signals,
+        allowed_scopes,
+        resource,
+        None,
+    )
 }
 
 struct OtlpWorker {

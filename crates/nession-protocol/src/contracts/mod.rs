@@ -48,6 +48,7 @@ pub mod project;
 pub mod sandbox;
 pub mod server;
 pub mod session;
+pub mod telemetry;
 pub mod terminal;
 pub mod timer;
 pub mod workspace;

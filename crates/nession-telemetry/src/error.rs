@@ -76,6 +76,58 @@ pub enum TelemetryError {
     #[error("invalid endpoint for destination '{destination}': {reason}")]
     InvalidEndpoint { destination: String, reason: String },
 
+    #[error("forbidden destination '{destination}': {reason}")]
+    ForbiddenDestination { destination: String, reason: String },
+
+    #[error("policy '{policy}' is still referenced and cannot be deleted: {references}")]
+    PolicyInUse { policy: String, references: String },
+
+    #[error("destination '{destination}' is still referenced and cannot be deleted: {references}")]
+    DestinationInUse {
+        destination: String,
+        references: String,
+    },
+
+    #[error("unknown policy '{0}'")]
+    UnknownPolicy(String),
+
+    #[error("stale revision: expected > {current}, got {incoming}")]
+    StaleRevision { current: u64, incoming: u64 },
+
+    #[error("revision conflict: expected {expected}, current {current}")]
+    RevisionConflict { expected: u64, current: u64 },
+
+    #[error("storage error: {0}")]
+    Storage(String),
+
+    #[error("spool exhausted for destination '{destination}': {reason}")]
+    SpoolExhausted { destination: String, reason: String },
+
+    #[error("invalid ingest payload: {0}")]
+    InvalidIngestPayload(String),
+
+    #[error("unsupported signal '{0}'")]
+    UnsupportedIngestSignal(String),
+
+    #[error("unauthorized telemetry request: {0}")]
+    Unauthorized(String),
+
+    #[error("forbidden sender identity: {0}")]
+    ForbiddenSender(String),
+
+    #[error("unsupported provider schema for '{provider}' version '{schema_version}': {reason}")]
+    UnsupportedProviderSchema {
+        provider: String,
+        schema_version: String,
+        reason: String,
+    },
+
+    #[error("payload too large: actual {actual} > max {max}")]
+    PayloadTooLarge { actual: usize, max: usize },
+
+    #[error("destination probe failed: {0}")]
+    ProbeFailed(String),
+
     #[error("invalid auth material for destination '{destination}': {reason}")]
     InvalidAuthMaterial { destination: String, reason: String },
 

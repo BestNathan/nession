@@ -32,6 +32,12 @@ pub enum FailureClass {
     DecodeError,
     ShutdownTimeout,
     Cancelled,
+    SpoolExhausted,
+    StorageError,
+    PermanentInvalid,
+    Unauthorized,
+    Forbidden,
+    LoopDetected,
 }
 
 /// Bounded shutdown outcome.

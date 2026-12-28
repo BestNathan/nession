@@ -5890,6 +5890,7 @@ wires: &["agent.file.cwd"],
 
 /// Timer definition, placement, tombstone, and reconcile units (#3807).
 fn timer_units(cfg: &ts_rs::Config) -> Vec<Unit> {
+    use nession_protocol::contracts::telemetry::v1 as telemetry;
     use nession_protocol::contracts::timer::v1 as timer;
     let common_decls = || {
         vec![
@@ -6380,6 +6381,241 @@ fn timer_units(cfg: &ts_rs::Config) -> Vec<Unit> {
                 "AgentTimerKeepSessionReply",
                 timer::AgentTimerKeepSessionResponsePayload::inline,
                 schema_of::<timer::AgentTimerKeepSessionResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.telemetry.status",
+            version: 1,
+            wires: &["server.telemetry.status"],
+            decls: {
+                let mut d = common_decls();
+                d.push(decl_of::<telemetry::TelemetryClassInfo>(cfg));
+                d.push(decl_of::<telemetry::TelemetryDestinationSummary>(cfg));
+                d.push(decl_of::<telemetry::TelemetryNodeSyncInfo>(cfg));
+                d.push(decl_of::<telemetry::TelemetryRetentionInfo>(cfg));
+                d.push(decl_of::<telemetry::TelemetryStatusPayload>(cfg));
+                d.push(decl_of::<telemetry::TelemetryStatusResponsePayload>(cfg));
+                d
+            },
+            request: Some((
+                "TelemetryStatusCall",
+                telemetry::TelemetryStatusPayload::inline,
+                schema_of::<telemetry::TelemetryStatusPayload>,
+            )),
+            response: Some((
+                "TelemetryStatusReply",
+                telemetry::TelemetryStatusResponsePayload::inline,
+                schema_of::<telemetry::TelemetryStatusResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.telemetry.config.get",
+            version: 1,
+            wires: &["server.telemetry.config.get"],
+            decls: {
+                let mut d = common_decls();
+                d.push(decl_of::<telemetry::TelemetryClassInfo>(cfg));
+                d.push(decl_of::<telemetry::TelemetryConfigGetPayload>(cfg));
+                d.push(decl_of::<telemetry::TelemetryConfigGetResponsePayload>(cfg));
+                d
+            },
+            request: Some((
+                "TelemetryConfigGetCall",
+                telemetry::TelemetryConfigGetPayload::inline,
+                schema_of::<telemetry::TelemetryConfigGetPayload>,
+            )),
+            response: Some((
+                "TelemetryConfigGetReply",
+                telemetry::TelemetryConfigGetResponsePayload::inline,
+                schema_of::<telemetry::TelemetryConfigGetResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.telemetry.config.update",
+            version: 1,
+            wires: &["server.telemetry.config.update"],
+            decls: {
+                let mut d = common_decls();
+                d.push(decl_of::<telemetry::TelemetrySecretUpdate>(cfg));
+                d.push(decl_of::<telemetry::TelemetryNodeSyncInfo>(cfg));
+                d.push(decl_of::<telemetry::TelemetryConfigUpdatePayload>(cfg));
+                d.push(decl_of::<telemetry::TelemetryConfigUpdateResponsePayload>(
+                    cfg,
+                ));
+                d
+            },
+            request: Some((
+                "TelemetryConfigUpdateCall",
+                telemetry::TelemetryConfigUpdatePayload::inline,
+                schema_of::<telemetry::TelemetryConfigUpdatePayload>,
+            )),
+            response: Some((
+                "TelemetryConfigUpdateReply",
+                telemetry::TelemetryConfigUpdateResponsePayload::inline,
+                schema_of::<telemetry::TelemetryConfigUpdateResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.telemetry.preview",
+            version: 1,
+            wires: &["server.telemetry.preview"],
+            decls: {
+                let mut d = common_decls();
+                d.push(decl_of::<telemetry::TelemetryPreviewPayload>(cfg));
+                d.push(decl_of::<telemetry::TelemetryPreviewResponsePayload>(cfg));
+                d
+            },
+            request: Some((
+                "TelemetryPreviewCall",
+                telemetry::TelemetryPreviewPayload::inline,
+                schema_of::<telemetry::TelemetryPreviewPayload>,
+            )),
+            response: Some((
+                "TelemetryPreviewReply",
+                telemetry::TelemetryPreviewResponsePayload::inline,
+                schema_of::<telemetry::TelemetryPreviewResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.telemetry.test-destination",
+            version: 1,
+            wires: &["server.telemetry.test-destination"],
+            decls: {
+                let mut d = common_decls();
+                d.push(decl_of::<telemetry::TelemetryTestDestinationPayload>(cfg));
+                d.push(decl_of::<telemetry::TelemetryTestDestinationResponsePayload>(cfg));
+                d
+            },
+            request: Some((
+                "TelemetryTestDestinationCall",
+                telemetry::TelemetryTestDestinationPayload::inline,
+                schema_of::<telemetry::TelemetryTestDestinationPayload>,
+            )),
+            response: Some((
+                "TelemetryTestDestinationReply",
+                telemetry::TelemetryTestDestinationResponsePayload::inline,
+                schema_of::<telemetry::TelemetryTestDestinationResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.telemetry.snapshot",
+            version: 1,
+            wires: &["server.telemetry.snapshot"],
+            decls: {
+                let mut d = common_decls();
+                d.push(decl_of::<telemetry::TelemetrySnapshotPayload>(cfg));
+                d.push(decl_of::<telemetry::TelemetrySnapshotResponsePayload>(cfg));
+                d
+            },
+            request: Some((
+                "TelemetrySnapshotCall",
+                telemetry::TelemetrySnapshotPayload::inline,
+                schema_of::<telemetry::TelemetrySnapshotPayload>,
+            )),
+            response: Some((
+                "TelemetrySnapshotReply",
+                telemetry::TelemetrySnapshotResponsePayload::inline,
+                schema_of::<telemetry::TelemetrySnapshotResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.telemetry.history",
+            version: 1,
+            wires: &["server.telemetry.history"],
+            decls: {
+                let mut d = common_decls();
+                d.push(decl_of::<telemetry::TelemetryRetentionInfo>(cfg));
+                d.push(decl_of::<telemetry::TelemetryHistoryPayload>(cfg));
+                d.push(decl_of::<telemetry::TelemetryHistoryResponsePayload>(cfg));
+                d
+            },
+            request: Some((
+                "TelemetryHistoryCall",
+                telemetry::TelemetryHistoryPayload::inline,
+                schema_of::<telemetry::TelemetryHistoryPayload>,
+            )),
+            response: Some((
+                "TelemetryHistoryReply",
+                telemetry::TelemetryHistoryResponsePayload::inline,
+                schema_of::<telemetry::TelemetryHistoryResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "agent.telemetry.apply",
+            version: 1,
+            wires: &["agent.telemetry.apply"],
+            decls: {
+                let mut d = common_decls();
+                d.push(decl_of::<telemetry::AgentTelemetryApplyPayload>(cfg));
+                d.push(decl_of::<telemetry::AgentTelemetryApplyResponsePayload>(
+                    cfg,
+                ));
+                d
+            },
+            request: Some((
+                "AgentTelemetryApplyCall",
+                telemetry::AgentTelemetryApplyPayload::inline,
+                schema_of::<telemetry::AgentTelemetryApplyPayload>,
+            )),
+            response: Some((
+                "AgentTelemetryApplyReply",
+                telemetry::AgentTelemetryApplyResponsePayload::inline,
+                schema_of::<telemetry::AgentTelemetryApplyResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "agent.telemetry.snapshot",
+            version: 1,
+            wires: &["agent.telemetry.snapshot"],
+            decls: {
+                let mut d = common_decls();
+                d.push(decl_of::<telemetry::AgentTelemetrySnapshotPayload>(cfg));
+                d.push(decl_of::<telemetry::TelemetrySnapshotResponsePayload>(cfg));
+                d
+            },
+            request: Some((
+                "AgentTelemetrySnapshotCall",
+                telemetry::AgentTelemetrySnapshotPayload::inline,
+                schema_of::<telemetry::AgentTelemetrySnapshotPayload>,
+            )),
+            response: Some((
+                "AgentTelemetrySnapshotReply",
+                telemetry::TelemetrySnapshotResponsePayload::inline,
+                schema_of::<telemetry::TelemetrySnapshotResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "agent.telemetry.status",
+            version: 1,
+            wires: &["agent.telemetry.status"],
+            decls: {
+                let mut d = common_decls();
+                d.push(decl_of::<telemetry::TelemetryDestinationSummary>(cfg));
+                d.push(decl_of::<telemetry::AgentTelemetryStatusPayload>(cfg));
+                d.push(decl_of::<telemetry::AgentTelemetryStatusResponsePayload>(
+                    cfg,
+                ));
+                d
+            },
+            request: Some((
+                "AgentTelemetryStatusCall",
+                telemetry::AgentTelemetryStatusPayload::inline,
+                schema_of::<telemetry::AgentTelemetryStatusPayload>,
+            )),
+            response: Some((
+                "AgentTelemetryStatusReply",
+                telemetry::AgentTelemetryStatusResponsePayload::inline,
+                schema_of::<telemetry::AgentTelemetryStatusResponsePayload>,
             )),
         },
     ]
