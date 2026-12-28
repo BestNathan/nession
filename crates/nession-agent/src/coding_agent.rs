@@ -545,6 +545,439 @@ impl Endpoint for CodingAgentEndpoint {
             })
             .await
     }
+
+    // ── Unified Coding Agent Protocol v2/v3/v1 (#5720) ──────────────────
+
+    async fn providers_v3(
+        &self,
+        request: nession_protocol::contracts::coding_agent::ProvidersRequestV3,
+    ) -> Result<nession_protocol::contracts::coding_agent::ProvidersResponseV3, Refusal> {
+        self.service.providers_v3(&request.agent_id)
+    }
+
+    async fn status_v2(
+        &self,
+        request: nession_protocol::contracts::coding_agent::StatusRequestV2,
+    ) -> Result<nession_protocol::contracts::coding_agent::StatusResponseV2, Refusal> {
+        let target = self.session_target(request.agent_id, request.session_ref.session)?;
+        let live_instance = observed_instance(&self.tmux, &target).await?;
+        let observer = self.observer().cloned();
+        self.service
+            .status_v2(
+                &target,
+                live_instance.as_deref(),
+                request.provider_id.as_deref(),
+                |provider_id, obs| {
+                    if let Some(obs_handle) = observer.as_ref() {
+                        obs_handle.enrich_observation(provider_id, obs);
+                    }
+                },
+            )
+            .await
+    }
+
+    async fn conversations_v3(
+        &self,
+        request: nession_protocol::contracts::coding_agent::ConversationsRequestV3,
+    ) -> Result<nession_protocol::contracts::coding_agent::ConversationsResponseV3, Refusal> {
+        self.verify_owner(&request.agent_id)?;
+        if request.session_ref.is_some() && request.storage_scope_id.is_some() {
+            return Err(Refusal::InvalidArgument);
+        }
+        let session = request
+            .session_ref
+            .as_ref()
+            .map(|s| self.session_target(s.agent_id.clone(), s.session.clone()))
+            .transpose()?;
+        let selector = match (&session, request.storage_scope_id.as_deref()) {
+            (Some(s), _) => HistorySelector::Session(s),
+            (_, Some(id)) => HistorySelector::Explicit(id),
+            _ => HistorySelector::Default,
+        };
+        let scope = self
+            .service
+            .resolve_history_scope(&request.agent_id, &request.provider_id, selector)
+            .await?;
+        let live_bindings = self
+            .observer()
+            .map(|obs| obs.verified_bindings_for_provider(&request.provider_id))
+            .unwrap_or_default();
+        self.service
+            .conversations_v3(&request, scope, &live_bindings)
+            .await
+    }
+
+    async fn messages_v3(
+        &self,
+        request: nession_protocol::contracts::coding_agent::MessagesRequestV3,
+    ) -> Result<nession_protocol::contracts::coding_agent::MessagesResponseV3, Refusal> {
+        self.verify_owner(&request.agent_id)?;
+        let live_binding = self.observer().and_then(|obs| {
+            obs.verified_bindings_for_provider(&request.conversation_ref.scope.provider_id)
+                .remove(&request.conversation_ref.provider_conversation_id)
+        });
+        self.service.messages_v3(&request, live_binding).await
+    }
+
+    async fn changes_v1(
+        &self,
+        request: nession_protocol::contracts::coding_agent::ChangesRequestV1,
+    ) -> Result<nession_protocol::contracts::coding_agent::ChangesResponseV1, Refusal> {
+        self.verify_owner(&request.agent_id)?;
+        match &request.scope {
+            nession_protocol::contracts::coding_agent::EventSubscriptionScope::Session {
+                session_ref,
+                ..
+            } => {
+                let _ =
+                    self.session_target(session_ref.agent_id.clone(), session_ref.session.clone())?;
+            }
+            nession_protocol::contracts::coding_agent::EventSubscriptionScope::Conversation {
+                conversation_ref,
+            } => {
+                let _ = self
+                    .service
+                    .resolve_history_scope(
+                        &conversation_ref.scope.agent_id,
+                        &conversation_ref.scope.provider_id,
+                        HistorySelector::Explicit(&conversation_ref.scope.storage_scope_id),
+                    )
+                    .await?;
+                // Refresh canonical snapshot delta so out-of-band transcript
+                // appends/compactions converge via `changes` v1.
+                let refresh_req = nession_protocol::contracts::coding_agent::MessagesRequestV3 {
+                    contract_version: 3,
+                    agent_id: request.agent_id.clone(),
+                    conversation_ref: conversation_ref.clone(),
+                    cursor: None,
+                    limit: Some(nession_coding_agent::read_pagination::DEFAULT_MESSAGE_PAGE_LIMIT),
+                    direction: Some(
+                        nession_protocol::contracts::coding_agent::PageDirection::Latest,
+                    ),
+                };
+                match self.service.messages_v3(&refresh_req, None).await {
+                    Ok(_) | Err(Refusal::NotFound) => {}
+                    Err(Refusal::Unsupported) => {}
+                    Err(err) => return Err(err),
+                }
+            }
+        }
+        self.service.changes_v1(&request)
+    }
+
+    async fn permissions_v1(
+        &self,
+        request: nession_protocol::contracts::coding_agent::PermissionsRequestV1,
+    ) -> Result<nession_protocol::contracts::coding_agent::PermissionsResponseV1, Refusal> {
+        let target = self.session_target(
+            request.agent_id.clone(),
+            request.session_ref.session.clone(),
+        )?;
+        let live_instance = observed_instance(&self.tmux, &target).await?;
+        self.service
+            .permissions_v1(&request, live_instance.as_deref())
+    }
+
+    async fn enter_v2(
+        &self,
+        request: nession_protocol::contracts::coding_agent::EnterRequestV2,
+    ) -> Result<nession_protocol::contracts::coding_agent::EnterResponseV2, Refusal> {
+        self.verify_owner(&request.agent_id)?;
+        let session = self.session_target(
+            request.envelope.session_ref.agent_id.clone(),
+            request.envelope.session_ref.session.clone(),
+        )?;
+        let session_name = session.session.clone();
+        let outcome = self
+            .mutate(session, move |admitted| async move {
+                let resp = admitted
+                    .service
+                    .enter_v2(&admitted.authority(), &request)
+                    .await?;
+                if resp.error.is_none() && !resp.receipt.replayed {
+                    if let Some(producer) = admitted.event_producer.as_ref() {
+                        if let Some(conv) = resp.receipt.conversation_ref.as_ref() {
+                            let now_ms = chrono::Utc::now().timestamp_millis();
+                            let event_id = match &request.mode {
+                                nession_protocol::contracts::coding_agent::EnterModeV2::Resume { .. } => {
+                                    producer.observe_binding_restored(
+                                        &admitted.target.session,
+                                        &admitted.instance,
+                                        &request.envelope.provider_id,
+                                        Some(&conv.provider_conversation_id),
+                                        Some("enter_resume_v2"),
+                                        now_ms,
+                                    )
+                                }
+                                nession_protocol::contracts::coding_agent::EnterModeV2::New => {
+                                    producer.observe_binding_established(
+                                        &admitted.target.session,
+                                        &admitted.instance,
+                                        &request.envelope.provider_id,
+                                        Some(&conv.provider_conversation_id),
+                                        Some("enter_new_v2"),
+                                        now_ms,
+                                    )
+                                }
+                            };
+                            let scope = nession_coding_agent::session_scope(
+                                &admitted.target.agent_id,
+                                &admitted.target.session,
+                                Some(&request.envelope.provider_id),
+                            );
+                            if let Some(binding) = resp.binding.clone() {
+                                admitted.service.event_stream().publish(
+                                    &scope,
+                                    event_id.clone(),
+                                    nession_protocol::contracts::coding_agent::CodingAgentEventPayload::BindingChanged {
+                                        binding,
+                                        runtime_generation: resp.receipt.runtime_generation.unwrap_or(1),
+                                        session_event_id: event_id,
+                                    },
+                                );
+                            }
+                        }
+                    }
+                }
+                Ok(resp)
+            })
+            .await;
+        self.notify_session_changed(&session_name);
+        outcome
+    }
+
+    async fn submit_v2(
+        &self,
+        request: nession_protocol::contracts::coding_agent::SubmitRequestV2,
+    ) -> Result<nession_protocol::contracts::coding_agent::SubmitResponseV2, Refusal> {
+        self.verify_owner(&request.agent_id)?;
+        let session = self.session_target(
+            request.envelope.session_ref.agent_id.clone(),
+            request.envelope.session_ref.session.clone(),
+        )?;
+        let session_name = session.session.clone();
+        let outcome = self
+            .mutate(session, move |admitted| async move {
+                let resp = admitted
+                    .service
+                    .submit_v2(&admitted.authority(), &request)
+                    .await?;
+                if resp.error.is_none() && !resp.receipt.replayed {
+                    if let Some(producer) = admitted.event_producer.as_ref() {
+                        let exec_ref = resp
+                            .turn_ref
+                            .as_ref()
+                            .map(|t| t.turn_id.as_str())
+                            .unwrap_or(&request.envelope.request_id);
+                        let now_ms = chrono::Utc::now().timestamp_millis();
+                        let event_id = producer.observe_execution_submitted(
+                            &admitted.target.session,
+                            &admitted.instance,
+                            &request.envelope.provider_id,
+                            exec_ref,
+                            Some(&request.envelope.request_id),
+                            None,
+                            now_ms,
+                        );
+                        let scope = nession_coding_agent::session_scope(
+                            &admitted.target.agent_id,
+                            &admitted.target.session,
+                            Some(&request.envelope.provider_id),
+                        );
+                        admitted.service.event_stream().publish(
+                            &scope,
+                            event_id.clone(),
+                            nession_protocol::contracts::coding_agent::CodingAgentEventPayload::TurnActivity {
+                                state: nession_protocol::contracts::coding_agent::RuntimeLifecycleState::Working,
+                                turn_ref: resp.turn_ref.clone(),
+                                waiting_reason: None,
+                                session_event_id: event_id,
+                            },
+                        );
+                    }
+                }
+                Ok(resp)
+            })
+            .await;
+        self.notify_session_changed(&session_name);
+        outcome
+    }
+
+    async fn cancel_v2(
+        &self,
+        request: nession_protocol::contracts::coding_agent::CancelRequestV2,
+    ) -> Result<nession_protocol::contracts::coding_agent::CancelResponseV2, Refusal> {
+        self.verify_owner(&request.agent_id)?;
+        let session = self.session_target(
+            request.envelope.session_ref.agent_id.clone(),
+            request.envelope.session_ref.session.clone(),
+        )?;
+        let session_name = session.session.clone();
+        let outcome = self
+            .mutate(session, move |admitted| async move {
+                let resp = admitted
+                    .service
+                    .cancel_v2(&admitted.authority(), &request)
+                    .await?;
+                if resp.error.is_none() && !resp.receipt.replayed {
+                    if let Some(producer) = admitted.event_producer.as_ref() {
+                        let exec_ref = resp
+                            .cancelled_turn_ref
+                            .as_ref()
+                            .map(|t| t.turn_id.as_str())
+                            .unwrap_or(&request.envelope.request_id);
+                        let event_id = producer.observe_execution_interrupted(
+                            &admitted.target.session,
+                            &admitted.instance,
+                            &request.envelope.provider_id,
+                            exec_ref,
+                            Some("cancel_v2"),
+                            Some(&request.envelope.request_id),
+                            None,
+                            chrono::Utc::now().timestamp_millis(),
+                        );
+                        let scope = nession_coding_agent::session_scope(
+                            &admitted.target.agent_id,
+                            &admitted.target.session,
+                            Some(&request.envelope.provider_id),
+                        );
+                        admitted.service.event_stream().publish(
+                            &scope,
+                            event_id.clone(),
+                            nession_protocol::contracts::coding_agent::CodingAgentEventPayload::TurnActivity {
+                                state: nession_protocol::contracts::coding_agent::RuntimeLifecycleState::Idle,
+                                turn_ref: resp.cancelled_turn_ref.clone(),
+                                waiting_reason: None,
+                                session_event_id: event_id,
+                            },
+                        );
+                    }
+                }
+                Ok(resp)
+            })
+            .await;
+        self.notify_session_changed(&session_name);
+        outcome
+    }
+
+    async fn exit_v2(
+        &self,
+        request: nession_protocol::contracts::coding_agent::ExitRequestV2,
+    ) -> Result<nession_protocol::contracts::coding_agent::ExitResponseV2, Refusal> {
+        self.verify_owner(&request.agent_id)?;
+        let session = self.session_target(
+            request.envelope.session_ref.agent_id.clone(),
+            request.envelope.session_ref.session.clone(),
+        )?;
+        let session_name = session.session.clone();
+        let outcome = self
+            .mutate(session, move |admitted| async move {
+                let resp = admitted
+                    .service
+                    .exit_v2(&admitted.authority(), &request)
+                    .await?;
+                if resp.error.is_none() && !resp.receipt.replayed {
+                    if let Some(producer) = admitted.event_producer.as_ref() {
+                        let conv_id = request
+                            .envelope
+                            .expected_conversation_ref
+                            .as_ref()
+                            .map(|c| c.provider_conversation_id.as_str());
+                        let event_id = producer.observe_binding_invalidated(
+                            &admitted.target.session,
+                            &admitted.instance,
+                            &request.envelope.provider_id,
+                            conv_id,
+                            Some("provider_exit_v2"),
+                            chrono::Utc::now().timestamp_millis(),
+                        );
+                        let scope = nession_coding_agent::session_scope(
+                            &admitted.target.agent_id,
+                            &admitted.target.session,
+                            Some(&request.envelope.provider_id),
+                        );
+                        admitted.service.event_stream().publish(
+                            &scope,
+                            event_id.clone(),
+                            nession_protocol::contracts::coding_agent::CodingAgentEventPayload::BindingChanged {
+                                binding: nession_protocol::contracts::coding_agent::BindingState::Unbound {
+                                    reason: Some("provider_exit_v2".to_string()),
+                                },
+                                runtime_generation: resp.receipt.runtime_generation.unwrap_or(1),
+                                session_event_id: event_id,
+                            },
+                        );
+                    }
+                }
+                Ok(resp)
+            })
+            .await;
+        self.notify_session_changed(&session_name);
+        outcome
+    }
+
+    async fn permission_respond_v1(
+        &self,
+        request: nession_protocol::contracts::coding_agent::PermissionRespondRequestV1,
+    ) -> Result<nession_protocol::contracts::coding_agent::PermissionRespondResponseV1, Refusal>
+    {
+        self.verify_owner(&request.agent_id)?;
+        let session = self.session_target(
+            request.envelope.session_ref.agent_id.clone(),
+            request.envelope.session_ref.session.clone(),
+        )?;
+        let session_name = session.session.clone();
+        let outcome = self
+            .mutate(session, move |admitted| async move {
+                admitted
+                    .service
+                    .permission_respond_v1(&admitted.authority(), &request)
+                    .await
+            })
+            .await;
+        self.notify_session_changed(&session_name);
+        outcome
+    }
+
+    async fn receipt_v1(
+        &self,
+        request: nession_protocol::contracts::coding_agent::ReceiptLookupRequestV1,
+    ) -> Result<nession_protocol::contracts::coding_agent::ReceiptLookupResponseV1, Refusal> {
+        let _ = self.session_target(
+            request.agent_id.clone(),
+            request.session_ref.session.clone(),
+        )?;
+        self.service.receipt_v1(&self.agent_id, &request)
+    }
+
+    async fn events_subscribe_v1(
+        &self,
+        request: nession_protocol::contracts::coding_agent::EventsSubscribeRequestV1,
+    ) -> Result<nession_protocol::contracts::coding_agent::EventsSubscribeResponseV1, Refusal> {
+        self.verify_owner(&request.agent_id)?;
+        match &request.scope {
+            nession_protocol::contracts::coding_agent::EventSubscriptionScope::Session {
+                session_ref,
+                ..
+            } => {
+                let _ =
+                    self.session_target(session_ref.agent_id.clone(), session_ref.session.clone())?;
+            }
+            nession_protocol::contracts::coding_agent::EventSubscriptionScope::Conversation {
+                conversation_ref,
+            } => {
+                let _ = self
+                    .service
+                    .resolve_history_scope(
+                        &conversation_ref.scope.agent_id,
+                        &conversation_ref.scope.provider_id,
+                        HistorySelector::Explicit(&conversation_ref.scope.storage_scope_id),
+                    )
+                    .await?;
+            }
+        }
+        self.service.events_subscribe_v1(&request)
+    }
 }
 
 /// Provider-keyed [`HistoryScopeResolver`] dispatching each provider's scope
@@ -789,5 +1222,593 @@ mod tests {
         assert!(batch
             .iter()
             .any(|e| e.event_type == SessionEventType::AttentionRequired));
+    }
+
+    #[tokio::test]
+    async fn extension_registry_advertises_all_13_unified_units_and_strips_relay_request_id() {
+        use crate::extension::ExtensionRegistry;
+        use nession_coding_agent::{
+            Activity, CancelOutcome, CancelTarget, Completeness, ConversationRef,
+            ConversationSummary, Discovery, EnterOutcome, ExitOutcome, HistorySnapshot,
+            MessageSnapshot, SubmitOutcome,
+        };
+        use nession_protocol::contracts::coding_agent::{
+            WIRE_CANCEL, WIRE_CHANGES, WIRE_CONVERSATIONS, WIRE_ENTER, WIRE_EVENTS_SUBSCRIBE,
+            WIRE_EXIT, WIRE_MESSAGES, WIRE_PERMISSIONS, WIRE_PERMISSION_RESPOND, WIRE_PROVIDERS,
+            WIRE_RECEIPT, WIRE_STATUS, WIRE_SUBMIT,
+        };
+
+        struct DummyProvider;
+        #[async_trait::async_trait]
+        impl Provider for DummyProvider {
+            fn descriptor(&self) -> ProviderDescriptor {
+                ProviderDescriptor {
+                    provider_id: "claude".into(),
+                    display_name: "Claude Code".into(),
+                }
+            }
+            async fn status(&self, _: &SessionRef) -> Result<Discovery, Refusal> {
+                Ok(Discovery::Absent)
+            }
+            async fn enter(&self, _: &EnterTarget) -> Result<EnterOutcome, Refusal> {
+                Err(Refusal::Unsupported)
+            }
+            async fn submit(&self, _: &GuardedRuntime, _: &str) -> SubmitOutcome {
+                SubmitOutcome::RefusedBeforeSend {
+                    reason: Refusal::Unsupported,
+                }
+            }
+            async fn cancel(&self, _: &CancelTarget) -> Result<CancelOutcome, Refusal> {
+                Err(Refusal::Unsupported)
+            }
+            async fn exit(&self, _: &GuardedRuntime) -> Result<ExitOutcome, Refusal> {
+                Err(Refusal::Unsupported)
+            }
+            async fn conversations(&self, _: &HistoryScope) -> Result<HistorySnapshot, Refusal> {
+                Ok(HistorySnapshot {
+                    generation: "g-1".into(),
+                    completeness: Completeness::Complete,
+                    items: Vec::new(),
+                })
+            }
+            async fn messages(&self, c: &ConversationRef) -> Result<MessageSnapshot, Refusal> {
+                Ok(MessageSnapshot {
+                    generation: "g-1".into(),
+                    conversation: ConversationSummary {
+                        conversation_ref: c.clone(),
+                        title: None,
+                        cwd: None,
+                        created_at: None,
+                        last_activity_at: None,
+                        last_message_preview: None,
+                        activity: Activity::Inactive,
+                    },
+                    items: Vec::new(),
+                    completeness: Completeness::Complete,
+                })
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(ReceiptStore::open_file(dir.path().join("r.json")).unwrap());
+        let endpoint = Arc::new(
+            CodingAgentEndpoint::new_with_receipt_store(
+                "agent-1",
+                Arc::new(SessionManager::new()),
+                crate::execution::mutation_scheduler(),
+                vec![Arc::new(DummyProvider) as Arc<dyn Provider>],
+                Arc::new(StaticScopeResolver("default")),
+                store,
+            )
+            .unwrap(),
+        );
+        let ext = CodingAgentExtension(Arc::clone(&endpoint));
+        let registry = ExtensionRegistry::new(
+            "agent-1",
+            vec![Box::new(CodingAgentExtension(Arc::clone(&endpoint)))],
+            Vec::new(),
+        )
+        .expect("compose registry");
+
+        let manifest = registry.manifest();
+        for (unit, version) in [
+            (WIRE_PROVIDERS, 3u32),
+            (WIRE_STATUS, 2),
+            (WIRE_CONVERSATIONS, 3),
+            (WIRE_MESSAGES, 3),
+            (WIRE_CHANGES, 1),
+            (WIRE_PERMISSIONS, 1),
+            (WIRE_ENTER, 2),
+            (WIRE_SUBMIT, 2),
+            (WIRE_CANCEL, 2),
+            (WIRE_EXIT, 2),
+            (WIRE_PERMISSION_RESPOND, 1),
+            (WIRE_RECEIPT, 1),
+            (WIRE_EVENTS_SUBSCRIBE, 1),
+        ] {
+            let support = manifest
+                .protocols
+                .get(&nession_protocol::ProtocolId::new(unit).unwrap())
+                .expect("manifest must advertise unit");
+            assert!(
+                support.versions.iter().any(|v| v.get() == version),
+                "missing {unit} v{version}"
+            );
+        }
+
+        // Server-injected top-level `request_id` is stripped while
+        // `operation_request_id` survives end-to-end on receipt v1.
+        let receipt_resp = ext
+            .handle_command(
+                WIRE_RECEIPT,
+                json!({
+                    "request_id": "relay-uuid-999",
+                    "contract_version": 1,
+                    "agent_id": "agent-1",
+                    "session_ref": {
+                        "agent_id": "agent-1",
+                        "session": "work"
+                    },
+                    "operation_request_id": "op-123"
+                }),
+            )
+            .await
+            .expect("receipt lookup succeeds with relay request_id");
+        assert_eq!(receipt_resp["contract_version"], 1);
+        assert_eq!(receipt_resp["found"], false);
+
+        // providers v3 works cleanly through handle_command.
+        let prov_resp = ext
+            .handle_command(
+                WIRE_PROVIDERS,
+                json!({
+                    "request_id": "relay-uuid-1000",
+                    "contract_version": 3,
+                    "agent_id": "agent-1"
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(prov_resp["providers"][0]["provider_id"], "claude");
+
+        // conversations v3 and events.subscribe v1 work cleanly.
+        let conv_resp = ext
+            .handle_command(
+                WIRE_CONVERSATIONS,
+                json!({
+                    "request_id": "relay-uuid-1001",
+                    "contract_version": 3,
+                    "agent_id": "agent-1",
+                    "provider_id": "claude",
+                    "storage_scope_id": "scope-default"
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(conv_resp["contract_version"], 3);
+
+        let sub_resp = ext
+            .handle_command(
+                WIRE_EVENTS_SUBSCRIBE,
+                json!({
+                    "request_id": "relay-uuid-1002",
+                    "contract_version": 1,
+                    "agent_id": "agent-1",
+                    "action": "subscribe",
+                    "scope": {
+                        "scope_kind": "session",
+                        "session_ref": {
+                            "agent_id": "agent-1",
+                            "session": "work"
+                        },
+                        "provider_id": "claude"
+                    }
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sub_resp["contract_version"], 1);
+        assert!(sub_resp["subscription_id"].as_str().is_some());
+
+        // changes v1 after subscription returns clean empty delta.
+        let ch_resp = ext
+            .handle_command(
+                WIRE_CHANGES,
+                json!({
+                    "request_id": "relay-uuid-1003",
+                    "contract_version": 1,
+                    "agent_id": "agent-1",
+                    "scope": {
+                        "scope_kind": "session",
+                        "session_ref": {
+                            "agent_id": "agent-1",
+                            "session": "work"
+                        },
+                        "provider_id": "claude"
+                    },
+                    "after_epoch": sub_resp["epoch"],
+                    "after_seq": sub_resp["watermark_seq"]
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ch_resp["contract_version"], 1);
+        assert_eq!(ch_resp["requires_fresh_snapshot"], false);
+    }
+
+    #[tokio::test]
+    async fn unified_endpoint_v2_v3_roundtrip_on_private_tmux_session() {
+        use crate::coding_agent_observer::CodingAgentObserver;
+        use crate::session::events::{SessionEventOutbox, SessionEventProducer};
+        use nession_coding_agent::{
+            Binding, CancelOutcome, CancelTarget, Completeness, ConversationRef, Discovery,
+            EnterOutcome, ExitOutcome, Freshness, HistorySnapshot, MessageSnapshot,
+            ObservationSource, ProcessPresence, RuntimeActivity, RuntimeControlMode,
+            RuntimeObservation, SubmitOutcome,
+        };
+        use nession_protocol::contracts::coding_agent::{
+            WIRE_CANCEL, WIRE_CHANGES, WIRE_ENTER, WIRE_EXIT, WIRE_MESSAGES, WIRE_PERMISSIONS,
+            WIRE_PERMISSION_RESPOND, WIRE_RECEIPT, WIRE_STATUS, WIRE_SUBMIT,
+        };
+
+        struct LiveStub {
+            session: String,
+            inst: String,
+            activity: std::sync::Mutex<RuntimeActivity>,
+        }
+        impl LiveStub {
+            fn conv(&self) -> ConversationRef {
+                ConversationRef {
+                    scope: HistoryScope {
+                        agent_id: "agent-1".into(),
+                        provider_id: "claude".into(),
+                        storage_scope_id: "scope-default".into(),
+                    },
+                    provider_conversation_id: "conv-live".into(),
+                }
+            }
+            fn rt(&self) -> RuntimeRef {
+                RuntimeRef {
+                    target: SessionRef {
+                        agent_id: "agent-1".into(),
+                        session: self.session.clone(),
+                    },
+                    session_instance_id: self.inst.clone(),
+                    runtime_instance_id: "rt-live".into(),
+                    provider_id: "claude".into(),
+                }
+            }
+        }
+        #[async_trait::async_trait]
+        impl Provider for LiveStub {
+            fn descriptor(&self) -> ProviderDescriptor {
+                ProviderDescriptor {
+                    provider_id: "claude".into(),
+                    display_name: "Claude Code".into(),
+                }
+            }
+            async fn status(&self, _: &SessionRef) -> Result<Discovery, Refusal> {
+                let act = *self.activity.lock().unwrap();
+                Ok(Discovery::Present {
+                    observation: Box::new(RuntimeObservation {
+                        runtime_ref: self.rt(),
+                        process: ProcessPresence::Running,
+                        activity: act,
+                        waiting_reason: None,
+                        native_turn_ref: (act == RuntimeActivity::Busy).then(|| "turn-live".into()),
+                        binding: Binding::Verified {
+                            conversation_ref: self.conv(),
+                        },
+                        observed_at: chrono::Utc::now(),
+                        source: ObservationSource::Provider,
+                        freshness: Freshness::Current,
+                        control_mode: Some(RuntimeControlMode::NativeManaged),
+                        recovery_hint: None,
+                        control_transport: None,
+                        delivery_guarantee: None,
+                        binding_reason: None,
+                        last_verified_conversation_ref: None,
+                    }),
+                })
+            }
+            async fn enter(&self, _: &EnterTarget) -> Result<EnterOutcome, Refusal> {
+                Ok(EnterOutcome::Entered {
+                    runtime_ref: Box::new(self.rt()),
+                    conversation_ref: Some(self.conv()),
+                })
+            }
+            async fn submit(&self, _: &GuardedRuntime, _: &str) -> SubmitOutcome {
+                SubmitOutcome::Accepted {
+                    conversation_ref: self.conv(),
+                    native_turn_ref: Some("turn-live".into()),
+                }
+            }
+            async fn cancel(&self, _: &CancelTarget) -> Result<CancelOutcome, Refusal> {
+                Ok(CancelOutcome::Confirmed)
+            }
+            async fn exit(&self, _: &GuardedRuntime) -> Result<ExitOutcome, Refusal> {
+                Ok(ExitOutcome::Exited)
+            }
+            async fn conversations(&self, _: &HistoryScope) -> Result<HistorySnapshot, Refusal> {
+                Ok(HistorySnapshot {
+                    generation: "g-live".into(),
+                    completeness: Completeness::Complete,
+                    items: Vec::new(),
+                })
+            }
+            async fn messages(&self, c: &ConversationRef) -> Result<MessageSnapshot, Refusal> {
+                Ok(MessageSnapshot {
+                    generation: "g-live".into(),
+                    conversation: nession_coding_agent::ConversationSummary {
+                        conversation_ref: c.clone(),
+                        title: Some("Live".into()),
+                        cwd: None,
+                        created_at: None,
+                        last_activity_at: None,
+                        last_message_preview: Some("hi".into()),
+                        activity: nession_coding_agent::Activity::Inactive,
+                    },
+                    items: Vec::new(),
+                    completeness: Completeness::Complete,
+                })
+            }
+        }
+
+        let tmux = Arc::new(SessionManager::new());
+        let sess_name = format!(
+            "ca-u-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos() % 1_000_000)
+        );
+        let dir = tempfile::tempdir().unwrap();
+        tmux.create_session(&sess_name, 80, 24, &dir.path().to_string_lossy(), &[])
+            .await
+            .expect("create private tmux session");
+        let sess_inst = tmux
+            .tmux_dep()
+            .ops()
+            .list_sessions_observing()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|s| s.name == sess_name)
+            .and_then(|s| s.instance_id)
+            .expect("session instance");
+
+        let stub = Arc::new(LiveStub {
+            session: sess_name.clone(),
+            inst: sess_inst.clone(),
+            activity: std::sync::Mutex::new(RuntimeActivity::Idle),
+        });
+        let outbox = SessionEventOutbox::in_memory("agent-1");
+        let producer = Arc::new(SessionEventProducer::new(outbox));
+        let store = Arc::new(ReceiptStore::open_file(dir.path().join("r.json")).unwrap());
+        let endpoint = Arc::new(
+            CodingAgentEndpoint::new_with_receipt_store(
+                "agent-1",
+                Arc::clone(&tmux),
+                crate::execution::mutation_scheduler(),
+                vec![stub.clone() as Arc<dyn Provider>],
+                Arc::new(StaticScopeResolver("default")),
+                store,
+            )
+            .unwrap()
+            .with_event_producer(Arc::clone(&producer)),
+        );
+        let observer = CodingAgentObserver::new(
+            "agent-1",
+            Arc::clone(&tmux),
+            Arc::clone(endpoint.service()),
+            Arc::clone(&producer),
+        );
+        let (handle, _rx) = observer.handle_without_loop();
+        endpoint.attach_observer(handle);
+        let ext = CodingAgentExtension(Arc::clone(&endpoint));
+
+        let st = ext
+            .handle_command(
+                WIRE_STATUS,
+                json!({
+                    "request_id": "r-1",
+                    "contract_version": 2,
+                    "agent_id": "agent-1",
+                    "session_ref": { "agent_id": "agent-1", "session": sess_name },
+                    "provider_id": "claude"
+                }),
+            )
+            .await
+            .unwrap();
+        let rt_gen = st["entries"][0]["runtime_ref"]["runtime_generation"]
+            .as_u64()
+            .unwrap();
+        let conv_wire = json!({
+            "scope": {
+                "agent_id": "agent-1",
+                "provider_id": "claude",
+                "storage_scope_id": "scope-default"
+            },
+            "provider_conversation_id": "conv-live"
+        });
+
+        let msg_resp = ext
+            .handle_command(
+                WIRE_MESSAGES,
+                json!({
+                    "request_id": "r-2",
+                    "contract_version": 3,
+                    "agent_id": "agent-1",
+                    "conversation_ref": conv_wire
+                }),
+            )
+            .await
+            .unwrap();
+        let epoch = msg_resp["snapshot"]["epoch"].as_str().unwrap();
+
+        let ch_resp = ext
+            .handle_command(
+                WIRE_CHANGES,
+                json!({
+                    "request_id": "r-3",
+                    "contract_version": 1,
+                    "agent_id": "agent-1",
+                    "scope": {
+                        "scope_kind": "conversation",
+                        "conversation_ref": conv_wire
+                    },
+                    "after_epoch": epoch,
+                    "after_seq": 0
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ch_resp["requires_fresh_snapshot"], false);
+
+        let perms = ext
+            .handle_command(
+                WIRE_PERMISSIONS,
+                json!({
+                    "request_id": "r-4",
+                    "contract_version": 1,
+                    "agent_id": "agent-1",
+                    "session_ref": { "agent_id": "agent-1", "session": sess_name },
+                    "include_resolved": true
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(perms["contract_version"], 1);
+
+        let sub = ext
+            .handle_command(
+                WIRE_SUBMIT,
+                json!({
+                    "request_id": "r-5",
+                    "contract_version": 2,
+                    "agent_id": "agent-1",
+                    "envelope": {
+                        "request_id": "op-sub-live",
+                        "operation": "submit_text",
+                        "session_ref": { "agent_id": "agent-1", "session": sess_name },
+                        "expected_session_instance_id": sess_inst,
+                        "provider_id": "claude",
+                        "expected_runtime_generation": rt_gen,
+                        "expected_conversation_ref": conv_wire
+                    },
+                    "blocks": [{ "block_kind": "text", "text": "hello" }]
+                }),
+            )
+            .await
+            .unwrap();
+        assert!(sub.get("error").is_none());
+
+        let receipt = ext
+            .handle_command(
+                WIRE_RECEIPT,
+                json!({
+                    "request_id": "r-6",
+                    "contract_version": 1,
+                    "agent_id": "agent-1",
+                    "session_ref": { "agent_id": "agent-1", "session": sess_name },
+                    "operation_request_id": "op-sub-live"
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(receipt["found"], true);
+
+        *stub.activity.lock().unwrap() = RuntimeActivity::Busy;
+        let can = ext
+            .handle_command(
+                WIRE_CANCEL,
+                json!({
+                    "request_id": "r-7",
+                    "contract_version": 2,
+                    "agent_id": "agent-1",
+                    "envelope": {
+                        "request_id": "op-can-live",
+                        "operation": "cancel",
+                        "session_ref": { "agent_id": "agent-1", "session": sess_name },
+                        "expected_session_instance_id": sess_inst,
+                        "provider_id": "claude",
+                        "expected_runtime_generation": rt_gen,
+                        "expected_conversation_ref": conv_wire,
+                        "expected_turn_ref": "turn-live"
+                    }
+                }),
+            )
+            .await
+            .unwrap();
+        assert!(can.get("error").is_none());
+
+        let exit = ext
+            .handle_command(
+                WIRE_EXIT,
+                json!({
+                    "request_id": "r-8",
+                    "contract_version": 2,
+                    "agent_id": "agent-1",
+                    "envelope": {
+                        "request_id": "op-exit-live",
+                        "operation": "exit",
+                        "session_ref": { "agent_id": "agent-1", "session": sess_name },
+                        "expected_session_instance_id": sess_inst,
+                        "provider_id": "claude",
+                        "expected_runtime_generation": rt_gen,
+                        "expected_conversation_ref": conv_wire
+                    },
+                    "preserve_session": true
+                }),
+            )
+            .await
+            .unwrap();
+        assert!(exit.get("error").is_none());
+        assert_eq!(exit["session_preserved"], true);
+
+        *stub.activity.lock().unwrap() = RuntimeActivity::Idle;
+        let ent = ext
+            .handle_command(
+                WIRE_ENTER,
+                json!({
+                    "request_id": "r-9",
+                    "contract_version": 2,
+                    "agent_id": "agent-1",
+                    "envelope": {
+                        "request_id": "op-enter-live",
+                        "operation": "enter_new",
+                        "session_ref": { "agent_id": "agent-1", "session": sess_name },
+                        "expected_session_instance_id": sess_inst,
+                        "provider_id": "claude"
+                    },
+                    "mode": { "mode": "new" }
+                }),
+            )
+            .await
+            .unwrap();
+        assert!(ent.get("error").is_none());
+
+        let pr = ext
+            .handle_command(
+                WIRE_PERMISSION_RESPOND,
+                json!({
+                    "request_id": "r-10",
+                    "contract_version": 1,
+                    "agent_id": "agent-1",
+                    "envelope": {
+                        "request_id": "op-perm-live",
+                        "operation": "permission_respond",
+                        "session_ref": { "agent_id": "agent-1", "session": sess_name },
+                        "expected_session_instance_id": sess_inst,
+                        "provider_id": "claude"
+                    },
+                    "permission_ref": "missing",
+                    "choice_id": "allow"
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(pr["error"]["code"], "not_found");
+
+        let _ = tmux.kill_session(&sess_name).await;
     }
 }

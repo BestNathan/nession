@@ -739,7 +739,7 @@ fn v1_mutation_wire_uses_the_agent_admission_session_key() {
     let mut foreign = payload;
     foreign["session_id"] = "duplicate".into();
     assert!(serde_json::from_value::<EnterRequestV1>(foreign).is_err());
-    assert_eq!(protocol::descriptors().unwrap().len(), 8);
+    assert_eq!(protocol::descriptors().unwrap().len(), 13);
 }
 
 #[tokio::test]

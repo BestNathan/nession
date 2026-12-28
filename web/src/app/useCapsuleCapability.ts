@@ -187,6 +187,8 @@ export function useCapsuleCapability(
                 // re-derived — one decision, one place.
                 state: stateOf(shown),
                 projectContext: input.projectContext,
+                referenceRuntime: input.referenceRuntime,
+                onDismiss,
                 onFocusChange: setFocus,
               }),
           }

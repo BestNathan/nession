@@ -93,6 +93,7 @@ export function ConfigFileRoute({
         state={data.state.scopeStates[scope]}
         scope={scope}
         onLoadMore={data.state.handleLoadMore}
+        focusedSection={data.state.focusedSection}
       />
     </div>
   );

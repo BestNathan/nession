@@ -20,6 +20,7 @@ import {
 import { resolveWorkspaceCapabilities } from '@/app/workspace/capabilities';
 import type { Experience } from '@/app/workspace/workspaceContext';
 import type { FocusedProject, SessionProjectContext } from '@/product/project/types';
+import type { TerminalReferenceRuntime } from '@/app/workspace/useTerminalReferenceRuntime';
 
 /** The capsule's partition of capability presence — one rule, capsule's own limit.
  *
@@ -63,6 +64,8 @@ export interface CapsuleCapabilityInput {
   activeCapabilityId?: CapabilityId;
   /** Project-owned content/actions for the Project Peek. */
   projectContext?: SessionProjectContext;
+  /** Session-scoped Terminal Reference runtime shared with Web hover (#4877). */
+  referenceRuntime?: TerminalReferenceRuntime | null;
 }
 
 /**
@@ -124,9 +127,13 @@ export function resolveCapsuleCapabilities(
       return [];
     }
     const binding = projectionBindingFor(presence.capabilityId);
-    // A projection may require a focused Session (#4711). The declaration
-    // lives with the capability; the host only reads it generically.
-    if (!binding || (binding.requiresSession === true && input.session === null)) {
+    // A projection may require a focused Session (#4711) or a live reference runtime (#4877).
+    // The declaration lives with the capability; the host only reads it generically.
+    if (
+      !binding ||
+      (binding.requiresSession === true && input.session === null) ||
+      (binding.requiresReferenceRuntime === true && !input.referenceRuntime)
+    ) {
       return [];
     }
     const snapshot = snapshots.find((candidate) => candidate.id === presence.capabilityId);

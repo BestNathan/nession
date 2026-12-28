@@ -493,7 +493,7 @@ jobs:
 
       - name: Build Web on cold/mismatched artifact
         if: (steps.select.outputs.count != '0' || steps.select-live.outputs.count != '0') && steps.web-dist.outputs.hit != 'true'
-        run: cd workspace/web && pnpm run build
+        run: cd workspace/web && if [[ -f package-lock.json && ! -e ../pnpm-workspace.yaml ]]; then npm run build; else pnpm run build; fi
 
       - name: Verify runnable Web preview and proxy parity
         if: steps.select.outputs.count != '0' || steps.select-live.outputs.count != '0'
@@ -564,7 +564,7 @@ jobs:
         if: steps.select.outputs.needs_browser == 'true'
         with:
           path: ${{ github.workspace }}/.cache/ms-playwright
-          key: playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('workspace/e2e/pnpm-lock.yaml') }}
+          key: playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('workspace/e2e/pnpm-lock.yaml', 'workspace/e2e/package-lock.json') }}
 
       # Runtime/Protocol verifiers may invoke a real Browser/Terminal Scenario
       # transitively. Each such Case must explicitly declare a Browser verifier;
@@ -994,7 +994,7 @@ jobs:
         env:
           NODE_OPTIONS: --max-old-space-size=8192
           npm_config_store_dir: ${{ runner.temp }}/pnpm-store
-        run: cd workspace/web && pnpm run build
+        run: cd workspace/web && if [[ -f package-lock.json && ! -e ../pnpm-workspace.yaml ]]; then npm run build; else pnpm run build; fi
 
       - name: Build Rust runtime
         if: steps.select.outputs.count != '0'
@@ -1378,7 +1378,7 @@ jobs:
           # macOS runner. Raise only this build's old-space limit; the build
           # inputs, sourcemaps, Case selection and assertions are unchanged.
           NODE_OPTIONS: --max-old-space-size=8192
-        run: cd workspace/web && pnpm run build
+        run: cd workspace/web && if [[ -f package-lock.json && ! -e ../pnpm-workspace.yaml ]]; then npm run build; else pnpm run build; fi
 
       - name: Build Rust runtime
         if: steps.select.outputs.count != '0'
@@ -1484,7 +1484,8 @@ jobs:
       github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main' &&
       github.event_name == 'workflow_dispatch' && github.actor_id == '26139217' &&
       github.triggering_actor == 'BestNathan' && inputs.runtime_profile == 'remote-issue-staging' &&
-      inputs.stage == 'deployed' && inputs.environment == 'staging-01' && inputs.source_comment_id == ''
+      inputs.stage == 'deployed' && inputs.source_comment_id == '' &&
+      (inputs.environment == 'staging-01' || inputs.environment == 'staging-02')
     runs-on: [self-hosted, macOS, ARM64, hs-mac]
     environment: nession-issue-session-case
     timeout-minutes: 12
@@ -1497,9 +1498,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Bind Issue Session ${{ inputs.issue_number }} ${{ inputs.criterion }} ${{ inputs.target_sha }} staging-01
+      - name: Bind Issue Session ${{ inputs.issue_number }} ${{ inputs.criterion }} ${{ inputs.target_sha }} ${{ inputs.environment }}
         shell: bash
         env:
+          CASE_ENVIRONMENT: ${{ inputs.environment }}
           CASE_ISSUE: ${{ inputs.issue_number }}
           CASE_CRITERION: ${{ inputs.criterion }}
           CASE_TARGET: ${{ inputs.target_sha }}
@@ -1514,6 +1516,7 @@ jobs:
       - name: Execute isolated terminal Session assertion
         env:
           GH_TOKEN: ${{ github.token }}
+          CASE_ENVIRONMENT: ${{ inputs.environment }}
           CASE_ISSUE: ${{ inputs.issue_number }}
           CASE_CRITERION: ${{ inputs.criterion }}
           CASE_TARGET: ${{ inputs.target_sha }}

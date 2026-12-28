@@ -34,6 +34,13 @@ import { gitApi, githubApi } from '@/capabilities/git';
 import { fixtureAgySurface } from './fixtureAgy';
 import { fixtureChromeScenario, fixtureChromeSurface, withFixtureChromeAgents } from './fixtureChrome';
 import { fixtureAgents } from './fixtureAgents';
+import {
+  FIXTURE_CODING_AGENT_SELECTED_ID,
+  fixtureCodingAgentEnabled,
+  installFixtureCodingAgentSurface,
+  withFixtureCodingAgentAgents,
+  withFixtureCodingAgentSessions,
+} from './fixtureCodingAgent';
 import { fixtureCommandsSurface } from './fixtureCommands';
 import { useFixtureAgentDirectory } from './fixtureAgentDirectory';
 import { fixtureConnection } from './fixtureConnection';
@@ -456,6 +463,21 @@ function buildFixtureAppAgentDetail({
   );
 }
 
+function useFixtureCodingAgentInstall(search: string, agents: Agent[]): boolean {
+  const codingAgent = fixtureCodingAgentEnabled(search);
+  const [ready, setReady] = useState(!codingAgent);
+  useEffect(() => {
+    if (!codingAgent) {
+      setReady(true);
+      return undefined;
+    }
+    const release = installFixtureCodingAgentSurface(agents);
+    setReady(true);
+    return release;
+  }, [codingAgent, agents]);
+  return ready;
+}
+
 export function FixtureApp() {
   const search = useLocation().search;
   const projectLayer = useFixtureProjectShell(search);
@@ -464,16 +486,21 @@ export function FixtureApp() {
   const { createOpen, setCreateOpen, attachIntent, setAttachIntent, ready: operationsReady } = useFixtureAppOperations(search);
   useFixtureAppStubs(search);
 
-  const [surface, setSurface] = useState<Surface>('terminal');
-  const [tool, setTool] = useState<CapabilityId>('files');
+  const codingAgent = fixtureCodingAgentEnabled(search);
+  const [surface, setSurface] = useState<Surface>(() =>
+    new URLSearchParams(search).get('surface') === 'workspace' ? 'workspace' : 'terminal',
+  );
+  const [tool, setTool] = useState<CapabilityId>(codingAgent ? 'coding-agent' : 'files');
   const { searchQuery, setSearchQuery, statusFilter, setStatusFilter, sortField, sortDirection, toggleSort, isSearchActive } = useDashboardFilter();
 
   const baseStaleAgents = fixtureStaleAgents(search);
   const { historyDegraded, terminalControl, clipboardNotice } = fixtureStatusInputs(search);
-  const sessions = useFixtureSessions(search);
-  const baseAgents = useMemo(() => withFixtureChromeAgents(fixtureAgents(search), search), [search]);
+  const baseSessions = useFixtureSessions(search);
+  const sessions = useMemo(() => withFixtureCodingAgentSessions(baseSessions, search), [baseSessions, search]);
+  const baseAgents = useMemo(() => withFixtureCodingAgentAgents(withFixtureChromeAgents(fixtureAgents(search), search), search), [search]);
   const agents = agentLifecycle ? agentLifecycle.agents : baseAgents;
   const staleAgents = agentLifecycle ? agentLifecycle.staleAgents : baseStaleAgents;
+  const codingAgentReady = useFixtureCodingAgentInstall(search, agents);
   const sessionDetails = useFixtureSessionDetails(agents, staleAgents);
   const connectionStatus = fixtureConnection(search);
   const {
@@ -487,15 +514,10 @@ export function FixtureApp() {
     () => filterSessions(sessions, agents, { statusFilter, searchQuery, sortField, sortDirection }),
     [sessions, agents, statusFilter, searchQuery, sortField, sortDirection],
   );
-
-  const [selectedId, setSelectedId] = useState(() => fixtureSelectedId(search));
-  useEffect(() => {
-    setSelectedId(fixtureSelectedId(search));
-  }, [search]);
+  const [selectedId, setSelectedId] = useState(() => (codingAgent ? FIXTURE_CODING_AGENT_SELECTED_ID : fixtureSelectedId(search)));
+  useEffect(() => { setSelectedId(codingAgent ? FIXTURE_CODING_AGENT_SELECTED_ID : fixtureSelectedId(search)); }, [search, codingAgent]);
   const paneCommand = fixturePaneCommand(search);
-  const { selectedSession, selectedAgent, domain } = fixtureAppSelection({
-    sessions, agents, selectedId, paneCommand, staleAgents,
-  });
+  const { selectedSession, selectedAgent, domain } = fixtureAppSelection({ sessions, agents, selectedId, paneCommand, staleAgents });
   const sessionProject = fixtureSessionProject(selectedSession, sessions, projectLayer.projectShell);
   const sidebarProps = fixtureSidebarProps({
     agents, filteredSessions, sessions, staleAgents, selectedId, searchQuery, setSearchQuery,
@@ -510,25 +532,13 @@ export function FixtureApp() {
     onCreate: () => setCreateOpen(true),
     onConfigure: () => setAttachIntent('configure'),
   });
-  const mainShared = fixtureAppMainShared({
-    selectedSession, selectedAgent, agents, domain, tool, setSurface, setTool, sessionProject,
-    onCreate: () => setCreateOpen(true),
-  });
+  const mainShared = fixtureAppMainShared({ selectedSession, selectedAgent, agents, domain, tool, setSurface, setTool, sessionProject, onCreate: () => setCreateOpen(true) });
   const { layer, onLayerChange, onLayerSelect, workspaceAvailable } = useAppLayer({
     selectedId, surface, active: true, onSurfaceChange: setSurface,
-    onSelect: (session) => {
-      projectLayer.projectShell.onClose();
-      agentLifecycle?.agentShell.onCloseDetails();
-      setSelectedId(session.session_id);
-    },
+    onSelect: (session) => { projectLayer.projectShell.onClose(); agentLifecycle?.agentShell.onCloseDetails(); setSelectedId(session.session_id); },
   });
-
-  const appAgentDetail = buildFixtureAppAgentDetail({
-    agentLifecycle,
-    agents,
-    sessions,
-    staleAgents,
-  });
+  const appAgentDetail = buildFixtureAppAgentDetail({ agentLifecycle, agents, sessions, staleAgents });
+  if (!codingAgentReady) { return null; }
 
   return (
     <FixtureSessionAttentionProvider search={search}>

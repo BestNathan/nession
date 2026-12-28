@@ -65,7 +65,12 @@ jobs:
              fi
       - name: Verify standalone projection, types and import boundary
         working-directory: pages
-        run: pnpm run check
+        run: |
+          if [[ -f package-lock.json && ! -e ../pnpm-workspace.yaml ]]; then
+            npm run check
+          else
+            pnpm run check
+          fi
       - name: Build sanitized Pages without network credentials
         env:
           PAGES_OFFLINE: '1'

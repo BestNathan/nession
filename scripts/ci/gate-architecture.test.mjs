@@ -212,12 +212,28 @@ test('absolute tool paths and package-manager global options cannot hide reusabl
 });
 
 
+test('pnpm validates project selection without hiding or inventing a Gate check', () => {
+  const scoped = 'pnpm --dir .. --filter=nession-web --fail-if-no-match'
+  assert.deepEqual(auditRoutes({
+    [quality]: '        run: ' + scoped + ' install --frozen-lockfile',
+  }), [])
+  for (const suffix of ['exec vitest run', 'run lint']) {
+    const command = scoped + ' ' + suffix
+    const rejected = auditRoutes({ [quality]: '        run: ' + command })
+    assert.ok(rejected.some(problem => problem.includes(command)), command)
+  }
+  for (const args of ['--filter', '--dir', '--unknown-mode run lint']) {
+    const unresolved = auditRoutes({ [quality]: '        run: pnpm ' + args })
+    assert.ok(unresolved.some(problem => problem.includes('unresolved package manager')), args)
+  }
+})
+
 test('compound Gate checks and common literal forwarding preserve the blocking contract', () => {
   const problems = auditRoutes({
-    [quality]: '        run: |\n          node scripts/instruction-contract.mjs\n          timeout 30s node --test scripts/new-check.test.mjs\n          timeout --signal=TERM 30s ./gates/run missing-gate\n          cargo +stable test\n          npx vitest run\n          npm --prefix web run coverage',
+    [quality]: '        run: |\n          node scripts/instruction-contract.mjs\n          timeout 30s node --test scripts/new-check.test.mjs\n          timeout --signal=TERM 30s ./gates/run missing-gate\n          cargo +stable test\n          npx vitest run\n          pnpm --dir .. --filter nession-web --fail-if-no-match exec vitest run\n          pnpm --filter ./web run lint\n          npm --prefix web run coverage',
   }).join('\n');
   for (const phrase of ['instruction-contract.mjs','new-check.test.mjs','unknown Gate ID missing-gate',
-    'cargo +stable test','npx vitest run','npm --prefix web run coverage']) assert.ok(problems.includes(phrase), phrase);
+    'cargo +stable test','npx vitest run','pnpm --dir .. --filter nession-web --fail-if-no-match exec vitest run','pnpm --filter ./web run lint','npm --prefix web run coverage']) assert.ok(problems.includes(phrase), phrase);
   assert.deepEqual(auditRoutes({
     [quality]: '        run: timeout 30s ./gates/run browser-test',
   }), []);

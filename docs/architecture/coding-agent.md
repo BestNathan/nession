@@ -88,6 +88,44 @@ report honest `InputDispatched` on write-only PTY delivery, upgrade to
 guarded `cancel`, `exit` (verifying shell retention), and in-process slash
 conversation switching.
 
+## Unified protocol v2/v3/v1 runtime surface
+
+`nession_coding_agent::protocol::descriptors()` advertises all 13 unified
+`agent.coding-agent.*` units live via `CodingAgentExtension` /
+`ExtensionRegistry` alongside shipped v1/v2 contracts:
+
+- `providers` v3 (plus v1/v2) — provider metadata with zero provider-version gates.
+- `status` v2 (plus v1) — live `RuntimeObservation`, `#5707` observer binding,
+  runtime generation/revision tracking, and dynamic `OperationCapability::derive`
+  (reflecting live readiness, authorization, `Provider::control_capability`,
+  `manual_observe_only`, and unreconciled indeterminate receipt barriers).
+- `conversations` v3 (plus v1/v2) and `messages` v3 (plus v1/v2) — wired to
+  `CodingAgentService::canonical_conversations` / `canonical_messages` (`#5709`)
+  with live verified `#5707` `ObservedBinding` enrichment, explicit
+  `ConversationCoverage`, `RetainedBoundary`, and `ResetReason`.
+- `enter` v2, `submit` v2, `cancel` v2, `exit` v2 (plus v1) — fenced by
+  `validate_command_envelope` / `validate_exit_request`, serialized on
+  `CodingAgentEndpoint::mutate`, returning honest three-stage `CommandReceipt`
+  (`transport_ack`, `native_submit`, `execution_outcome`). Unsupported blocks
+  (`submit_image`, `submit_file`) and `manual_observe_only` runtimes fail closed
+  without silent PTY fallback or provider-wide disablement. `exit` v2 requires
+  `preserve_session: true` and preserves the owning Session shell.
+- `receipt` v1 — looks up durable `ReceiptStore` entries across Agent restarts
+  using `operation_request_id` (distinct from the Server relay's top-level
+  correlation `request_id` injected and stripped by `CodingAgentExtension`),
+  reporting `fingerprint_matched` and `Conflict` on payload mismatch.
+- `permissions` v1 and `permission.respond` v1 — expose structured pending
+  permissions and honest `read_only_fallback` records when a runtime only signals
+  a native terminal prompt; `PermissionArbiter` enforces single-winner concurrent
+  arbitration, idempotent winner replay, loser `Conflict`, expiry/revision checks,
+  and fail-closed `Unsupported` refusal for `read_only_fallback`.
+- `changes` v1 and `events.subscribe` v1 — backed by the bounded in-memory
+  monotonic `(epoch, seq)` `CodingAgentEventStream` with explicit `EpochChanged`,
+  `BufferOverflow`, and `CursorExpired` reset semantics, out-of-band conversation
+  snapshot delta refresh on `changes` v1, and optional
+  `correlation_session_event_id` linking transitions to `#5581` Session Events
+  without ever embedding prompt or transcript text in Session Events.
+
 ## Persistent history
 
 The owning Agent resolves a history scope from an authorized default profile,

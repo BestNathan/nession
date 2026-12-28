@@ -71,15 +71,6 @@ fn declared() -> BTreeMap<(String, u32), BTreeSet<String>> {
                 .expect("nession-coding-agent can name its contracts")
                 .iter(),
         )
-        // Kernel-owned P0 semantic contracts (#5710) awaiting #5707/#5709
-        // runtime adoption inside `nession-coding-agent` / `nession-agent`.
-        // Live Agent manifests continue to advertise only what
-        // `ExtensionRegistry` composes.
-        .chain(
-            nession_protocol::contracts::coding_agent::descriptors()
-                .expect("nession-protocol can name its unified coding-agent contracts")
-                .iter(),
-        )
         .chain(
             nession_github::protocol::descriptors()
                 .expect("nession-github can name its contracts")

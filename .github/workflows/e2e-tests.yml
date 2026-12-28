@@ -251,7 +251,7 @@ jobs:
         if: steps.impact.outputs.browsers != 'false'
         with:
           path: ${{ github.workspace }}/.cache/ms-playwright
-          key: playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('e2e/pnpm-lock.yaml') }}
+          key: playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('e2e/pnpm-lock.yaml', 'e2e/package-lock.json') }}
 
       # Install Playwright + Chromium only (skip Firefox/WebKit). A tooling-only
       # not-required change provisions no browser runtime at all (#2478).
@@ -303,7 +303,7 @@ jobs:
 
       - name: Build Web on cold/mismatched artifact
         if: steps.web-dist.outputs.hit != 'true' && steps.impact.outputs.browsers != 'false'
-        run: cd web && pnpm run build
+        run: cd web && if [[ -f package-lock.json && ! -e ../pnpm-workspace.yaml ]]; then npm run build; else pnpm run build; fi
 
       - name: Verify runnable Web preview and proxy parity
         if: steps.impact.outputs.browsers != 'false'
