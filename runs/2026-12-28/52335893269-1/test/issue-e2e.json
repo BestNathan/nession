@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_run",
+  "target_sha": "ff21a674e3d508bd62cf3f67f254631325180e39",
+  "run_id": 52335893269,
+  "run_attempt": 1,
+  "plan_digest": "5e7387dc0362d83e095d2815b871ffa2ae3c700c63ac034c959dfa8061567212",
+  "artifact_digest": "sha256:143bf9e21a1457bdff3c6f9b8dd058633732c774c55283947a2f7b40fb7f9764",
+  "results": [
+    {
+      "id": "ai-resources-workspace",
+      "result": "Error",
+      "discovered": 0,
+      "passed": 0,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 0
+    },
+    {
+      "id": "fixture-app",
+      "result": "Error",
+      "discovered": 0,
+      "passed": 0,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 0
+    },
+    {
+      "id": "fixture-workspace",
+      "result": "Error",
+      "discovered": 0,
+      "passed": 0,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 0
+    }
+  ]
+}
