@@ -127,12 +127,12 @@ export function attestFullV2Canary({ repo, sha, consumer, consumerJobs, log }) {
   check(repo === REPO && SHA.test(sha ?? ''), 'invalid repository or target');
   check(sameRepo(consumer, repo) && pathOf(consumer) === INTAKE &&
     consumer.event === 'workflow_run' && consumer.head_branch === 'main' &&
-    consumer.head_sha === sha && consumer.status === 'completed' &&
+    SHA.test(consumer.head_sha ?? '') && consumer.status === 'completed' &&
     consumer.conclusion === 'success' && positive(consumer.id) &&
     positive(consumer.run_attempt), 'wrong v2-canary consumer identity');
   check(complete(consumerJobs, 'jobs'), 'incomplete v2-canary jobs');
   const job = consumerJobs.jobs.find(j => j.name === 'v2-canary' && j.run_id === consumer.id && j.run_attempt === consumer.run_attempt);
-  check(positive(job?.id) && job.head_sha === sha && job.status === 'completed' &&
+  check(positive(job?.id) && job.head_sha === consumer.head_sha && job.status === 'completed' &&
     job.conclusion === 'success' && step(job, 'Execute trusted V2 canary controller', 'success'),
   'v2-canary step did not succeed');
   const receipt = extractSingleJsonLine(log, V2_CANARY_PREFIX, 'v2-canary receipt');
@@ -144,12 +144,12 @@ export function attestFullV2Replay({ repo, sha, consumer, consumerJobs, log }) {
   check(repo === REPO && SHA.test(sha ?? ''), 'invalid repository or target');
   check(sameRepo(consumer, repo) && pathOf(consumer) === INTAKE &&
     consumer.event === 'workflow_run' && consumer.head_branch === 'main' &&
-    consumer.head_sha === sha && consumer.status === 'completed' &&
+    SHA.test(consumer.head_sha ?? '') && consumer.status === 'completed' &&
     consumer.conclusion === 'success' && positive(consumer.id) &&
     positive(consumer.run_attempt), 'wrong v2-replay consumer identity');
   check(complete(consumerJobs, 'jobs'), 'incomplete v2-replay jobs');
   const job = consumerJobs.jobs.find(j => j.name === 'v2-replay' && j.run_id === consumer.id && j.run_attempt === consumer.run_attempt);
-  check(positive(job?.id) && job.head_sha === sha && job.status === 'completed' &&
+  check(positive(job?.id) && job.head_sha === consumer.head_sha && job.status === 'completed' &&
     job.conclusion === 'success' && step(job, 'Execute trusted historical replay', 'success'),
   'v2-replay step did not succeed');
   const receipt = extractSingleJsonLine(log, V2_REPLAY_PREFIX, 'v2-replay receipt');
@@ -178,11 +178,31 @@ async function readIntakeOrV2Receipt(repo, sha, run, reader) {
   return { observation_type: 'full_failure_intake_execution', consumer_job_id: receipt.consumer_job_id, receipt };
 }
 
+function pushEvidence(evidence, query, reader, run, consumerJobId, observationType, receipt) {
+  evidence.push(buildEvidence({
+    kind:'source.observation',
+    subject:{repository:query.repository,sha:query.target_sha,kind:'workflow_job',id:String(consumerJobId)},
+    producer:'ci-actions',
+    source:{kind:'github.api',locator:{repository:query.repository,
+      endpoint:'/repos/' + query.repository + '/actions/runs/' + run.id + '/attempts/' + run.run_attempt}},
+    relation:{kind:'exact_target',target_sha:query.target_sha},
+    observed_at:(reader.now?.() ?? new Date()).toISOString(),authoritative:true,query,
+    payload:{observation_type:observationType,status:'verified',receipt},
+  }));
+}
+
+function receiptMatchesTarget(log, prefix, expectedKind, targetSha) {
+  const receipt = extractSingleJsonLine(log, prefix, expectedKind);
+  return receipt.kind === expectedKind && receipt.target_sha === targetSha;
+}
+
 export async function collectFullFailureIntakeFacts(query,reader,runs) {
   const evidence = [], errors = [];
   if (query.stage !== 'post-merge') return {evidence,errors};
+  const seenRunIds = new Set();
   for (const run of runs.filter(r => [INTAKE,REPLAY,RECONCILE].includes(pathOf(r)) && r.status === 'completed' &&
     ['success','failure'].includes(r.conclusion)).slice(0,12)) {
+    seenRunIds.add(run.id);
     try {
       const p = pathOf(run);
       let observationType, consumerJobId, receipt;
@@ -207,18 +227,39 @@ export async function collectFullFailureIntakeFacts(query,reader,runs) {
         consumerJobId = out.consumer_job_id;
         receipt = out.receipt;
       }
-      evidence.push(buildEvidence({
-        kind:'source.observation',
-        subject:{repository:query.repository,sha:query.target_sha,kind:'workflow_job',id:String(consumerJobId)},
-        producer:'ci-actions',
-        source:{kind:'github.api',locator:{repository:query.repository,
-          endpoint:'/repos/' + query.repository + '/actions/runs/' + run.id + '/attempts/' + run.run_attempt}},
-        relation:{kind:'exact_target',target_sha:query.target_sha},
-        observed_at:(reader.now?.() ?? new Date()).toISOString(),authoritative:true,query,
-        payload:{observation_type:observationType,status:'verified',receipt},
-      }));
+      pushEvidence(evidence, query, reader, run, consumerJobId, observationType, receipt);
     } catch (e) { errors.push('Full failure intake ' + run.id + '/' + run.run_attempt + ': ' + e.message); }
   }
+  try {
+    const base = '/repos/' + query.repository + '/actions/';
+    const recent = await reader.getJson(
+      base + 'workflows/e2e-full-failure-ingest.yml/runs?branch=main&status=completed&per_page=12',
+    );
+    for (const run of (recent?.workflow_runs ?? [])) {
+      if (seenRunIds.has(run.id) || pathOf(run) !== INTAKE || run.status !== 'completed' || run.conclusion !== 'success') continue;
+      seenRunIds.add(run.id);
+      try {
+        const exact = base + 'runs/' + run.id + '/attempts/' + run.run_attempt;
+        const consumer = await reader.getJson(exact);
+        const consumerJobs = await reader.getJson(exact + '/jobs?per_page=100');
+        const v2CanaryJob = consumerJobs?.jobs?.find(j => j.name === 'v2-canary' && j.status === 'completed' && j.conclusion === 'success');
+        if (v2CanaryJob) {
+          const log = await reader.getText(base + 'jobs/' + v2CanaryJob.id + '/logs', 1048576);
+          if (!receiptMatchesTarget(log, V2_CANARY_PREFIX, 'full_v2_canary_receipt', query.target_sha)) continue;
+          const out = attestFullV2Canary({ repo: query.repository, sha: query.target_sha, consumer, consumerJobs, log });
+          pushEvidence(evidence, query, reader, run, out.consumer_job_id, 'full_v2_controller_canary', out.receipt);
+          continue;
+        }
+        const v2ReplayJob = consumerJobs?.jobs?.find(j => j.name === 'v2-replay' && j.status === 'completed' && j.conclusion === 'success');
+        if (v2ReplayJob) {
+          const log = await reader.getText(base + 'jobs/' + v2ReplayJob.id + '/logs', 1048576);
+          if (!receiptMatchesTarget(log, V2_REPLAY_PREFIX, 'full_v2_replay_receipt', query.target_sha)) continue;
+          const out = attestFullV2Replay({ repo: query.repository, sha: query.target_sha, consumer, consumerJobs, log });
+          pushEvidence(evidence, query, reader, run, out.consumer_job_id, 'full_v2_historical_replay', out.receipt);
+        }
+      } catch (e) { errors.push('Full failure intake ' + run.id + '/' + run.run_attempt + ': ' + e.message); }
+    }
+  } catch (e) { errors.push('Full failure intake recent main scan: ' + e.message); }
   return {evidence,errors};
 }
 
