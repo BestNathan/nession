@@ -178,6 +178,10 @@ pub struct ConnectionHandler {
     browser_client_id: Option<String>,
     /// Agent ID awaiting its post-registration Timer reconcile push (#3807).
     pending_timer_reconcile: Arc<std::sync::Mutex<Option<String>>>,
+    /// Shared Telemetry Capability controller (#4851). Lazily initialized with
+    /// a safe disabled default when opened in tests that don't inject one.
+    telemetry_controller: Option<Arc<crate::telemetry::ServerTelemetryController>>,
+    telemetry_fallback: Arc<std::sync::OnceLock<Arc<crate::telemetry::ServerTelemetryController>>>,
 }
 
 /// A clone is a **snapshot of one connection's identity at one moment** — what
@@ -226,6 +230,8 @@ impl Clone for ConnectionHandler {
             attached_client_id: self.attached_client_id.clone(),
             browser_client_id: self.browser_client_id.clone(),
             pending_timer_reconcile: Arc::new(std::sync::Mutex::new(None)),
+            telemetry_controller: self.telemetry_controller.clone(),
+            telemetry_fallback: Arc::clone(&self.telemetry_fallback),
         }
     }
 }
@@ -333,7 +339,46 @@ impl ConnectionHandler {
             attached_client_id: None,
             browser_client_id: None,
             pending_timer_reconcile: Arc::new(std::sync::Mutex::new(None)),
+            telemetry_controller: None,
+            telemetry_fallback: Arc::new(std::sync::OnceLock::new()),
         }
+    }
+
+    pub(crate) fn with_telemetry_controller(
+        mut self,
+        ctrl: Arc<crate::telemetry::ServerTelemetryController>,
+    ) -> Self {
+        self.telemetry_controller = Some(ctrl);
+        self
+    }
+
+    pub(crate) fn telemetry_controller(&self) -> &Arc<crate::telemetry::ServerTelemetryController> {
+        if let Some(ctrl) = &self.telemetry_controller {
+            return ctrl;
+        }
+        self.telemetry_fallback.get_or_init(|| {
+            let scopes = vec![nession_runtime::telemetry_sink::ws_runtime_scope_spec()];
+            let telemetry = nession_telemetry::TelemetryBuilder::new(
+                nession_telemetry::ResourceConfig::new(
+                    nession_telemetry::ServiceRole::Server,
+                    env!("CARGO_PKG_VERSION"),
+                    nession_telemetry::DeploymentEnvironment::Test,
+                ),
+                nession_telemetry::TelemetryConfig::disabled(),
+            )
+            .with_scopes(scopes.clone())
+            .build()
+            .unwrap_or_else(|e| panic!("default disabled telemetry handle: {e}"));
+            Arc::new(
+                crate::telemetry::ServerTelemetryController::open(
+                    telemetry,
+                    ":memory:",
+                    scopes,
+                    Vec::new(),
+                )
+                .unwrap_or_else(|e| panic!("default in-memory telemetry store: {e}")),
+            )
+        })
     }
 
     /// A detached handler whose client has already been authenticated by the
@@ -1864,6 +1909,13 @@ mod server_session_sandbox_images;
 mod server_session_sandbox_preflight_v1;
 mod server_session_sandbox_return_to_native_v1;
 mod server_session_sandbox_workspace;
+mod server_telemetry_config_get_v1;
+mod server_telemetry_config_update_v1;
+mod server_telemetry_history_v1;
+mod server_telemetry_preview_v1;
+mod server_telemetry_snapshot_v1;
+mod server_telemetry_status_v1;
+mod server_telemetry_test_destination_v1;
 mod server_timer_assignments_v1;
 mod server_timer_cancel_run_v1;
 mod server_timer_create_v1;
@@ -1879,6 +1931,7 @@ mod server_timer_update_v1;
 mod server_workspace_create_v1;
 mod server_workspace_delete_v1;
 mod server_workspace_list_v1;
+mod telemetry;
 #[cfg(test)]
 mod tests;
 mod timer;

@@ -10,6 +10,7 @@ import { useAppConnection } from './app/useAppConnection';
 import { FixtureApp } from './app/fixture/FixtureApp';
 import { FixtureClipboard } from './app/fixture/FixtureClipboard';
 import { FixtureShell } from './app/fixture/FixtureShell';
+import { FixtureTelemetry } from './app/fixture/FixtureTelemetry';
 import { FixtureWorkspace } from './app/fixture/FixtureWorkspace';
 import { Shell } from './app/Shell';
 import type { WebSocketService, ConnectionState } from '@/platform/socket';
@@ -20,12 +21,13 @@ import { chromeSansRole } from '@/shared/typography/chromeRoles';
 // scope and reuse in both routers without a useMemo dependency.
 const fixtureRoute = { path: '/fixture', element: <FixtureShell /> };
 const fixtureWorkspaceRoute = { path: '/fixture/workspace', element: <FixtureWorkspace /> };
+const fixtureTelemetryRoute = { path: '/fixture/telemetry', element: <FixtureTelemetry /> };
 const fixtureAppRoute = { path: '/fixture/app', element: <FixtureApp /> };
 const fixtureClipboardRoute = { path: '/fixture/clipboard', element: <FixtureClipboard /> };
 
 function ReconnectingShell() {
   return (
-    <div className="h-[100dvh] flex flex-col items-center justify-center bg-background gap-3">
+    <div className="h-dvh flex flex-col items-center justify-center bg-background gap-[var(--nession-shell-space-3)]">
       <p className={cn('text-muted-foreground', chromeSansRole('secondary'))}>Reconnecting…</p>
     </div>
   );
@@ -74,6 +76,7 @@ function App() {
     () => createHashRouter([
       fixtureAppRoute,
       fixtureWorkspaceRoute,
+    fixtureTelemetryRoute,
       fixtureClipboardRoute,
       fixtureRoute,
       {
@@ -98,6 +101,7 @@ function App() {
     () => createHashRouter([
       fixtureAppRoute,
       fixtureWorkspaceRoute,
+    fixtureTelemetryRoute,
       fixtureClipboardRoute,
       fixtureRoute,
       {

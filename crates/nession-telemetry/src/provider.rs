@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use opentelemetry::logs::LoggerProvider as _;
@@ -15,17 +15,26 @@ use opentelemetry::InstrumentationScope;
 use opentelemetry_sdk::logs::{SdkLogger, SdkLoggerProvider};
 use opentelemetry_sdk::metrics::{Instrument, SdkMeterProvider, Stream};
 use opentelemetry_sdk::trace::{SdkTracer, SdkTracerProvider};
+use opentelemetry_sdk::Resource;
 
 use crate::config::{DestinationId, TelemetryConfig};
-use crate::delivery::{spawn_otlp_worker, DestinationWorkerHandle};
-use crate::diagnostics::{
-    DestinationDiagnostics, LocalSnapshotStatus, ShutdownDisposition, SnapshotQuality,
-    TelemetryStatus,
+use crate::delivery::{
+    spawn_otlp_worker_with_reader, DestinationWorkerHandle, DynamicLogRouter, DynamicSpanRouter,
 };
+use crate::diagnostics::{DestinationDiagnostics, ShutdownDisposition, TelemetryStatus};
 use crate::error::TelemetryError;
 use crate::identity::{ResourceConfig, ScopeSpec};
 use crate::readers::{LocalSnapshotReader, SharedManualReader, TelemetrySnapshot};
 use crate::routes::{CompiledDestinationKind, CompiledPlan, RoutePlanPreview};
+
+/// Result returned after atomically applying a new routing plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApplyPlanResult {
+    pub applied_revision: u64,
+    pub plan_generation: u64,
+    pub active_destinations: usize,
+    pub enabled: bool,
+}
 
 /// Builder for a process-owned [`Telemetry`] handle.
 ///
@@ -58,6 +67,11 @@ impl TelemetryBuilder {
     }
 
     /// Validate all configuration and build the process-owned [`Telemetry`] handle.
+    ///
+    /// Keeps one permanent cumulative `ManualReader` and dynamic log/span
+    /// routers alive across the process lifetime so [`Telemetry::apply_plan`]
+    /// can hot-swap destinations and policies without restarting sessions or
+    /// resetting counters.
     pub fn build(self) -> Result<Telemetry, TelemetryError> {
         self.resource.validate()?;
         let plan = CompiledPlan::compile(&self.config, &self.scopes)?;
@@ -68,35 +82,10 @@ impl TelemetryBuilder {
             scope_handles.insert(name.clone(), compiled.spec.to_instrumentation_scope());
         }
 
-        // Disabled mode: zero readers, zero background workers, zero network clients.
-        if !plan.enabled {
-            let meter_provider = SdkMeterProvider::builder()
-                .with_resource(otel_resource.clone())
-                .build();
-            let logger_provider = SdkLoggerProvider::builder()
-                .with_resource(otel_resource.clone())
-                .build();
-            let tracer_provider = SdkTracerProvider::builder()
-                .with_resource(otel_resource)
-                .build();
-            return Ok(Telemetry {
-                inner: Arc::new(TelemetryInner {
-                    plan,
-                    scopes: scope_handles,
-                    meter_provider,
-                    logger_provider,
-                    tracer_provider,
-                    local_snapshot: None,
-                    workers: Vec::new(),
-                    memory_diags: Vec::new(),
-                    shutdown_started: AtomicBool::new(false),
-                    shutdown_disposition: Mutex::new(None),
-                }),
-            });
-        }
-
         let cardinality_limit = plan.limits.cardinality_limit;
-        let mut meter_builder = SdkMeterProvider::builder()
+        let permanent_reader = SharedManualReader::cumulative();
+        let export_reader = SharedManualReader::cumulative();
+        let meter_provider = SdkMeterProvider::builder()
             .with_resource(otel_resource.clone())
             .with_view(move |inst: &Instrument| {
                 Stream::builder()
@@ -105,93 +94,124 @@ impl TelemetryBuilder {
                     .with_cardinality_limit(cardinality_limit)
                     .build()
                     .ok()
-            });
+            })
+            .with_reader(permanent_reader.clone())
+            .with_reader(export_reader.clone())
+            .build();
 
-        let mut logger_builder = SdkLoggerProvider::builder().with_resource(otel_resource.clone());
-        let mut tracer_builder = SdkTracerProvider::builder().with_resource(otel_resource.clone());
+        let log_router = DynamicLogRouter::new();
+        let span_router = DynamicSpanRouter::new();
+        let logger_provider = SdkLoggerProvider::builder()
+            .with_resource(otel_resource.clone())
+            .with_log_processor(log_router.clone())
+            .build();
+        let tracer_provider = SdkTracerProvider::builder()
+            .with_resource(otel_resource.clone())
+            .with_span_processor(span_router.clone())
+            .build();
 
-        // Local cumulative snapshot reader (independent ManualReader, only if selected).
-        let local_snapshot = if !plan.local_snapshot_scopes.is_empty() {
-            let reader = SharedManualReader::cumulative();
-            meter_builder = meter_builder.with_reader(reader.clone());
-            Some(LocalSnapshotReader::new(
-                reader,
-                plan.local_snapshot_scopes.clone(),
-                plan.limits.max_streams,
-                plan.limits.snapshot_min_interval,
-                plan.generation,
-            ))
-        } else {
-            None
-        };
+        let local_snapshot = LocalSnapshotReader::new(
+            permanent_reader,
+            plan.enabled && !plan.local_snapshot_scopes.is_empty(),
+            plan.local_snapshot_scopes.clone(),
+            plan.limits.max_streams,
+            plan.limits.snapshot_min_interval,
+            plan.generation,
+        );
 
-        let mut workers: Vec<(DestinationId, DestinationWorkerHandle)> = Vec::new();
+        let mut workers: Vec<(DestinationId, Arc<DestinationWorkerHandle>)> = Vec::new();
         let mut memory_diags: Vec<Arc<DestinationDiagnostics>> = Vec::new();
+        let mut log_procs = Vec::new();
+        let mut span_procs = Vec::new();
 
-        for (dest_id, compiled_dest) in &plan.destinations {
-            match &compiled_dest.kind {
-                CompiledDestinationKind::Memory { .. } => {
-                    memory_diags.push(Arc::new(DestinationDiagnostics::new(
-                        dest_id.clone(),
-                        "memory",
-                        None,
-                        compiled_dest.signals,
-                        compiled_dest.effective_interval,
-                    )));
-                }
-                CompiledDestinationKind::OtlpHttp {
-                    config: otlp,
-                    endpoint,
-                } => {
-                    let diag = Arc::new(DestinationDiagnostics::new(
-                        dest_id.clone(),
-                        "otlp_http",
-                        Some(endpoint.sanitized_display.clone()),
-                        compiled_dest.signals,
-                        compiled_dest.effective_interval,
-                    ));
-                    let parts = spawn_otlp_worker(
-                        diag,
-                        otlp,
-                        endpoint.clone(),
-                        compiled_dest.effective_interval,
-                        compiled_dest.signals,
-                        compiled_dest.allowed_scopes.clone(),
-                        otel_resource.clone(),
-                    )?;
-                    if let Some(reader) = parts.metric_reader {
-                        meter_builder = meter_builder.with_reader(reader);
+        if plan.enabled {
+            for (dest_id, compiled_dest) in &plan.destinations {
+                match &compiled_dest.kind {
+                    CompiledDestinationKind::Memory { .. } => {
+                        memory_diags.push(Arc::new(DestinationDiagnostics::new(
+                            dest_id.clone(),
+                            "memory",
+                            None,
+                            compiled_dest.signals,
+                            compiled_dest.effective_interval,
+                        )));
                     }
-                    if let Some(log_proc) = parts.log_processor {
-                        logger_builder = logger_builder.with_log_processor(log_proc);
+                    CompiledDestinationKind::Sqlite { .. } => {
+                        memory_diags.push(Arc::new(DestinationDiagnostics::new(
+                            dest_id.clone(),
+                            "sqlite",
+                            None,
+                            compiled_dest.signals,
+                            compiled_dest.effective_interval,
+                        )));
                     }
-                    if let Some(span_proc) = parts.span_processor {
-                        tracer_builder = tracer_builder.with_span_processor(span_proc);
+                    CompiledDestinationKind::OtlpHttp {
+                        config: otlp,
+                        endpoint,
+                        ..
+                    } => {
+                        let diag = Arc::new(DestinationDiagnostics::new(
+                            dest_id.clone(),
+                            "otlp_http",
+                            Some(endpoint.sanitized_display.clone()),
+                            compiled_dest.signals,
+                            compiled_dest.effective_interval,
+                        ));
+                        let parts = spawn_otlp_worker_with_reader(
+                            diag,
+                            otlp,
+                            endpoint.clone(),
+                            compiled_dest.effective_interval,
+                            compiled_dest.signals,
+                            compiled_dest.allowed_scopes.clone(),
+                            otel_resource.clone(),
+                            Some(export_reader.clone()),
+                        )?;
+                        if let Some(lp) = parts.log_processor {
+                            log_procs.push(Arc::new(lp));
+                        }
+                        if let Some(sp) = parts.span_processor {
+                            span_procs.push(Arc::new(sp));
+                        }
+                        workers.push((dest_id.clone(), Arc::new(parts.handle)));
                     }
-                    workers.push((dest_id.clone(), parts.handle));
                 }
             }
         }
 
-        let meter_provider = meter_builder.build();
-        let logger_provider = logger_builder.build();
-        let tracer_provider = tracer_builder.build();
+        log_router.replace(log_procs);
+        span_router.replace(span_procs);
 
         Ok(Telemetry {
             inner: Arc::new(TelemetryInner {
-                plan,
+                resource: otel_resource,
+                export_reader,
+                log_router,
+                span_router,
                 scopes: scope_handles,
                 meter_provider,
                 logger_provider,
                 tracer_provider,
                 local_snapshot,
-                workers,
-                memory_diags,
+                active: RwLock::new(ActiveState {
+                    applied_revision: 0,
+                    plan,
+                    workers,
+                    memory_diags,
+                }),
                 shutdown_started: AtomicBool::new(false),
                 shutdown_disposition: Mutex::new(None),
             }),
         })
     }
+}
+
+#[derive(Debug)]
+struct ActiveState {
+    applied_revision: u64,
+    plan: CompiledPlan,
+    workers: Vec<(DestinationId, Arc<DestinationWorkerHandle>)>,
+    memory_diags: Vec<Arc<DestinationDiagnostics>>,
 }
 
 /// Process-owned, cloneable handle to the shared OpenTelemetry SDK.
@@ -204,14 +224,16 @@ pub struct Telemetry {
 
 #[derive(Debug)]
 struct TelemetryInner {
-    plan: CompiledPlan,
+    resource: Resource,
+    export_reader: SharedManualReader,
+    log_router: DynamicLogRouter,
+    span_router: DynamicSpanRouter,
     scopes: BTreeMap<String, InstrumentationScope>,
     meter_provider: SdkMeterProvider,
     logger_provider: SdkLoggerProvider,
     tracer_provider: SdkTracerProvider,
-    local_snapshot: Option<LocalSnapshotReader>,
-    workers: Vec<(DestinationId, DestinationWorkerHandle)>,
-    memory_diags: Vec<Arc<DestinationDiagnostics>>,
+    local_snapshot: LocalSnapshotReader,
+    active: RwLock<ActiveState>,
     shutdown_started: AtomicBool,
     shutdown_disposition: Mutex<Option<ShutdownDisposition>>,
 }
@@ -219,8 +241,10 @@ struct TelemetryInner {
 impl Drop for TelemetryInner {
     fn drop(&mut self) {
         // Non-blocking teardown on drop: never block an async worker thread.
-        for (_, worker) in &self.workers {
-            worker.cancel_nonblocking();
+        if let Ok(active) = self.active.read() {
+            for (_, worker) in &active.workers {
+                worker.cancel_nonblocking();
+            }
         }
         if !self.shutdown_started.swap(true, Ordering::SeqCst) {
             let _ = self.meter_provider.shutdown();
@@ -238,7 +262,20 @@ impl Telemetry {
 
     /// Whether telemetry collection/export is enabled for this process handle.
     pub fn is_enabled(&self) -> bool {
-        self.inner.plan.enabled
+        self.inner
+            .active
+            .read()
+            .map(|a| a.plan.enabled)
+            .unwrap_or(false)
+    }
+
+    /// Current applied dynamic configuration revision (0 for initial bootstrap).
+    pub fn applied_revision(&self) -> u64 {
+        self.inner
+            .active
+            .read()
+            .map(|a| a.applied_revision)
+            .unwrap_or(0)
     }
 
     /// Acquire the native OpenTelemetry [`Meter`] for a registered scope.
@@ -271,24 +308,165 @@ impl Telemetry {
         Ok(self.inner.tracer_provider.tracer_with_scope(scope.clone()))
     }
 
-    /// Access the immutable [`CompiledPlan`].
-    pub fn plan(&self) -> &CompiledPlan {
-        &self.inner.plan
+    /// List all registered scope names owned by this handle.
+    pub fn registered_scopes(&self) -> Vec<String> {
+        self.inner.scopes.keys().cloned().collect()
     }
 
-    /// Access the sanitized, credential-free [`RoutePlanPreview`].
-    pub fn preview(&self) -> &RoutePlanPreview {
-        &self.inner.plan.preview
+    /// Clone the currently active [`CompiledPlan`].
+    pub fn plan(&self) -> CompiledPlan {
+        self.inner
+            .active
+            .read()
+            .map(|a| a.plan.clone())
+            .unwrap_or_else(|e| e.into_inner().plan.clone())
+    }
+
+    /// Clone the sanitized, credential-free [`RoutePlanPreview`].
+    pub fn preview(&self) -> RoutePlanPreview {
+        self.inner
+            .active
+            .read()
+            .map(|a| a.plan.preview.clone())
+            .unwrap_or_else(|e| e.into_inner().plan.preview.clone())
+    }
+
+    /// Atomically swap in a newly compiled [`CompiledPlan`] without restarting
+    /// sessions or resetting cumulative counters/histograms.
+    ///
+    /// Rejects stale revisions (`desired_revision <= applied_revision` when
+    /// `applied_revision > 0`). On any worker build error, the prior applied
+    /// revision and workers remain intact (rollback guarantee).
+    pub async fn apply_plan(
+        &self,
+        desired_revision: u64,
+        plan: CompiledPlan,
+    ) -> Result<ApplyPlanResult, TelemetryError> {
+        let current_rev = self.applied_revision();
+        if current_rev > 0 && desired_revision <= current_rev {
+            return Err(TelemetryError::StaleRevision {
+                current: current_rev,
+                incoming: desired_revision,
+            });
+        }
+
+        // Build all new workers BEFORE touching active state (rollback-safe).
+        let mut new_workers: Vec<(DestinationId, Arc<DestinationWorkerHandle>)> = Vec::new();
+        let mut new_memory_diags: Vec<Arc<DestinationDiagnostics>> = Vec::new();
+        let mut new_log_procs = Vec::new();
+        let mut new_span_procs = Vec::new();
+
+        if plan.enabled {
+            for (dest_id, compiled_dest) in &plan.destinations {
+                match &compiled_dest.kind {
+                    CompiledDestinationKind::Memory { .. } => {
+                        new_memory_diags.push(Arc::new(DestinationDiagnostics::new(
+                            dest_id.clone(),
+                            "memory",
+                            None,
+                            compiled_dest.signals,
+                            compiled_dest.effective_interval,
+                        )));
+                    }
+                    CompiledDestinationKind::Sqlite { .. } => {
+                        new_memory_diags.push(Arc::new(DestinationDiagnostics::new(
+                            dest_id.clone(),
+                            "sqlite",
+                            None,
+                            compiled_dest.signals,
+                            compiled_dest.effective_interval,
+                        )));
+                    }
+                    CompiledDestinationKind::OtlpHttp {
+                        config: otlp,
+                        endpoint,
+                        ..
+                    } => {
+                        let diag = Arc::new(DestinationDiagnostics::new(
+                            dest_id.clone(),
+                            "otlp_http",
+                            Some(endpoint.sanitized_display.clone()),
+                            compiled_dest.signals,
+                            compiled_dest.effective_interval,
+                        ));
+                        match spawn_otlp_worker_with_reader(
+                            diag,
+                            otlp,
+                            endpoint.clone(),
+                            compiled_dest.effective_interval,
+                            compiled_dest.signals,
+                            compiled_dest.allowed_scopes.clone(),
+                            self.inner.resource.clone(),
+                            Some(self.inner.export_reader.clone()),
+                        ) {
+                            Ok(parts) => {
+                                if let Some(lp) = parts.log_processor {
+                                    new_log_procs.push(Arc::new(lp));
+                                }
+                                if let Some(sp) = parts.span_processor {
+                                    new_span_procs.push(Arc::new(sp));
+                                }
+                                new_workers.push((dest_id.clone(), Arc::new(parts.handle)));
+                            }
+                            Err(err) => {
+                                for (_, w) in new_workers {
+                                    w.cancel_nonblocking();
+                                }
+                                return Err(err);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let plan_generation = plan.generation;
+        let enabled = plan.enabled;
+        let active_destinations = plan.destinations.len();
+        let snapshot_enabled = plan.enabled && !plan.local_snapshot_scopes.is_empty();
+        let snapshot_scopes = plan.local_snapshot_scopes.clone();
+        let max_streams = plan.limits.max_streams;
+        let drain_timeout = plan.limits.shutdown_deadline.min(Duration::from_secs(2));
+
+        // Atomic swap of log/span routers, snapshot visibility, and active state.
+        self.inner.log_router.replace(new_log_procs);
+        self.inner.span_router.replace(new_span_procs);
+        self.inner.local_snapshot.reconfigure(
+            snapshot_enabled,
+            snapshot_scopes,
+            max_streams,
+            plan_generation,
+        );
+
+        let old_workers = {
+            let mut active = self.inner.active.write().map_err(|_| {
+                TelemetryError::Storage("telemetry active state lock poisoned".to_owned())
+            })?;
+            let old = std::mem::replace(&mut active.workers, new_workers);
+            active.memory_diags = new_memory_diags;
+            active.plan = plan;
+            active.applied_revision = desired_revision;
+            old
+        };
+
+        // Drain superseded workers outside the lock.
+        for (_, worker) in old_workers {
+            let _ = worker.shutdown(drain_timeout).await;
+        }
+
+        Ok(ApplyPlanResult {
+            applied_revision: desired_revision,
+            plan_generation,
+            active_destinations,
+            enabled,
+        })
     }
 
     /// Read a bounded, rate-limited cumulative local snapshot.
     ///
     /// Does not consume or reset any outbound exporter's cumulative reader.
     pub fn snapshot(&self) -> TelemetrySnapshot {
-        match &self.inner.local_snapshot {
-            Some(reader) => reader.snapshot(),
-            None => TelemetrySnapshot::disabled(self.inner.plan.generation),
-        }
+        self.inner.local_snapshot.snapshot()
     }
 
     /// Read sanitized telemetry self-diagnostics.
@@ -296,32 +474,29 @@ impl Telemetry {
     /// Always available even when outbound collectors fail; never emits
     /// telemetry itself.
     pub fn status(&self) -> TelemetryStatus {
-        let local_snapshot = match &self.inner.local_snapshot {
-            Some(reader) => reader.status(),
-            None => LocalSnapshotStatus {
-                enabled: false,
-                quality: SnapshotQuality::Disabled,
-                age: None,
-                last_collected_at: None,
-                stream_count: 0,
-            },
-        };
+        let local_snapshot = self.inner.local_snapshot.status();
 
-        let mut destinations =
-            Vec::with_capacity(self.inner.memory_diags.len() + self.inner.workers.len());
-        for diag in &self.inner.memory_diags {
-            destinations.push(diag.snapshot());
-        }
-        for (_, worker) in &self.inner.workers {
-            destinations.push(worker.diag.snapshot());
-        }
-        destinations.sort_by(|a, b| a.id.cmp(&b.id));
+        let (enabled, plan_generation, destinations) = match self.inner.active.read() {
+            Ok(active) => {
+                let mut dests =
+                    Vec::with_capacity(active.memory_diags.len() + active.workers.len());
+                for diag in &active.memory_diags {
+                    dests.push(diag.snapshot());
+                }
+                for (_, worker) in &active.workers {
+                    dests.push(worker.diag.snapshot());
+                }
+                dests.sort_by(|a, b| a.id.cmp(&b.id));
+                (active.plan.enabled, active.plan.generation, dests)
+            }
+            Err(_) => (false, 0, Vec::new()),
+        };
 
         let shutdown_disposition = self.inner.shutdown_disposition.lock().ok().and_then(|g| *g);
 
         TelemetryStatus {
-            enabled: self.inner.plan.enabled,
-            plan_generation: self.inner.plan.generation,
+            enabled,
+            plan_generation,
             local_snapshot,
             destinations,
             shutdown_disposition,
@@ -330,11 +505,15 @@ impl Telemetry {
 
     /// Flush all active outbound destination workers within `deadline`.
     pub async fn flush(&self, deadline: Duration) -> bool {
-        if !self.inner.plan.enabled || self.inner.workers.is_empty() {
+        let (enabled, workers) = match self.inner.active.read() {
+            Ok(active) => (active.plan.enabled, active.workers.clone()),
+            Err(_) => return false,
+        };
+        if !enabled || workers.is_empty() {
             return true;
         }
         let mut all_ok = true;
-        for (_, worker) in &self.inner.workers {
+        for (_, worker) in workers {
             if !worker.flush(deadline).await {
                 all_ok = false;
             }
@@ -344,7 +523,16 @@ impl Telemetry {
 
     /// Idempotent, bounded shutdown of all workers and SDK providers.
     pub async fn shutdown(&self, deadline: Duration) -> ShutdownDisposition {
-        if !self.inner.plan.enabled {
+        let (enabled, shutdown_limit, workers) = match self.inner.active.read() {
+            Ok(active) => (
+                active.plan.enabled,
+                active.plan.limits.shutdown_deadline,
+                active.workers.clone(),
+            ),
+            Err(_) => (false, Duration::from_secs(5), Vec::new()),
+        };
+
+        if !enabled {
             let disp = if self.inner.shutdown_started.swap(true, Ordering::SeqCst) {
                 ShutdownDisposition::AlreadyShutdown
             } else {
@@ -365,9 +553,9 @@ impl Telemetry {
             return ShutdownDisposition::AlreadyShutdown;
         }
 
-        let bounded_deadline = deadline.min(self.inner.plan.limits.shutdown_deadline);
+        let bounded_deadline = deadline.min(shutdown_limit);
         let mut all_completed = true;
-        for (_, worker) in &self.inner.workers {
+        for (_, worker) in workers {
             if !worker.shutdown(bounded_deadline).await {
                 all_completed = false;
             }

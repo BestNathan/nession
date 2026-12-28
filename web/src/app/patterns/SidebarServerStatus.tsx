@@ -1,3 +1,7 @@
+import { useState } from 'react';
+import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { TelemetryConsole } from '@/capabilities/telemetry';
 import { cn } from '@/shared/lib/utils';
 import { chromeSansRole } from '@/shared/typography/chromeRoles';
 import { ServerInfoMenu } from '@/platform/server/components/ServerInfoMenu';
@@ -17,6 +21,7 @@ export function SidebarServerStatus({
 }: {
   connectionStatus: ConnectionState;
 }) {
+  const [telemetryOpen, setTelemetryOpen] = useState(false);
   const healthy = connectionStatus === 'connected';
   return (
     <div
@@ -38,7 +43,26 @@ export function SidebarServerStatus({
       >
         {SERVER_LABEL[connectionStatus]}
       </span>
+      <Button
+        type="button"
+        size="sm"
+        variant="ghost"
+        data-testid="open-server-telemetry"
+        onClick={() => {
+          setTelemetryOpen(true);
+        }}
+      >
+        Telemetry
+      </Button>
       <ServerInfoMenu variant="footer" />
+      <Dialog open={telemetryOpen} onOpenChange={setTelemetryOpen}>
+        <DialogContent className="max-w-3xl">
+          <DialogHeader>
+            <DialogTitle>Server Telemetry</DialogTitle>
+          </DialogHeader>
+          {telemetryOpen ? <TelemetryConsole title="Server Telemetry" /> : null}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

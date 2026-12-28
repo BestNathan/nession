@@ -1083,7 +1083,20 @@ pub async fn run(
         .with_file_ops(shared_file_ops)
         .with_event_outbox(shared_event_outbox)
         .with_timer_store(shared_timer_store)
-        .with_timer_run_manager(shared_timer_run_manager);
+        .with_timer_run_manager(shared_timer_run_manager)
+        .with_telemetry_controller(Arc::new({
+            let agent_dir = nession_common::paths::agent_dir().ok();
+            crate::telemetry_controller::AgentTelemetryController::new(
+                agent_id.clone(),
+                agent_telemetry.handle().clone(),
+                vec![
+                    ws_runtime_scope_spec(),
+                    crate::git_telemetry::git_capability_scope_spec(),
+                ],
+                agent_dir.as_ref().map(|d| d.join("telemetry-policy.json")),
+                agent_dir.as_ref().map(|d| d.join("telemetry-spool.db")),
+            )
+        }));
         // A cooperative handoff ingress presents a private-CA certificate;
         // `AgentConfig::validate` already refused an unusable bundle before
         // readiness, so this only builds the connector the connection uses.

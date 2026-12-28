@@ -14,6 +14,7 @@ import { claudeCodeApi } from '@/capabilities/claude-code';
 import { commandsApi } from '@/capabilities/commands';
 import { sandboxApi, workspaceApi } from '@/capabilities/sandbox';
 import { timersApi } from '@/capabilities/timers';
+import { telemetryApi } from '@/capabilities/telemetry';
 import { gitApi, githubApi } from '@/capabilities/git';
 import { chromeApi } from '@/capabilities/chrome';
 import { projectsApi } from '@/product/project';
@@ -57,6 +58,7 @@ const SERVER_PLUGINS = [
   sandboxApi,
   workspaceApi,
   timersApi,
+  telemetryApi,
 ];
 
 class AuthenticationRejectedError extends Error {

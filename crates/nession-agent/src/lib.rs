@@ -52,6 +52,7 @@ pub mod session_env;
 pub mod session_image_mounts;
 pub mod stream;
 pub mod sync;
+pub mod telemetry_controller;
 pub mod timer;
 pub mod tmux;
 pub mod token;
