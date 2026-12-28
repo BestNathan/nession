@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "97ba4091377f74f8a04a13d00c2e91a0d7193dd01079d7fdca962855192ed42d",
+  "run_id": 52344790025,
+  "run_attempt": 1,
+  "issue": 3251,
+  "criterion": "SC-06",
+  "criterion_text": "Chromium Web/App flows exercise independent search/filter/detail/add/edit/delete/share preview/confirm/cancel, conflict and partial/unavailable state; switch Session invalidates pending actions; App Back and keyboard/touch/scroll work, no silent destructive action.",
+  "stage": "pr",
+  "target_sha": "30ffc9acae61a4b05653bada07918e6c45094234",
+  "contract_sha256": "b92dbb84d2a6c3465f4610d9bfe5e3cffd62d77e9370f04e8e36794e34dc3650",
+  "case_revision": "30ffc9acae61a4b05653bada07918e6c45094234",
+  "case_tree_sha": "e4a4240872203151c021274801421649be471783",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-28T17:21:43.868Z",
+  "finished_at": "2026-12-28T17:21:59.627Z",
+  "duration_ms": 15759,
+  "verifiers": [
+    {
+      "type": "browser",
+      "entry": "verify.spec.ts",
+      "result": "Pass",
+      "summary": "Playwright JSON confirms executed passing tests and assertions with no skips",
+      "evidence": [
+        {
+          "type": "browser",
+          "value": "Playwright discovered=1 passed=1 skipped=0 assertions=37"
+        }
+      ],
+      "execution": {
+        "discovered": 1,
+        "passed": 1,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "assertions": 37
+      },
+      "duration_ms": 8569,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 52344790025,
+      "run_attempt": 1,
+      "event": "pull_request",
+      "head_sha": "30ffc9acae61a4b05653bada07918e6c45094234",
+      "head_branch": "feat/3251-ai-resource-management",
+      "workflow_id": 378248506,
+      "source_kind": "pr-smoke",
+      "pr_binding": {
+        "pr_number": 5756,
+        "issue": 3251,
+        "head_sha": "30ffc9acae61a4b05653bada07918e6c45094234",
+        "case_job_id": 161896989987,
+        "artifact_id": 18070063645,
+        "quality_run_id": 52344790055,
+        "e2e_run_id": 52344789999
+      }
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/52344790025",
+    "record_path": "runs/2026-12-28/52344790025-1/3251/SC-06.json",
+    "source_result_sha256": "855ba608a5dab167723458ce2be77cdee7816ad05d5f9ac4840bef07441d735b"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-52344790025-1",
+    "sha256": "855ba608a5dab167723458ce2be77cdee7816ad05d5f9ac4840bef07441d735b",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/52344790025",
+    "durability": "time-limited; object archival not configured"
+  }
+}

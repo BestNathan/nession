@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "92ccd63a151e71c4d0ee888921adf72fc09e7836bbc4ee11551b9aac607ab68d",
+  "run_id": 52344790025,
+  "run_attempt": 1,
+  "issue": 3251,
+  "criterion": "SC-05",
+  "criterion_text": "Native user-level MCP adapters query/create/update/remove and convert Claude/Codex fixtures with target preview, preserve unrelated config and native fields, mask credentials, exclude literal secrets during export, reject unsupported/duplicate/stale writes; never execute or probe MCP as part of management.",
+  "stage": "pr",
+  "target_sha": "30ffc9acae61a4b05653bada07918e6c45094234",
+  "contract_sha256": "b92dbb84d2a6c3465f4610d9bfe5e3cffd62d77e9370f04e8e36794e34dc3650",
+  "case_revision": "30ffc9acae61a4b05653bada07918e6c45094234",
+  "case_tree_sha": "d47c9f28f47cded8f4ad73c4fa6f2930ab541354",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-28T17:21:35.992Z",
+  "finished_at": "2026-12-28T17:21:43.867Z",
+  "duration_ms": 7875,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Native user-level MCP adapters preserve unrelated config, mask/exclude credentials, refuse unsupported transports and stale writes, and never execute or probe MCP.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "30ffc9acae61a4b05653bada07918e6c45094234: Claude/Codex/AGY/Global conversion, credential masking/exclusion, preserved unrelated config/comments/fields, SSE refusal, CAS, zero exec/probe verified."
+        }
+      ],
+      "duration_ms": 424,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 52344790025,
+      "run_attempt": 1,
+      "event": "pull_request",
+      "head_sha": "30ffc9acae61a4b05653bada07918e6c45094234",
+      "head_branch": "feat/3251-ai-resource-management",
+      "workflow_id": 378248506,
+      "source_kind": "pr-smoke",
+      "pr_binding": {
+        "pr_number": 5756,
+        "issue": 3251,
+        "head_sha": "30ffc9acae61a4b05653bada07918e6c45094234",
+        "case_job_id": 161896989987,
+        "artifact_id": 18070063645,
+        "quality_run_id": 52344790055,
+        "e2e_run_id": 52344789999
+      }
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/52344790025",
+    "record_path": "runs/2026-12-28/52344790025-1/3251/SC-05.json",
+    "source_result_sha256": "205e6d17aaf755007ae7a61121afcaa7231d5a140fcc63d0849a05d6b5bafce3"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-52344790025-1",
+    "sha256": "205e6d17aaf755007ae7a61121afcaa7231d5a140fcc63d0849a05d6b5bafce3",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/52344790025",
+    "durability": "time-limited; object archival not configured"
+  }
+}

@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "cd6c3aab171a462f70ea8049e3d5acb5281d3a61f8c6709ab5f7433b499dfe27",
+  "run_id": 52344790025,
+  "run_attempt": 1,
+  "issue": 3251,
+  "criterion": "SC-04",
+  "criterion_text": "Native Skills manager installs SHA-pinned fixture without npm/Node prerequisites; reads/edits/removes authorized instance; Claude→Global and Global→supported target Native/Symlink/Copy share using whole directory, correct binding and source preservation; rejects traversal, cycle, duplicate/conflicting target, stale revision and dependent-original deletion; copy resync rejects independent target changes; atomic rollback preserves existing content.",
+  "stage": "pr",
+  "target_sha": "30ffc9acae61a4b05653bada07918e6c45094234",
+  "contract_sha256": "b92dbb84d2a6c3465f4610d9bfe5e3cffd62d77e9370f04e8e36794e34dc3650",
+  "case_revision": "30ffc9acae61a4b05653bada07918e6c45094234",
+  "case_tree_sha": "6279d72e732c4abe90baff2340bb345b39f01670",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-28T17:21:28.168Z",
+  "finished_at": "2026-12-28T17:21:35.992Z",
+  "duration_ms": 7824,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Native Skills manager CRUD, SHA-pinned Git install without npm/Node, sharing modes, and all security negative cases verified.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "30ffc9acae61a4b05653bada07918e6c45094234: native Git SHA-pinned install, whole-directory share, traversal/cycle/escape/CAS/dependent-block/resync-conflict/rollback tests passed."
+        }
+      ],
+      "duration_ms": 475,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 52344790025,
+      "run_attempt": 1,
+      "event": "pull_request",
+      "head_sha": "30ffc9acae61a4b05653bada07918e6c45094234",
+      "head_branch": "feat/3251-ai-resource-management",
+      "workflow_id": 378248506,
+      "source_kind": "pr-smoke",
+      "pr_binding": {
+        "pr_number": 5756,
+        "issue": 3251,
+        "head_sha": "30ffc9acae61a4b05653bada07918e6c45094234",
+        "case_job_id": 161896989987,
+        "artifact_id": 18070063645,
+        "quality_run_id": 52344790055,
+        "e2e_run_id": 52344789999
+      }
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/52344790025",
+    "record_path": "runs/2026-12-28/52344790025-1/3251/SC-04.json",
+    "source_result_sha256": "e2bc181144215e220198bd80a0188574aa8de104267fca10f896abd921cbd64b"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-52344790025-1",
+    "sha256": "e2bc181144215e220198bd80a0188574aa8de104267fca10f896abd921cbd64b",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/52344790025",
+    "durability": "time-limited; object archival not configured"
+  }
+}

@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "20a58417e649af9c91a61646a2403f3d398ca0001e17155fc584432b785f647c",
+  "run_id": 52344790025,
+  "run_attempt": 1,
+  "issue": 3251,
+  "criterion": "SC-02",
+  "criterion_text": "Isolated Sessions on distinct Agents/user homes show only their non-project resources; same authorized context shares inventory; same physical Skills/links and explicit bindings group without false same-name merges; no Session/offline/unsupported/partial errors differ from empty; Session change retires stale selection/preview/mutations.",
+  "stage": "pr",
+  "target_sha": "30ffc9acae61a4b05653bada07918e6c45094234",
+  "contract_sha256": "b92dbb84d2a6c3465f4610d9bfe5e3cffd62d77e9370f04e8e36794e34dc3650",
+  "case_revision": "30ffc9acae61a4b05653bada07918e6c45094234",
+  "case_tree_sha": "18eb7bcd5bc47b7d37cf2d27dac2c0b3ebaf4762",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-28T17:16:24.794Z",
+  "finished_at": "2026-12-28T17:21:28.167Z",
+  "duration_ms": 303373,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Server incarnation/manifest routing, isolated HOME scoping, no project scan, no false same-name merge, partial errors distinct from empty, and preview expiry verified.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "30ffc9acae61a4b05653bada07918e6c45094234: 7 agent + 1 server incarnation/isolation/grouping/partial-error tests passed."
+        }
+      ],
+      "duration_ms": 296116,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 52344790025,
+      "run_attempt": 1,
+      "event": "pull_request",
+      "head_sha": "30ffc9acae61a4b05653bada07918e6c45094234",
+      "head_branch": "feat/3251-ai-resource-management",
+      "workflow_id": 378248506,
+      "source_kind": "pr-smoke",
+      "pr_binding": {
+        "pr_number": 5756,
+        "issue": 3251,
+        "head_sha": "30ffc9acae61a4b05653bada07918e6c45094234",
+        "case_job_id": 161896989987,
+        "artifact_id": 18070063645,
+        "quality_run_id": 52344790055,
+        "e2e_run_id": 52344789999
+      }
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/52344790025",
+    "record_path": "runs/2026-12-28/52344790025-1/3251/SC-02.json",
+    "source_result_sha256": "14b47e1fec9c2749005bb49a095ab94eb79c7ea77db3738ec091bfdb244740e9"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-52344790025-1",
+    "sha256": "14b47e1fec9c2749005bb49a095ab94eb79c7ea77db3738ec091bfdb244740e9",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/52344790025",
+    "durability": "time-limited; object archival not configured"
+  }
+}

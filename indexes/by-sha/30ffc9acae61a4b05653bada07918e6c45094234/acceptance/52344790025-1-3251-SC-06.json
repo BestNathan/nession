@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "mode": "acceptance",
+  "source": {
+    "repository": "BestNathan/nession",
+    "run_id": 52344790025,
+    "run_attempt": 1,
+    "event": "pull_request",
+    "head_sha": "30ffc9acae61a4b05653bada07918e6c45094234",
+    "head_branch": "feat/3251-ai-resource-management",
+    "workflow_id": 378248506,
+    "source_kind": "pr-smoke",
+    "pr_binding": {
+      "pr_number": 5756,
+      "issue": 3251,
+      "head_sha": "30ffc9acae61a4b05653bada07918e6c45094234",
+      "case_job_id": 161896989987,
+      "artifact_id": 18070063645,
+      "quality_run_id": 52344790055,
+      "e2e_run_id": 52344789999
+    }
+  },
+  "record": "runs/2026-12-28/52344790025-1/3251/SC-06.json",
+  "execution_id": "97ba4091377f74f8a04a13d00c2e91a0d7193dd01079d7fdca962855192ed42d",
+  "target_sha": "30ffc9acae61a4b05653bada07918e6c45094234",
+  "issue": 3251,
+  "criterion": "SC-06",
+  "stage": "pr",
+  "case_tree_sha": "e4a4240872203151c021274801421649be471783",
+  "contract_sha256": "b92dbb84d2a6c3465f4610d9bfe5e3cffd62d77e9370f04e8e36794e34dc3650"
+}
