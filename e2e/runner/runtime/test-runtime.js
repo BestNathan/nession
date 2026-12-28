@@ -278,6 +278,8 @@ function sanitizedEnv(runRoot, tmuxSocket, overrides = {}) {
   if (!env.NSESSION_BUILD_CACHE_HOME && originalHome) {
     env.NSESSION_BUILD_CACHE_HOME = path.join(originalHome, '.nession', 'build-cache', 'nession');
   }
+  env.NSESSION_TEST_RUNTIME_DIR = root;
+  env.NSESSION_TEST_RUNTIME_MANIFEST = verified.manifestFile;
   env.HOME = home;
   env.NESSION_HOME = path.join(home, '.nession');
   env.NESSION_RUNTIME_DIR = path.join(root, 'runtime');

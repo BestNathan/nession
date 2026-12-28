@@ -187,13 +187,15 @@ function cleanupTmuxEnv(env, prefix) {
       // server may already be stopped
     }
     const sockDir = path.dirname(env.NESSION_TMUX_SOCKET);
-    if (sockDir.startsWith('/tmp/ns-') || (prefix && sockDir.includes(prefix))) {
+    const sockBase = path.basename(sockDir);
+    if (sockDir.startsWith('/tmp/ns-') || sockBase.startsWith('sc') || (prefix && sockDir.includes(prefix))) {
       safeRemove(sockDir);
     }
   }
   if (env.NESSION_HOME) {
     const homeParent = path.dirname(env.NESSION_HOME);
-    if (prefix && homeParent.includes(prefix)) {
+    const homeBase = path.basename(homeParent);
+    if (homeBase.startsWith('sc') || (prefix && homeParent.includes(prefix))) {
       safeRemove(homeParent);
     }
   }
@@ -249,12 +251,13 @@ function providerEnv(probes, prefix) {
   if (process.env.NSESSION_TEST_RUNTIME_DIR) {
     const runtimeTmp = path.join(process.env.NSESSION_TEST_RUNTIME_DIR, 'tmp');
     fs.mkdirSync(runtimeTmp, { recursive: true });
-    const dir = fs.mkdtempSync(path.join(runtimeTmp, prefix + '-'));
-    const home = path.join(dir, 'home');
-    const runtime = path.join(dir, 'runtime');
+    const shortTag = prefix.replace(/^nession-5707-sc-/, 'c').replace(/[^a-z0-9]/g, '');
+    const dir = fs.mkdtempSync(path.join(runtimeTmp, `s${shortTag}-`));
+    const home = path.join(dir, 'h');
+    const runtime = path.join(dir, 'r');
     fs.mkdirSync(home, { recursive: true });
     fs.mkdirSync(runtime, { recursive: true });
-    let sockPath = path.join(dir, 'tmux.sock');
+    let sockPath = path.join(dir, 't.sock');
     if (sockPath.length > 96) {
       const shortDir = fs.mkdtempSync(path.join('/tmp', 'ns-'));
       sockPath = path.join(shortDir, 't.sock');
@@ -381,10 +384,18 @@ const CASES = {
     requiredBins: ['agy', 'claude', 'codex', 'tmux'],
     summary: 'Per-instance binding fencing, same-name recreation retirement, PID reuse/ambiguity rejection, two-account isolation, in-process conversation switch rebinding, and subagent event filtering verified with zero cross-binding.',
     execute({ sha, env, evidence }) {
-      const agentOut = runCargo('nession-agent', ['--locked', '--lib'], 300000, env);
-      assertRan(agentOut, [
+      const claudeBindOut = runCargo('nession-agent', ['--locked', '--lib', 'claude_binding::tests::two_instances_of_one_name_are_handed_different_files'], 300000, env);
+      assertRan(claudeBindOut, [
         'claude_binding::tests::two_instances_of_one_name_are_handed_different_files',
+      ]);
+
+      const agyBindOut = runCargo('nession-agent', ['--locked', '--lib', 'agy_binding::tests::agy_hook_env_matches_reader_path_and_fences_instances'], 300000, env);
+      assertRan(agyBindOut, [
         'agy_binding::tests::agy_hook_env_matches_reader_path_and_fences_instances',
+      ]);
+
+      const obsOut = runCargo('nession-agent', ['--locked', '--lib', 'coding_agent_observer::tests::'], 300000, env);
+      assertRan(obsOut, [
         'coding_agent_observer::tests::observer_deduplicates_fences_switches_preserves_last_verified_and_resolves_attention',
         'coding_agent_observer::tests::retire_missing_sessions_invalidates_only_absent_verified_sessions',
       ]);
@@ -488,9 +499,13 @@ const CASES = {
         'coding_agent_observer::tests::reconcile_all_and_existing_session_env_reapply_work_on_private_tmux_session',
       ]);
 
-      const evtOut = runCargo('nession-agent', ['--locked', '--lib'], 300000, env);
-      assertRan(evtOut, [
+      const fwdOut = runCargo('nession-agent', ['--locked', '--lib', 'coding_agent::tests::uniform_5581_events_forward_across_claude_codex_and_agy_hosts'], 300000, env);
+      assertRan(fwdOut, [
         'coding_agent::tests::uniform_5581_events_forward_across_claude_codex_and_agy_hosts',
+      ]);
+
+      const hostOut = runCargo('nession-agent', ['--locked', '--lib', 'claude_session_host::tests::lifecycle_events_forward_to_session_event_outbox'], 300000, env);
+      assertRan(hostOut, [
         'claude_session_host::tests::lifecycle_events_forward_to_session_event_outbox',
       ]);
 
@@ -511,9 +526,13 @@ const CASES = {
         'fences_stale_targets_and_replays_the_original_delivery_without_a_second_write',
       ]);
 
-      const agentOut = runCargo('nession-agent', ['--locked', '--lib'], 300000, env);
-      assertRan(agentOut, [
+      const routeOut = runCargo('nession-agent', ['--locked', '--lib', 'coding_agent::tests::routed_history_scope_resolver_dispatches_by_provider_id'], 300000, env);
+      assertRan(routeOut, [
         'coding_agent::tests::routed_history_scope_resolver_dispatches_by_provider_id',
+      ]);
+
+      const extOut = runCargo('nession-agent', ['--locked', '--lib', 'coding_agent::tests::extension_registry_advertises_all_13_unified_units_and_strips_relay_request_id'], 300000, env);
+      assertRan(extOut, [
         'coding_agent::tests::extension_registry_advertises_all_13_unified_units_and_strips_relay_request_id',
       ]);
 
