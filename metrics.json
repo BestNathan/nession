@@ -15,7 +15,7 @@
         "reason": "inputs_unchanged"
       },
       "age": {
-        "hours": 9.4,
+        "hours": 2.7,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -24,31 +24,31 @@
         "repository": "BestNathan/nession",
         "gate_id": "rust-test-unit",
         "scope": "full",
-        "source_sha": "e9a1fefb48589d28a6790c9b7bb55a10dc2d5bc7",
+        "source_sha": "4e36dec1e9e0593dc0002bf52a76496bede543a7",
         "workflow_id": 382079980,
-        "run_id": 52154873276,
+        "run_id": 52232072070,
         "run_attempt": 1,
-        "job_id": 161274254244,
-        "artifact_id": 17994023417,
-        "measured_at": "2026-12-27T18:54:24.364Z",
+        "job_id": 161522321046,
+        "artifact_id": 18025995138,
+        "measured_at": "2026-12-28T05:39:11.047Z",
         "outcome": "success",
         "completeness": "complete",
-        "report_digest": "a210da96942cd7521507a2ff2e487c4b534203696db2515879ebb330a56de53c",
+        "report_digest": "dcbbf7f7ce79aee30b3adf8cac3216901e77de30f5e40bb99784c8116edd127b",
         "value": {
-          "total": 4514,
-          "passed": 4504,
+          "total": 4520,
+          "passed": 4510,
           "failed": 0,
           "skipped": 10,
           "pass_rate": 1
         }
       },
       "latest_attempt": {
-        "source_sha": "e9a1fefb48589d28a6790c9b7bb55a10dc2d5bc7",
-        "run_id": 52154873276,
+        "source_sha": "4e36dec1e9e0593dc0002bf52a76496bede543a7",
+        "run_id": 52232072070,
         "run_attempt": 1,
         "workflow_id": 382079980,
-        "job_id": 161274254244,
-        "measured_at": "2026-12-27T18:54:29Z",
+        "job_id": 161522321046,
+        "measured_at": "2026-12-28T05:39:20Z",
         "outcome": "success"
       },
       "discovery": "complete"
@@ -67,7 +67,7 @@
         "reason": "inputs_unchanged"
       },
       "age": {
-        "hours": 9.4,
+        "hours": 2.6,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -76,31 +76,31 @@
         "repository": "BestNathan/nession",
         "gate_id": "rust-test-integration",
         "scope": "full",
-        "source_sha": "e9a1fefb48589d28a6790c9b7bb55a10dc2d5bc7",
+        "source_sha": "4e36dec1e9e0593dc0002bf52a76496bede543a7",
         "workflow_id": 382079980,
-        "run_id": 52154873276,
+        "run_id": 52232072070,
         "run_attempt": 1,
-        "job_id": 161274254324,
-        "artifact_id": 17994244083,
-        "measured_at": "2026-12-27T18:57:22.228Z",
+        "job_id": 161522321028,
+        "artifact_id": 18024564060,
+        "measured_at": "2026-12-28T05:43:15.282Z",
         "outcome": "success",
         "completeness": "complete",
-        "report_digest": "f14697439f45dde30d53530c4aeca5ae4b37720b47fd2e40f3083ffa9d9ef39c",
+        "report_digest": "a83227d53e54fdbb9c89c755415df2a194b97c7b04bf1460d490e6144b0f39eb",
         "value": {
-          "total": 908,
-          "passed": 892,
+          "total": 922,
+          "passed": 906,
           "failed": 0,
           "skipped": 16,
           "pass_rate": 1
         }
       },
       "latest_attempt": {
-        "source_sha": "e9a1fefb48589d28a6790c9b7bb55a10dc2d5bc7",
-        "run_id": 52154873276,
+        "source_sha": "4e36dec1e9e0593dc0002bf52a76496bede543a7",
+        "run_id": 52232072070,
         "run_attempt": 1,
         "workflow_id": 382079980,
-        "job_id": 161274254324,
-        "measured_at": "2026-12-27T18:57:27Z",
+        "job_id": 161522321028,
+        "measured_at": "2026-12-28T05:43:18Z",
         "outcome": "success"
       },
       "discovery": "complete"
@@ -115,11 +115,11 @@
         "relation": "ancestor"
       },
       "applicability": {
-        "state": "unchanged",
-        "reason": "inputs_unchanged"
+        "state": "changed",
+        "reason": "inputs_changed"
       },
       "age": {
-        "hours": 9.3,
+        "hours": 13.3,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -222,31 +222,31 @@
         }
       },
       "latest_attempt": {
-        "source_sha": "e9a1fefb48589d28a6790c9b7bb55a10dc2d5bc7",
-        "run_id": 52154873276,
+        "source_sha": "4e36dec1e9e0593dc0002bf52a76496bede543a7",
+        "run_id": 52232072070,
         "run_attempt": 1,
         "workflow_id": 382079980,
-        "job_id": 161274254331,
-        "measured_at": "2026-12-27T19:01:04Z",
-        "outcome": "success"
+        "job_id": 161522321056,
+        "measured_at": "2026-12-28T05:42:18Z",
+        "outcome": "failure"
       },
       "discovery": "complete"
     },
     "web-test-unit": {
-      "status": "stale",
+      "status": "fresh",
       "availability": {
         "state": "available",
         "reason": "verified_sample"
       },
       "revision": {
-        "relation": "ancestor"
+        "relation": "exact"
       },
       "applicability": {
-        "state": "unchanged",
-        "reason": "inputs_unchanged"
+        "state": "current",
+        "reason": "exact_sha"
       },
       "age": {
-        "hours": 2.5,
+        "hours": 1.6,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -255,50 +255,50 @@
         "repository": "BestNathan/nession",
         "gate_id": "web-test-unit",
         "scope": "full",
-        "source_sha": "ce544a322a5244719144fb01db7633807cdb6bc6",
+        "source_sha": "6fce4443c1e9154c924cdb236c23f68c24ff791b",
         "workflow_id": 382079980,
-        "run_id": 52204769083,
+        "run_id": 52241155508,
         "run_attempt": 1,
-        "job_id": 161434726177,
-        "artifact_id": 18014370809,
-        "measured_at": "2026-12-28T01:51:12.392Z",
+        "job_id": 161550867659,
+        "artifact_id": 18028226646,
+        "measured_at": "2026-12-28T06:41:39.722Z",
         "outcome": "success",
         "completeness": "complete",
-        "report_digest": "d362db1e5378f604924b94d04aa20ace81c5e28c98eb7d748ae8fdff8ef37de4",
+        "report_digest": "6d0a74390df3b1a22017a8280e56febc0fb4a670101d442a1dd6a13ebfb9d03c",
         "value": {
-          "total": 2200,
-          "passed": 2200,
+          "total": 2203,
+          "passed": 2203,
           "failed": 0,
           "skipped": 0,
           "pass_rate": 1
         }
       },
       "latest_attempt": {
-        "source_sha": "ce544a322a5244719144fb01db7633807cdb6bc6",
-        "run_id": 52204769083,
+        "source_sha": "6fce4443c1e9154c924cdb236c23f68c24ff791b",
+        "run_id": 52241155508,
         "run_attempt": 1,
         "workflow_id": 382079980,
-        "job_id": 161434726177,
-        "measured_at": "2026-12-28T01:51:16Z",
+        "job_id": 161550867659,
+        "measured_at": "2026-12-28T06:41:45Z",
         "outcome": "success"
       },
       "discovery": "complete"
     },
     "web-test-integration": {
-      "status": "stale",
+      "status": "fresh",
       "availability": {
         "state": "available",
         "reason": "verified_sample"
       },
       "revision": {
-        "relation": "ancestor"
+        "relation": "exact"
       },
       "applicability": {
-        "state": "unchanged",
-        "reason": "inputs_unchanged"
+        "state": "current",
+        "reason": "exact_sha"
       },
       "age": {
-        "hours": 2.4,
+        "hours": 1.6,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -307,16 +307,16 @@
         "repository": "BestNathan/nession",
         "gate_id": "web-test-integration",
         "scope": "full",
-        "source_sha": "ce544a322a5244719144fb01db7633807cdb6bc6",
+        "source_sha": "6fce4443c1e9154c924cdb236c23f68c24ff791b",
         "workflow_id": 382079980,
-        "run_id": 52204769083,
+        "run_id": 52241155508,
         "run_attempt": 1,
-        "job_id": 161434726219,
-        "artifact_id": 18014456512,
-        "measured_at": "2026-12-28T01:53:50.466Z",
+        "job_id": 161550867607,
+        "artifact_id": 18028930386,
+        "measured_at": "2026-12-28T06:43:09.844Z",
         "outcome": "success",
         "completeness": "complete",
-        "report_digest": "bba7be830fdc8102011dc3f77483a976faf982f107a83aa309a7a1212097072a",
+        "report_digest": "c96a59594ccd366af9bec1ee57054f4ae2312b4c27fab6b7146dfdc8833aab9a",
         "value": {
           "total": 2179,
           "passed": 2179,
@@ -326,31 +326,31 @@
         }
       },
       "latest_attempt": {
-        "source_sha": "ce544a322a5244719144fb01db7633807cdb6bc6",
-        "run_id": 52204769083,
+        "source_sha": "6fce4443c1e9154c924cdb236c23f68c24ff791b",
+        "run_id": 52241155508,
         "run_attempt": 1,
         "workflow_id": 382079980,
-        "job_id": 161434726219,
-        "measured_at": "2026-12-28T01:53:53Z",
+        "job_id": 161550867607,
+        "measured_at": "2026-12-28T06:43:12Z",
         "outcome": "success"
       },
       "discovery": "complete"
     },
     "web-coverage": {
-      "status": "stale",
+      "status": "fresh",
       "availability": {
         "state": "available",
         "reason": "verified_sample"
       },
       "revision": {
-        "relation": "ancestor"
+        "relation": "exact"
       },
       "applicability": {
-        "state": "unchanged",
-        "reason": "inputs_unchanged"
+        "state": "current",
+        "reason": "exact_sha"
       },
       "age": {
-        "hours": 2.4,
+        "hours": 1.6,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -359,32 +359,32 @@
         "repository": "BestNathan/nession",
         "gate_id": "web-coverage",
         "scope": "full",
-        "source_sha": "ce544a322a5244719144fb01db7633807cdb6bc6",
+        "source_sha": "6fce4443c1e9154c924cdb236c23f68c24ff791b",
         "workflow_id": 382079980,
-        "run_id": 52204769083,
+        "run_id": 52241155508,
         "run_attempt": 1,
-        "job_id": 161434726054,
-        "artifact_id": 18014081683,
-        "measured_at": "2026-12-28T01:55:19.912Z",
+        "job_id": 161550867621,
+        "artifact_id": 18028416678,
+        "measured_at": "2026-12-28T06:44:40.001Z",
         "outcome": "success",
         "completeness": "complete",
-        "report_digest": "1ebc4b63046a7d19ceb3b8c963d23d4bfdc3ced3304f0adda9ba9a973c9aea77",
+        "report_digest": "0acc68f0337f0e657e783c393006c3ee4360aac3c43892e6d932d3daea8417ed",
         "value": {
           "lines": {
-            "covered": 28347,
-            "total": 35297,
-            "rate": 0.8030994135478936
+            "covered": 28497,
+            "total": 35599,
+            "rate": 0.8005000140453383
           },
           "definition": "03f60f8ef860397c465d40b727ea6e4f998a809cebf2e71b4a174a50f603b47b"
         }
       },
       "latest_attempt": {
-        "source_sha": "ce544a322a5244719144fb01db7633807cdb6bc6",
-        "run_id": 52204769083,
+        "source_sha": "6fce4443c1e9154c924cdb236c23f68c24ff791b",
+        "run_id": 52241155508,
         "run_attempt": 1,
         "workflow_id": 382079980,
-        "job_id": 161434726054,
-        "measured_at": "2026-12-28T01:55:23Z",
+        "job_id": 161550867621,
+        "measured_at": "2026-12-28T06:44:44Z",
         "outcome": "success"
       },
       "discovery": "complete"
@@ -403,7 +403,7 @@
         "reason": "unknown_dependency_closure"
       },
       "age": {
-        "hours": 298.8,
+        "hours": 302.8,
         "expected_cadence_hours": 24,
         "overdue": true
       },
@@ -443,26 +443,26 @@
   },
   "repository_name": "BestNathan/nession",
   "branch": "main",
-  "commit_sha": "20aeb293a30062f28676573463684b6e98197d80",
-  "generated_at": "2026-12-28T04:18:47.575Z",
+  "commit_sha": "6fce4443c1e9154c924cdb236c23f68c24ff791b",
+  "generated_at": "2026-12-28T08:19:16.093Z",
   "repository": {
     "source": {
-      "loc": 1253215,
-      "files": 5053
+      "loc": 1264412,
+      "files": 5087
     },
     "tests": {
       "unit": {
-        "total": 6714,
-        "known_subtotal": 6714,
-        "rust": 4514,
-        "web": 2200,
+        "total": 6723,
+        "known_subtotal": 6723,
+        "rust": 4520,
+        "web": 2203,
         "status": "complete",
         "mixed_revision": true
       },
       "integration": {
-        "total": 3087,
-        "known_subtotal": 3087,
-        "rust": 908,
+        "total": 3101,
+        "known_subtotal": 3101,
+        "rust": 922,
         "web": 2179,
         "status": "complete",
         "mixed_revision": true
@@ -472,7 +472,7 @@
         "playwright": 560,
         "status": "complete"
       },
-      "total": 10361,
+      "total": 10384,
       "observed": {
         "unit": {
           "label": "latest_observed",
@@ -482,38 +482,38 @@
           "missing_domains": [],
           "mixed_revision": true,
           "source_shas": [
-            "e9a1fefb48589d28a6790c9b7bb55a10dc2d5bc7",
-            "ce544a322a5244719144fb01db7633807cdb6bc6"
+            "4e36dec1e9e0593dc0002bf52a76496bede543a7",
+            "6fce4443c1e9154c924cdb236c23f68c24ff791b"
           ],
-          "oldest_measured_at": "2026-12-27T18:54:24.364Z",
-          "newest_measured_at": "2026-12-28T01:51:12.392Z",
+          "oldest_measured_at": "2026-12-28T05:39:11.047Z",
+          "newest_measured_at": "2026-12-28T06:41:39.722Z",
           "constituents": [
             {
               "gate_id": "rust-test-unit",
-              "source_sha": "e9a1fefb48589d28a6790c9b7bb55a10dc2d5bc7",
-              "measured_at": "2026-12-27T18:54:24.364Z",
-              "run_id": 52154873276,
+              "source_sha": "4e36dec1e9e0593dc0002bf52a76496bede543a7",
+              "measured_at": "2026-12-28T05:39:11.047Z",
+              "run_id": 52232072070,
               "outcome": "success",
-              "total": 4514,
-              "passed": 4504,
+              "total": 4520,
+              "passed": 4510,
               "failed": 0,
               "skipped": 10
             },
             {
               "gate_id": "web-test-unit",
-              "source_sha": "ce544a322a5244719144fb01db7633807cdb6bc6",
-              "measured_at": "2026-12-28T01:51:12.392Z",
-              "run_id": 52204769083,
+              "source_sha": "6fce4443c1e9154c924cdb236c23f68c24ff791b",
+              "measured_at": "2026-12-28T06:41:39.722Z",
+              "run_id": 52241155508,
               "outcome": "success",
-              "total": 2200,
-              "passed": 2200,
+              "total": 2203,
+              "passed": 2203,
               "failed": 0,
               "skipped": 0
             }
           ],
-          "total": 6714,
-          "known_subtotal": 6714,
-          "passed": 6704,
+          "total": 6723,
+          "known_subtotal": 6723,
+          "passed": 6713,
           "failed": 0,
           "skipped": 10,
           "pass_rate": 1
@@ -526,28 +526,28 @@
           "missing_domains": [],
           "mixed_revision": true,
           "source_shas": [
-            "e9a1fefb48589d28a6790c9b7bb55a10dc2d5bc7",
-            "ce544a322a5244719144fb01db7633807cdb6bc6"
+            "4e36dec1e9e0593dc0002bf52a76496bede543a7",
+            "6fce4443c1e9154c924cdb236c23f68c24ff791b"
           ],
-          "oldest_measured_at": "2026-12-27T18:57:22.228Z",
-          "newest_measured_at": "2026-12-28T01:53:50.466Z",
+          "oldest_measured_at": "2026-12-28T05:43:15.282Z",
+          "newest_measured_at": "2026-12-28T06:43:09.844Z",
           "constituents": [
             {
               "gate_id": "rust-test-integration",
-              "source_sha": "e9a1fefb48589d28a6790c9b7bb55a10dc2d5bc7",
-              "measured_at": "2026-12-27T18:57:22.228Z",
-              "run_id": 52154873276,
+              "source_sha": "4e36dec1e9e0593dc0002bf52a76496bede543a7",
+              "measured_at": "2026-12-28T05:43:15.282Z",
+              "run_id": 52232072070,
               "outcome": "success",
-              "total": 908,
-              "passed": 892,
+              "total": 922,
+              "passed": 906,
               "failed": 0,
               "skipped": 16
             },
             {
               "gate_id": "web-test-integration",
-              "source_sha": "ce544a322a5244719144fb01db7633807cdb6bc6",
-              "measured_at": "2026-12-28T01:53:50.466Z",
-              "run_id": 52204769083,
+              "source_sha": "6fce4443c1e9154c924cdb236c23f68c24ff791b",
+              "measured_at": "2026-12-28T06:43:09.844Z",
+              "run_id": 52241155508,
               "outcome": "success",
               "total": 2179,
               "passed": 2179,
@@ -555,9 +555,9 @@
               "skipped": 0
             }
           ],
-          "total": 3087,
-          "known_subtotal": 3087,
-          "passed": 3071,
+          "total": 3101,
+          "known_subtotal": 3101,
+          "passed": 3085,
           "failed": 0,
           "skipped": 16,
           "pass_rate": 1
@@ -602,51 +602,51 @@
           "missing_domains": [],
           "mixed_revision": true,
           "source_shas": [
-            "e9a1fefb48589d28a6790c9b7bb55a10dc2d5bc7",
-            "ce544a322a5244719144fb01db7633807cdb6bc6",
+            "4e36dec1e9e0593dc0002bf52a76496bede543a7",
+            "6fce4443c1e9154c924cdb236c23f68c24ff791b",
             "9a6d58806274ec68987645f19d0699c4c2f8d307"
           ],
           "oldest_measured_at": "2026-12-15T17:28:28.000Z",
-          "newest_measured_at": "2026-12-28T01:53:50.466Z",
+          "newest_measured_at": "2026-12-28T06:43:09.844Z",
           "constituents": [
             {
               "gate_id": "rust-test-unit",
-              "source_sha": "e9a1fefb48589d28a6790c9b7bb55a10dc2d5bc7",
-              "measured_at": "2026-12-27T18:54:24.364Z",
-              "run_id": 52154873276,
+              "source_sha": "4e36dec1e9e0593dc0002bf52a76496bede543a7",
+              "measured_at": "2026-12-28T05:39:11.047Z",
+              "run_id": 52232072070,
               "outcome": "success",
-              "total": 4514,
-              "passed": 4504,
+              "total": 4520,
+              "passed": 4510,
               "failed": 0,
               "skipped": 10
             },
             {
               "gate_id": "web-test-unit",
-              "source_sha": "ce544a322a5244719144fb01db7633807cdb6bc6",
-              "measured_at": "2026-12-28T01:51:12.392Z",
-              "run_id": 52204769083,
+              "source_sha": "6fce4443c1e9154c924cdb236c23f68c24ff791b",
+              "measured_at": "2026-12-28T06:41:39.722Z",
+              "run_id": 52241155508,
               "outcome": "success",
-              "total": 2200,
-              "passed": 2200,
+              "total": 2203,
+              "passed": 2203,
               "failed": 0,
               "skipped": 0
             },
             {
               "gate_id": "rust-test-integration",
-              "source_sha": "e9a1fefb48589d28a6790c9b7bb55a10dc2d5bc7",
-              "measured_at": "2026-12-27T18:57:22.228Z",
-              "run_id": 52154873276,
+              "source_sha": "4e36dec1e9e0593dc0002bf52a76496bede543a7",
+              "measured_at": "2026-12-28T05:43:15.282Z",
+              "run_id": 52232072070,
               "outcome": "success",
-              "total": 908,
-              "passed": 892,
+              "total": 922,
+              "passed": 906,
               "failed": 0,
               "skipped": 16
             },
             {
               "gate_id": "web-test-integration",
-              "source_sha": "ce544a322a5244719144fb01db7633807cdb6bc6",
-              "measured_at": "2026-12-28T01:53:50.466Z",
-              "run_id": 52204769083,
+              "source_sha": "6fce4443c1e9154c924cdb236c23f68c24ff791b",
+              "measured_at": "2026-12-28T06:43:09.844Z",
+              "run_id": 52241155508,
               "outcome": "success",
               "total": 2179,
               "passed": 2179,
@@ -665,9 +665,9 @@
               "skipped": 0
             }
           ],
-          "total": 10361,
-          "known_subtotal": 10361,
-          "passed": 10335,
+          "total": 10384,
+          "known_subtotal": 10384,
+          "passed": 10358,
           "failed": 0,
           "skipped": 26,
           "pass_rate": 1
@@ -676,18 +676,18 @@
       "inventory": {
         "status": "unavailable",
         "reason": "no_static_case_inventory",
-        "source_sha": "20aeb293a30062f28676573463684b6e98197d80"
+        "source_sha": "6fce4443c1e9154c924cdb236c23f68c24ff791b"
       }
     },
     "execution": {
       "unit": {
-        "passed": 6704,
+        "passed": 6713,
         "failed": 0,
         "skipped": 10,
         "pass_rate": 1
       },
       "integration": {
-        "passed": 3071,
+        "passed": 3085,
         "failed": 0,
         "skipped": 16,
         "pass_rate": 1
@@ -784,22 +784,22 @@
       },
       "web": {
         "lines": {
-          "covered": 28347,
-          "total": 35297,
-          "rate": 0.8030994135478936
+          "covered": 28497,
+          "total": 35599,
+          "rate": 0.8005000140453383
         },
         "definition": "03f60f8ef860397c465d40b727ea6e4f998a809cebf2e71b4a174a50f603b47b"
       }
     },
     "protocols": {
       "units": {
-        "total": 255,
-        "server": 107,
-        "agent": 148,
+        "total": 265,
+        "server": 114,
+        "agent": 151,
         "other": 0,
         "by_runtime": {
-          "server": 107,
-          "agent": 148,
+          "server": 114,
+          "agent": 151,
           "other": 0
         },
         "agent_extension_owners": [
@@ -823,13 +823,13 @@
       "provenance": "reconstructed",
       "source_sha": "7fdf656d3af1f834099e5017a85f3089b58a2cd4",
       "source_digest": "bc8624176a2b89edb886cb8f8baa631f826962186f6e5f5597e70fb7bf2944b4",
-      "published_at": "2026-12-28T04:18:47.575Z",
+      "published_at": "2026-12-28T08:19:16.093Z",
       "freshness": {
         "state": "fresh",
         "expected_latest_date": "2026-12-27",
         "lag_days": 0,
         "stale_after_hours": 36,
-        "age_hours": 12.3
+        "age_hours": 16.3
       },
       "quality": {
         "status": "partial",
@@ -1287,43 +1287,43 @@
   },
   "efficiency": {
     "window": "7d",
-    "window_start": "2026-12-21T04:18:47.575Z",
-    "window_30d_start": "2026-11-28T04:18:47.575Z",
+    "window_start": "2026-12-21T08:19:16.093Z",
+    "window_30d_start": "2026-11-28T08:19:16.093Z",
     "source_churn": {
-      "additions": 164063,
-      "deletions": 8592,
-      "baseline": "bb2718d1820aa4321cdf6306f244ff71b32473a9"
+      "additions": 174875,
+      "deletions": 8573,
+      "baseline": "3e02bda36324b05206c0becff732e72cfac50000"
     },
     "source_churn_30d": {
-      "additions": 444083,
-      "deletions": 21662,
-      "baseline": "22f28a964284624da78c192fcf963d512beda011"
+      "additions": 455482,
+      "deletions": 21864,
+      "baseline": "d5df288c91b9c1fdf9b3f6938652b890fb9bf603"
     },
     "commits": {
-      "total": 15026,
-      "last_7d": 131,
-      "last_30d": 1850
+      "total": 15029,
+      "last_7d": 130,
+      "last_30d": 1846
     },
     "issues": {
-      "total": 1396,
-      "open": 15,
-      "created_7d": 62,
-      "closed_7d": 79,
+      "total": 1397,
+      "open": 12,
+      "created_7d": 56,
+      "closed_7d": 81,
       "created_30d": 238,
-      "closed_30d": 293
+      "closed_30d": 297
     },
     "pull_requests": {
-      "total": 4351,
-      "open": 3,
-      "created_7d": 136,
-      "merged_7d": 132,
-      "created_30d": 802,
+      "total": 4352,
+      "open": 1,
+      "created_7d": 132,
+      "merged_7d": 131,
+      "created_30d": 799,
       "merged_30d": 768
     },
     "workflow_runs": {
-      "total": 276143,
-      "last_7d": 21475,
-      "last_30d": 93177
+      "total": 276732,
+      "last_7d": 21070,
+      "last_30d": 93528
     }
   }
 }
