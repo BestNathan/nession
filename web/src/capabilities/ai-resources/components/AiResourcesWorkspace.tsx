@@ -286,7 +286,7 @@ function useAppDetailDepth(args: {
     depth.setPush({
       title,
       subtitle: activeTab === 'skills' ? 'AI · Skills' : 'AI · MCP',
-      backLabel: 'AI',
+      backLabel: 'Back to AI',
       onLeave: () => setAppDetailOpen(false),
     });
     return () => {

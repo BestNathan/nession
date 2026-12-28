@@ -269,6 +269,7 @@ export function FixtureWorkspace() {
     fileOps,
     experience: 'web',
     facts,
+    ...(aiScenario ? { activeCapabilityId: capability } : {}),
     onToolChange: () => {},
   };
   return (

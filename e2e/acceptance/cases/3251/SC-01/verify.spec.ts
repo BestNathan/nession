@@ -57,7 +57,7 @@ test('SC-01: AI Workspace capability Web master/detail and App list-detail', asy
   await expect(page.locator('[data-testid="workspace-tool-bar"]')).toBeVisible();
 
   // Single host Back returns from detail -> list
-  await page.getByRole('button', { name: /back/i }).first().click();
+  await page.getByTestId('app-page-back').click();
   await expect(page.getByTestId('ai-skill-row-review-go-claude')).toBeVisible();
 
   // App compact 375x812 no horizontal overflow

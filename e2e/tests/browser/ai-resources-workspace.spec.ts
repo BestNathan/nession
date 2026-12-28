@@ -78,7 +78,7 @@ test('AI Resources App list-detail uses single host Back and preserves capsule (
   await expect(page.getByTestId('ai-skill-detail-title')).toHaveText('review-go');
   await expect(page.getByTestId('workspace-tool-bar')).toBeVisible();
 
-  await page.getByRole('button', { name: /back/i }).first().click();
+  await page.getByTestId('app-page-back').click();
   await expect(page.getByTestId('ai-skills-list')).toBeVisible();
 
   await page.setViewportSize({ width: 375, height: 812 });

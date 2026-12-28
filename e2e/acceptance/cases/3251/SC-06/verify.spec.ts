@@ -123,7 +123,7 @@ test('SC-06: interactive AI Resources flows, conflicts, states, App Back, and Se
   await expect(page.getByTestId('workspace-tool-bar')).toBeVisible();
 
   // Host Back returns detail -> list
-  await page.getByRole('button', { name: /back/i }).first().click();
+  await page.getByTestId('app-page-back').click();
   await expect(page.getByTestId('ai-skills-list')).toBeVisible();
 
   // App narrow 375x812 no horizontal overflow

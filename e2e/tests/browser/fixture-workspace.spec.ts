@@ -382,7 +382,7 @@ test('AI Resources exposes independent Skills and MCP tabs on Web and App (#3251
   await page.getByTestId('ai-tab-skills').click();
   await page.getByTestId('ai-skill-row-review-go-claude').click();
   await expect(page.getByTestId('ai-skill-detail-title')).toHaveText('review-go');
-  await page.getByRole('button', { name: /back/i }).first().click();
+  await page.getByTestId('app-page-back').click();
   await expect(page.getByTestId('ai-skill-row-review-go-claude')).toBeVisible();
 
   await page.setViewportSize({ width: 375, height: 812 });
