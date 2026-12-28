@@ -5,7 +5,10 @@ import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/shared/lib/utils';
 import { workspaceFixedContextClearanceClass } from '@/shared/lib/workspaceScrollClearance';
 import { chromeSansRole } from '@/shared/typography/chromeRoles';
-import type { RuntimeStatusEntryV2 } from '@/generated/protocol/coding-agent/agent-coding-agent-status/v2';
+import type {
+  ControlTransport,
+  RuntimeStatusEntryV2,
+} from '@/generated/protocol/coding-agent/agent-coding-agent-status/v2';
 import {
   composerReadOnlyReason,
   describeOperationReason,
@@ -54,12 +57,14 @@ function IndeterminateBanner({
 function ReadOnlyComposerBar({
   reason,
   canEnterNew,
+  isAgyProvider,
   onEnterNew,
   onReturnToTerminal,
 }: {
   reason: string;
   canEnterNew: boolean;
-  onEnterNew: () => Promise<void>;
+  isAgyProvider: boolean;
+  onEnterNew: (controlTransport?: ControlTransport) => Promise<void>;
   onReturnToTerminal?: () => void;
 }) {
   return (
@@ -70,17 +75,40 @@ function ReadOnlyComposerBar({
       <p className={cn('min-w-0 flex-1 text-muted-foreground', chromeSansRole('caption'))}>
         {reason}
       </p>
-      <div className="flex shrink-0 items-center gap-[length:var(--nession-shell-space-2)]">
+      <div className="flex shrink-0 flex-wrap items-center gap-[length:var(--nession-shell-space-2)]">
         {canEnterNew ? (
-          <Button
-            type="button"
-            variant="default"
-            size="sm"
-            data-testid="coding-agent-enter-new"
-            onClick={() => void onEnterNew()}
-          >
-            Start native session
-          </Button>
+          isAgyProvider ? (
+            <>
+              <Button
+                type="button"
+                variant="default"
+                size="sm"
+                data-testid="coding-agent-enter-new"
+                onClick={() => void onEnterNew('managed_pty')}
+              >
+                Start managed PTY
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="coding-agent-enter-new-acp"
+                onClick={() => void onEnterNew('native_acp')}
+              >
+                Headless ACP
+              </Button>
+            </>
+          ) : (
+            <Button
+              type="button"
+              variant="default"
+              size="sm"
+              data-testid="coding-agent-enter-new"
+              onClick={() => void onEnterNew()}
+            >
+              Start native session
+            </Button>
+          )
         ) : null}
         {onReturnToTerminal ? (
           <Button
@@ -217,7 +245,7 @@ export interface NativeComposerProps {
   onSubmit: (text: string) => Promise<void>;
   onCancel: () => Promise<void>;
   onReconcileReceipt: () => Promise<void>;
-  onEnterNew: () => Promise<void>;
+  onEnterNew: (controlTransport?: ControlTransport) => Promise<void>;
   onReturnToTerminal?: () => void;
   /** Web sits above the floating Capsule and reserves its own clearance. */
   reserveWebCapsuleClearance?: boolean;
@@ -285,6 +313,7 @@ export function NativeComposer({
         <ReadOnlyComposerBar
           reason={readOnlyReason}
           canEnterNew={canEnterNew}
+          isAgyProvider={statusEntry?.provider_id === 'agy'}
           onEnterNew={onEnterNew}
           onReturnToTerminal={onReturnToTerminal}
         />

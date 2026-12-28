@@ -296,6 +296,7 @@ impl Endpoint for CodingAgentEndpoint {
             expected_session_instance_id: args.expected_session_instance_id,
             provider_id: args.provider_id,
             mode,
+            control_transport: args.control_transport,
         };
         let session_name = session.session.clone();
         let outcome = self

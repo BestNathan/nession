@@ -8,11 +8,13 @@ import {
 import {
   composerReadOnlyReason,
   describeOperationReason,
+  hasVisibleTerminalSurface,
   isObserveOnlyStatus,
   isOperationAvailable,
   lifecycleLabel,
   permissionActionBlockedReason,
   providerDisplayName,
+  transportLabel,
 } from '@/capabilities/coding-agent/model/capabilities';
 import type {
   OperationCapability,
@@ -154,5 +156,72 @@ describe('coding-agent capability helpers', () => {
     expect(providerDisplayName('agy', [])).toBe('Antigravity CLI');
     expect(lifecycleLabel('waiting_input')).toBe('Waiting for input');
     expect(lifecycleLabel('working')).toBe('Working');
+  });
+
+  it('distinguishes managed PTY vs headless ACP transport and unbound initial prompt', () => {
+    expect(transportLabel('managed_pty')).toBe('Managed PTY');
+    expect(transportLabel('native_acp')).toBe('Headless ACP');
+    expect(transportLabel('observation_only')).toBe('Manual TUI');
+    expect(transportLabel(undefined)).toBeNull();
+
+    expect(hasVisibleTerminalSurface(makeStatus({ control_transport: 'managed_pty' }))).toBe(true);
+    expect(hasVisibleTerminalSurface(makeStatus({ control_transport: 'native_acp' }))).toBe(false);
+    expect(hasVisibleTerminalSurface(makeStatus({ control_transport: 'native_stream_json' }))).toBe(false);
+    expect(
+      hasVisibleTerminalSurface(
+        makeStatus({
+          control_transport: 'native_stream_json',
+          capabilities: [
+            makeCap({
+              operation: 'submit_text',
+              availability: 'blocked',
+              reason_code: 'manual_observe_only',
+            }),
+          ],
+        }),
+      ),
+    ).toBe(true);
+
+    expect(
+      composerReadOnlyReason(
+        true,
+        'bound',
+        makeStatus({
+          control_mode: 'native_managed',
+          control_transport: 'managed_pty',
+          binding: { state: 'unbound', reason: 'pre_first_turn' },
+          state: 'idle',
+        }),
+        false,
+      ),
+    ).toBeNull();
+
+    expect(
+      composerReadOnlyReason(
+        true,
+        'bound',
+        makeStatus({
+          control_mode: 'native_managed',
+          control_transport: 'managed_pty',
+          state: 'waiting_input',
+          waiting_reason: 'startup_prompt',
+        }),
+        false,
+      ),
+    ).toContain('Startup prompt waiting');
+
+    expect(
+      composerReadOnlyReason(
+        true,
+        'bound',
+        makeStatus({
+          control_mode: 'native_managed',
+          control_transport: 'managed_pty',
+          state: 'waiting_input',
+          waiting_reason: 'auth',
+        }),
+        false,
+      ),
+    ).toContain('Authentication required');
   });
 });

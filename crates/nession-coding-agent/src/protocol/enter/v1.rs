@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ConversationRef, EnterOutcome};
+use crate::{ConversationRef, EnterOutcome, RuntimeControlTransport};
 
 pub const WIRE: &str = "agent.coding-agent.enter";
 
@@ -15,6 +15,8 @@ request!(EnterRequestV1, EnterArguments, {
     mode: EnterAction,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     conversation_ref: Option<ConversationRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    control_transport: Option<RuntimeControlTransport>,
 });
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

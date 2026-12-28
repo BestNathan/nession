@@ -452,6 +452,7 @@ async fn sc01_sc03_static_descriptor_and_history_independent_of_missing_binary()
                 expected_session_instance_id: "inst-1".to_string(),
                 provider_id: AGY_PROVIDER_ID.to_string(),
                 mode: EnterMode::New,
+                control_transport: Some(nession_coding_agent::RuntimeControlTransport::NativeAcp),
             },
             "req-enter-missing-bin",
         )
@@ -663,6 +664,7 @@ async fn sc04_two_account_isolation_and_revocation_invalidation() {
                         provider_conversation_id: CONV_B.to_string(),
                     },
                 },
+                control_transport: Some(nession_coding_agent::RuntimeControlTransport::NativeAcp),
             },
             "req-cross-acct-resume",
         )
@@ -732,6 +734,7 @@ async fn sc07_managed_acp_submit_cancel_permission_replay_and_writer_fence() {
                 expected_session_instance_id: "inst-1".to_string(),
                 provider_id: AGY_PROVIDER_ID.to_string(),
                 mode: EnterMode::New,
+                control_transport: Some(nession_coding_agent::RuntimeControlTransport::NativeAcp),
             },
             "req-blocked-by-tui",
         )
@@ -749,6 +752,7 @@ async fn sc07_managed_acp_submit_cancel_permission_replay_and_writer_fence() {
                 expected_session_instance_id: "inst-1".to_string(),
                 provider_id: AGY_PROVIDER_ID.to_string(),
                 mode: EnterMode::New,
+                control_transport: Some(nession_coding_agent::RuntimeControlTransport::NativeAcp),
             },
             "req-enter-acp",
         )
@@ -981,6 +985,7 @@ async fn sc07_managed_acp_submit_cancel_permission_replay_and_writer_fence() {
                 mode: EnterMode::Resume {
                     conversation_ref: resume_conv.clone(),
                 },
+                control_transport: Some(nession_coding_agent::RuntimeControlTransport::NativeAcp),
             },
             "req-enter-resume-b",
         )
@@ -1115,6 +1120,7 @@ for raw in sys.stdin:
                 expected_session_instance_id: "inst-1".to_string(),
                 provider_id: AGY_PROVIDER_ID.to_string(),
                 mode: EnterMode::New,
+                control_transport: Some(nession_coding_agent::RuntimeControlTransport::NativeAcp),
             },
             "req-auth-fail",
         )
@@ -1138,6 +1144,7 @@ for raw in sys.stdin:
         expected_session_instance_id: "inst-1".to_string(),
         provider_id: AGY_PROVIDER_ID.to_string(),
         mode: EnterMode::New,
+        control_transport: Some(nession_coding_agent::RuntimeControlTransport::NativeAcp),
     };
     let svc1 = Arc::clone(&service);
     let t1 = target.clone();
@@ -1337,6 +1344,7 @@ async fn issue_5663_slow_handshake_hands_off_pending_and_converges_without_timeo
         session_timeout: Duration::from_secs(5),
         total_handshake_timeout: Duration::from_secs(10),
         failure_retention: Duration::from_secs(60),
+        ..AgyHandshakeTimeouts::default()
     };
     let provider = Arc::new(AgyProvider::with_timeouts(host.clone(), timeouts));
     let service = Arc::new(
@@ -1358,6 +1366,7 @@ async fn issue_5663_slow_handshake_hands_off_pending_and_converges_without_timeo
         expected_session_instance_id: "inst-1".to_string(),
         provider_id: AGY_PROVIDER_ID.to_string(),
         mode: EnterMode::New,
+        control_transport: Some(nession_coding_agent::RuntimeControlTransport::NativeAcp),
     };
 
     // 1. Slow cold-start enter returns Pending within enter_inline_wait (never blocks to 15s).
@@ -1429,6 +1438,7 @@ async fn issue_5663_slow_handshake_hands_off_pending_and_converges_without_timeo
                 provider_conversation_id: CONV_B.to_string(),
             },
         },
+        control_transport: Some(nession_coding_agent::RuntimeControlTransport::NativeAcp),
     };
     assert_eq!(
         service
@@ -1537,6 +1547,7 @@ async fn issue_5663_pending_timeout_and_failure_cleanup_distinguish_auth_vs_unav
         session_timeout: Duration::from_millis(600),
         total_handshake_timeout: Duration::from_millis(700),
         failure_retention: Duration::from_secs(60),
+        ..AgyHandshakeTimeouts::default()
     };
     let provider = Arc::new(AgyProvider::with_timeouts(host.clone(), timeouts));
     let service = Arc::new(
@@ -1558,6 +1569,7 @@ async fn issue_5663_pending_timeout_and_failure_cleanup_distinguish_auth_vs_unav
         expected_session_instance_id: "inst-1".to_string(),
         provider_id: AGY_PROVIDER_ID.to_string(),
         mode: EnterMode::New,
+        control_transport: Some(nession_coding_agent::RuntimeControlTransport::NativeAcp),
     };
 
     // Subcase A: Handshake timeout after Pending -> child reaped, status surfaces acp_handshake_timeout.
@@ -1706,6 +1718,7 @@ async fn issue_5663_pending_exit_race_and_instance_isolation() {
         session_timeout: Duration::from_secs(5),
         total_handshake_timeout: Duration::from_secs(10),
         failure_retention: Duration::from_secs(60),
+        ..AgyHandshakeTimeouts::default()
     };
     let provider = Arc::new(AgyProvider::with_timeouts(host.clone(), timeouts));
     let service = Arc::new(
@@ -1727,6 +1740,7 @@ async fn issue_5663_pending_exit_race_and_instance_isolation() {
         expected_session_instance_id: "inst-1".to_string(),
         provider_id: AGY_PROVIDER_ID.to_string(),
         mode: EnterMode::New,
+        control_transport: Some(nession_coding_agent::RuntimeControlTransport::NativeAcp),
     };
 
     // Subcase A: exit() while Pending cancels handshake, reaps child, and never promotes.
@@ -1844,6 +1858,7 @@ async fn issue_5663_pending_exit_race_and_instance_isolation() {
         expected_session_instance_id: "inst-2".to_string(),
         provider_id: AGY_PROVIDER_ID.to_string(),
         mode: EnterMode::New,
+        control_transport: Some(nession_coding_agent::RuntimeControlTransport::NativeAcp),
     };
     let entered2 = service
         .enter(&auth2, &target2, "op-inst2-enter")
@@ -1987,6 +2002,7 @@ if len(sys.argv) >= 2 and sys.argv[1] == "acp":
                 expected_session_instance_id: "inst-1".to_string(),
                 provider_id: AGY_PROVIDER_ID.to_string(),
                 mode: EnterMode::New,
+                control_transport: Some(nession_coding_agent::RuntimeControlTransport::NativeAcp),
             },
             "op-enter-perm",
         )

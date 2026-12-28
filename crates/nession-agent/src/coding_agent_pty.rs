@@ -61,6 +61,133 @@ impl ScopedPtyTransport {
         }
         Ok(current)
     }
+
+    async fn verify_instance_by_name(
+        &self,
+        session_name: &str,
+        expected_instance_id: &str,
+    ) -> Result<(), Refusal> {
+        let current = self
+            .tmux
+            .session_instance_id(session_name)
+            .await
+            .map_err(|_| Refusal::Unavailable)?;
+        if current != expected_instance_id {
+            return Err(Refusal::Conflict);
+        }
+        Ok(())
+    }
+
+    /// Capture bounded content from one exact tmux `pane_id` after verifying
+    /// the owning Session's durable `@nession_instance_id`.
+    pub async fn capture_pane_exact(
+        &self,
+        session_name: &str,
+        expected_instance_id: &str,
+        pane_id: &str,
+        lines: u32,
+    ) -> Result<Vec<u8>, Refusal> {
+        self.verify_instance_by_name(session_name, expected_instance_id)
+            .await?;
+        let captured = self
+            .tmux
+            .tmux_dep()
+            .ops()
+            .capture_pane(pane_id, lines)
+            .await
+            .map_err(|_| Refusal::Unavailable)?;
+        captured.ok_or(Refusal::NotFound)
+    }
+
+    /// Write validated `SessionInputAction`s via `scoped_input::send_input`
+    /// under canonical `ControlLease` arbitration, only when `expected_pane_id`
+    /// is currently the active pane of the active window in the Session.
+    pub async fn write_actions_for_pane(
+        &self,
+        target: &GuardedRuntime,
+        expected_pane_id: &str,
+        actions: Vec<SessionInputAction>,
+        take_control: bool,
+    ) -> SessionInputDelivery {
+        if self.verify_instance(target).await.is_err() {
+            return SessionInputDelivery::Refused;
+        }
+        let session_name = &target.runtime_ref.target.session;
+        let Ok(panes) = self.tmux.list_panes().await else {
+            return SessionInputDelivery::Refused;
+        };
+        let is_active_owned_pane = panes.iter().any(|pane| {
+            pane.session_name == *session_name
+                && !pane.window_linked
+                && pane.pane_id == expected_pane_id
+                && pane.window_active
+                && pane.pane_active
+        });
+        if !is_active_owned_pane {
+            return SessionInputDelivery::Refused;
+        }
+        self.write_actions(target, actions, take_control).await
+    }
+
+    /// Verify that at least one surviving shell pane exists outside
+    /// `exited_window_id` and no live provider executable remains in any
+    /// surviving pane of the Session.
+    pub async fn shell_retained_without_window(
+        &self,
+        target: &GuardedRuntime,
+        exited_window_id: &str,
+    ) -> bool {
+        if self.verify_instance(target).await.is_err() {
+            return false;
+        }
+        let session_name = target.runtime_ref.target.session.clone();
+        let Ok(panes) = self.tmux.list_panes().await else {
+            return false;
+        };
+        let surviving_panes: Vec<_> = panes
+            .into_iter()
+            .filter(|pane| {
+                pane.session_name == session_name
+                    && !pane.window_linked
+                    && pane.window_id != exited_window_id
+            })
+            .collect();
+        if surviving_panes.is_empty() {
+            return false;
+        }
+        let matcher = Arc::clone(&self.is_provider_exe);
+        tokio::task::spawn_blocking(move || {
+            let Some(table) = ProcessTable::observe() else {
+                return false;
+            };
+            for pane in surviving_panes {
+                let Some(pane_pid) = pane.pane_pid else {
+                    return false;
+                };
+                let Some(pane_start) = process_start(pane_pid) else {
+                    return false;
+                };
+                let Some(executables) = table.pane_executables(pane_pid) else {
+                    return false;
+                };
+                if process_start(pane_pid) != Some(pane_start) {
+                    return false;
+                }
+                if executables.iter().any(|proc_exec| {
+                    proc_exec
+                        .path
+                        .file_name()
+                        .and_then(OsStr::to_str)
+                        .is_some_and(|name| matcher(name))
+                }) {
+                    return false;
+                }
+            }
+            true
+        })
+        .await
+        .unwrap_or(false)
+    }
 }
 
 #[async_trait]

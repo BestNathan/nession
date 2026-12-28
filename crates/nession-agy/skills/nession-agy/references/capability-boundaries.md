@@ -41,8 +41,9 @@ description: Product capability boundaries for Nession's AGY integration — sup
   `daemon/cli_*.json` discovery file cannot safely attribute hook events to an
   individual tmux Session; Nession fails closed with `unbound` /
   `shared_server_hook_crosstalk_fenced`. Supported mitigations are launching
-  manual sessions with `agy --no-server` or using managed ACP
-  `nession_coding_agent_enter`.
+  manual sessions with `agy --no-server`, using default Managed PTY
+  (`nession_coding_agent_enter`, which passes `--no-server`), or explicit
+  headless ACP (`control_transport = "native_acp"`).
 - **No foreign-target fallback**: every Tool validates `agent_id` matches the
   owning Agent and `session_id` starts with `agent_id:`. Mismatches fail
   immediately without rerouting.

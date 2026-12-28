@@ -677,6 +677,7 @@ pub fn units(cfg: &ts_rs::Config) -> Vec<Unit> {
                 decl_of::<nession_coding_agent::SessionRef>(cfg),
                 decl_of::<nession_coding_agent::ConversationRef>(cfg),
                 decl_of::<nession_coding_agent::HistoryScope>(cfg),
+                decl_of::<nession_coding_agent::RuntimeControlTransport>(cfg),
             ],
         ),
         coding_agent_unit::<nession_coding_agent::protocol::submit::v1::SubmitRequestV1, nession_coding_agent::protocol::submit::v1::SubmitResponseV1>(

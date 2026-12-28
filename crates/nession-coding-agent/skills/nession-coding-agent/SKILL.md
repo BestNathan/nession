@@ -104,8 +104,9 @@ Read provider-specific Skills only when operating genuine provider differences:
   Session incarnation; never treat it as live mutation authority.
 - For manual AGY TUIs running under a shared `agy server`, hooks lack verified
   per-client attribution and stay fenced (`shared_server_hook_crosstalk_fenced`).
-  Use `agy --no-server` for isolated manual hook binding or managed
-  `nession_coding_agent_enter` (ACP) for full native control.
+  Use `agy --no-server` for isolated manual hook binding, or programmatic
+  `nession_coding_agent_enter` (defaults to Managed PTY for AGY; pass
+  `control_transport = "native_acp"` for explicit headless ACP).
 
 ## Codex provider notes
 

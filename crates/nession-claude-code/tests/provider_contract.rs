@@ -266,6 +266,7 @@ fn enter_new_target(session: &SessionRef) -> EnterTarget {
         expected_session_instance_id: "inst-1".into(),
         provider_id: CLAUDE_PROVIDER_ID.into(),
         mode: EnterMode::New,
+        control_transport: None,
     }
 }
 
@@ -566,6 +567,7 @@ async fn resume_validates_scope_and_existence_and_restart_reports_orphaned() {
                 provider_conversation_id: Uuid::new_v4().to_string(),
             },
         },
+        control_transport: None,
     };
     assert_eq!(
         provider.enter(&missing_target).await,
@@ -587,6 +589,7 @@ async fn resume_validates_scope_and_existence_and_restart_reports_orphaned() {
                 provider_conversation_id: seeded_id.clone(),
             },
         },
+        control_transport: None,
     };
     assert_eq!(
         provider.enter(&foreign_target).await,
@@ -604,6 +607,7 @@ async fn resume_validates_scope_and_existence_and_restart_reports_orphaned() {
                 provider_conversation_id: seeded_id.clone(),
             },
         },
+        control_transport: None,
     };
     let EnterOutcome::Entered {
         conversation_ref: Some(conv_ref),

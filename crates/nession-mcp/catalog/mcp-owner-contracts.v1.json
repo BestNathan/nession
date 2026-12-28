@@ -443,7 +443,7 @@
                 "oneOf": [
                   {
                     "const": "input_sent",
-                    "description": "The prompt's **submission was confirmed by read-back**: the exact user\nmessage is recorded in the addressed conversation (#4665). A tmux\nsend-keys exit code alone never produces this phase — keys accepted by\nthe pane PTY can still be lost to TUI startup or paste handling.",
+                    "description": "The prompt's **submission was confirmed by read-back**: the exact user\nmessage is recorded in the addressed conversation (#4665). A tmux\nsend-keys exit code alone never produces this phase \u2014 keys accepted by\nthe pane PTY can still be lost to TUI startup or paste handling.",
                     "type": "string"
                   },
                   {
@@ -571,7 +571,7 @@
                   },
                   {
                     "const": "inactive",
-                    "description": "Claude is not running for this conversation — either it finished, or\nthe Session's live Claude belongs to another one.",
+                    "description": "Claude is not running for this conversation \u2014 either it finished, or\nthe Session's live Claude belongs to another one.",
                     "type": "string"
                   },
                   {
@@ -582,13 +582,13 @@
                 ]
               },
               "ConversationBindingV1": {
-                "description": "The Session↔conversation relationship, when the host reported an exact one.\n\nCarried **beside** the items rather than on one of them: a binding is a fact\nabout the Session, not a property of the conversation — the same\nconversation is another Session's unbound list row. Absent when the Session\nhas no reported conversation, or when its report resolves to no readable\ntranscript. **Not** gated on cwd membership (#4664 D2): a resumed\nconversation's recorded cwd can drift from the pane's while the report\nstill names exactly the transcript the Session's Claude is writing, and\nthat reported identity — not directory coincidence — is what makes the\nbinding current. The id is always one of `items[]`'s ids: the list includes\nevery reported conversation.",
+                "description": "The Session\u2194conversation relationship, when the host reported an exact one.\n\nCarried **beside** the items rather than on one of them: a binding is a fact\nabout the Session, not a property of the conversation \u2014 the same\nconversation is another Session's unbound list row. Absent when the Session\nhas no reported conversation, or when its report resolves to no readable\ntranscript. **Not** gated on cwd membership (#4664 D2): a resumed\nconversation's recorded cwd can drift from the pane's while the report\nstill names exactly the transcript the Session's Claude is writing, and\nthat reported identity \u2014 not directory coincidence \u2014 is what makes the\nbinding current. The id is always one of `items[]`'s ids: the list includes\nevery reported conversation.",
                 "properties": {
                   "activity": {
                     "$ref": "#/$defs/ConversationActivityV1"
                   },
                   "conversation_id": {
-                    "description": "The conversation the Session is bound to — one of `items[]`'s ids.",
+                    "description": "The conversation the Session is bound to \u2014 one of `items[]`'s ids.",
                     "type": "string"
                   }
                 },
@@ -920,7 +920,7 @@
                   },
                   {
                     "const": "inactive",
-                    "description": "Claude is not running for this conversation — either it finished, or\nthe Session's live Claude belongs to another one.",
+                    "description": "Claude is not running for this conversation \u2014 either it finished, or\nthe Session's live Claude belongs to another one.",
                     "type": "string"
                   },
                   {
@@ -931,14 +931,14 @@
                 ]
               },
               "ConversationItemV1": {
-                "description": "One conversation: identity plus bounded display metadata.\n\nThis is **the** conversation shape of the provider — returned here in\n`items[]`, and returned by `claude-code.messages` as `conversation` for the\nconversation whose page was read. The retired unit carried two projections\nof this (a `Candidate` with metadata and an `Identity` without), and the Web\nhad to join them back by id to render a header; that join is why this is\none shape now.",
+                "description": "One conversation: identity plus bounded display metadata.\n\nThis is **the** conversation shape of the provider \u2014 returned here in\n`items[]`, and returned by `claude-code.messages` as `conversation` for the\nconversation whose page was read. The retired unit carried two projections\nof this (a `Candidate` with metadata and an `Identity` without), and the Web\nhad to join them back by id to render a header; that join is why this is\none shape now.",
                 "properties": {
                   "cwd": {
-                    "description": "The cwd the transcript itself recorded — not the directory it was\nfound in, which is not a usable index.",
+                    "description": "The cwd the transcript itself recorded \u2014 not the directory it was\nfound in, which is not a usable index.",
                     "type": "string"
                   },
                   "id": {
-                    "description": "The conversation's identity — Claude's own session id.\n\nSpelled `id` rather than `claude_session_id` because the value is\nalready inside the `claude-code` provider namespace. **Identity, never\ndisplay**: it is stable for the transcript, is returned unchanged to\n`claude-code.messages` as `conversation_id`, and is never inferred from\na title, a cwd or a timestamp.",
+                    "description": "The conversation's identity \u2014 Claude's own session id.\n\nSpelled `id` rather than `claude_session_id` because the value is\nalready inside the `claude-code` provider namespace. **Identity, never\ndisplay**: it is stable for the transcript, is returned unchanged to\n`claude-code.messages` as `conversation_id`, and is never inferred from\na title, a cwd or a timestamp.",
                     "type": "string"
                   },
                   "preview": {
@@ -1129,7 +1129,7 @@
                 "type": "object"
               },
               "MessageContentV1": {
-                "description": "One block of a message's body.\n\nA union rather than a bare `String` so a later version can add a content\nkind — a summarized reasoning block is the one actually expected — without\nmaking every existing client treat a new block as prose it cannot read.",
+                "description": "One block of a message's body.\n\nA union rather than a bare `String` so a later version can add a content\nkind \u2014 a summarized reasoning block is the one actually expected \u2014 without\nmaking every existing client treat a new block as prose it cannot read.",
                 "oneOf": [
                   {
                     "description": "Prose. Carried verbatim: whether it is Markdown is the client's reading,\nand a provider that decided would be unable to change its mind.",
@@ -1268,7 +1268,7 @@
                 "oneOf": [
                   {
                     "const": "json",
-                    "description": "Serialized JSON — render preformatted, not as prose.",
+                    "description": "Serialized JSON \u2014 render preformatted, not as prose.",
                     "type": "string"
                   },
                   {
@@ -1367,7 +1367,7 @@
                   },
                   {
                     "const": "unknown",
-                    "description": "No result could be paired *and we cannot say why* — the call sits at a\npage edge and its result lies beyond the window this read searched.\n\nDeliberately distinct from [`ToolStatusV1::Running`]: \"still going\" and\n\"we did not look far enough\" are different facts, and presenting the\nsecond as the first is a claim the provider cannot support.",
+                    "description": "No result could be paired *and we cannot say why* \u2014 the call sits at a\npage edge and its result lies beyond the window this read searched.\n\nDeliberately distinct from [`ToolStatusV1::Running`]: \"still going\" and\n\"we did not look far enough\" are different facts, and presenting the\nsecond as the first is a claim the provider cannot support.",
                     "type": "string"
                   }
                 ]
@@ -1506,6 +1506,8 @@
       "retired_tools": [],
       "tools": [
         {
+          "name": "nession_coding_agent_list_providers",
+          "provider": "nession-coding-agent",
           "description": "List registered Coding Agent providers by ID and display name. See skill://nession-coding-agent/SKILL.md.",
           "input_schema": {
             "additionalProperties": false,
@@ -1519,7 +1521,6 @@
             ],
             "type": "object"
           },
-          "name": "nession_coding_agent_list_providers",
           "output_schema": {
             "$defs": {
               "ProviderDescriptor": {
@@ -1551,10 +1552,11 @@
               "result"
             ],
             "type": "object"
-          },
-          "provider": "nession-coding-agent"
+          }
         },
         {
+          "name": "nession_coding_agent_status",
+          "provider": "nession-coding-agent",
           "description": "Observe Coding Agent runtime candidates in a named Session. Accepts either <session_name> or <agent_id>:<session_name> matching agent_id. When bound, returns the exact ConversationRef usable directly with nession_coding_agent_get_conversation; otherwise returns binding_reason diagnostics and any last_verified_conversation_ref.",
           "input_schema": {
             "additionalProperties": false,
@@ -1578,7 +1580,6 @@
             ],
             "type": "object"
           },
-          "name": "nession_coding_agent_status",
           "output_schema": {
             "$defs": {
               "Binding": {
@@ -1669,6 +1670,15 @@
                   "provider_conversation_id"
                 ],
                 "type": "object"
+              },
+              "DeliveryGuarantee": {
+                "enum": [
+                  "native_rpc_ack",
+                  "hook_and_transcript_readback",
+                  "pty_write_only",
+                  "none"
+                ],
+                "type": "string"
               },
               "Discovery": {
                 "oneOf": [
@@ -1796,15 +1806,6 @@
                   "discovery"
                 ],
                 "type": "object"
-              },
-              "DeliveryGuarantee": {
-                "enum": [
-                  "native_rpc_ack",
-                  "hook_and_transcript_readback",
-                  "pty_write_only",
-                  "none"
-                ],
-                "type": "string"
               },
               "RecoveryHint": {
                 "enum": [
@@ -2001,10 +2002,11 @@
               "result"
             ],
             "type": "object"
-          },
-          "provider": "nession-coding-agent"
+          }
         },
         {
+          "name": "nession_coding_agent_enter",
+          "provider": "nession-coding-agent",
           "description": "Enter a new or explicitly named Coding Agent conversation in a Session (<session_name> or <agent_id>:<session_name> matching agent_id). See skill://nession-coding-agent/SKILL.md.",
           "input_schema": {
             "$defs": {
@@ -2050,12 +2052,33 @@
                   "storage_scope_id"
                 ],
                 "type": "object"
+              },
+              "RuntimeControlTransport": {
+                "enum": [
+                  "native_acp",
+                  "native_app_server",
+                  "native_stream_json",
+                  "managed_pty",
+                  "observed_pty",
+                  "observation_only"
+                ],
+                "type": "string"
               }
             },
             "additionalProperties": false,
             "properties": {
               "agent_id": {
                 "type": "string"
+              },
+              "control_transport": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/RuntimeControlTransport"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "conversation_ref": {
                 "anyOf": [
@@ -2093,7 +2116,6 @@
             ],
             "type": "object"
           },
-          "name": "nession_coding_agent_enter",
           "output_schema": {
             "$defs": {
               "ConversationRef": {
@@ -2239,10 +2261,11 @@
               "result"
             ],
             "type": "object"
-          },
-          "provider": "nession-coding-agent"
+          }
         },
         {
+          "name": "nession_coding_agent_submit",
+          "provider": "nession-coding-agent",
           "description": "Preferred prompt submission to a verified Coding Agent runtime in a Session (<session_name> or <agent_id>:<session_name> matching agent_id). Read the addressed conversation to confirm a new matching user message or correlated progress; reconcile the same operation_request_id before retrying.",
           "input_schema": {
             "$defs": {
@@ -2328,7 +2351,6 @@
             ],
             "type": "object"
           },
-          "name": "nession_coding_agent_submit",
           "output_schema": {
             "$defs": {
               "ConversationRef": {
@@ -2460,10 +2482,11 @@
               "result"
             ],
             "type": "object"
-          },
-          "provider": "nession-coding-agent"
+          }
         },
         {
+          "name": "nession_coding_agent_cancel",
+          "provider": "nession-coding-agent",
           "description": "Request cancellation of the addressed Coding Agent turn in a Session (<session_name> or <agent_id>:<session_name> matching agent_id).",
           "input_schema": {
             "$defs": {
@@ -2551,7 +2574,6 @@
             ],
             "type": "object"
           },
-          "name": "nession_coding_agent_cancel",
           "output_schema": {
             "$defs": {
               "CancelOutcome": {
@@ -2572,10 +2594,11 @@
               "result"
             ],
             "type": "object"
-          },
-          "provider": "nession-coding-agent"
+          }
         },
         {
+          "name": "nession_coding_agent_exit",
+          "provider": "nession-coding-agent",
           "description": "Exit the verified Coding Agent runtime in a Session (<session_name> or <agent_id>:<session_name> matching agent_id) while preserving the Session shell.",
           "input_schema": {
             "$defs": {
@@ -2657,7 +2680,6 @@
             ],
             "type": "object"
           },
-          "name": "nession_coding_agent_exit",
           "output_schema": {
             "$defs": {
               "ExitOutcome": {
@@ -2678,11 +2700,12 @@
               "result"
             ],
             "type": "object"
-          },
-          "provider": "nession-coding-agent"
+          }
         },
         {
-          "description": "Page through recent conversations in authorized storage. The optional session argument (<session_name> or <agent_id>:<session_name>) resolves that Session's authorized HistoryScope storage — it does NOT filter strictly to conversations currently bound to that Session runtime.",
+          "name": "nession_coding_agent_list_conversations",
+          "provider": "nession-coding-agent",
+          "description": "Page through recent conversations in authorized storage. The optional session argument (<session_name> or <agent_id>:<session_name>) resolves that Session's authorized HistoryScope storage \u2014 it does NOT filter strictly to conversations currently bound to that Session runtime.",
           "input_schema": {
             "additionalProperties": false,
             "properties": {
@@ -2732,7 +2755,6 @@
             ],
             "type": "object"
           },
-          "name": "nession_coding_agent_list_conversations",
           "output_schema": {
             "$defs": {
               "Activity": {
@@ -2871,10 +2893,11 @@
               "result"
             ],
             "type": "object"
-          },
-          "provider": "nession-coding-agent"
+          }
         },
         {
+          "name": "nession_coding_agent_get_conversation",
+          "provider": "nession-coding-agent",
           "description": "Read an ordered page from an explicitly selected conversation.",
           "input_schema": {
             "$defs": {
@@ -2945,7 +2968,6 @@
             ],
             "type": "object"
           },
-          "name": "nession_coding_agent_get_conversation",
           "output_schema": {
             "$defs": {
               "Activity": {
@@ -3226,8 +3248,7 @@
               "result"
             ],
             "type": "object"
-          },
-          "provider": "nession-coding-agent"
+          }
         }
       ]
     },

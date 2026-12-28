@@ -442,6 +442,7 @@ async fn native_claude_manual_observation_only_and_stream_json_zero_leak() {
             expected_session_instance_id: instance_id,
             provider_id: CLAUDE_PROVIDER_ID.into(),
             mode: EnterMode::New,
+            control_transport: None,
         })
         .await
         .expect("enter managed real claude stream-json")

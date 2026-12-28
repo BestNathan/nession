@@ -433,6 +433,7 @@ async fn native_codex_pending_enter_reconciles_writer_claim() {
         operation_request_id: "wrong-version".into(),
         mode: EnterAction::New,
         conversation_ref: None,
+        control_transport: None,
     };
     assert_eq!(
         wrong_version.enter(arguments).await,
@@ -449,6 +450,7 @@ async fn native_codex_pending_enter_reconciles_writer_claim() {
             operation_request_id: "delayed-enter".into(),
             mode: EnterAction::New,
             conversation_ref: None,
+            control_transport: None,
         })
         .await
         .unwrap();
@@ -606,6 +608,7 @@ async fn native_codex_tui_rpc_roundtrip_refuses_busy_and_resumes() {
                     EnterAction::New
                 },
                 conversation_ref,
+                control_transport: None,
             }
         };
     let exit_arguments = |request: &str, guard: &GuardedRuntime| ExitArguments {
@@ -1150,6 +1153,7 @@ async fn native_codex_reattaches_after_service_recreation_and_cleans_socket_on_e
             mode: EnterAction::New,
             conversation_ref: None,
             operation_request_id: "reattach-enter".into(),
+            control_transport: None,
         })
         .await
         .expect("enter native codex");
