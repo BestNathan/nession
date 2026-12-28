@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [main, staging]
     paths:
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - '.pnpmfile.cjs'
       - 'pages/**'
       - '.github/workflows/ci-pages.yml'
       - 'e2e/tests/browser/pages-*.spec.ts'
@@ -13,7 +17,8 @@ on:
       - 'e2e/pagesGlobalSetup.mjs'
       - 'e2e/helpers/pagesStandalone.ts'
       - 'e2e/playwright.pages.config.ts'
-      - 'e2e/package*.json'
+      - 'e2e/package.json'
+      - 'e2e/pnpm-lock.yaml'
       - 'e2e/runner/cli-selftest.mjs'
 
 permissions:
@@ -35,14 +40,37 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-          cache: npm
-          cache-dependency-path: pages/package-lock.json
+      - name: Enable the project-pinned pnpm on Node 24
+        id: pnpm_runtime
+        run: |
+          echo "abi=$(node -p 'process.versions.modules')" >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/pnpm-bin"
+          corepack enable pnpm --install-directory "$RUNNER_TEMP/pnpm-bin"
+          echo "$RUNNER_TEMP/pnpm-bin" >> "$GITHUB_PATH"
+          echo "npm_config_store_dir=$RUNNER_TEMP/pnpm-store" >> "$GITHUB_ENV"
+      - name: Cache pnpm content store
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/pnpm-store
+          key: pnpm-${{ runner.os }}-${{ runner.arch }}-node24-abi${{ steps.pnpm_runtime.outputs.abi }}-${{ hashFiles('package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.pnpmfile.cjs', 'pages/pnpm-lock.yaml') }}
+      - name: Verify native offline projection before installing dependencies
+        run: ./gates/run pages-native-offline
       - name: Install locked Pages dependencies
         working-directory: pages
-        run: npm ci --ignore-scripts
+        run: |
+             if [[ -f package-lock.json && ! -e ../pnpm-workspace.yaml ]]; then
+               npm ci --ignore-scripts
+             else
+               pnpm --dir .. --filter @nession/pages --fail-if-no-match install --frozen-lockfile --ignore-scripts
+             fi
       - name: Verify standalone projection, types and import boundary
         working-directory: pages
-        run: npm run check
+        run: |
+          if [[ -f package-lock.json && ! -e ../pnpm-workspace.yaml ]]; then
+            npm run check
+          else
+            pnpm run check
+          fi
       - name: Build sanitized Pages without network credentials
         env:
           PAGES_OFFLINE: '1'
@@ -83,24 +111,53 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-          cache: npm
-          cache-dependency-path: |
-            e2e/package-lock.json
-            pages/package-lock.json
+      - name: Enable the project-pinned pnpm on Node 24
+        id: pnpm_runtime
+        run: |
+          echo "abi=$(node -p 'process.versions.modules')" >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/pnpm-bin"
+          corepack enable pnpm --install-directory "$RUNNER_TEMP/pnpm-bin"
+          echo "$RUNNER_TEMP/pnpm-bin" >> "$GITHUB_PATH"
+          echo "npm_config_store_dir=$RUNNER_TEMP/pnpm-store" >> "$GITHUB_ENV"
+      - name: Cache pnpm content store
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/pnpm-store
+          key: pnpm-${{ runner.os }}-${{ runner.arch }}-node24-abi${{ steps.pnpm_runtime.outputs.abi }}-${{ hashFiles('package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.pnpmfile.cjs', 'e2e/pnpm-lock.yaml', 'pages/pnpm-lock.yaml') }}
       - name: Install isolated browser test dependencies
         working-directory: e2e
-        run: npm ci
+        run: |
+             if [[ -f package-lock.json && ! -e ../pnpm-workspace.yaml ]]; then
+               npm ci
+             else
+               pnpm --dir .. --filter nession-e2e --fail-if-no-match install --frozen-lockfile
+             fi
       - name: Install locked Pages build dependencies
         working-directory: pages
-        run: npm ci --ignore-scripts
+        run: |
+             if [[ -f package-lock.json && ! -e ../pnpm-workspace.yaml ]]; then
+               npm ci --ignore-scripts
+             else
+               pnpm --dir .. --filter @nession/pages --fail-if-no-match install --frozen-lockfile --ignore-scripts
+             fi
       - name: Install headless Chromium
         working-directory: e2e
-        run: npx playwright install --with-deps chromium
+        run: |
+             if [[ -f package-lock.json && ! -e ../pnpm-workspace.yaml ]]; then
+               npx playwright install --with-deps chromium
+             else
+               pnpm exec playwright install --with-deps chromium
+             fi
       # pagesGlobalSetup.ts runs the credential-free Pages build once, so every
       # browser scenario reads the actual Vite-compiled artifact from pages/dist.
       - name: Run standalone Pages browser scenarios (no product runtime)
         working-directory: e2e
-        run: npx playwright test --config playwright.pages.config.ts
+        run: |
+             if [[ -f package-lock.json && ! -e ../pnpm-workspace.yaml ]]; then
+               npx playwright test --config playwright.pages.config.ts
+             else
+               pnpm exec playwright test --config playwright.pages.config.ts
+             fi
       - name: Preserve frozen-baseline parity evidence
         if: always()
         uses: actions/upload-artifact@v4

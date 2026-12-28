@@ -30,6 +30,10 @@ on:
     # Do not launch browser E2E for docs or unrelated CI/agent workflow merges.
     # A relevant push still authenticates its exact merged-SHA selected plan.
     paths:
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - '.pnpmfile.cjs'
       - '.github/workflows/e2e-tests.yml'
       - 'crates/**'
       - 'web/**'
@@ -100,8 +104,19 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-          cache: 'npm'
-          cache-dependency-path: e2e/package-lock.json
+      - name: Enable the project-pinned pnpm on Node 24
+        id: pnpm_runtime
+        run: |
+          echo "abi=$(node -p 'process.versions.modules')" >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/pnpm-bin"
+          corepack enable pnpm --install-directory "$RUNNER_TEMP/pnpm-bin"
+          echo "$RUNNER_TEMP/pnpm-bin" >> "$GITHUB_PATH"
+          echo "npm_config_store_dir=$RUNNER_TEMP/pnpm-store" >> "$GITHUB_ENV"
+      - name: Cache pnpm content store
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/pnpm-store
+          key: pnpm-${{ runner.os }}-${{ runner.arch }}-node24-abi${{ steps.pnpm_runtime.outputs.abi }}-${{ hashFiles('package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.pnpmfile.cjs', 'web/pnpm-lock.yaml', 'e2e/pnpm-lock.yaml') }}
 
       - name: Resolve linked Issue E2E obligations
         if: github.event_name == 'pull_request' && steps.selected-capability.outputs.available == 'true'
@@ -236,7 +251,7 @@ jobs:
         if: steps.impact.outputs.browsers != 'false'
         with:
           path: ${{ github.workspace }}/.cache/ms-playwright
-          key: playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('e2e/package-lock.json') }}
+          key: playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('e2e/pnpm-lock.yaml', 'e2e/package-lock.json') }}
 
       # Install Playwright + Chromium only (skip Firefox/WebKit). A tooling-only
       # not-required change provisions no browser runtime at all (#2478).
@@ -244,8 +259,17 @@ jobs:
         if: steps.impact.outputs.browsers != 'false'
         run: |
           cd e2e
-          npm ci
-          npx playwright install chromium
+          if [[ -f package-lock.json && ! -e ../pnpm-workspace.yaml ]]; then
+            npm ci
+            npx playwright install chromium
+          else
+            pnpm --dir .. --filter nession-e2e --fail-if-no-match install --frozen-lockfile
+            if [[ -f package-lock.json && ! -e ../pnpm-workspace.yaml ]]; then
+              npx playwright install chromium
+            else
+              pnpm exec playwright install chromium
+            fi
+          fi
           # The pinned Ubuntu runner already provides launch-time libraries.
           # Verify them by actually launching Chromium; missing dependencies
           # fail closed instead of silently passing a cache hit. Do not run
@@ -253,11 +277,17 @@ jobs:
           node -e 'const { chromium } = require("@playwright/test"); chromium.launch({ timeout: 30000 }).then(browser => browser.close()).catch(error => { console.error(error); process.exitCode = 1; })'
 
       # ── Web build transport (#1876) ────────────────────────────────
-      # npm ci is still required: vite preview and its /api + /ws proxy run
+      # pnpm install --frozen-lockfile is still required: vite preview and its /api + /ws proxy run
       # from local node_modules. Reusing dist does not replace those packages.
       - name: Install Web preview dependencies
         if: steps.impact.outputs.browsers != 'false'
-        run: cd web && npm ci
+        run: |
+             cd web
+             if [[ -f package-lock.json && ! -e ../pnpm-workspace.yaml ]]; then
+               npm ci
+             else
+               pnpm --dir .. --filter nession-web --fail-if-no-match install --frozen-lockfile
+             fi
 
       # Never expose a GH_TOKEN to PR-head scripts. Only trusted main-push
       # code may consult an already-successful same-SHA Quality producer; no
@@ -273,7 +303,7 @@ jobs:
 
       - name: Build Web on cold/mismatched artifact
         if: steps.web-dist.outputs.hit != 'true' && steps.impact.outputs.browsers != 'false'
-        run: cd web && npm run build
+        run: cd web && if [[ -f package-lock.json && ! -e ../pnpm-workspace.yaml ]]; then npm run build; else pnpm run build; fi
 
       - name: Verify runnable Web preview and proxy parity
         if: steps.impact.outputs.browsers != 'false'
