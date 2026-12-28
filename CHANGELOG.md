@@ -2046,3 +2046,10 @@
 - Categories: app, interaction, navigation, ownership, terminal, touch
 - Reason: Record #4877 (PR #5734, ce544a322a5244719144fb01db7633807cdb6bc6): App Terminal Reference access via Capsule + -> References Peek with zero Terminal tap/long-press takeover and TerminalRegion popover gesture isolation
 - Source: https://github.com/BestNathan/nession/issues/4877
+
+## 2026-12-28T05:13:41Z | update | Nession CI, E2E and acceptance qualification timing
+- Path: topics/workflows/nession-ci-e2e-and-acceptance-qualification-timing.md
+- Topic: workflows
+- Categories: acceptance, ci, e2e, release
+- Reason: Record #4580 (PRs #5736/#5738/#5741/#5743/#5745/#5747): Full Regression V2 unified controller, exact-SHA qualification, non-blocking convergence, failure-intake/fix-verification loop, and verified main canary/replay receipts (52202266691, 52202510289/1, 52217006138, 52217376212, 52217677459); orphan scheduler cutover deferred pending shadow-parity soak
+- Source: https://github.com/BestNathan/nession/issues/4580
