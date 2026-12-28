@@ -2,6 +2,7 @@ import { Clock, FileCog, FileText, FolderKanban, Settings2, Shield, UserRound, t
 import { agyView } from '@/capabilities/agy';
 import { chromeView } from '@/capabilities/chrome';
 import { claudeCodeView } from '@/capabilities/claude-code';
+import { codingAgentView } from '@/capabilities/coding-agent';
 import { gitView } from '@/capabilities/git';
 import { PROJECT_CAPABILITY_ID } from '@/capabilities/project';
 import { ProjectWorkspace } from './ProjectWorkspaceView';
@@ -58,6 +59,7 @@ export const WORKSPACE_VIEW_BINDINGS: readonly WorkspaceViewBinding[] = [
   })),
   agyView,
   claudeCodeView,
+  codingAgentView,
   gitView,
   chromeView,
   {

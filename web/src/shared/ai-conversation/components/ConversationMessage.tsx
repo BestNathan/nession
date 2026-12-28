@@ -28,11 +28,16 @@
  */
 
 import { memo, type ReactNode } from 'react'
+import { FileText, Image as ImageIcon, Paperclip } from 'lucide-react'
 import { cn } from '@/shared/lib/utils'
-import { formatClockTime } from '@/shared/lib/format'
+import { formatClockTime, formatSize } from '@/shared/lib/format'
 import { chromeSansRole } from '@/shared/typography/chromeRoles'
 import { ChatMarkdown } from '@/shared/markdown/ChatMarkdown'
-import type { AIMessageItem } from '../model/conversation'
+import type {
+  AIAttachmentContent,
+  AIConversationContent,
+  AIMessageItem,
+} from '../model/conversation'
 
 /**
  * A message's blocks as Markdown source.
@@ -46,6 +51,94 @@ function contentOf(item: AIMessageItem): string {
   return item.content
     .map((block) => (block.type === 'text' ? block.text : '_An unreadable block was here._'))
     .join('\n\n')
+}
+
+function hasStructuredExtras(content: readonly AIConversationContent[]): boolean {
+  return content.some(
+    (block) => block.type === 'attachment' || (block.type === 'text' && block.truncated === true),
+  )
+}
+
+function AttachmentBlock({ block }: { block: AIAttachmentContent }) {
+  const Icon =
+    block.attachmentKind === 'image'
+      ? ImageIcon
+      : block.attachmentKind === 'file'
+        ? FileText
+        : Paperclip
+  const meta: string[] = []
+  if (block.mimeType) {
+    meta.push(block.mimeType)
+  }
+  if (typeof block.byteSize === 'number' && block.byteSize >= 0) {
+    meta.push(formatSize(block.byteSize))
+  }
+  if (block.truncated) {
+    meta.push('Truncated')
+  }
+  return (
+    <div
+      data-testid="conversation-attachment"
+      data-attachment-kind={block.attachmentKind}
+      className={cn(
+        'inline-flex max-w-full min-w-0 items-center gap-[length:var(--nession-shell-space-2)] rounded-[var(--nession-radius-surface)] border border-border bg-muted/40 px-[length:var(--nession-shell-space-2)] py-[length:var(--nession-shell-space-1)]',
+        chromeSansRole('metadata'),
+      )}
+    >
+      <Icon aria-hidden className="size-[length:var(--nession-icon-sm)] shrink-0 text-muted-foreground" />
+      <span className="truncate text-foreground">{block.displayName}</span>
+      {meta.length > 0 ? (
+        <span className="shrink-0 text-muted-foreground">{meta.join(' · ')}</span>
+      ) : null}
+    </div>
+  )
+}
+
+function MessageBlocks({
+  item,
+  streaming,
+}: {
+  item: AIMessageItem
+  streaming: boolean
+}) {
+  if (!hasStructuredExtras(item.content)) {
+    return <ChatMarkdown text={contentOf(item)} streaming={streaming} />
+  }
+
+  return (
+    <div className="flex min-w-0 flex-col gap-[length:var(--nession-shell-space-2)]">
+      {item.content.map((block, index) => {
+        if (block.type === 'attachment') {
+          return <AttachmentBlock key={`att-${index}`} block={block} />
+        }
+        if (block.type === 'text') {
+          return (
+            <div key={`txt-${index}`} className="flex min-w-0 flex-col gap-[length:var(--nession-shell-space-1)]">
+              <ChatMarkdown
+                text={block.text}
+                streaming={streaming && index === item.content.length - 1}
+              />
+              {block.truncated ? (
+                <p
+                  data-testid="conversation-block-truncated"
+                  className={cn('text-muted-foreground', chromeSansRole('caption'))}
+                >
+                  Content truncated
+                </p>
+              ) : null}
+            </div>
+          )
+        }
+        return (
+          <ChatMarkdown
+            key={`unk-${index}`}
+            text="_An unreadable block was here._"
+            streaming={false}
+          />
+        )
+      })}
+    </div>
+  )
 }
 
 /**
@@ -83,11 +176,11 @@ function MessageFrame({
       // The user's bubble stays content-sized, because a short prompt should be
       // a short bubble.
       className={cn(
-        'flex min-w-0 flex-col gap-1',
+        'flex min-w-0 flex-col gap-[length:var(--nession-shell-space-1)]',
         align === 'end' ? 'items-end' : 'items-stretch',
       )}
     >
-      <div className="flex items-baseline gap-2">
+      <div className="flex items-baseline gap-[length:var(--nession-shell-space-2)]">
         <span className={cn('text-muted-foreground', chromeSansRole('metadata'))}>{label}</span>
         {time ? (
           <time
@@ -120,12 +213,12 @@ export const UserMessage = memo(function UserMessage({ item }: { item: AIMessage
         // width, so the bubble keeps its proportion when the surface narrows —
         // and App states a wider fraction without this component changing.
         className={cn(
-          'min-w-0 rounded-[var(--nession-radius-surface)] px-3 py-2',
+          'min-w-0 rounded-[var(--nession-radius-surface)] px-[length:var(--nession-shell-space-3)] py-[length:var(--nession-shell-space-2)]',
           'bg-[var(--nession-conversation-user-surface)] text-[var(--nession-conversation-user-foreground)]',
         )}
         style={{ maxWidth: 'var(--nession-conversation-bubble-max-width)' }}
       >
-        <ChatMarkdown text={contentOf(item)} streaming={false} />
+        <MessageBlocks item={item} streaming={false} />
       </div>
     </MessageFrame>
   )
@@ -151,7 +244,7 @@ export const AssistantMessage = memo(function AssistantMessage({
         className="min-w-0 text-[var(--nession-conversation-assistant-foreground)]"
         style={{ maxWidth: 'var(--nession-conversation-reading-column-max)' }}
       >
-        <ChatMarkdown text={contentOf(item)} streaming={streaming} />
+        <MessageBlocks item={item} streaming={streaming} />
       </div>
     </MessageFrame>
   )

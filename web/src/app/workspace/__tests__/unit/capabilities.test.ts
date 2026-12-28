@@ -43,10 +43,12 @@ describe('workspace capability providers', () => {
       'timers',
       'agy',
       'claude-code',
+      'coding-agent',
       'git',
       'terminal-keys',
       'project',
       'quick-commands',
+      'references',
       'chrome',
     ]);
   });

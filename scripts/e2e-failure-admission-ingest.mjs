@@ -92,10 +92,20 @@ function buildObservations(record) {
     }
   }
   if (!observations.length) {
-    observations.push({
-      authenticated: true, source, artifact, classification: 'setup_or_ci_error',
-      results: [{ test_id: 'full-regression-report', kind: 'environment_error', actionable: false }],
-    });
+    const flakyItems = record.candidate.results.filter(item => (item.flaky ?? 0) > 0);
+    if (flakyItems.length > 0) {
+      for (const item of flakyItems) {
+        observations.push({
+          authenticated: true, source, artifact, classification: 'flaky_only_not_pass',
+          results: [{ test_id: item.id, kind: 'flaky_only', actionable: false }],
+        });
+      }
+    } else {
+      observations.push({
+        authenticated: true, source, artifact, classification: 'setup_or_ci_error',
+        results: [{ test_id: 'full-regression-report', kind: 'environment_error', actionable: false }],
+      });
+    }
   }
   return observations;
 }
@@ -172,6 +182,19 @@ function selfTest() {
     const triage = ingestRecord(noSignatures, root, { now: '2026-10-24T12:03:00Z' });
     assert.equal(triage.outcomes[0].status, 'TRIAGE_REQUIRED');
     assert.equal(triage.dispatch_allowed, false);
+    // #4580 SC-06: failed=0 with flaky>0 must never be misclassified as setup_or_ci_error.
+    const flakyOnly = buildObservations({
+      ...record,
+      candidate: {
+        status: 'NON_PASS_OR_UNKNOWN_OBSERVED',
+        results: [{ id: 'agent-process-discovery', total: 2, failed: 0, skipped: 0, flaky: 1, expected: 1, other: 0 }],
+      },
+    });
+    assert.equal(flakyOnly.length, 1);
+    assert.equal(flakyOnly[0].classification, 'flaky_only_not_pass');
+    assert.equal(flakyOnly[0].results[0].kind, 'flaky_only');
+    assert.equal(flakyOnly[0].results[0].test_id, 'agent-process-discovery');
+    assert.equal(flakyOnly[0].results[0].actionable, false);
     console.log('e2e-failure-admission-ingest self-test: PASS');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 }

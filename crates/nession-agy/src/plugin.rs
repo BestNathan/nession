@@ -251,20 +251,15 @@ mod tests {
         let log_path = dir.path().join("history.jsonl");
 
         // 1. Outside a Nession Session -> does nothing, does not create file.
-        let mut outside = Command::new(&script_path)
+        // The hook can exit before a pipe writer runs. Supply the event before spawning it.
+        let event = dir.path().join("outside.json");
+        std::fs::write(&event, br#"{"hookEventName":"SessionStart"}"#).unwrap();
+        let out = Command::new(&script_path)
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("spawn outside");
-        outside
-            .stdin
-            .as_mut()
-            .unwrap()
-            .write_all(b"{\"hookEventName\":\"SessionStart\"}")
-            .unwrap();
-        let out = outside.wait_with_output().expect("wait outside");
+            .stdin(std::fs::File::open(event).unwrap())
+            .output()
+            .expect("run outside");
         assert!(out.status.success());
         assert!(out.stdout.is_empty());
         assert!(!log_path.exists());

@@ -251,3 +251,127 @@ fn snapshot_quality_str(q: SnapshotQuality) -> &'static str {
         SnapshotQuality::Unsupported => "unsupported",
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn valid_doc() -> serde_json::Value {
+        json!({
+            "revision": 1,
+            "enabled": true,
+            "policies": {
+                "runtime-mem": {
+                    "id": "runtime-mem",
+                    "name": "Runtime Memory",
+                    "revision": 1,
+                    "enabled": true,
+                    "local_snapshot": true,
+                    "interval": { "secs": 30, "nanos": 0 },
+                    "delivery": "best_effort",
+                    "temporality": "cumulative",
+                    "signals": { "metrics": true, "logs": true, "traces": false },
+                    "destinations": []
+                }
+            },
+            "destinations": {},
+            "global_bindings": {
+                "runtime": "runtime-mem",
+                "business": "runtime-mem"
+            },
+            "node_overrides": {}
+        })
+    }
+
+    #[tokio::test]
+    async fn agent_telemetry_controller_apply_snapshot_status_and_fencing() {
+        let dir = std::env::temp_dir().join(format!("nession-agent-tel-{}", uuid::Uuid::new_v4()));
+        let policy_path = dir.join("telemetry-policy.json");
+        let spool_path = dir.join("telemetry-spool.db");
+        let scopes = vec![
+            nession_runtime::telemetry_sink::ws_runtime_scope_spec(),
+            crate::git_telemetry::git_capability_scope_spec(),
+        ];
+        let telemetry = TelemetryBuilder::new(
+            ResourceConfig::new(
+                ServiceRole::Agent,
+                env!("CARGO_PKG_VERSION"),
+                DeploymentEnvironment::Development,
+            ),
+            TelemetryConfig::disabled(),
+        )
+        .with_scopes(scopes.clone())
+        .build()
+        .unwrap();
+
+        let ctrl = AgentTelemetryController::new(
+            "agent-test",
+            telemetry,
+            scopes,
+            Some(policy_path.clone()),
+            Some(spool_path),
+        );
+        assert!(ctrl.spool().is_some());
+        assert!(!ctrl.status().enabled);
+        assert_eq!(ctrl.snapshot().node_id, "agent-test");
+
+        // Malformed doc rejected
+        let bad = ctrl
+            .apply(AgentTelemetryApplyPayload {
+                revision: 1,
+                document: json!("bad"),
+                self_endpoints: Vec::new(),
+            })
+            .await;
+        assert!(!bad.ok);
+        assert_eq!(bad.error_kind.as_deref(), Some("invalid"));
+
+        // Valid rev 1 applied and persisted
+        let ok = ctrl
+            .apply(AgentTelemetryApplyPayload {
+                revision: 1,
+                document: valid_doc(),
+                self_endpoints: Vec::new(),
+            })
+            .await;
+        assert!(ok.ok);
+        assert_eq!(ok.applied_revision, 1);
+        assert!(policy_path.exists());
+        assert!(ctrl.status().enabled);
+
+        // Stale rev 1 rejected
+        let stale = ctrl
+            .apply(AgentTelemetryApplyPayload {
+                revision: 1,
+                document: valid_doc(),
+                self_endpoints: Vec::new(),
+            })
+            .await;
+        assert!(!stale.ok);
+        assert_eq!(stale.error_kind.as_deref(), Some("stale_revision"));
+
+        // Validation failure (unknown class) retains last good rev 1
+        let mut unknown_class = valid_doc();
+        unknown_class["global_bindings"]["no-such-class"] = json!("runtime-mem");
+        let rejected = ctrl
+            .apply(AgentTelemetryApplyPayload {
+                revision: 2,
+                document: unknown_class,
+                self_endpoints: Vec::new(),
+            })
+            .await;
+        assert!(!rejected.ok);
+        assert_eq!(rejected.applied_revision, 1);
+        assert!(ctrl.telemetry().is_enabled());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn agent_telemetry_controller_default_for_node_is_disabled() {
+        let ctrl = AgentTelemetryController::default_for_node("standalone-1");
+        assert!(!ctrl.status().enabled);
+        assert!(ctrl.spool().is_none());
+        assert_eq!(ctrl.snapshot().quality, "disabled");
+    }
+}

@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 22,
-    "entries": 2319,
-    "references": 1490,
+    "entries": 2340,
+    "references": 1493,
     "unresolved": 0
   },
   "crates": [
@@ -434,6 +434,12 @@
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 1062
+    },
+    {
+      "file": "crates/nession-agent/src/telemetry_controller.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 255
     },
     {
       "file": "crates/nession-agent/src/test_support.rs",
@@ -8941,6 +8947,46 @@
       "disposition": "e2e-runtime"
     },
     {
+      "file": "e2e/acceptance/cases/5707/SC-01/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/5707/SC-02/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/5707/SC-03/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/5707/SC-04/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/5707/SC-05/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/5707/SC-06/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/5707/SC-07/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/5707/SC-08/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
       "file": "e2e/acceptance/cases/5719/SC-01/verify.cjs",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
@@ -9242,6 +9288,11 @@
     },
     {
       "file": "e2e/tests/browser/mcp-oauth-authorize-csp.spec.ts",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/tests/browser/native-coding-agent-workspace.spec.ts",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
     },
@@ -10491,6 +10542,11 @@
       "disposition": "web-unit"
     },
     {
+      "file": "web/src/app/fixture/__tests__/unit/fixtureCodingAgent.test.ts",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
       "file": "web/src/app/fixture/__tests__/unit/fixtureConversation.test.ts",
       "owner": "web vitest",
       "disposition": "web-unit"
@@ -10746,7 +10802,27 @@
       "disposition": "web-unit"
     },
     {
+      "file": "web/src/capabilities/coding-agent/__tests__/integration/NativeCodingAgentWorkspace.test.tsx",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
+      "file": "web/src/capabilities/coding-agent/__tests__/unit/capabilities.test.ts",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
       "file": "web/src/capabilities/coding-agent/__tests__/unit/CodingAgentPlugin.test.ts",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
+      "file": "web/src/capabilities/coding-agent/__tests__/unit/projection.test.ts",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
+      "file": "web/src/capabilities/coding-agent/__tests__/unit/streamReducer.test.ts",
       "owner": "web vitest",
       "disposition": "web-unit"
     },
@@ -10882,6 +10958,11 @@
     },
     {
       "file": "web/src/capabilities/files/__tests__/unit/FilesPlugin.test.ts",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
+      "file": "web/src/capabilities/files/__tests__/unit/filesReferenceContribution.test.ts",
       "owner": "web vitest",
       "disposition": "web-unit"
     },
@@ -11417,6 +11498,11 @@
     },
     {
       "file": "web/src/platform/terminal-runtime/__tests__/unit/terminalConfig.test.ts",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
+      "file": "web/src/platform/terminal-runtime/__tests__/unit/TerminalContentObserver.test.ts",
       "owner": "web vitest",
       "disposition": "web-unit"
     },
@@ -12007,6 +12093,26 @@
     },
     {
       "file": "web/src/product/terminal/patterns/__tests__/integration/TerminalSurface.test.tsx",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
+      "file": "web/src/product/terminal/reference/__tests__/integration/TerminalReferenceInteraction.test.tsx",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
+      "file": "web/src/product/terminal/reference/__tests__/unit/referenceEngine.test.ts",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
+      "file": "web/src/product/terminal/reference/__tests__/unit/referenceLifecycle.test.ts",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
+      "file": "web/src/product/terminal/reference/__tests__/unit/referencePerformance.test.ts",
       "owner": "web vitest",
       "disposition": "web-unit"
     },
@@ -13062,6 +13168,24 @@
       "effect": "delete",
       "disposition": "test-runtime-root",
       "reference": "if let Err(e) = std::fs::remove_file(&bin) {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-agent/src/telemetry_controller.rs",
+      "line": 288,
+      "kind": "temp-dir",
+      "effect": "resolve/read",
+      "disposition": "path-string-fixture",
+      "reference": "let dir = std::env::temp_dir().join(format!(\"nession-agent-tel-{}\", uuid::Uuid::new_v4()));",
+      "replacement": "serialized path string, not a resolved host resource"
+    },
+    {
+      "file": "crates/nession-agent/src/telemetry_controller.rs",
+      "line": 367,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "test-runtime-root",
+      "reference": "let _ = std::fs::remove_dir_all(&dir);",
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {
@@ -14290,25 +14414,16 @@
     },
     {
       "file": "crates/nession-agy/src/plugin.rs",
-      "line": 254,
+      "line": 257,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
-      "reference": "let mut outside = Command::new(&script_path)",
+      "reference": "let out = Command::new(&script_path)",
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {
       "file": "crates/nession-agy/src/plugin.rs",
-      "line": 259,
-      "kind": "process-spawn",
-      "effect": "execute",
-      "disposition": "test-runtime-root",
-      "reference": ".spawn()",
-      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
-    },
-    {
-      "file": "crates/nession-agy/src/plugin.rs",
-      "line": 273,
+      "line": 268,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14317,7 +14432,7 @@
     },
     {
       "file": "crates/nession-agy/src/plugin.rs",
-      "line": 281,
+      "line": 276,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -19419,6 +19534,15 @@
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {
+      "file": "crates/nession-server/tests/integration/telemetry_capability.rs",
+      "line": 791,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let handle = tokio::spawn(async move {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
       "file": "crates/nession-server/tests/integration/timer_definitions.rs",
       "line": 72,
       "kind": "process-spawn",
@@ -22417,7 +22541,7 @@
     },
     {
       "file": "e2e/tests/browser/terminal-io.spec.ts",
-      "line": 435,
+      "line": 437,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "runtime-constant",
@@ -22426,7 +22550,7 @@
     },
     {
       "file": "e2e/tests/browser/terminal-io.spec.ts",
-      "line": 973,
+      "line": 975,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "runtime-constant",
@@ -25662,6 +25786,15 @@
       "effect": "resolve/read",
       "disposition": "pure-unit",
       "reference": "serverUrl: 'http://127.0.0.1:8080',",
+      "replacement": "Vitest unit environment (no host resource)"
+    },
+    {
+      "file": "web/src/product/terminal/reference/__tests__/unit/referenceEngine.test.ts",
+      "line": 240,
+      "kind": "fixed-port",
+      "effect": "resolve/read",
+      "disposition": "pure-unit",
+      "reference": "expect(isAllowedExternalUrl('http://localhost:3000')).toBe(true);",
       "replacement": "Vitest unit environment (no host resource)"
     },
     {

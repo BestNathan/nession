@@ -34,6 +34,7 @@ import {
   type TerminalSemanticKey,
 } from '../interaction/TerminalInteractionController';
 import { TerminalGeometry } from '../view/TerminalGeometry';
+import { TerminalContentObserver } from '../TerminalContentObserver';
 import type { FontSizeManager } from '../xterm/FontSizeManager';
 import type {
   TerminalDisposable,
@@ -241,6 +242,7 @@ export class TerminalController {
   private clipboardProtocol: TerminalClipboardProtocol | null = null;
   private clipboardHost: TerminalDisposable | null = null;
   private clipboardEffects: ClipboardEffectPort | null = null;
+  private readonly _contentObserver: TerminalContentObserver;
   private hostPasteCleanup: (() => void) | null = null;
   private titleUnsub: (() => void) | null = null;
   private transportBindingUnsub: (() => void) | null = null;
@@ -307,6 +309,8 @@ export class TerminalController {
     this.transportFactory = transportFactory;
     this.options = options;
     this.instance = new XtermEmulator(options);
+    this._contentObserver = new TerminalContentObserver();
+    this._contentObserver.attach(this.instance, 'attach');
     this.writer = this.createWriter();
     this._terminal = this.instance.terminal;
     this.installClipboardProtocol();
@@ -522,6 +526,7 @@ export class TerminalController {
     this.instance.dispose();
 
     this.instance = new XtermEmulator(this.options);
+    this._contentObserver.attach(this.instance, 'reset');
     this.writer = this.createWriter();
     this._terminal = this.instance.terminal;
     // A new parser needs the protocol handlers re-bound; the offer and any
@@ -571,6 +576,11 @@ export class TerminalController {
 
   get sessionId(): string {
     return this.session.id;
+  }
+
+  /** Business-neutral logical-line & passive hit-test observer (#4877). */
+  get contentObserver(): TerminalContentObserver {
+    return this._contentObserver;
   }
 
   // ── Lifecycle ───────────────────────────────────────────────────────────
@@ -975,6 +985,7 @@ export class TerminalController {
     this.clipboardHost = null;
     this.clipboardProtocol?.dispose();
     this.clipboardProtocol = null;
+    this._contentObserver.dispose();
     this.writer.dispose();
     this.instance.dispose();
   }

@@ -90,7 +90,7 @@ function TelemetryHeader({
 }) {
   const { status, config: doc, saving, loading, refresh } = tel;
   return (
-    <header className="flex flex-wrap items-center justify-between gap-[var(--nession-shell-space-2)]">
+    <div className="flex flex-wrap items-center justify-between gap-[var(--nession-shell-space-2)]">
       <div className="min-w-0">
         <h2 className={cn('text-foreground', chromeSansRole('body'))}>{title}</h2>
         {status ? (
@@ -115,7 +115,7 @@ function TelemetryHeader({
           Refresh
         </Button>
       </div>
-    </header>
+    </div>
   );
 }
 

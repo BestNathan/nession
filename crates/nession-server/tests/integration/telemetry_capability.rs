@@ -745,3 +745,127 @@ async fn sc06_security_negative_cases_and_fault_isolation() -> Result<(), Box<dy
     };
     Ok(())
 }
+
+async fn raw_http_post(
+    addr: std::net::SocketAddr,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> Result<(u16, String), Box<dyn std::error::Error>> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(addr).await?;
+    let mut req = format!(
+        "POST {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Length: {}\r\nConnection: close\r\n",
+        body.len()
+    );
+    for (k, v) in headers {
+        req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    req.push_str("\r\n");
+    stream.write_all(req.as_bytes()).await?;
+    stream.write_all(body).await?;
+    let mut buf = Vec::new();
+    stream.read_to_end(&mut buf).await?;
+    let text = String::from_utf8_lossy(&buf).into_owned();
+    let status = text
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(0);
+    Ok((status, text))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn otlp_http_endpoints_enforce_auth_limits_and_501() -> Result<(), Box<dyn std::error::Error>>
+{
+    let db = nession_server::db::Database::new(":memory:").await?;
+    let cfg = nession_common::config::ServerConfig {
+        listen_address: "127.0.0.1:0".to_owned(),
+        db_path: ":memory:".to_owned(),
+        auth_token: "srv-ingest-secret".to_owned(),
+        ..Default::default()
+    };
+    let mut server = nession_server::server::WebSocketServer::new(cfg, Arc::new(db)).await?;
+    let addr = server.local_addr()?;
+    let handle = tokio::spawn(async move {
+        let _ = server
+            .run(nession_common::readiness::Readiness::Unwatched)
+            .await;
+    });
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    // /v1/traces returns 501 Not Implemented
+    let (traces_status, _) = raw_http_post(addr, "/v1/traces", &[], b"").await?;
+    assert_eq!(traces_status, 501);
+
+    // Missing/wrong bearer rejected with 401 on /v1/logs and /v1/metrics
+    let (logs_no_auth, _) = raw_http_post(addr, "/v1/logs", &[], b"").await?;
+    assert_eq!(logs_no_auth, 401);
+    let (logs_bad_auth, _) =
+        raw_http_post(addr, "/v1/logs", &[("Authorization", "Bearer wrong")], b"").await?;
+    assert_eq!(logs_bad_auth, 401);
+    let (metrics_no_auth, _) = raw_http_post(addr, "/v1/metrics", &[], b"").await?;
+    assert_eq!(metrics_no_auth, 401);
+
+    // Valid bearer + valid OTLP protobuf accepted with 200
+    let logs_body = sample_usage_logs_proto("server", "evt-http-1", 10, 5);
+    let (logs_ok, _) = raw_http_post(
+        addr,
+        "/v1/logs",
+        &[
+            ("Authorization", "Bearer srv-ingest-secret"),
+            ("Content-Type", "application/x-protobuf"),
+        ],
+        &logs_body,
+    )
+    .await?;
+    assert_eq!(logs_ok, 200);
+
+    // Loop header rejected (4xx)
+    let (logs_loop, _) = raw_http_post(
+        addr,
+        "/v1/logs",
+        &[
+            ("Authorization", "Bearer srv-ingest-secret"),
+            ("Content-Type", "application/x-protobuf"),
+            (TELEMETRY_HOP_HEADER, "1"),
+        ],
+        &logs_body,
+    )
+    .await?;
+    assert!((400..500).contains(&logs_loop), "unexpected {logs_loop}");
+
+    // Malformed protobuf rejected (400)
+    let (logs_bad_pb, _) = raw_http_post(
+        addr,
+        "/v1/logs",
+        &[
+            ("Authorization", "Bearer srv-ingest-secret"),
+            ("Content-Type", "application/x-protobuf"),
+        ],
+        b"\xff\xff\xff",
+    )
+    .await?;
+    assert!(
+        (400..500).contains(&logs_bad_pb),
+        "unexpected {logs_bad_pb}"
+    );
+
+    // Valid metrics protobuf accepted
+    let metrics_body = ExportMetricsServiceRequest::default().encode_to_vec();
+    let (metrics_ok, _) = raw_http_post(
+        addr,
+        "/v1/metrics",
+        &[
+            ("Authorization", "Bearer srv-ingest-secret"),
+            ("Content-Type", "application/x-protobuf"),
+        ],
+        &metrics_body,
+    )
+    .await?;
+    assert_eq!(metrics_ok, 200);
+
+    handle.abort();
+    Ok(())
+}

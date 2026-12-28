@@ -32,16 +32,17 @@ export function useAppFilesFocusHandoff({
   const [handoffError, setHandoffError] = useState<string | null>(null);
   const handoff =
     focus?.capabilityId === 'files' && focus.resourceId
-      ? { path: focus.resourceId, line: focus.line, column: focus.column }
+      ? { path: focus.resourceId, line: focus.line, column: focus.column, resolved: focus.resolved === true }
       : null;
   const handoffKey = handoff
-    ? `${sessionId ?? ''}:${handoff.path}:${handoff.line ?? ''}:${handoff.column ?? ''}`
+    ? `${sessionId ?? ''}:${handoff.path}:${handoff.line ?? ''}:${handoff.column ?? ''}:${handoff.resolved ? 'r' : 'c'}`
     : null;
 
   const { navigateToPath, openFile } = nav;
   const handoffPath = handoff?.path;
   const handoffLine = handoff?.line;
   const handoffColumn = handoff?.column;
+  const handoffResolved = handoff?.resolved === true;
 
   useEffect(() => {
     if (!handoffKey || !fileOps || !handoffPath || !sessionId) {
@@ -54,6 +55,7 @@ export function useAppFilesFocusHandoff({
           path: handoffPath,
           line: handoffLine,
           column: handoffColumn,
+          ...(handoffResolved ? { resolved: true } : {}),
         });
         if (cancelled) {
           return;
@@ -82,7 +84,7 @@ export function useAppFilesFocusHandoff({
       cancelled = true;
     };
   }, [
-    handoffKey, handoffPath, handoffLine, handoffColumn,
+    handoffKey, handoffPath, handoffLine, handoffColumn, handoffResolved,
     fileOps, onFocusConsumed, navigateToPath, openFile, sessionId,
   ]);
 

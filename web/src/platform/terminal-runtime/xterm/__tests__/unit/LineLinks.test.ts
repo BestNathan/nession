@@ -24,7 +24,9 @@ function logicalLine(cells: LineCell[]): LogicalTerminalLine {
       });
     }
   }
-  return { text, cells: mapped };
+  const firstLine = mapped[0]?.bufferLine ?? 1;
+  const lastLine = mapped[mapped.length - 1]?.bufferLine ?? firstLine;
+  return { startBufferLine: firstLine, endBufferLine: lastLine, text, cells: mapped };
 }
 
 /** One width-1 cell per code unit, as a plain string occupies the buffer. */
