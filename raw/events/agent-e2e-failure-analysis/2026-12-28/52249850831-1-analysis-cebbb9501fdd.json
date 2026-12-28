@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "kind": "agent_execution_trace",
+  "identity": {
+    "workflow_id": "agent-e2e-failure-analysis",
+    "github_run_id": 52249850831,
+    "github_run_attempt": 1,
+    "unique_run_name": "52249850831-1-analysis-cebbb9501fdd",
+    "repository": "BestNathan/nession"
+  },
+  "task": {
+    "id": "analysis-cebbb9501fdd",
+    "type": "e2e-failure-analysis",
+    "issue": null,
+    "target_sha": "6fce4443c1e9154c924cdb236c23f68c24ff791b"
+  },
+  "agent": {
+    "id": "e2e-failure-analysis-claude-code",
+    "role": "analyst",
+    "provider": "claude-code",
+    "harness_sha256": null
+  },
+  "timing": {
+    "started_at": "2026-12-28T07:41:05.332Z",
+    "finished_at": "2026-12-28T07:41:27.931Z"
+  },
+  "coverage": {
+    "model": "unobserved",
+    "tools": "unobserved",
+    "skills": "unobserved",
+    "mcp": "unobserved"
+  },
+  "events": []
+}
