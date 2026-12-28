@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_run",
+  "target_sha": "3ae2f5900db6395af8ad840117dde5aeea53e9e7",
+  "run_id": 52368049510,
+  "run_attempt": 1,
+  "plan_digest": "cad02d12e69694565d9a4aa2d76fd93d0ed1d2f9b37105737e94b42f3da7b845",
+  "artifact_digest": "sha256:305530f8d74a942ba7840978fef185044891ecb6bbd921a6ba8179a1cbcd5983",
+  "results": [
+    {
+      "id": "native-coding-agent-workspace",
+      "result": "Pass",
+      "discovered": 6,
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 109
+    }
+  ]
+}
