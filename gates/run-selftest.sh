@@ -141,6 +141,12 @@ for cmd in cargo tmux node; do
   printf '#!/usr/bin/env bash\nexit 0\n' > "$E2E_BIN/$cmd"
   chmod +x "$E2E_BIN/$cmd"
 done
+cat > "$E2E_BIN/cargo" <<'EOF_E2E_CARGO'
+#!/usr/bin/env bash
+[[ "$*" == 'build --locked -p nession-server -p nession-agent' ]] || exit 2
+echo 'fixture: prepared browser runtime'
+exit "${E2E_BUILD_FIXTURE_EXIT:-0}"
+EOF_E2E_CARGO
 cat > "$E2E_BIN/pnpm" <<'EOF_E2E_PNPM'
 #!/usr/bin/env bash
 if [[ "$*" == '--dir web run build' ]]; then
@@ -170,6 +176,8 @@ e2e_adapter() {
     PATH="$E2E_BIN:$PATH" E2E_PLAYWRIGHT_FIXTURE_EXIT="$1" \
     "$E2E_FIXTURE/gates/checks/e2e-playwright.sh"
 }
+E2E_BUILD_FIXTURE_EXIT=1 capture 1 "$TMP_DIR/e2e-cold-build-fail.out" e2e_adapter 0
+assert_contains "$TMP_DIR/e2e-cold-build-fail.out" 'fixture: prepared browser runtime'
 capture 1 "$TMP_DIR/e2e-playwright-fail.out" e2e_adapter 1
 assert_contains "$TMP_DIR/e2e-playwright-fail.out" '[FAIL] e2e-playwright'
 assert_not_contains "$TMP_DIR/e2e-playwright-fail.out" '✓ e2e-playwright'
