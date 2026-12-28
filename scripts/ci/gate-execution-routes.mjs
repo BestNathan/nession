@@ -157,14 +157,23 @@ function commandParts(words) {
 
 function knownCommand(command) {
   const name = path.posix.basename(command);
-  return tool.has(name) || ['cargo','npm','npx'].includes(name) ? name : command;
+  return tool.has(name) || ['cargo','npm','npx','pnpm'].includes(name) ? name : command;
 }
 
-function packageManagerArgs(args) {
+function packageManagerArgs(args, command) {
   let index = 0;
   for (; args[index]?.startsWith('-'); index++) {
     const option = args[index];
     if (option === '--') { index++; break; }
+    if (command === 'pnpm') {
+      if (option === '--fail-if-no-match') continue;
+      if (option === '--dir' || option === '--filter') {
+        if (!args[index+1]) return null;
+        index++;
+        continue;
+      }
+      if (/^--(?:dir|filter)=.+$/.test(option)) continue;
+    }
     if (['--prefix','--workspace','-w','--cache','--loglevel','--registry'].includes(option)) {
       if (!args[index+1]) return null;
       index++;
@@ -244,7 +253,7 @@ export function auditExecutionRoutes({entries, read, gates, protectedGates = [],
       if (!executable) continue;
       const toolName = knownCommand(executable);
       // Shell setup in a compound Gate command is shared orchestration.
-      if (tool.has(toolName) || ['cargo','npm','npx'].includes(toolName) ||
+      if (tool.has(toolName) || ['cargo','npm','npx','pnpm'].includes(toolName) ||
           scriptPath.test(executable) || relativeShell.test(executable)) {
         declaredChecks.add([toolName, ...args].join(' '));
       }
@@ -316,15 +325,16 @@ export function auditExecutionRoutes({entries, read, gates, protectedGates = [],
           pinnedPrometheusProbe(read(file).toString('utf8'), line)) continue;
       const analytics = file === quality && job === analyticsProducer.job &&
         step === analyticsProducer.step && invocation === analyticsProducer.command;
-      const packageArgs = ['npm','npx'].includes(command) ? packageManagerArgs(args) : [];
+      const packageArgs = ['npm','npx','pnpm'].includes(command) ? packageManagerArgs(args, command) : [];
+      if (command === 'pnpm' && packageArgs?.[0] === 'exec') packageArgs.shift();
       if (blocking && packageArgs === null) report('unresolved package manager execution options');
       const cargoArgs = command === 'cargo' && /^\+[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(args[0] ?? '') ? args.slice(1) : args;
       const reusableTest = command === 'node' && args.includes('--test') ||
         command === 'cargo' && ['test','clippy','fmt'].includes(cargoArgs[0]) &&
-        !args.includes('--version') && !args.includes('--no-run') || ['npm','npx'].includes(command) &&
+        !args.includes('--version') && !args.includes('--no-run') || ['npm','npx','pnpm'].includes(command) &&
         (packageArgs?.[0] === 'test' ||
           packageArgs?.[0] === 'run' && ['test','lint','typecheck','coverage'].includes(packageArgs[1]) ||
-          command === 'npx' && (['vitest','eslint'].includes(packageArgs?.[0]) ||
+          ['npx','pnpm'].includes(command) && (['vitest','eslint'].includes(packageArgs?.[0]) ||
             packageArgs?.[0] === 'tsc' && packageArgs.includes('--noEmit')));
       if (command === 'eval' && (blocking || args.some(arg => gateRunners.has(normalized(arg))))) report('unresolved forwarding or shell execution route ' + invocation);
       if (blocking && (declaredChecks.has(invocation) || reusableTest) && !analytics) {

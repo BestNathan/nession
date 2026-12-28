@@ -1949,6 +1949,182 @@ export const SOURCE_BINDINGS = Object.freeze([
       blob_sha: '40a3cf7c02ab71fd0e66b93ea6af437e830dc574',
     },
   }),
+  binding({
+    id: 'erofs-ghcr-smoke-4084',
+    family: 'ci.actions',
+    provider: 'ci.actions',
+    owner: 'scripts/evidence/workflow-job.mjs',
+    stages: POST,
+    issues: [4084],
+    codec: 'workflow-job-log',
+    field: 'verified_historical_workflow_jobs',
+    anchor_sha: 'ca04d0f3e3fc251133091d6de1f7b1d72d43b62a',
+    observation: {
+      workflowPath: '.github/workflows/deploy-erofs-ghcr-smoke.yml',
+      event: 'push',
+      jobs: [
+        {
+          label: 'publish_ghcr',
+          runId: 44577510875,
+          attempt: 1,
+          jobId: 135748903825,
+          headSha: 'ca04d0f3e3fc251133091d6de1f7b1d72d43b62a',
+          jobName: 'publish-ghcr',
+          markers: {
+            erofs_bytes: {
+              step: 'Build OCI/EROFS, push via native Registry client, and verify GHCR readback',
+              text: 'EROFS bytes: 4096',
+              value: '4096',
+            },
+            oci_manifest: {
+              step: 'Build OCI/EROFS, push via native Registry client, and verify GHCR readback',
+              text: 'OCI Manifest: sha256:ba14629e67aa5e59db3d89b9a7fc615f9ff8f3e6e655df8e9ed6796cb52aea56',
+              value: 'ba14629e67aa5e59db3d89b9a7fc615f9ff8f3e6e655df8e9ed6796cb52aea56',
+            },
+            oci_config: {
+              step: 'Build OCI/EROFS, push via native Registry client, and verify GHCR readback',
+              text: 'OCI Config: sha256:b5c8c5844250c3b719318f789b537876bfb5cbb36b633abf9a4591b3ca663ad2',
+              value: 'b5c8c5844250c3b719318f789b537876bfb5cbb36b633abf9a4591b3ca663ad2',
+            },
+            erofs_layer: {
+              step: 'Build OCI/EROFS, push via native Registry client, and verify GHCR readback',
+              text: 'EROFS Layer: sha256:26552ba950b84b4e575dc73c91d617eb97abb34a642fecff721688d746782134',
+              value: '26552ba950b84b4e575dc73c91d617eb97abb34a642fecff721688d746782134',
+            },
+            ghcr_readback: {
+              step: 'Build OCI/EROFS, push via native Registry client, and verify GHCR readback',
+              text: 'GHCR readback PASS: ghcr.io/bestnathan/nession-erofs-smoke:ci-44577510875-1@sha256:ba14629e67aa5e59db3d89b9a7fc615f9ff8f3e6e655df8e9ed6796cb52aea56',
+              value: 'ci-44577510875-1',
+            },
+            push_objects: {
+              step: 'Build OCI/EROFS, push via native Registry client, and verify GHCR readback',
+              text: 'push objects: uploaded=2 reused=0 manifests=1',
+            },
+          },
+        },
+      ],
+    },
+  }),
+  binding({
+    id: 'base-runtime-release-4245',
+    family: 'ci.actions',
+    provider: 'ci.actions',
+    owner: 'scripts/evidence/workflow-job.mjs',
+    stages: POST,
+    issues: [4245],
+    codec: 'workflow-job-log',
+    field: 'verified_historical_workflow_jobs',
+    anchor_sha: '8c998f0b7f34e1824d557473fcf137bf7d6bf7ca',
+    observation: {
+      workflowPath: '.github/workflows/release-bases.yml',
+      event: 'workflow_run',
+      jobs: [
+        {
+          label: 'dev_publish',
+          runId: 50956128574,
+          attempt: 1,
+          jobId: 157308608397,
+          headSha: '8c998f0b7f34e1824d557473fcf137bf7d6bf7ca',
+          jobName: 'release (ubuntu, 24.04, dev) / publish',
+          markers: {
+            index_built: {
+              step: 'Flatten OCI layouts to standalone EROFS and publish complete Index to GHCR',
+              text: 'Complete Base OCI Index ghcr.io/bestnathan/nession-base:ubuntu-24.04-dev@sha256:60250206511b105bf2601ef5d1f0fe163f17d59f177d788edac8aced339b434c platforms={"linux/amd64", "linux/arm64"}',
+              value: '60250206511b105bf2601ef5d1f0fe163f17d59f177d788edac8aced339b434c',
+            },
+            publish_counts: {
+              step: 'Flatten OCI layouts to standalone EROFS and publish complete Index to GHCR',
+              text: 'GHCR Base publish: previous=None new=sha256:60250206511b105bf2601ef5d1f0fe163f17d59f177d788edac8aced339b434c uploaded=4 reused=0 manifests=3',
+              value: '60250206511b105bf2601ef5d1f0fe163f17d59f177d788edac8aced339b434c',
+            },
+          },
+        },
+        {
+          label: 'dev_readback',
+          runId: 50956128574,
+          attempt: 1,
+          jobId: 157310187854,
+          headSha: '8c998f0b7f34e1824d557473fcf137bf7d6bf7ca',
+          jobName: 'release (ubuntu, 24.04, dev) / readback',
+          markers: {
+            amd64_readback: {
+              step: 'Independently read back complete Base Index/Manifest/Config/EROFS graph by digest',
+              text: 'Readback verified linux/amd64: manifest=sha256:28560942062ba091c8aa42fb171c48f0f4a20f9e99fde7b31d45cf93984c0624 config=sha256:9257b141ee8df5683e820f158c81e8ce7909bc74579ed72607580c1b200843c9 erofs=sha256:577bf87097c73d227f6e52f33774ff4f8b61499574c70a088542baf3425ca7e1 (439947264 bytes)',
+              value: '577bf87097c73d227f6e52f33774ff4f8b61499574c70a088542baf3425ca7e1',
+            },
+            arm64_readback: {
+              step: 'Independently read back complete Base Index/Manifest/Config/EROFS graph by digest',
+              text: 'Readback verified linux/arm64: manifest=sha256:5ed3ce4d53139f29d301448584292525a448c158be41f3c59c57f8f99122a8a2 config=sha256:297897290ca5529f8d0b4991fd81becdc65413a5c15440da448f20dc2c3bdab4 erofs=sha256:0b7689dadcfe398759203d6aac62a0148df211baa32efbfa8080fc4ad956a160 (452829184 bytes)',
+              value: '0b7689dadcfe398759203d6aac62a0148df211baa32efbfa8080fc4ad956a160',
+            },
+            index_readback_pass: {
+              step: 'Independently read back complete Base Index/Manifest/Config/EROFS graph by digest',
+              text: 'Independent Base OCI Index/Manifest/Config/EROFS readback PASS: ghcr.io/bestnathan/nession-base:ubuntu-24.04-dev@sha256:60250206511b105bf2601ef5d1f0fe163f17d59f177d788edac8aced339b434c',
+              value: 'ubuntu-24.04-dev',
+            },
+          },
+        },
+        {
+          label: 'dev_verify_amd64',
+          runId: 50956128574,
+          attempt: 1,
+          jobId: 157311219997,
+          headSha: '8c998f0b7f34e1824d557473fcf137bf7d6bf7ca',
+          jobName: 'release (ubuntu, 24.04, dev) / verify (linux, amd64, linux-amd64)',
+          markers: {
+            ubuntu_os: {
+              step: 'Verify extracted Base rootfs on native target architecture with no GHCR credentials',
+              text: 'NAME="Ubuntu"',
+            },
+            dpkg_version: {
+              step: 'Verify extracted Base rootfs on native target architecture with no GHCR credentials',
+              text: "Debian 'dpkg' package management program version 1.22.6 (amd64).",
+              value: '1.22.6',
+            },
+            apt_version: {
+              step: 'Verify extracted Base rootfs on native target architecture with no GHCR credentials',
+              text: 'apt 2.8.4 (amd64)',
+              value: '2.8.4',
+            },
+            gcc_version: {
+              step: 'Verify extracted Base rootfs on native target architecture with no GHCR credentials',
+              text: 'gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0',
+              value: '13.3.0',
+            },
+          },
+        },
+        {
+          label: 'dev_verify_arm64',
+          runId: 50956128574,
+          attempt: 1,
+          jobId: 157311219911,
+          headSha: '8c998f0b7f34e1824d557473fcf137bf7d6bf7ca',
+          jobName: 'release (ubuntu, 24.04, dev) / verify (linux, arm64, linux-arm64)',
+          markers: {
+            ubuntu_os: {
+              step: 'Verify extracted Base rootfs on native target architecture with no GHCR credentials',
+              text: 'NAME="Ubuntu"',
+            },
+            dpkg_version: {
+              step: 'Verify extracted Base rootfs on native target architecture with no GHCR credentials',
+              text: "Debian 'dpkg' package management program version 1.22.6 (arm64).",
+              value: '1.22.6',
+            },
+            apt_version: {
+              step: 'Verify extracted Base rootfs on native target architecture with no GHCR credentials',
+              text: 'apt 2.8.4 (arm64)',
+              value: '2.8.4',
+            },
+            gcc_version: {
+              step: 'Verify extracted Base rootfs on native target architecture with no GHCR credentials',
+              text: 'gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0',
+              value: '13.3.0',
+            },
+          },
+        },
+      ],
+    },
+  }),
 ]);
 
 export function bindingsFor(family, query) {
