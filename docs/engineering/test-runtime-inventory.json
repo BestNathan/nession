@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 22,
-    "entries": 2359,
+    "entries": 2360,
     "references": 1497,
     "unresolved": 0
   },
@@ -86,6 +86,12 @@
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 1190
+    },
+    {
+      "file": "crates/nession-agent/src/coding_agent_pty.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 280
     },
     {
       "file": "crates/nession-agent/src/coding_agent.rs",

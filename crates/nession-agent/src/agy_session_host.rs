@@ -2766,4 +2766,264 @@ mod tests {
         let (host, _) = make_host(dir.path());
         assert!(host.process_start_identity(std::process::id()).is_some());
     }
+
+    #[tokio::test]
+    async fn agy_managed_pty_host_lifecycle_markers_capture_write_and_cleanup() {
+        use crate::config::AttachMode;
+        use crate::session::registry::SessionRegistry;
+        use crate::session::service::SessionService;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home_dir = dir.path().join("home");
+        let work_dir = dir.path().join("work");
+        let ext_dir = dir.path().join("ext");
+        let hook_log = dir.path().join("hook.jsonl");
+        std::fs::create_dir_all(&home_dir).expect("home");
+        std::fs::create_dir_all(&work_dir).expect("work");
+        std::fs::create_dir_all(&ext_dir).expect("ext");
+        std::fs::write(&hook_log, "").expect("hook log");
+
+        let tmux = Arc::new(SessionManager::new());
+        let agy_ext = Arc::new(AgyAgentExtension::with_extension_context(
+            Arc::new(NullAgyContext),
+            ExtensionContext::new("agy", ext_dir),
+        ));
+        let plugin_ready = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let (_provider, _scopes, host) =
+            integration_with_handles(Arc::clone(&tmux), agy_ext, None, plugin_ready);
+
+        let sess = format!(
+            "agy-pty-u-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos() % 1_000_000)
+        );
+        let env = vec![
+            ("HOME".to_string(), home_dir.to_string_lossy().into_owned()),
+            (
+                AGY_BINDING_HISTORY_ENV.to_string(),
+                hook_log.to_string_lossy().into_owned(),
+            ),
+        ];
+        tmux.create_session(&sess, 80, 24, &work_dir.to_string_lossy(), &env)
+            .await
+            .expect("create session");
+        let session_ref = SessionRef {
+            agent_id: "agent-1".to_string(),
+            session: sess.clone(),
+        };
+
+        let (native_id, instance_id, _) = host
+            .native_session(&session_ref)
+            .await
+            .expect("native session");
+
+        let resolved_hook = host.session_hook_log_path(&session_ref, &instance_id).await;
+        assert_eq!(
+            resolved_hook,
+            crate::agy_binding::history_file_for(&sess, &instance_id)
+        );
+        assert!(host
+            .session_hook_log_path(&session_ref, "wrong-inst")
+            .await
+            .is_none());
+
+        let base_ctx = AgyLaunchContext {
+            session: session_ref.clone(),
+            native_session_id: native_id.clone(),
+            instance_id: instance_id.clone(),
+            binary: PathBuf::from("/bin/sh"),
+            cwd: work_dir.clone(),
+            env,
+            scope: HistoryScope {
+                agent_id: "agent-1".to_string(),
+                provider_id: AGY_PROVIDER_ID.to_string(),
+                storage_scope_id: "scope-test".to_string(),
+            },
+            app_data_root: home_dir.join(".gemini/antigravity"),
+            acp_extra_args: Vec::new(),
+        };
+
+        let bad_ctx = AgyLaunchContext {
+            instance_id: "wrong-inst".to_string(),
+            ..base_ctx.clone()
+        };
+        assert_eq!(
+            host.spawn_pty_window(&bad_ctx, vec!["-c".into(), "sleep 5".into()])
+                .await
+                .err(),
+            Some(Refusal::Conflict)
+        );
+
+        let spawned = host
+            .spawn_pty_window(
+                &base_ctx,
+                vec![
+                    "-c".to_string(),
+                    "printf 'AGY_PTY_READY\\n'; sleep 30".to_string(),
+                ],
+            )
+            .await
+            .expect("spawn pty window");
+        assert_eq!(spawned.hook_log_path.as_deref(), Some(hook_log.as_path()));
+        let expected_marker = format_pty_owner_marker(&spawned.owned);
+        let stored_marker = tmux
+            .tmux_dep()
+            .ops()
+            .show_option(&native_id, AGY_PTY_RUNTIME_OPTION)
+            .await
+            .expect("show option");
+        assert_eq!(stored_marker.as_deref(), Some(expected_marker.as_str()));
+
+        // Duplicate spawn while owned window exists must refuse.
+        assert_eq!(
+            host.spawn_pty_window(&base_ctx, vec!["-c".into(), "sleep 5".into()])
+                .await
+                .err(),
+            Some(Refusal::Conflict)
+        );
+
+        assert_eq!(
+            host.verify_pty_owner(&session_ref, &instance_id, &spawned.owned)
+                .await,
+            Ok(true)
+        );
+        assert_eq!(
+            host.verify_pty_owner(&session_ref, "wrong-inst", &spawned.owned)
+                .await,
+            Ok(false)
+        );
+        let mut wrong_owned = spawned.owned.clone();
+        wrong_owned.window_id = "@999999".to_string();
+        assert_eq!(
+            host.verify_pty_owner(&session_ref, &instance_id, &wrong_owned)
+                .await,
+            Ok(false)
+        );
+
+        let guarded = GuardedRuntime {
+            runtime_ref: spawned.runtime_ref.clone(),
+            expected_conversation_ref: None,
+        };
+
+        // Before attaching ScopedPtyTransport: write refuses, shell_retained is false,
+        // capture uses direct fallback for verified owner and refuses wrong owner.
+        assert_eq!(
+            host.write_pty_actions(
+                &guarded,
+                &spawned.owned,
+                vec![SessionInputAction::Text {
+                    text: "ignored".to_string(),
+                }],
+                false,
+            )
+            .await,
+            SessionInputDelivery::Refused
+        );
+        assert!(
+            !host
+                .pty_shell_retained(&guarded, &spawned.owned.window_id)
+                .await
+        );
+        assert!(host
+            .capture_pty_pane(&session_ref, &instance_id, &spawned.owned, 20)
+            .await
+            .is_ok());
+        assert_eq!(
+            host.capture_pty_pane(&session_ref, &instance_id, &wrong_owned, 20)
+                .await,
+            Err(Refusal::Conflict)
+        );
+
+        // Attach ScopedPtyTransport and exercise transport-backed paths.
+        let service = Arc::new(SessionService::new(
+            Arc::clone(&tmux),
+            AttachMode::default(),
+        ));
+        let registry = Arc::new(SessionRegistry::new());
+        host.attach_pty_transport(Arc::new(ScopedPtyTransport::new(
+            Arc::clone(&tmux),
+            service,
+            registry,
+            Arc::new(is_agy_command),
+        )));
+        assert!(host
+            .capture_pty_pane(&session_ref, &instance_id, &spawned.owned, 20)
+            .await
+            .is_ok());
+        assert_eq!(
+            host.write_pty_actions(
+                &guarded,
+                &wrong_owned,
+                vec![SessionInputAction::Text {
+                    text: "nope".to_string(),
+                }],
+                false,
+            )
+            .await,
+            SessionInputDelivery::Refused
+        );
+        let delivery = host
+            .write_pty_actions(
+                &guarded,
+                &spawned.owned,
+                vec![SessionInputAction::Text {
+                    text: "echo hi".to_string(),
+                }],
+                false,
+            )
+            .await;
+        assert!(matches!(
+            delivery,
+            SessionInputDelivery::Applied | SessionInputDelivery::Refused
+        ));
+        assert!(
+            host.pty_shell_retained(&guarded, &spawned.owned.window_id)
+                .await
+        );
+
+        // clear_pty_owner_marker ignores wrong instance, clears matching window.
+        host.clear_pty_owner_marker(&session_ref, "wrong-inst", &spawned.owned.window_id)
+            .await;
+        assert_eq!(
+            host.verify_pty_owner(&session_ref, &instance_id, &spawned.owned)
+                .await,
+            Ok(true)
+        );
+        host.clear_pty_owner_marker(&session_ref, &instance_id, &spawned.owned.window_id)
+            .await;
+        assert_eq!(
+            host.verify_pty_owner(&session_ref, &instance_id, &spawned.owned)
+                .await,
+            Ok(false)
+        );
+        assert_eq!(
+            host.close_owned_pty_window(&session_ref, &instance_id, &spawned.owned)
+                .await,
+            Err(Refusal::Conflict)
+        );
+
+        // Restore marker and close owned window while preserving the shell window.
+        tmux.tmux_dep()
+            .ops()
+            .set_option(&native_id, AGY_PTY_RUNTIME_OPTION, &expected_marker)
+            .await
+            .expect("restore marker");
+        assert_eq!(
+            host.close_owned_pty_window(&session_ref, &instance_id, &spawned.owned)
+                .await,
+            Ok(true)
+        );
+        let surviving = tmux
+            .list_panes()
+            .await
+            .expect("list panes after close")
+            .into_iter()
+            .filter(|p| p.session_name == sess && !p.window_linked)
+            .count();
+        assert_eq!(surviving, 1);
+
+        let _ = tmux.kill_session(&sess).await;
+    }
 }
