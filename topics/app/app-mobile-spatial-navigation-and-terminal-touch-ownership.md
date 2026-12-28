@@ -5,8 +5,8 @@ topic: app
 categories: ["app","interaction","navigation","ownership","terminal","touch"]
 status: verified
 created_at: 2026-11-05T03:28:50Z
-updated_at: 2026-12-25T09:24:53Z
-sources: ["https://github.com/BestNathan/nession/issues/2724","https://github.com/BestNathan/nession/pull/2753","https://github.com/BestNathan/nession/blob/1b12f77884669d2ef795287e51cb5e00186a583c/docs/design/interaction/app.md","https://github.com/BestNathan/nession/blob/1b12f77884669d2ef795287e51cb5e00186a583c/web/src/app/experiences/app/gesture.ts","https://github.com/BestNathan/nession/blob/1b12f77884669d2ef795287e51cb5e00186a583c/web/src/app/experiences/app/swipeGesture.ts","https://github.com/BestNathan/nession/blob/3ba12b8de09e7d608501c14797e505082dcc8a13/mobile-swipe-2724/index.html","https://github.com/BestNathan/nession/issues/5670","https://github.com/BestNathan/nession/pull/5683","https://github.com/BestNathan/nession/blob/d28bde39283dec4719a02d878c0194705366889c/docs/design/interaction/app.md","https://github.com/BestNathan/nession/blob/d28bde39283dec4719a02d878c0194705366889c/web/src/app/experiences/app/AppSessionsSurface.tsx","https://github.com/BestNathan/nession/blob/d28bde39283dec4719a02d878c0194705366889c/web/src/app/experiences/app/AppSessionsHeader.tsx","https://github.com/BestNathan/nession/blob/d28bde39283dec4719a02d878c0194705366889c/web/src/app/experiences/app/AppSessionsFilterSheet.tsx","https://github.com/BestNathan/nession/blob/d28bde39283dec4719a02d878c0194705366889c/e2e/tests/browser/app-sessions-views.spec.ts"]
+updated_at: 2026-12-28T01:49:13Z
+sources: ["https://github.com/BestNathan/nession/issues/2724","https://github.com/BestNathan/nession/pull/2753","https://github.com/BestNathan/nession/blob/1b12f77884669d2ef795287e51cb5e00186a583c/docs/design/interaction/app.md","https://github.com/BestNathan/nession/blob/1b12f77884669d2ef795287e51cb5e00186a583c/web/src/app/experiences/app/gesture.ts","https://github.com/BestNathan/nession/blob/1b12f77884669d2ef795287e51cb5e00186a583c/web/src/app/experiences/app/swipeGesture.ts","https://github.com/BestNathan/nession/blob/3ba12b8de09e7d608501c14797e505082dcc8a13/mobile-swipe-2724/index.html","https://github.com/BestNathan/nession/issues/5670","https://github.com/BestNathan/nession/pull/5683","https://github.com/BestNathan/nession/blob/d28bde39283dec4719a02d878c0194705366889c/docs/design/interaction/app.md","https://github.com/BestNathan/nession/blob/d28bde39283dec4719a02d878c0194705366889c/web/src/app/experiences/app/AppSessionsSurface.tsx","https://github.com/BestNathan/nession/blob/d28bde39283dec4719a02d878c0194705366889c/web/src/app/experiences/app/AppSessionsHeader.tsx","https://github.com/BestNathan/nession/blob/d28bde39283dec4719a02d878c0194705366889c/web/src/app/experiences/app/AppSessionsFilterSheet.tsx","https://github.com/BestNathan/nession/blob/d28bde39283dec4719a02d878c0194705366889c/e2e/tests/browser/app-sessions-views.spec.ts","https://github.com/BestNathan/nession/issues/4877","https://github.com/BestNathan/nession/pull/5734","https://github.com/BestNathan/nession/blob/ce544a322a5244719144fb01db7633807cdb6bc6/web/src/product/terminal/reference/components/TerminalReferencesPeek.tsx","https://github.com/BestNathan/nession/blob/ce544a322a5244719144fb01db7633807cdb6bc6/web/src/app/TerminalRegion.tsx"]
 ---
 
 # App mobile spatial navigation and Terminal touch ownership
@@ -61,6 +61,14 @@ same finger. It arms after a stationary hold and claims the identifier in the
 shared `touchOwnership` registry; the shell subscribes to claims and stands
 down immediately, rather than waiting for events the pad now consumes. A
 direction pad never arms inside the shell's band.
+
+Terminal Reference discovery (#4877, PR [#5734](https://github.com/BestNathan/nession/pull/5734),
+`ce544a322a5244719144fb01db7633807cdb6bc6`) adds zero Terminal tap or
+long-press takeover on App: direct taps on Terminal text never navigate or open
+a Workspace layer. App users inspect the same Session `SessionReferenceStore`
+via `Capsule + -> References` (`TerminalReferencesPeek`), staying on the
+Terminal surface until choosing an explicit Workspace action; Web hover popover
+events are ignored by `TerminalRegion` gesture handling.
 
 ## In-flight feedback and routes
 

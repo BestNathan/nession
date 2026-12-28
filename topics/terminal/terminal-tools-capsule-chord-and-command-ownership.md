@@ -5,8 +5,8 @@ topic: terminal
 categories: ["terminal","interaction","capsule","design","ownership"]
 status: verified
 created_at: 2026-11-04T08:40:00Z
-updated_at: 2026-11-14T11:33:51Z
-sources: ["https://github.com/BestNathan/nession/blob/f775b00ee22c32b27538d2dc97aef464508190bc/docs/design/terminal/interaction-semantics.md","https://github.com/BestNathan/nession/blob/f775b00ee22c32b27538d2dc97aef464508190bc/docs/design/design-system/patterns/terminal-capsule.md","https://github.com/BestNathan/nession/blob/f775b00ee22c32b27538d2dc97aef464508190bc/docs/design/design-system/patterns/terminal-capsule-2710-prototype.md","https://github.com/BestNathan/nession/blob/f775b00ee22c32b27538d2dc97aef464508190bc/web/src/platform/terminal-runtime/interaction/TerminalInteractionController.ts","https://github.com/BestNathan/nession/issues/2710","https://github.com/BestNathan/nession/pull/2736", "https://github.com/BestNathan/nession/issues/3492", "https://github.com/BestNathan/nession/pull/3501", "https://github.com/BestNathan/nession/blob/4ac01c982d4da0cbb48e1bdde2c1759e4318bf04/web/src/platform/terminal-runtime/capsule/clearancePolicy.ts", "https://github.com/BestNathan/nession/blob/4ac01c982d4da0cbb48e1bdde2c1759e4318bf04/web/src/platform/terminal-runtime/view/TerminalGeometry.ts", "https://github.com/BestNathan/nession/blob/4ac01c982d4da0cbb48e1bdde2c1759e4318bf04/web/src/platform/terminal-runtime/xterm/XtermEmulator.ts", "https://github.com/BestNathan/nession/blob/4ac01c982d4da0cbb48e1bdde2c1759e4318bf04/web/src/platform/terminal-runtime/controller/TerminalController.ts"]
+updated_at: 2026-12-28T01:49:13Z
+sources: ["https://github.com/BestNathan/nession/blob/f775b00ee22c32b27538d2dc97aef464508190bc/docs/design/terminal/interaction-semantics.md","https://github.com/BestNathan/nession/blob/f775b00ee22c32b27538d2dc97aef464508190bc/docs/design/design-system/patterns/terminal-capsule.md","https://github.com/BestNathan/nession/blob/f775b00ee22c32b27538d2dc97aef464508190bc/docs/design/design-system/patterns/terminal-capsule-2710-prototype.md","https://github.com/BestNathan/nession/blob/f775b00ee22c32b27538d2dc97aef464508190bc/web/src/platform/terminal-runtime/interaction/TerminalInteractionController.ts","https://github.com/BestNathan/nession/issues/2710","https://github.com/BestNathan/nession/pull/2736", "https://github.com/BestNathan/nession/issues/3492", "https://github.com/BestNathan/nession/pull/3501", "https://github.com/BestNathan/nession/blob/4ac01c982d4da0cbb48e1bdde2c1759e4318bf04/web/src/platform/terminal-runtime/capsule/clearancePolicy.ts", "https://github.com/BestNathan/nession/blob/4ac01c982d4da0cbb48e1bdde2c1759e4318bf04/web/src/platform/terminal-runtime/view/TerminalGeometry.ts", "https://github.com/BestNathan/nession/blob/4ac01c982d4da0cbb48e1bdde2c1759e4318bf04/web/src/platform/terminal-runtime/xterm/XtermEmulator.ts", "https://github.com/BestNathan/nession/blob/4ac01c982d4da0cbb48e1bdde2c1759e4318bf04/web/src/platform/terminal-runtime/controller/TerminalController.ts", "https://github.com/BestNathan/nession/issues/4877", "https://github.com/BestNathan/nession/pull/5734", "https://github.com/BestNathan/nession/blob/ce544a322a5244719144fb01db7633807cdb6bc6/web/src/app/referencesProjection.tsx", "https://github.com/BestNathan/nession/blob/ce544a322a5244719144fb01db7633807cdb6bc6/web/src/app/capsuleProjections.ts", "https://github.com/BestNathan/nession/blob/ce544a322a5244719144fb01db7633807cdb6bc6/web/src/app/capsulePresence.ts", "https://github.com/BestNathan/nession/blob/ce544a322a5244719144fb01db7633807cdb6bc6/web/src/product/terminal/terminalReferences.ts"]
 ---
 
 # Terminal tools capsule chord and command ownership
@@ -104,6 +104,19 @@ The live interactive prototype is at
 source-pinned on the shared orphan `prototype` branch. It is a mock: the record
 explicitly limits it to the interaction and does not claim PTY bytes, xterm
 mode encoding, tmux sizing or alternate-screen/mouse behavior.
+
+**#4877 Terminal References Peek (2026-12-28).** PR
+[#5734](https://github.com/BestNathan/nession/pull/5734) (`ce544a322a5244719144fb01db7633807cdb6bc6`)
+registers the Terminal-local `references` capability (`title: 'References'`,
+`shortTitle: 'Refs'`) in `CAPSULE_PROJECTIONS` (`referencesProjection`). Both Web
+and App open `TerminalReferencesPeek` through `Capsule + -> References` over
+the exact same Session `SessionReferenceStore` and
+`ReferencePresentationController` used by Web hover, without intercepting
+Terminal taps or navigating away until an explicit Workspace action is selected.
+`CapsuleProjectionBinding.requiresReferenceRuntime` gates visibility generically
+so static terminal overrides (such as `FixtureApp`/`FixtureTerminal`) without a
+live `TerminalController` omit the row and preserve the `< 256px` Context
+Capsule height contract (`ui-contract-matrix`).
 
 ## Related knowledge
 

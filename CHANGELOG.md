@@ -2018,3 +2018,31 @@
 - Categories: architecture, protocol, agent, session, ownership, integration, web
 - Reason: Record #5711 (PR #5739, 2283f7dfe214235df8daa5da4ed018737bfdb1ea): Session-first Native Coding Agent Workspace UI capability reusing shared AIConversation renderer/runtime/scroller, unified P0 contracts, Web/App single header and capsule chrome ownership, authorized-only permission gating with observe-only Terminal return, and offline read-only retention with cursor replay/snapshot reset and zero auto-resubmit
 - Source: https://github.com/BestNathan/nession/issues/5711
+
+## 2026-12-28T01:49:13Z | update | Web terminal emulator engine and component ownership
+- Path: topics/terminal/web-terminal-emulator-engine-and-component-ownership.md
+- Topic: terminal
+- Categories: architecture, ownership, terminal, web
+- Reason: Record #4877 (PR #5734, ce544a322a5244719144fb01db7633807cdb6bc6): TerminalContentObserver, passive OSC 8 parser observer, unified discovery/store/registry/scheduler/presentation pipeline, Files/URL/Claude Code peer match and #4899 fixture, Web Hover Picker replacing #3187 direct click/tap, pointer-events-auto zero-PTY-bytes isolation, and SC-09 metrics
+- Source: https://github.com/BestNathan/nession/issues/4877
+
+## 2026-12-28T01:49:13Z | update | Terminal tools capsule chord and command ownership
+- Path: topics/terminal/terminal-tools-capsule-chord-and-command-ownership.md
+- Topic: terminal
+- Categories: terminal, interaction, capsule, design, ownership
+- Reason: Record #4877 (PR #5734, ce544a322a5244719144fb01db7633807cdb6bc6): Terminal References Peek in Context Capsule sharing SessionReferenceStore across Web and App, plus requiresReferenceRuntime gate preserving < 256px static fixture Context Capsule height
+- Source: https://github.com/BestNathan/nession/issues/4877
+
+## 2026-12-28T01:49:13Z | update | Files capability identity, creation context and safe mutation ownership
+- Path: topics/web/files-capability-identity-creation-context-and-safe-mutation-ownership.md
+- Topic: web
+- Categories: app, files, media, ownership, presentation, protocol, safety, web
+- Reason: Record #4877 (PR #5734, ce544a322a5244719144fb01db7633807cdb6bc6): move terminalFileReference canonical owner to capabilities/files/model, add filesReferenceContribution and FilesReferenceView with exact ~/ parent listDir verification and resolved handoff flag preventing double-CWD join
+- Source: https://github.com/BestNathan/nession/issues/4877
+
+## 2026-12-28T01:49:13Z | update | App mobile spatial navigation and Terminal touch ownership
+- Path: topics/app/app-mobile-spatial-navigation-and-terminal-touch-ownership.md
+- Topic: app
+- Categories: app, interaction, navigation, ownership, terminal, touch
+- Reason: Record #4877 (PR #5734, ce544a322a5244719144fb01db7633807cdb6bc6): App Terminal Reference access via Capsule + -> References Peek with zero Terminal tap/long-press takeover and TerminalRegion popover gesture isolation
+- Source: https://github.com/BestNathan/nession/issues/4877
