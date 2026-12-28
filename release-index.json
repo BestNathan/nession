@@ -10,7 +10,7 @@
         "skills/nession-agy/references/troubleshooting.md": "85d573dbd132f503a960e2a35b12ba29c69b8134d3a2f698c1817d3e2b435c0c"
       },
       "owner_id": "agy",
-      "owner_version": "1.7.0",
+      "owner_version": "1.8.0",
       "root_name": "nession-agy"
     },
     {
@@ -20,7 +20,7 @@
         "skills/nession-chrome/references/workflow.md": "f63a8e11befbfb574d7a193da0f635fbaf1bd709ef1173f590cf9cd9ad997db7"
       },
       "owner_id": "nession-chrome",
-      "owner_version": "1.7.0",
+      "owner_version": "1.8.0",
       "root_name": "nession-chrome"
     },
     {
@@ -33,7 +33,7 @@
         "skills/nession-claude/references/troubleshooting.md": "171bb5a4b1149af2bfcdb0ba8744c58ac1b6caad684eb7df7868e9d2456b8044"
       },
       "owner_id": "claude-code",
-      "owner_version": "1.7.0",
+      "owner_version": "1.8.0",
       "root_name": "nession-claude"
     },
     {
@@ -42,7 +42,7 @@
         "skills/nession-coding-agent/SKILL.md": "d9ff63873c6649cd1d2f2d60fc95208911bfe0c5ce93dd5fdc90ae71947447bc"
       },
       "owner_id": "nession-coding-agent",
-      "owner_version": "1.7.0",
+      "owner_version": "1.8.0",
       "root_name": "nession-coding-agent"
     },
     {
@@ -63,40 +63,40 @@
         "skills/nession/references/upgrade.md": "19d9fe78197c1c80faefa7bd793b28300c661ba1e9a32338b0d5fab59652120f"
       },
       "owner_id": "nession",
-      "owner_version": "1.7.0",
+      "owner_version": "1.8.0",
       "root_name": "nession"
     }
   ],
-  "source_sha": "4b9553d89257ff90c3678b95a97da08d5f88769f",
+  "source_sha": "8c1ba37a67f8b34a1447344109daaefa23285749",
   "targets": {
     "agy": {
-      "archive": "nession-plugin-agy-1.7.0.zip",
+      "archive": "nession-plugin-agy-1.8.0.zip",
       "root": "packages/agy/nession",
-      "sha256": "a34c61692121be214a84e5b0b7a55cfe7b8207812530c44530150fd85e9b5fc4",
+      "sha256": "0d0899a680e9bab7b3c6a4051aff63f453dc1b5d66107bfa7e9e3d35dfce8c55",
       "size": 115331,
-      "tree_sha256": "3c009ccd7e05e1b021f4160416e6cbb70ba3bfd7f0efeaba23336a8c457aadc9"
+      "tree_sha256": "72fc69e73421eee317340ac62334e2c794b9f5b48e4ad469115aa9a4c31c6d96"
     },
     "claude": {
-      "archive": "nession-plugin-claude-1.7.0.zip",
+      "archive": "nession-plugin-claude-1.8.0.zip",
       "root": "packages/claude/nession",
-      "sha256": "0c511afd6cdc41838f9b71143df2138676acd6c87ace5dcad5f240e483737654",
+      "sha256": "0da3ff1f468380ed7b91855acf46b8369b52dd068a1ced2aa3a4ebf394acf6b6",
       "size": 115335,
-      "tree_sha256": "9393859b9b66e324b53dccac7ecaac41489cf1de100d905f91cbac46a733b97b"
+      "tree_sha256": "cbfecae4ebce2b0faa452134a06fc1ea3f6969470d19bef352cbbd2641e78966"
     },
     "skills": {
-      "archive": "nession-plugin-skills-1.7.0.zip",
+      "archive": "nession-plugin-skills-1.8.0.zip",
       "root": "packages/skills/nession-skills",
-      "sha256": "842739905d52e3b2cce737028132ce5ce302a73c997df771f2c47028988a274b",
+      "sha256": "e7c496443a94e71a116936a5c9cf27f3fae818270b2ad854bcafb91b7ac29fa8",
       "size": 114769,
-      "tree_sha256": "2474f10dcd3ac3d2af23453db69eff0942ee017e66c5770e125fb7b5b61f488f"
+      "tree_sha256": "f090dd48defd79397693a62a538d086e480009a4ab3772508575eeaef577c5ee"
     },
     "standard": {
-      "archive": "nession-plugin-1.7.0.zip",
+      "archive": "nession-plugin-1.8.0.zip",
       "root": "packages/standard/nession",
-      "sha256": "2c2c1a376f0c495c538ab19412f10f84cbb1eda11ac4ba27c8c15c7c36dada4d",
+      "sha256": "982889c662f62a7dd19b5b472cdae86dd9f460f26e9dda686b2d992f8410efb9",
       "size": 114978,
-      "tree_sha256": "ada45ca3476fea3e8755be0dc4a330a8a218b164488f330115528755b147e53b"
+      "tree_sha256": "838a4ecf7d22066bcbf2d60dca2e9a924505cfeecbb3dc5e26ca121c4e9519ff"
     }
   },
-  "version": "1.7.0"
+  "version": "1.8.0"
 }
