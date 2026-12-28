@@ -1174,6 +1174,42 @@ async function selfTest() {
       log: `${SHADOW_PARITY_PREFIX}${JSON.stringify(parityOk)}\n`,
     });
     assert.equal(attestedShadow.receipt.parity, true);
+
+    // Descendant-main consumers are accepted when receipt.target_sha matches, rejected when mismatched.
+    const descSha = '1'.repeat(40);
+    const otherSha = '2'.repeat(40);
+    const attestedDescCanary = attestFullV2Canary({
+      repo: REPOSITORY, sha,
+      consumer: { ...consumerBase, id: 204, head_sha: descSha },
+      consumerJobs: { total_count: 1, jobs: [{ id: 558, name: 'v2-canary', run_id: 204, run_attempt: 1, head_sha: descSha, status: 'completed', conclusion: 'success', steps: [{ name: 'Execute trusted V2 canary controller', status: 'completed', conclusion: 'success' }] }] },
+      log: `${CANARY_RECEIPT_PREFIX}${JSON.stringify(w3)}\n`,
+    });
+    assert.equal(attestedDescCanary.receipt.target_sha, sha);
+    const attestedDescReplay = attestFullV2Replay({
+      repo: REPOSITORY, sha,
+      consumer: { ...consumerBase, id: 402, head_sha: descSha },
+      consumerJobs: { total_count: 1, jobs: [{ id: 559, name: 'v2-replay', run_id: 402, run_attempt: 1, head_sha: descSha, status: 'completed', conclusion: 'success', steps: [{ name: 'Execute trusted historical replay', status: 'completed', conclusion: 'success' }] }] },
+      log: `${REPLAY_RECEIPT_PREFIX}${JSON.stringify(rep)}\n`,
+    });
+    assert.equal(attestedDescReplay.receipt.target_sha, sha);
+    assert.throws(() => attestFullV2Canary({
+      repo: REPOSITORY, sha: otherSha,
+      consumer: { ...consumerBase, id: 204, head_sha: descSha },
+      consumerJobs: { total_count: 1, jobs: [{ id: 558, name: 'v2-canary', run_id: 204, run_attempt: 1, head_sha: descSha, status: 'completed', conclusion: 'success', steps: [{ name: 'Execute trusted V2 canary controller', status: 'completed', conclusion: 'success' }] }] },
+      log: `${CANARY_RECEIPT_PREFIX}${JSON.stringify(w3)}\n`,
+    }), /v2-canary receipt mismatch/);
+    assert.throws(() => attestFullV2Replay({
+      repo: REPOSITORY, sha: otherSha,
+      consumer: { ...consumerBase, id: 402, head_sha: descSha },
+      consumerJobs: { total_count: 1, jobs: [{ id: 559, name: 'v2-replay', run_id: 402, run_attempt: 1, head_sha: descSha, status: 'completed', conclusion: 'success', steps: [{ name: 'Execute trusted historical replay', status: 'completed', conclusion: 'success' }] }] },
+      log: `${REPLAY_RECEIPT_PREFIX}${JSON.stringify(rep)}\n`,
+    }), /v2-replay receipt mismatch/);
+    assert.throws(() => attestFullV2Canary({
+      repo: REPOSITORY, sha,
+      consumer: { ...consumerBase, id: 204, head_sha: descSha },
+      consumerJobs: { total_count: 1, jobs: [{ id: 558, name: 'v2-canary', run_id: 204, run_attempt: 1, head_sha: sha, status: 'completed', conclusion: 'success', steps: [{ name: 'Execute trusted V2 canary controller', status: 'completed', conclusion: 'success' }] }] },
+      log: `${CANARY_RECEIPT_PREFIX}${JSON.stringify(w3)}\n`,
+    }), /v2-canary step did not succeed/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
