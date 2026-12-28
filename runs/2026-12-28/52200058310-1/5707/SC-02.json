@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "c2fd36c63cbbe5895ceaa58705a18f6faf9f890c3bd7e6906887fcf7b2bf51a2",
+  "run_id": 52200058310,
+  "run_attempt": 1,
+  "issue": 5707,
+  "criterion": "SC-02",
+  "criterion_text": "Manual and managed prompts, tool execution, permission/input waits, turn success/failure/cancel, idle, exit; native evidence and observed latency; no false idle/completion; unsupported waits explicitly documented.",
+  "stage": "post-merge",
+  "target_sha": "b05e27199e6ddb6fc2cb19a691816772d05b9d3d",
+  "contract_sha256": "6cdce4dae1b2976f4dab1e5e2a34824191e584733f0adae14e564f0cebb7c7c6",
+  "case_revision": "b05e27199e6ddb6fc2cb19a691816772d05b9d3d",
+  "case_tree_sha": "af13397ca8747f15de6954007a0ec8c96f6d277d",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-28T01:16:33.777Z",
+  "finished_at": "2026-12-28T01:16:54.924Z",
+  "duration_ms": 21147,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Independent process/binding/activity/freshness/control state transitions, permission waits without auto-approval, cancel/exit/idle accuracy, and explicit unsupported wait documentation verified.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "sha=b05e27199e6ddb6fc2cb19a691816772d05b9d3d, utc=2026-12-28T01:16:41.650Z, platform=darwin/27.2.0/arm64, agy=1.6.4 sha256=13582618a5470511c1fdecfb77f725757076785defb807e6803a06413e43f926, claude=2.1.358 (Claude Code) sha256=82c0947e258f28cc8531d6d37fb367f06f2731c9bc06368a54038250c34b8d89, codex=codex-cli 0.180.0 sha256=f9b71b1aa583ce0044f5b064997068db96696706e1922eff0dd071e25d9e6004, tmux=tmux 3.6b sha256=74e47d00267734a47daffd0c6d92e6841c671ee88b54aab6c13d239ba8741584"
+        },
+        {
+          "type": "runtime",
+          "value": "SC-02 passed at b05e27199e6ddb6fc2cb19a691816772d05b9d3d: PTY readiness/readback, NeverAutoApprove permission waits, AGY stop/idle mapping, observer state axes, and capability boundary docs verified."
+        }
+      ],
+      "duration_ms": 13861,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 52200058310,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "b05e27199e6ddb6fc2cb19a691816772d05b9d3d",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/52200058310",
+    "record_path": "runs/2026-12-28/52200058310-1/5707/SC-02.json",
+    "source_result_sha256": "62f13de065a8334449c165c941c3e3a6f09803f2e5cc053cdcc7a4d4d4a81533"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-52200058310-1",
+    "sha256": "62f13de065a8334449c165c941c3e3a6f09803f2e5cc053cdcc7a4d4d4a81533",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/52200058310",
+    "durability": "time-limited; object archival not configured"
+  }
+}

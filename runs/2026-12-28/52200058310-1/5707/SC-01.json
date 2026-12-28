@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "88764c96195d3e3746266f3a6e931270524afe6d60e07752d5ac5ec8b83c1cd7",
+  "run_id": 52200058310,
+  "run_attempt": 1,
+  "issue": 5707,
+  "criterion": "SC-01",
+  "criterion_text": "Manual plain agy/codex/claude new and resume, plus MCP enter new/resume: verified actual native ID, status ref directly reads matching structured history; pre-first-turn honestly pending if provider has no ID.",
+  "stage": "post-merge",
+  "target_sha": "b05e27199e6ddb6fc2cb19a691816772d05b9d3d",
+  "contract_sha256": "6cdce4dae1b2976f4dab1e5e2a34824191e584733f0adae14e564f0cebb7c7c6",
+  "case_revision": "b05e27199e6ddb6fc2cb19a691816772d05b9d3d",
+  "case_tree_sha": "f2ff0a9d67bf1410854cca2fce6ae47c6bc24f47",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Fail",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-28T01:14:06.959Z",
+  "finished_at": "2026-12-28T01:16:33.773Z",
+  "duration_ms": 146811,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Fail",
+      "summary": "cargo test -p nession-agent --locked --lib claude_binding::tests:: -- --nocapture failed (exit 101): Compiling nession-agent v1.7.0 (/Users/admin/actions-runner-nession/_work/nession/nession/workspace/crates/nession-agent) Finished `test` profile [unoptimized] target(s) in 29.33s Running unittests src/lib.rs (target/debug/deps/nession_agent-91b4a260a754f0e9) thread 'claude_binding::tests::the_hook_is_told_about_the_file_the_reader_will_open' (1338490571) panicked at crates/nession-agent/src/claude_binding.rs:161:14: the hook is told where to write stack backtrace: 0: __rustc::rust_begin_unwind 1: core::panicking::panic_fmt 2: core::option::expect_failed 3: core::option::Option<T>::expect 4: nession_agent::claude_binding::tests::the_hook_is_told_about_the_file_the_reader_will_open 5: nession_agent::claude_binding::tests::the_hook_is_told_about_the_file_the_reader_will_open::{{closure}} 6: core::ops::function::FnOnce::call_once note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace. thread 'claude_binding::tests::the_session_id_injected_is_the_name_the_hook_reports_back' (1338490574) panicked at crates/nession-agent/src/claude_binding.rs:230:14: the hook is told which session it is stack backtrace: 0: __rustc::rust_begin_unwind 1: core::panicking::panic_fmt 2: core::option::expect_failed 3: core::option::Option<T>::expect 4: nession_agent::claude_binding::tests::the_session_id_injected_is_the_name_the_hook_reports_back 5: nession_agent::claude_binding::tests::the_session_id_injected_is_the_name_the_hook_reports_back::{{closure}} 6: core::ops::function::FnOnce::call_once note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace. thread 'claude_binding::tests::the_hook_is_told_about_the_history_file_the_reader_will_open' (1338490572) panicked at crates/nession-agent/src/claude_binding.rs:199:14: the hook is told where to append stack backtrace: 0: __rustc::rust_begin_unwind 1: core::panicking::panic_fmt 2: core::option::expect_failed 3: core::option::Option<T>::expect 4: nession_agent::claude_binding::tests::the_hook_is_told_about_the_history_file_the_reader_will_open 5: nession_agent::claude_binding::tests::the_hook_is_told_about_the_history_file_the_reader_will_open::{{closure}} 6: core::ops::function::FnOnce::call_once note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace. thread 'claude_binding::tests::two_instances_of_one_name_are_handed_different_files' (1338490575) panicked at crates/nession-agent/src/claude_binding.rs:241:9: assertion `left != right` failed left: [] right: [] stack backtrace: 0: __rustc::rust_begin_unwind 1: core::panicking::panic_fmt 2: core::panicking::assert_failed_inner 3: core::panicking::assert_failed 4: nession_agent::claude_binding::tests::two_instances_of_one_name_are_handed_different_files 5: nession_agent::claude_binding::tests::two_instances_of_one_name_are_handed_different_files::{{closure}} 6: core::ops::function::FnOnce::call_once note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace. thread 'claude_binding::tests::the_injected_names_are_the_ones_the_hook_looks_for' (1338490573) panicked at crates/nession-agent/src/claude_binding.rs:183:9: assertion `left == right` failed left: [] right: [\"NESSION_RUNTIME_SESSION_ID\", \"NESSION_RUNTIME_BINDING_FILE\", \"NESSION_RUNTIME_BINDING_HISTORY\"] stack backtrace: 0: __rustc::rust_begin_unwind 1: core::panicking::panic_fmt 2: core::panicking::assert_failed_inner 3: core::panicking::assert_failed 4: nession_agent::claude_binding::tests::the_injected_names_are_the_ones_the_hook_looks_for 5: nession_agent::claude_binding::tests::the_injected_names_are_the_ones_the_hook_looks_for::{{closure}} 6: core::ops::function::FnOnce::call_once note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace. error: test failed, to rerun pass `-p nession-agent --lib`",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "#5707 SC-01: acceptance verification failed"
+        }
+      ],
+      "duration_ms": 138352,
+      "exit_code": 1
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 52200058310,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "b05e27199e6ddb6fc2cb19a691816772d05b9d3d",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/52200058310",
+    "record_path": "runs/2026-12-28/52200058310-1/5707/SC-01.json",
+    "source_result_sha256": "4e81e0e7ba28aab2b2b4e59292d0685512b10098a49acb362fe6cd776fb1172b"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-52200058310-1",
+    "sha256": "4e81e0e7ba28aab2b2b4e59292d0685512b10098a49acb362fe6cd776fb1172b",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/52200058310",
+    "durability": "time-limited; object archival not configured"
+  }
+}

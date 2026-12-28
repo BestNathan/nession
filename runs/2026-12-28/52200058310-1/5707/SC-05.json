@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "febd0d9d98c58308a761dba9283d6ab2758243724eace25f2978bf5106904ff1",
+  "run_id": 52200058310,
+  "run_attempt": 1,
+  "issue": 5707,
+  "criterion": "SC-05",
+  "criterion_text": "Agent restart/disconnect/reconnect, missed/duplicate/out-of-order events, surviving manual and managed runtimes, dead stdio runtime: accurate binding/freshness/recovery; no automatic duplicate dispatch.",
+  "stage": "post-merge",
+  "target_sha": "b05e27199e6ddb6fc2cb19a691816772d05b9d3d",
+  "contract_sha256": "6cdce4dae1b2976f4dab1e5e2a34824191e584733f0adae14e564f0cebb7c7c6",
+  "case_revision": "b05e27199e6ddb6fc2cb19a691816772d05b9d3d",
+  "case_tree_sha": "ff78a7c74e6678c6cf89e3107e6567f2448bca56",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-28T01:17:38.405Z",
+  "finished_at": "2026-12-28T01:19:10.861Z",
+  "duration_ms": 92456,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Real Codex service-recreation survival and socket cleanup, durable receipt replay/conflict protection, backoff reconciliation, and Server offline staleness projection verified with zero duplicate dispatch.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "sha=b05e27199e6ddb6fc2cb19a691816772d05b9d3d, utc=2026-12-28T01:17:45.209Z, platform=darwin/27.2.0/arm64, codex=codex-cli 0.180.0 sha256=f9b71b1aa583ce0044f5b064997068db96696706e1922eff0dd071e25d9e6004, tmux=tmux 3.6b sha256=74e47d00267734a47daffd0c6d92e6841c671ee88b54aab6c13d239ba8741584"
+        },
+        {
+          "type": "runtime",
+          "value": "codex_native_recovery: native-process os=macos session_instance=0b24044e-5961-4746-b9a0-3a86d45a3abf old_pane=%1 old_pid=64861 old_ref=5500e592309c261bc556899855e9c92f9921333430391614d0972ab28f4f685c replacement_pane=%2 replacement_pid=65165 replacement_ref=62bf1072e889cfb7fd0eeda0dd73830aef805336b38b32701946206d6f070d16"
+        },
+        {
+          "type": "runtime",
+          "value": "SC-05 passed at b05e27199e6ddb6fc2cb19a691816772d05b9d3d: real Codex restart survival/reattach, durable receipt replay/conflict, observer backoff, and Server offline staleness verified."
+        }
+      ],
+      "duration_ms": 85672,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 52200058310,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "b05e27199e6ddb6fc2cb19a691816772d05b9d3d",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/52200058310",
+    "record_path": "runs/2026-12-28/52200058310-1/5707/SC-05.json",
+    "source_result_sha256": "4b6a5d580507ebff5f75d31ecdd9946ea64ad577c31b3b3ef8befe83a7a244f6"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-52200058310-1",
+    "sha256": "4b6a5d580507ebff5f75d31ecdd9946ea64ad577c31b3b3ef8befe83a7a244f6",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/52200058310",
+    "durability": "time-limited; object archival not configured"
+  }
+}

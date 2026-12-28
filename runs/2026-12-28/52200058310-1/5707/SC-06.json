@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "96d511a1ff7bd0b8ce65572f356a9e3a97c1adf404b6030beec837e53295f6d1",
+  "run_id": 52200058310,
+  "run_attempt": 1,
+  "issue": 5707,
+  "criterion": "SC-06",
+  "criterion_text": "State converges without status polling; Session Events and snapshot agree, no duplicate transition or old-instance overwrite; measure convergence and resource bounds.",
+  "stage": "post-merge",
+  "target_sha": "b05e27199e6ddb6fc2cb19a691816772d05b9d3d",
+  "contract_sha256": "6cdce4dae1b2976f4dab1e5e2a34824191e584733f0adae14e564f0cebb7c7c6",
+  "case_revision": "b05e27199e6ddb6fc2cb19a691816772d05b9d3d",
+  "case_tree_sha": "996c82c95febc0cfdf4f21282e8362fee48c8272",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Fail",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-28T01:19:10.867Z",
+  "finished_at": "2026-12-28T01:19:45.001Z",
+  "duration_ms": 34134,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Fail",
+      "summary": "/nession-test-runtime.JuyInu-nession-acceptance/runtime'; export NESSION_RUNTIME_PS1='\\[\\e[32m\\]\\u\\[\\e[0m\\]:\\[\\e[34m\\]\\w\\[\\e[0m\\]\\$ '; export NESSION_RUNTIME_SESSION_INSTANCE_ID='40587a65-ee9b-4ccf-907c-122e67c4ae46'; export NESSION_SESSION_ID='nession-test-claude-binding-stage2-1798420776612345000'; export NESSION_SESSION_INSTANCE_ID='40587a65-ee9b-4ccf-907c-122e67c4ae46'; export NESSION_TMUX_SOCKET='/tmp/ns-pPBmvj/t.sock'; export NSESSION_BUILD_CACHE_HOME='/Users/admin/.nession/build-cache/nession'; export NSESSION_BUILD_CACHE_WORKSPACE_ROOT='/Users/admin/actions-runner-nession/_work/nession/nession/workspace/.'; export PATH='/Users/admin/actions-runner-nession/_work/_tool/node/24.22.3/arm64/bin:/usr/local/bin:/opt/homebrew/sbin:/opt/homebrew/bin:/Users/admin/.snappywatt/bin:/opt/homebrew/opt/libpq/bin:/Users/admin/.g/bin:/Users/admin/.g/go/bin:/Users/admin/go/bin:/Users/admin/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/System/Cryptexes/App/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/local/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/appleinternal/bin:/pkg/env/global/bin:/usr/local/corplink/mdm/opt/corplink-mdm/bin:/usr/local/go/bin:/opt/homebrew/bin:/Users/admin/.local/bin:/Users/admin/.snappywatt/bin:/opt/homebrew/opt/libpq/bin:/Users/admin/.g/bin:/Users/admin/.g/go/bin:/Users/admin/go/bin:/opt/homebrew/sbin:/Users/admin/.cargo/bin:/Users/admin/.orbstack/bin:/Users/admin/.orbstack/bin:/Users/admin/.claude/plugins/cache/cc-yes/cc-yes/0.1.1/bin'; export PROMPT_COMMAND='[ -n \"$NESSION_RUNTIME_PS1\" ] && { PS1=\"$NESSION_RUNTIME_PS1\"; unset NESSION_RUNTIME_PS1; }'; export RUSTC_WRAPPER=''; export RUSTUP_HOME='/Users/admin/.rustup'; export RUSTUP_TOOLCHAIN='1.96.0-aarch64-apple-darwin'; export RUSTUP_TOOLCHAIN_SOURCE='toolchain-file'; export RUST_BACKTRACE='short'; export RUST_RECURSION_COUNT='1'; export SCCACHE_DIR='/Users/admin/Library/Caches/Mozilla.sccache'; export SHELL='/bin/zsh'; export TMPDIR='/tmp'; export XDG_CACHE_HOME='/private/tmp/nession-test-runtime.JuyInu-nession-acceptance/cache'; export XDG_CONFIG_HOME='/private/tmp/nession-test-runtime.JuyInu-nession-acceptance/config'; export XDG_DATA_HOME='/private/tmp/nession-test-runtime.JuyInu-nession-acceptance/data'; export XDG_STATE_HOME='/private/tmp/nession-test-runtime.JuyInu-nession-acceptance/state'; export __CF_USER_TEXT_ENCODING='0x1F5:0x19:0x34' Enter stack backtrace: 0: __rustc::rust_begin_unwind 1: core::panicking::panic_fmt 2: nession_agent::tmux::manager::legacy_stage_two_tests::the_binding_environment_reaches_the_session_on_the_fallback_path::{{closure}} 3: <core::pin::Pin<P> as core::future::future::Future>::poll 4: <core::pin::Pin<P> as core::future::future::Future>::poll 5: tokio::runtime::scheduler::current_thread::CoreGuard::block_on::{{closure}}::{{closure}}::{{closure}} 6: tokio::runtime::scheduler::current_thread::CoreGuard::block_on::{{closure}}::{{closure}} 7: tokio::runtime::scheduler::current_thread::Context::enter 8: tokio::runtime::scheduler::current_thread::CoreGuard::block_on::{{closure}} 9: tokio::runtime::scheduler::current_thread::CoreGuard::enter::{{closure}} 10: tokio::runtime::context::scoped::Scoped<T>::set 11: tokio::runtime::context::set_scheduler::{{closure}} 12: std::thread::local::LocalKey<T>::try_with 13: std::thread::local::LocalKey<T>::with 14: tokio::runtime::context::set_scheduler 15: tokio::runtime::scheduler::current_thread::CoreGuard::enter 16: tokio::runtime::scheduler::current_thread::CoreGuard::block_on 17: tokio::runtime::scheduler::current_thread::CurrentThread::block_on::{{closure}} 18: tokio::runtime::context::runtime::enter_runtime 19: tokio::runtime::scheduler::current_thread::CurrentThread::block_on 20: tokio::runtime::runtime::Runtime::block_on_inner 21: tokio::runtime::runtime::Runtime::block_on 22: nession_agent::tmux::manager::legacy_stage_two_tests::the_binding_environment_reaches_the_session_on_the_fallback_path 23: nession_agent::tmux::manager::legacy_stage_two_tests::the_binding_environment_reaches_the_session_on_the_fallback_path::{{closure}} 24: core::ops::function::FnOnce::call_once note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace. error: test failed, to rerun pass `-p nession-agent --lib`",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "#5707 SC-06: acceptance verification failed"
+        }
+      ],
+      "duration_ms": 28043,
+      "exit_code": 1
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 52200058310,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "b05e27199e6ddb6fc2cb19a691816772d05b9d3d",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/52200058310",
+    "record_path": "runs/2026-12-28/52200058310-1/5707/SC-06.json",
+    "source_result_sha256": "3f590536e9a93580858866d11982c6ec0c5b140893d544075cba92e05dc2a054"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-52200058310-1",
+    "sha256": "3f590536e9a93580858866d11982c6ec0c5b140893d544075cba92e05dc2a054",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/52200058310",
+    "durability": "time-limited; object archival not configured"
+  }
+}

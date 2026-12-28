@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "78f1d96e253608a5eb3a4171faaaf230a41dbbc826d33f03b09e23ef13afbd89",
+  "run_id": 52200058310,
+  "run_attempt": 1,
+  "issue": 5707,
+  "criterion": "SC-04",
+  "criterion_text": "AGY default shared-server and isolated launch paths tested with real CLI; prove client attribution or explicitly document unsupported correlation and approved mitigation; no fabricated verified binding. Existing manually running Session and old Session upgrade/reapply tested without unauthorized restart.",
+  "stage": "post-merge",
+  "target_sha": "b05e27199e6ddb6fc2cb19a691816772d05b9d3d",
+  "contract_sha256": "6cdce4dae1b2976f4dab1e5e2a34824191e584733f0adae14e564f0cebb7c7c6",
+  "case_revision": "b05e27199e6ddb6fc2cb19a691816772d05b9d3d",
+  "case_tree_sha": "1f47e7c56be362f2be480c70b9023d22d3dc388b",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-28T01:17:29.505Z",
+  "finished_at": "2026-12-28T01:17:38.404Z",
+  "duration_ms": 8899,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "AGY isolated --no-server launch path, shared-server hook cross-talk fail-closed fence, documented mitigation, and idempotent existing-session observation env reapply verified without restarting live Sessions.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "sha=b05e27199e6ddb6fc2cb19a691816772d05b9d3d, utc=2026-12-28T01:17:36.014Z, platform=darwin/27.2.0/arm64, agy=1.6.4 sha256=13582618a5470511c1fdecfb77f725757076785defb807e6803a06413e43f926, claude=2.1.358 (Claude Code) sha256=82c0947e258f28cc8531d6d37fb367f06f2731c9bc06368a54038250c34b8d89, codex=codex-cli 0.180.0 sha256=f9b71b1aa583ce0044f5b064997068db96696706e1922eff0dd071e25d9e6004, tmux=tmux 3.6b sha256=74e47d00267734a47daffd0c6d92e6841c671ee88b54aab6c13d239ba8741584"
+        },
+        {
+          "type": "runtime",
+          "value": "native_sc08_auto_binding_evidence_matrix: versions: agy=1.6.4 | claude=2.1.358 (Claude Code) | codex=codex-cli 0.180.0; target_normalization=ok; agy_plugin_validate=ok errors=0 warnings=0; existing_session_env_reapply=ok first_updated_sessions=0 second_updated_sessions=0; agy_noserver=ok discover_ms=98 binding=Unbound binding_reason=Some(\"missing_hook_env\") daemon_pid=Some(61905) signed_out_limit=no_turn_without_credentials; agy_subagent_and_fence=ok fenced_state=Unbound { reason: \"shared_server_hook_crosstalk_fenced\" }; claude_isolated=ok agents_json=[] absent_when_unlaunched=ok signed_out_limit=no_turn_without_credentials; codex_rollout_verify=ok conv_id=11111111-2222-4333-8444-555555555555 activity=busy turn_ref=t-1 outside_rejected=ok"
+        },
+        {
+          "type": "runtime",
+          "value": "SC-04 passed at b05e27199e6ddb6fc2cb19a691816772d05b9d3d: AGY --no-server isolated path, shared-server fail-closed fence, docs mitigation, and idempotent existing-session env reapply verified."
+        }
+      ],
+      "duration_ms": 2856,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 52200058310,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "b05e27199e6ddb6fc2cb19a691816772d05b9d3d",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/52200058310",
+    "record_path": "runs/2026-12-28/52200058310-1/5707/SC-04.json",
+    "source_result_sha256": "a9f2e43ea365e66749f7dfa95c545ebd6c787cdfd68bdfb2f6613557b6220efe"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-52200058310-1",
+    "sha256": "a9f2e43ea365e66749f7dfa95c545ebd6c787cdfd68bdfb2f6613557b6220efe",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/52200058310",
+    "durability": "time-limited; object archival not configured"
+  }
+}
