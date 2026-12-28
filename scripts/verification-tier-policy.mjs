@@ -97,6 +97,10 @@ export function assessChangedPaths(paths) {
       components.add('deployment');
     } else if (/^\.github\/workflows\//.test(p)) {
       components.add('workflow');
+    } else if (['.dockerignore', '.pnpmfile.cjs', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml'].includes(p)) {
+      components.add('build-policy');
+      floor = VERIFICATION_TIERS[1];
+      reasons.push('root-build-input:' + p);
     } else if (/^\.githooks\/(?:pre-commit|pre-push)$/.test(p)) {
       // Narrow, audited repository Git hooks participate in developer/CI
       // quality policy; do not classify arbitrary .githooks/* as known-safe.
@@ -269,6 +273,12 @@ function selfTest() {
     VERIFICATION_TIERS[1]);
   assert.equal(assessChangedPaths(['.githooks/arbitrary-hook']).needsAudit,true);
   // Root ignore rules are repository metadata; they cannot affect E2E.
+  for (const input of ['.dockerignore', '.pnpmfile.cjs', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml']) {
+    const result = assessChangedPaths([input]);
+    assert.equal(result.needsAudit, false);
+    assert.equal(result.floor, VERIFICATION_TIERS[1]);
+    assert.equal(assessChangedPaths([input + '.bak']).needsAudit, true);
+  }
   assert.equal(assessChangedPaths(['.gitignore']).needsAudit, false);
   assert.deepEqual(assessChangedPaths(['.gitignore']).components, []);
   assert.equal(assessChangedPaths(['.gitignore']).floor, VERIFICATION_TIERS[0]);
