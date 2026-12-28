@@ -2067,3 +2067,17 @@
 - Categories: architecture, telemetry, observability, runtime, sdk
 - Reason: Cross-link delivered Unified OpenTelemetry telemetry capability (#4851, PR #5740, 4e36dec1e9e0593dc0002bf52a76496bede543a7) and update migration boundary
 - Source: https://github.com/BestNathan/nession/issues/4851
+
+## 2026-12-28T10:58:00Z | create | Frozen pnpm installs and cross-worktree store reuse
+- Path: topics/engineering/frozen-pnpm-installs-and-cross-worktree-store-reuse.md
+- Topic: engineering
+- Categories: build-cache, ci, frontend, worktree
+- Reason: Capture the merged frozen lock ownership and worktree reuse decision with independent native Pages checks.
+- Source: https://github.com/BestNathan/nession/issues/2745
+
+## 2026-12-28T10:58:00Z | update | Local Rust build cache and per-worktree target disk bounds
+- Path: topics/engineering/local-rust-build-cache-and-per-worktree-target-disk-bounds.md
+- Topic: engineering
+- Categories: architecture, build-cache, gates, rust, worktree
+- Reason: Link the related frontend store guidance so readers can compare the isolation boundaries.
+- Source: https://github.com/BestNathan/nession/issues/2745

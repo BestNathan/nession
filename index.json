@@ -126,6 +126,19 @@
         "updated_at": "2026-12-25T10:17:00Z"
       },
       {
+        "title": "Frozen pnpm installs and cross-worktree store reuse",
+        "description": "One Node 24 package-manager pin, independent Web, E2E and public Pages locks, shared immutable content and source-bound Web dist",
+        "path": "topics/engineering/frozen-pnpm-installs-and-cross-worktree-store-reuse.md",
+        "status": "verified",
+        "categories": [
+          "build-cache",
+          "ci",
+          "frontend",
+          "worktree"
+        ],
+        "updated_at": "2026-12-28T10:58:00Z"
+      },
+      {
         "title": "Global EROFS Image Manager",
         "description": "Server-owned immutable EROFS artifacts with complete paged inventory, Project-or-Session scoped access, a durable Agent cache and a directory-backed asynchronous build lifecycle: deterministic public-GitHub/local builds, stage observation, cancel/retry, restart recovery, content-addressed bytes, mutable aliases, reference-safe GC, Workspace Images discovery, and Sandbox image composition; plus the #4086 peer-capable OCI Registry topology (shared CAS contracts, mountable read-only/push Registry service, host-independent Client SDK, bounded authorized peer discovery with same-digest fallback)",
         "path": "topics/engineering/global-erofs-image-manager.md",
@@ -170,7 +183,7 @@
           "rust",
           "worktree"
         ],
-        "updated_at": "2026-12-25T11:43:18Z"
+        "updated_at": "2026-12-28T10:58:00Z"
       },
       {
         "title": "Native Antigravity CLI extension and transcript contract",
@@ -969,6 +982,7 @@
       "topics/workflows/e2e-failure-intake-and-deduplicated-bug-orchestration.md"
     ],
     "build-cache": [
+      "topics/engineering/frozen-pnpm-installs-and-cross-worktree-store-reuse.md",
       "topics/engineering/local-rust-build-cache-and-per-worktree-target-disk-bounds.md"
     ],
     "cache": [
@@ -978,6 +992,7 @@
       "topics/terminal/terminal-tools-capsule-chord-and-command-ownership.md"
     ],
     "ci": [
+      "topics/engineering/frozen-pnpm-installs-and-cross-worktree-store-reuse.md",
       "topics/workflows/aws-eventbridge-scheduler-orphan-branch-and-dispatch-contract.md",
       "topics/workflows/nession-ci-e2e-and-acceptance-qualification-timing.md",
       "topics/workflows/nession-gate-execution-architecture-integrity.md",
@@ -1034,6 +1049,9 @@
     ],
     "freshness": [
       "topics/web/git-capability-local-repository-and-read-only-github-hosting-context-ownership.md"
+    ],
+    "frontend": [
+      "topics/engineering/frozen-pnpm-installs-and-cross-worktree-store-reuse.md"
     ],
     "gates": [
       "topics/engineering/local-rust-build-cache-and-per-worktree-target-disk-bounds.md"
@@ -1394,6 +1412,7 @@
       "topics/web/chrome-workspace-application-and-shared-remote-page-control.md"
     ],
     "worktree": [
+      "topics/engineering/frozen-pnpm-installs-and-cross-worktree-store-reuse.md",
       "topics/engineering/local-rust-build-cache-and-per-worktree-target-disk-bounds.md"
     ]
   }

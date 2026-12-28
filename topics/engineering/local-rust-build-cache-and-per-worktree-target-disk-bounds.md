@@ -5,7 +5,7 @@ topic: engineering
 categories: ["architecture","build-cache","gates","rust","worktree"]
 status: verified
 created_at: 2026-12-25T11:43:18Z
-updated_at: 2026-12-25T11:43:18Z
+updated_at: 2026-12-28T10:58:00Z
 sources: ["https://github.com/BestNathan/nession/blob/7c60a78d1703c0739b2aa552de2b1221e92baf29/Cargo.toml","https://github.com/BestNathan/nession/blob/7c60a78d1703c0739b2aa552de2b1221e92baf29/scripts/rustc-wrapper.sh","https://github.com/BestNathan/nession/blob/7c60a78d1703c0739b2aa552de2b1221e92baf29/gates/lib/hook-impact.mjs","https://github.com/BestNathan/nession/blob/7c60a78d1703c0739b2aa552de2b1221e92baf29/scripts/build-cache-status.sh","https://github.com/BestNathan/nession/blob/7c60a78d1703c0739b2aa552de2b1221e92baf29/.claude/skills/nession-development/references/local-build-cache.md","https://github.com/BestNathan/nession/blob/7c60a78d1703c0739b2aa552de2b1221e92baf29/docs/engineering/local-build-cache-qualification.md","https://github.com/BestNathan/nession/issues/5704"]
 ---
 
@@ -53,3 +53,5 @@ Controlled measurement after `#5704` (PR `#5705`, merge commit `7c60a78d1703c073
 - Direct human `cargo build/check` in a single worktree retains `[profile.dev] incremental = true`, so long-lived interactive dev worktrees may still grow `target/debug/incremental` outside Gates/tests/hooks.
 - If the private `sccache` daemon is lazily started by a process using an ephemeral `TMPDIR` that is later deleted, stop only that project's Unix socket so the next compile restarts it under the normal `TMPDIR`.
 - Measurements cover macOS ARM64 (`rustc 1.96.0`, `sccache 0.21.0`). Revisit if Cargo enables built-in incremental GC, `sccache` adds safe `clippy-driver` caching with `clippy.toml` hashing, or `web/node_modules` migrates to pnpm (`#2745`).
+
+For the frontend dependency-store boundary, see [Frozen pnpm installs and cross-worktree store reuse](frozen-pnpm-installs-and-cross-worktree-store-reuse.md).
