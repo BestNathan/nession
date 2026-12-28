@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use super::capabilities::CodingAgentOperation;
 use super::common::{
     BindingState, CodingAgentConversationRef, CodingAgentError, CodingAgentRuntimeRef,
-    CodingAgentSessionRef, CodingAgentTurnRef, ControlMode,
+    CodingAgentSessionRef, CodingAgentTurnRef, ControlMode, ControlTransport,
 };
 use super::events::PermissionRequest;
 
@@ -128,6 +128,8 @@ pub struct EnterRequestV2 {
     pub agent_id: String,
     pub envelope: CommandEnvelope,
     pub mode: EnterModeV2,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_transport: Option<ControlTransport>,
 }
 
 /// `agent.coding-agent.enter` / v2 response.
@@ -144,6 +146,8 @@ pub struct EnterResponseV2 {
     pub binding: Option<BindingState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control_mode: Option<ControlMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_transport: Option<ControlTransport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<CodingAgentError>,
 }

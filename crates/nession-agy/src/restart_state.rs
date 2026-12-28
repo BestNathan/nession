@@ -1,18 +1,25 @@
-//! Durable restart metadata for Nession-managed AGY ACP runtimes (#5691).
+//! Durable restart metadata for Nession-managed AGY runtimes (#5691, #5754).
 //!
-//! Because `agy acp --stdio` is bound to the Agent's stdio pipes, it cannot
-//! outlive an Agent restart. Persisting this minimal non-secret record lets a
-//! restarted Agent report honest `orphaned_on_restart` / `resume_after_restart`
-//! status so callers can cleanly invoke `enter(resume)` instead of seeing
-//! `Absent` and silently losing conversation continuity.
+//! Persists minimal non-secret ownership metadata for both `native_acp`
+//! (stdio-bound, reports `orphaned_on_restart` until `enter(resume)`) and
+//! `managed_pty` (surviving tmux window/pane reattached only when exact
+//! marker, PID/start identity, and authorized storage scope still match).
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use nession_coding_agent::{ConversationRef, SessionRef};
+use nession_coding_agent::{ConversationRef, HistoryScope, SessionRef};
 use serde::{Deserialize, Serialize};
 
 const MAX_RECORD_BYTES: u64 = 16 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgyManagedTransport {
+    #[default]
+    NativeAcp,
+    ManagedPty,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -20,7 +27,20 @@ pub struct AgyManagedRestartRecord {
     pub session: SessionRef,
     pub session_instance_id: String,
     pub runtime_instance_id: String,
-    pub conversation_ref: ConversationRef,
+    #[serde(default)]
+    pub transport: AgyManagedTransport,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_ref: Option<ConversationRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<HistoryScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process_start: Option<(u64, u64)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_known_turn_ref: Option<String>,
     pub recorded_at_ms: u64,
@@ -180,17 +200,70 @@ mod tests {
             },
             session_instance_id: instance_id.into(),
             runtime_instance_id: "rt-1".into(),
-            conversation_ref: ConversationRef {
+            transport: AgyManagedTransport::NativeAcp,
+            conversation_ref: Some(ConversationRef {
                 scope: HistoryScope {
                     agent_id: "agent-1".into(),
                     provider_id: "agy".into(),
                     storage_scope_id: "scope-1".into(),
                 },
                 provider_conversation_id: "11111111-2222-3333-4444-555555555555".into(),
-            },
+            }),
+            scope: None,
+            window_id: None,
+            pane_id: None,
+            pid: None,
+            process_start: None,
             last_known_turn_ref: Some("turn-7".into()),
             recorded_at_ms: 1234,
         }
+    }
+
+    #[test]
+    fn deserializes_legacy_acp_record_and_round_trips_managed_pty_record() {
+        let legacy = serde_json::json!({
+            "session": { "agent_id": "agent-1", "session": "work" },
+            "session_instance_id": "inst-legacy",
+            "runtime_instance_id": "rt-legacy",
+            "conversation_ref": {
+                "scope": {
+                    "agent_id": "agent-1",
+                    "provider_id": "agy",
+                    "storage_scope_id": "scope-1"
+                },
+                "provider_conversation_id": "11111111-2222-3333-4444-555555555555"
+            },
+            "last_known_turn_ref": "turn-1",
+            "recorded_at_ms": 42
+        });
+        let parsed: AgyManagedRestartRecord = serde_json::from_value(legacy).unwrap();
+        assert_eq!(parsed.transport, AgyManagedTransport::NativeAcp);
+        assert!(parsed.conversation_ref.is_some());
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pty = AgyManagedRestartRecord {
+            session: SessionRef {
+                agent_id: "agent-1".into(),
+                session: "pty-work".into(),
+            },
+            session_instance_id: "inst-pty".into(),
+            runtime_instance_id: "rt-pty".into(),
+            transport: AgyManagedTransport::ManagedPty,
+            conversation_ref: None,
+            scope: Some(HistoryScope {
+                agent_id: "agent-1".into(),
+                provider_id: "agy".into(),
+                storage_scope_id: "scope-pty".into(),
+            }),
+            window_id: Some("@7".into()),
+            pane_id: Some("%9".into()),
+            pid: Some(4242),
+            process_start: Some((100, 200)),
+            last_known_turn_ref: None,
+            recorded_at_ms: 999,
+        };
+        write_record(dir.path(), &pty).expect("write pty");
+        assert_eq!(read_record(dir.path(), &pty.session, "inst-pty"), Some(pty));
     }
 
     #[test]

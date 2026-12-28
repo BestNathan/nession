@@ -3,6 +3,7 @@ import { bottomGap } from '../../helpers/conversationAcceptance';
 
 interface FixtureCounts {
   enter: number;
+  exit: number;
   submit: number;
   cancel: number;
   permissionRespond: number;
@@ -15,7 +16,8 @@ interface FixtureHandle {
   emitStreamDelta: (sessionName: string, textDelta: string) => void;
   emitRunningTool: (sessionName: string, callRef: string, name: string, command: string) => void;
   emitTurnSettled: (sessionName: string) => void;
-  emitPermission: (sessionName: string, actionDescription?: string) => void;
+  emitPermission: (sessionName: string, actionDescription?: string, readOnlyFallback?: boolean) => void;
+  setWaitingStartupPrompt: (sessionName: string, reason?: 'startup_prompt' | 'auth') => void;
   revokeControl: (sessionName: string, reason?: string) => void;
   setOffline: (offline: boolean) => void;
   expireCursor: (sessionName: string) => void;
@@ -330,5 +332,66 @@ test.describe('Native Coding Agent Workspace UI (#5711)', () => {
     const counts = await getCounts(page);
     expect(counts.submit).toBe(1);
     expect(counts.enter).toBe(0);
+  });
+
+  test('#5754 SC-05: AGY managed PTY default, explicit exit/switch to ACP (no fake terminal handoff), manual observe-only, and responsive round-trip', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1180, height: 844 });
+    await page.goto('/#/fixture?codingAgent=native&surface=workspace');
+    await page.getByText('agy-protocol').first().click();
+
+    const workspace = page.getByTestId('coding-agent-workspace');
+    await expect(workspace).toHaveAttribute('data-control-transport', 'managed_pty');
+    await expect(page.getByTestId('coding-agent-transport-badge')).toContainText('Managed PTY');
+    await expect(page.getByTestId('coding-agent-identity-meta')).toContainText('agy-a32');
+
+    // Terminal <-> Native round-trip keeps exact runtime identity with zero auto-enter.
+    const beforeGen = await workspace.getAttribute('data-runtime-generation');
+    await page.getByRole('button', { name: /Terminal/i }).first().click();
+    await expect(workspace).toBeHidden();
+    await page.getByRole('button', { name: /Workspace/i }).first().click();
+    await expect(workspace).toBeVisible();
+    await expect(workspace).toHaveAttribute('data-control-transport', 'managed_pty');
+    expect(await workspace.getAttribute('data-runtime-generation')).toBe(beforeGen);
+    expect((await getCounts(page)).enter).toBe(0);
+
+    // Explicit fallback permission on Managed PTY offers Return to Terminal.
+    await page.evaluate(() => {
+      (window as FixtureWindow).fixtureCodingAgent?.emitPermission('agy-protocol', 'Confirm edit', true);
+    });
+    const ptyPerm = page.getByTestId('native-permission-card').first();
+    await expect(ptyPerm).toBeVisible();
+    await expect(ptyPerm.getByRole('button', { name: /Return to Terminal/i })).toBeVisible();
+
+    // Explicit exit (preserve shell) -> explicit launch in Headless ACP.
+    await page.getByTestId('coding-agent-capabilities-trigger').click();
+    await page.getByTestId('coding-agent-exit-runtime').click();
+    await expect(page.getByTestId('coding-agent-capabilities-list')).toBeHidden();
+    await expect(page.getByTestId('coding-agent-enter-new')).toBeVisible();
+    await expect(page.getByTestId('coding-agent-enter-new-acp')).toBeVisible();
+    await page.getByTestId('coding-agent-enter-new-acp').click();
+
+    await expect(workspace).toHaveAttribute('data-control-transport', 'native_acp');
+    await expect(page.getByTestId('coding-agent-transport-badge')).toContainText('Headless ACP');
+    // Headless ACP must NOT offer a fake Return to Terminal button on read-only permission fallback.
+    await expect(ptyPerm.getByRole('button', { name: /Return to Terminal/i })).toHaveCount(0);
+
+    // Assert call counts before navigating to /#/fixture/app (which resets the fixture store).
+    const countsBeforeAppNav = await getCounts(page);
+    expect(countsBeforeAppNav.exit).toBe(1);
+    expect(countsBeforeAppNav.enter).toBe(1);
+
+    // Check Web 1024 and App 390/375 single header + zero overflow.
+    await page.setViewportSize({ width: 1024, height: 844 });
+    await assertNoHorizontalOverflow(page);
+
+    for (const width of [390, 375]) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.goto('/#/fixture/app?codingAgent=native&surface=workspace');
+      await expect(page.getByTestId('app-page-header')).toHaveCount(1);
+      await assertNoHorizontalOverflow(page);
+      expect((await getCounts(page)).enter).toBe(0);
+    }
   });
 });

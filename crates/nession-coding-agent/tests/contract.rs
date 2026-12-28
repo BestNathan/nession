@@ -166,6 +166,7 @@ async fn routes_by_provider_and_pages_inactive_history_in_stable_reverse_order()
         mode: EnterMode::Resume {
             conversation_ref: conversation("a", None).conversation_ref,
         },
+        control_transport: None,
     };
     assert_eq!(
         service.enter(&authority, &enter, "resume").await,
@@ -705,6 +706,7 @@ async fn enter_refuses_a_foreign_resume_target_before_provider_dispatch() {
         mode: EnterMode::Resume {
             conversation_ref: foreign,
         },
+        control_transport: None,
     };
     assert_eq!(
         service.enter(&authority, &target, "resume").await,
@@ -1570,6 +1572,7 @@ async fn durable_receipt_store_replays_across_restart_and_separates_transient_vs
             expected_session_instance_id: "inst-1".into(),
             provider_id: "cfg".into(),
             mode: EnterMode::New,
+            control_transport: None,
         };
         assert!(matches!(
             service.enter(&authority, &enter_target, "op-enter").await,
@@ -1998,6 +2001,7 @@ async fn in_flight_enter_does_not_trip_indeterminate_barrier_for_distinct_reques
         expected_session_instance_id: "inst-1".into(),
         provider_id: "conc".into(),
         mode: EnterMode::New,
+        control_transport: None,
     };
 
     let svc1 = Arc::clone(&service);

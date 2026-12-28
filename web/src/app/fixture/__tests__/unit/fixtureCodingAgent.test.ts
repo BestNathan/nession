@@ -213,4 +213,62 @@ describe('fixtureCodingAgent', () => {
     expect(counts.permissionRespond).toBe(1);
     expect(counts.receipt).toBe(1);
   });
+
+  it('handles AGY exit, unsupported transport refusal, explicit ACP enter, and waiting prompt', async () => {
+    const agents = withFixtureCodingAgentAgents([makeAgent()], '?codingAgent=native');
+    uninstall = installFixtureCodingAgentSurface(agents);
+    const ctl = window.fixtureCodingAgent!;
+
+    const agySessionRef = {
+      agent_id: 'devbox-01',
+      session: 'agy-protocol',
+      session_instance_id: 'inst-agy-3',
+    };
+    const agyEnv = (requestId: string, operation: 'exit' | 'enter_new') => ({
+      request_id: requestId,
+      operation,
+      session_ref: agySessionRef,
+      expected_session_instance_id: 'inst-agy-3',
+      provider_id: 'agy' as const,
+      expected_runtime_generation: 3,
+      expected_conversation_ref: null,
+      expected_turn_ref: null,
+      expected_revision: 1,
+    });
+
+    const exitRes = await codingAgentApi.exitV2({
+      agent_id: 'devbox-01',
+      envelope: agyEnv('agy-exit-1', 'exit'),
+      preserve_session: true,
+    });
+    expect(exitRes.session_preserved).toBe(true);
+
+    const unsupported = await codingAgentApi.enterV2({
+      agent_id: 'devbox-01',
+      envelope: agyEnv('agy-enter-bad', 'enter_new'),
+      mode: { mode: 'new' },
+      control_transport: 'native_app_server',
+    });
+    expect(unsupported.error?.code).toBe('unsupported');
+
+    const enterAcp = await codingAgentApi.enterV2({
+      agent_id: 'devbox-01',
+      envelope: agyEnv('agy-enter-acp', 'enter_new'),
+      mode: { mode: 'new' },
+      control_transport: 'native_acp',
+    });
+    expect(enterAcp.control_transport).toBe('native_acp');
+
+    ctl.setWaitingStartupPrompt('agy-protocol', 'auth');
+    const st = await codingAgentApi.statusV2({
+      agent_id: 'devbox-01',
+      session_ref: agySessionRef,
+    });
+    expect(st.entries[0]?.state).toBe('waiting_input');
+    expect(st.entries[0]?.waiting_reason).toBe('auth');
+
+    const counts = ctl.getCallCounts();
+    expect(counts.exit).toBe(1);
+    expect(counts.enter).toBe(2);
+  });
 });

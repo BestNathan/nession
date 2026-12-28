@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { History, SlidersHorizontal } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -20,6 +21,7 @@ import {
   isObserveOnlyStatus,
   lifecycleLabel,
   operationLabel,
+  transportLabel,
 } from '../model/capabilities';
 
 const ICON_SM = 'mr-[var(--nession-shell-space-1)] size-[length:var(--nession-icon-sm)] shrink-0';
@@ -38,11 +40,16 @@ const INSPECTED_OPERATIONS: readonly CodingAgentOperation[] = [
 
 function CapabilitiesPopover({
   capabilities,
+  canExit,
+  onExitRuntime,
 }: {
   capabilities: readonly OperationCapability[];
+  canExit: boolean;
+  onExitRuntime?: () => void;
 }) {
+  const [open, setOpen] = useState(false);
   return (
-    <Popover>
+    <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
         render={
           <Button
@@ -96,6 +103,23 @@ function CapabilitiesPopover({
             );
           })}
         </ul>
+        {canExit && onExitRuntime ? (
+          <div className="mt-[var(--nession-shell-space-2)] border-t border-border pt-[var(--nession-shell-space-2)]">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="w-full"
+              data-testid="coding-agent-exit-runtime"
+              onClick={() => {
+                setOpen(false);
+                onExitRuntime();
+              }}
+            >
+              Exit runtime (preserve shell)
+            </Button>
+          </div>
+        ) : null}
       </PopoverContent>
     </Popover>
   );
@@ -109,6 +133,8 @@ export interface NativeIdentityStripProps {
   statusEntry: RuntimeStatusEntryV2 | null;
   online: boolean;
   viewMode: 'bound' | 'history';
+  canExit?: boolean;
+  onExitRuntime?: () => void;
   onOpenHistory: () => void;
   onReturnToBound: () => void;
 }
@@ -121,11 +147,14 @@ export function NativeIdentityStrip({
   statusEntry,
   online,
   viewMode,
+  canExit = false,
+  onExitRuntime,
   onOpenHistory,
   onReturnToBound,
 }: NativeIdentityStripProps) {
   const lifecycleText = !online ? 'Offline' : lifecycleLabel(statusEntry?.state);
   const observeOnly = isObserveOnlyStatus(statusEntry);
+  const modeBadge = transportLabel(statusEntry?.control_transport);
   const identityParts = [sessionName];
   if (conversationId) {
     identityParts.push(conversationId);
@@ -147,6 +176,11 @@ export function NativeIdentityStrip({
           <Badge variant={online ? 'secondary' : 'outline'} data-testid="coding-agent-lifecycle-badge">
             {lifecycleText}
           </Badge>
+          {modeBadge ? (
+            <Badge variant="outline" data-testid="coding-agent-transport-badge">
+              {modeBadge}
+            </Badge>
+          ) : null}
           {viewMode === 'history' ? (
             <Badge variant="outline" data-testid="coding-agent-history-mode-badge">
               Historic · Read-only
@@ -187,7 +221,11 @@ export function NativeIdentityStrip({
           <History aria-hidden className={ICON_SM} />
           History
         </Button>
-        <CapabilitiesPopover capabilities={statusEntry?.capabilities ?? []} />
+        <CapabilitiesPopover
+          capabilities={statusEntry?.capabilities ?? []}
+          canExit={canExit}
+          onExitRuntime={onExitRuntime}
+        />
       </div>
     </div>
   );

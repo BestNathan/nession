@@ -117,6 +117,19 @@ pub fn to_wire_control_transport(
     })
 }
 
+pub fn from_wire_control_transport(
+    transport: Option<ControlTransport>,
+) -> Option<RuntimeControlTransport> {
+    transport.map(|t| match t {
+        ControlTransport::NativeAcp => RuntimeControlTransport::NativeAcp,
+        ControlTransport::NativeAppServer => RuntimeControlTransport::NativeAppServer,
+        ControlTransport::NativeStreamJson => RuntimeControlTransport::NativeStreamJson,
+        ControlTransport::ManagedPty => RuntimeControlTransport::ManagedPty,
+        ControlTransport::ObservedPty => RuntimeControlTransport::ObservedPty,
+        ControlTransport::ObservationOnly => RuntimeControlTransport::ObservationOnly,
+    })
+}
+
 pub fn to_wire_freshness(freshness: Freshness) -> ObservationFreshness {
     match freshness {
         Freshness::Current => ObservationFreshness::Current,

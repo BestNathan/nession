@@ -56,20 +56,31 @@ Inspect `tools/list` for authoritative schemas:
 | `nession_agy_list_conversations` | List native AGY conversations with explicit completeness and binding state |
 | `nession_agy_get_conversation` | Read semantic conversation messages for one explicit `conversation_id` with cursor pagination and provenance |
 
-## Native control modes: ACP-only vs manual TUI
+## Native control modes: Managed PTY default, explicit ACP, manual TUI
 
 Structured dispatch (`enter`, `submit`, `cancel`, `exit`) and authorized
 persistent history run through the shared `nession-coding-agent` Tools with
 `provider_id = "agy"`:
 
-- **Managed ACP native `enter` (always)**: programmatic
-  `nession_coding_agent_enter` (`new` / `resume`) exclusively launches one
-  owned `agy acp --stdio` child process over bounded stdio JSON-RPC with
-  stdout/stderr separation, single-writer fencing across live TUI and ACP
-  candidates sharing the authorized storage scope, non-auto-approved permission
-  prompts (`waiting` / `permission_required`), native `session/cancel`, and
-  safe idle `exit`. Legacy `NESSION_AGY_CONTROL_MODE` is deprecated and ignored
-  (it never selects a native TUI launch branch).
+- **Managed PTY (default for `enter`)**: omitting `control_transport` or passing
+  `control_transport = "managed_pty"` launches one isolated owned
+  `agy --no-server --settings '{"altScreenMode":"never"}'` TUI inside the
+  Session via `AgyPtyDriver` and canonical `ControlLease` arbitration. It never
+  auto-trusts workspaces or skips approvals; startup auth/trust and permission
+  prompts wait for explicit human action. Fresh unbound runtimes report
+  `present` / `unbound` (`pre_first_turn`) until post-baseline hook/transcript
+  readback confirms `rootConversationId`. Safe `exit` preserves the Session
+  shell.
+- **Managed ACP (explicit `control_transport = "native_acp"`)**: launches one
+  headless owned `agy acp --stdio --process-per-session` child over bounded
+  stdio JSON-RPC with stdout/stderr separation, single-writer fencing across
+  live TUI and ACP candidates sharing the authorized storage scope,
+  non-auto-approved permission prompts (`waiting` / `permission_required`),
+  native `session/cancel`, and safe idle `exit`. Never pretends to have a
+  terminal surface. Legacy `NESSION_AGY_CONTROL_MODE` is deprecated and ignored.
+- **Switching transports**: Managed PTY and ACP are mutually exclusive per
+  conversation. Cancel/readback → safe `exit` (preserving shell) → explicit
+  `enter(resume)` with the desired `control_transport`.
 - **Manual `agy` TUI (observation-only)**: manually launched `agy` CLI/TUI
   processes remain observable via `status` (`unknown` / `unbound` unless
   corroborated by isolated Hook evidence) and persistent history (`conversations`,

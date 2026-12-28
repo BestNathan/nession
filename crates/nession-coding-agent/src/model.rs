@@ -404,6 +404,8 @@ pub struct EnterTarget {
     pub expected_session_instance_id: String,
     pub provider_id: String,
     pub mode: EnterMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_transport: Option<RuntimeControlTransport>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

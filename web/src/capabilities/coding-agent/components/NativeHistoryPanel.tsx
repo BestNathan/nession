@@ -8,6 +8,7 @@ import type {
   CodingAgentConversationRef,
   ConversationSummaryV3,
 } from '@/generated/protocol/coding-agent/agent-coding-agent-messages/v3';
+import type { ControlTransport } from '@/generated/protocol/coding-agent/agent-coding-agent-status/v2';
 import { conversationRefKey, projectConversationSummary } from '../model/projection';
 
 export interface NativeHistoryPanelProps {
@@ -15,9 +16,10 @@ export interface NativeHistoryPanelProps {
   boundConversationKey: string | null;
   activeConversationKey: string | null;
   canResume: boolean;
+  isAgyProvider?: boolean;
   touch?: boolean;
   onSelect: (conversationRef: CodingAgentConversationRef) => void;
-  onResume: (conversationRef: CodingAgentConversationRef) => void;
+  onResume: (conversationRef: CodingAgentConversationRef, controlTransport?: ControlTransport) => void;
   onClose?: () => void;
 }
 
@@ -26,6 +28,7 @@ export function NativeHistoryPanel({
   boundConversationKey,
   activeConversationKey,
   canResume,
+  isAgyProvider = false,
   touch = false,
   onSelect,
   onResume,
@@ -63,16 +66,38 @@ export function NativeHistoryPanel({
             {boundConversationKey ? 'Bound + History' : 'History only'}
           </Badge>
         </div>
-        <div className="flex items-center gap-[length:var(--nession-shell-space-2)]">
+        <div className="flex flex-wrap items-center gap-[length:var(--nession-shell-space-2)]">
           {activeIsHistoric && activeItem && canResume ? (
-            <Button
-              type="button"
-              size="sm"
-              data-testid="coding-agent-resume-button"
-              onClick={() => onResume(activeItem.conversation_ref)}
-            >
-              Resume selected
-            </Button>
+            isAgyProvider ? (
+              <>
+                <Button
+                  type="button"
+                  size="sm"
+                  data-testid="coding-agent-resume-button"
+                  onClick={() => onResume(activeItem.conversation_ref, 'managed_pty')}
+                >
+                  Resume PTY
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid="coding-agent-resume-acp-button"
+                  onClick={() => onResume(activeItem.conversation_ref, 'native_acp')}
+                >
+                  Resume ACP
+                </Button>
+              </>
+            ) : (
+              <Button
+                type="button"
+                size="sm"
+                data-testid="coding-agent-resume-button"
+                onClick={() => onResume(activeItem.conversation_ref)}
+              >
+                Resume selected
+              </Button>
+            )
           ) : null}
           {onClose ? (
             <Button

@@ -78,14 +78,14 @@ export type NativeSubmitStatus = "not_applicable" | "not_sent" | "accepted" | "r
 export type ExecutionOutcome = "pending" | "succeeded" | "failed" | "cancelled" | "unknown";
 export type CommandReceipt = { request_id: string, idempotency_key: string, payload_fingerprint: string, operation: CodingAgentOperation, session_ref: CodingAgentSessionRef, session_instance_id: string, runtime_generation?: number | null, conversation_ref?: CodingAgentConversationRef | null, transport_ack: TransportAckStatus, native_submit: NativeSubmitStatus, execution_outcome: ExecutionOutcome, replayed: boolean, reconciled: boolean, recorded_at_ms: number, error?: CodingAgentError | null, };
 export type EnterModeV2 = { "mode": "new" } | { "mode": "resume", conversation_ref: CodingAgentConversationRef, };
-export type EnterRequestV2 = { contract_version: number, agent_id: string, envelope: CommandEnvelope, mode: EnterModeV2, };
-export type EnterResponseV2 = { contract_version: number, receipt: CommandReceipt, runtime_ref?: CodingAgentRuntimeRef | null, binding?: BindingState | null, control_mode?: ControlMode | null, error?: CodingAgentError | null, };
+export type EnterRequestV2 = { contract_version: number, agent_id: string, envelope: CommandEnvelope, mode: EnterModeV2, control_transport?: ControlTransport | null, };
+export type EnterResponseV2 = { contract_version: number, receipt: CommandReceipt, runtime_ref?: CodingAgentRuntimeRef | null, binding?: BindingState | null, control_mode?: ControlMode | null, control_transport?: ControlTransport | null, error?: CodingAgentError | null, };
 
 // ── Operations ──
 
 /** The payload a caller sends. */
-export type EnterRequest = { contract_version: number, agent_id: string, envelope: CommandEnvelope, mode: EnterModeV2, };
+export type EnterRequest = { contract_version: number, agent_id: string, envelope: CommandEnvelope, mode: EnterModeV2, control_transport?: ControlTransport | null, };
 
 /** The payload the provider answers with. */
-export type EnterResponse = { contract_version: number, receipt: CommandReceipt, runtime_ref?: CodingAgentRuntimeRef | null, binding?: BindingState | null, control_mode?: ControlMode | null, error?: CodingAgentError | null, };
+export type EnterResponse = { contract_version: number, receipt: CommandReceipt, runtime_ref?: CodingAgentRuntimeRef | null, binding?: BindingState | null, control_mode?: ControlMode | null, control_transport?: ControlTransport | null, error?: CodingAgentError | null, };
 

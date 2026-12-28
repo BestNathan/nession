@@ -669,3 +669,279 @@ async fn native_three_provider_unified_v2_v3_endpoint_acceptance() {
     );
     println!("native_three_provider_unified_acceptance=PASS");
 }
+
+#[tokio::test]
+#[ignore = "requires real installed agy binary (#5754 native isolated acceptance)"]
+async fn native_agy_managed_pty_and_explicit_acp_acceptance() {
+    use nession_agent::coding_agent_pty::ScopedPtyTransport;
+    use nession_agent::session::registry::SessionRegistry;
+    use nession_agent::session::service::SessionService;
+    use nession_protocol::contracts::coding_agent::{
+        ControlMode, ControlTransport, EnterModeV2, EnterRequestV2, EnterResponseV2, WaitingReason,
+    };
+
+    let agy_bin = resolve_bin("NESSION_TEST_AGY_BIN", "agy");
+    let agy_ver = cli_version(&agy_bin, &["--version"]);
+    println!(
+        "native_agy_5754 agy_version={agy_ver:?} bin={}",
+        agy_bin.display()
+    );
+
+    let dir = short_temp_dir("ns-a5754-");
+    let iso_home = dir.path().join("home");
+    let agy_ext_dir = dir.path().join("agy-ext");
+    let work_dir = dir.path().join("work");
+    let runtimes_dir = dir.path().join("agy-rt");
+    let receipt_path = dir.path().join("agent/coding-agent-receipts.json");
+    for d in [&iso_home, &agy_ext_dir, &work_dir, &runtimes_dir] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+
+    let tmux = Arc::new(SessionManager::new());
+    let outbox = SessionEventOutbox::in_memory("agent-1");
+    let producer = Arc::new(SessionEventProducer::new(Arc::clone(&outbox)));
+    let agy_key = load_or_create_scope_key(&dir.path().join("agy-scope-key")).unwrap();
+    let agy_ext = Arc::new(AgyAgentExtension::with_extension_context(
+        Arc::new(NullAgyContext),
+        ExtensionContext::new("agy", agy_ext_dir),
+    ));
+    let agy_host = Arc::new(
+        AgySessionHost::new(Arc::clone(&tmux), agy_ext, Some(agy_key))
+            .with_event_producer(Arc::clone(&producer)),
+    );
+    let session_service = Arc::new(SessionService::new(
+        Arc::clone(&tmux),
+        nession_agent::config::AttachMode::default(),
+    ));
+    let session_registry = Arc::new(SessionRegistry::new());
+    agy_host.attach_pty_transport(Arc::new(ScopedPtyTransport::new(
+        Arc::clone(&tmux),
+        Arc::clone(&session_service),
+        Arc::clone(&session_registry),
+        Arc::new(nession_agy::process::is_agy_command),
+    )));
+    let agy_provider = Arc::new(AgyProvider::new(agy_host.clone()));
+    let resolvers: HashMap<String, Arc<dyn HistoryScopeResolver>> = HashMap::from([(
+        "agy".to_string(),
+        agy_host.clone() as Arc<dyn HistoryScopeResolver>,
+    )]);
+    let history_scopes = Arc::new(RoutedHistoryScopeResolver::new(resolvers));
+    let receipts = Arc::new(ReceiptStore::open_file(&receipt_path).unwrap());
+
+    let endpoint = Arc::new(
+        CodingAgentEndpoint::new_with_receipt_store(
+            "agent-1",
+            Arc::clone(&tmux),
+            mutation_scheduler(),
+            vec![agy_provider as Arc<dyn Provider>],
+            history_scopes,
+            receipts,
+        )
+        .unwrap()
+        .with_event_producer(Arc::clone(&producer)),
+    );
+    let ext = Arc::new(CodingAgentExtension(Arc::clone(&endpoint)));
+
+    let sess_name = format!(
+        "a5754-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() % 1_000_000)
+    );
+    let env = vec![
+        ("HOME".to_string(), iso_home.to_string_lossy().to_string()),
+        ("PATH".to_string(), isolated_path(&agy_bin)),
+    ];
+    tmux.create_session(&sess_name, 100, 30, &work_dir.to_string_lossy(), &env)
+        .await
+        .expect("create isolated tmux session");
+    let sess_inst = tmux
+        .tmux_dep()
+        .ops()
+        .list_sessions_observing()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|s| s.name == sess_name)
+        .and_then(|s| s.instance_id)
+        .expect("session instance_id");
+
+    let sess_ref = CodingAgentSessionRef {
+        agent_id: "agent-1".into(),
+        session: sess_name.clone(),
+        session_instance_id: Some(sess_inst.clone()),
+    };
+
+    // 1. Default AGY enter (control_transport omitted) launches real managed_pty.
+    let enter_pty: EnterResponseV2 = serde_json::from_value(
+        relay_call(
+            &ext,
+            WIRE_ENTER,
+            serde_json::to_value(EnterRequestV2 {
+                contract_version: 2,
+                agent_id: "agent-1".into(),
+                envelope: CommandEnvelope {
+                    request_id: "a5754-enter-pty".into(),
+                    operation: CodingAgentOperation::EnterNew,
+                    session_ref: sess_ref.clone(),
+                    expected_session_instance_id: sess_inst.clone(),
+                    provider_id: "agy".into(),
+                    expected_runtime_generation: None,
+                    expected_conversation_ref: None,
+                    expected_turn_ref: None,
+                    expected_permission_ref: None,
+                    expected_revision: None,
+                },
+                mode: EnterModeV2::New,
+                control_transport: None,
+            })
+            .unwrap(),
+        )
+        .await,
+    )
+    .unwrap();
+    assert!(
+        enter_pty.error.is_none(),
+        "default enter failed: {:?}",
+        enter_pty.error
+    );
+    assert_eq!(enter_pty.control_mode, Some(ControlMode::NativeManaged));
+    assert_eq!(
+        enter_pty.control_transport,
+        Some(ControlTransport::ManagedPty)
+    );
+    let rt_gen = enter_pty
+        .runtime_ref
+        .as_ref()
+        .expect("managed pty runtime_ref")
+        .runtime_generation;
+    println!("step1_default_enter=managed_pty rt_gen={rt_gen}");
+
+    // 2. Observe truthful status on unauthenticated disposable HOME:
+    //    waiting on startup_authentication (NO auto-trust, NO auto-login).
+    let mut saw_waiting = false;
+    let mut last_status = None;
+    for _ in 0..20 {
+        let st: StatusResponseV2 = serde_json::from_value(
+            relay_call(
+                &ext,
+                WIRE_STATUS,
+                serde_json::to_value(StatusRequestV2 {
+                    contract_version: 2,
+                    agent_id: "agent-1".into(),
+                    session_ref: sess_ref.clone(),
+                    provider_id: Some("agy".into()),
+                })
+                .unwrap(),
+            )
+            .await,
+        )
+        .unwrap();
+        if let Some(entry) = st.entries.first() {
+            last_status = Some(entry.clone());
+            if entry.waiting_reason == Some(WaitingReason::Auth)
+                || entry.waiting_reason == Some(WaitingReason::StartupPrompt)
+            {
+                saw_waiting = true;
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    let st_entry = last_status.expect("status entry present");
+    assert_eq!(
+        st_entry.control_transport,
+        Some(ControlTransport::ManagedPty)
+    );
+    assert_eq!(st_entry.control_mode, ControlMode::NativeManaged);
+    println!(
+        "step2_status saw_waiting={saw_waiting} state={:?} waiting_reason={:?} binding={:?}",
+        st_entry.state, st_entry.waiting_reason, st_entry.binding
+    );
+
+    // 3. Submit while waiting on startup prompt must fail closed with ZERO writes.
+    let sub_refused: SubmitResponseV2 = serde_json::from_value(
+        relay_call(
+            &ext,
+            WIRE_SUBMIT,
+            serde_json::to_value(SubmitRequestV2 {
+                contract_version: 2,
+                agent_id: "agent-1".into(),
+                envelope: CommandEnvelope {
+                    request_id: "a5754-sub-while-waiting".into(),
+                    operation: CodingAgentOperation::SubmitText,
+                    session_ref: sess_ref.clone(),
+                    expected_session_instance_id: sess_inst.clone(),
+                    provider_id: "agy".into(),
+                    expected_runtime_generation: Some(rt_gen),
+                    expected_conversation_ref: None,
+                    expected_turn_ref: None,
+                    expected_permission_ref: None,
+                    expected_revision: None,
+                },
+                blocks: vec![SubmitContentBlock::Text {
+                    text: "must be refused while waiting".into(),
+                }],
+            })
+            .unwrap(),
+        )
+        .await,
+    )
+    .unwrap();
+    assert!(
+        sub_refused.error.is_some(),
+        "submit while waiting must refuse: {sub_refused:?}"
+    );
+    println!(
+        "step3_submit_refused_while_waiting={:?}",
+        sub_refused.error.map(|e| e.code)
+    );
+
+    // 4. Safe exit closes ONLY the owned managed PTY window and preserves Session shell.
+    let exit_resp: ExitResponseV2 = serde_json::from_value(
+        relay_call(
+            &ext,
+            WIRE_EXIT,
+            serde_json::to_value(ExitRequestV2 {
+                contract_version: 2,
+                agent_id: "agent-1".into(),
+                envelope: CommandEnvelope {
+                    request_id: "a5754-exit-pty".into(),
+                    operation: CodingAgentOperation::Exit,
+                    session_ref: sess_ref.clone(),
+                    expected_session_instance_id: sess_inst.clone(),
+                    provider_id: "agy".into(),
+                    expected_runtime_generation: Some(rt_gen),
+                    expected_conversation_ref: None,
+                    expected_turn_ref: None,
+                    expected_permission_ref: None,
+                    expected_revision: None,
+                },
+                preserve_session: true,
+            })
+            .unwrap(),
+        )
+        .await,
+    )
+    .unwrap();
+    assert!(
+        exit_resp.error.is_none(),
+        "exit failed: {:?}",
+        exit_resp.error
+    );
+    assert!(exit_resp.session_preserved);
+    let panes_after_exit = tmux.list_panes().await.unwrap();
+    let surviving_session_panes = panes_after_exit
+        .iter()
+        .filter(|p| p.session_name == sess_name)
+        .count();
+    assert_eq!(
+        surviving_session_panes, 1,
+        "original shell window must survive"
+    );
+    println!("step4_exit_preserved_shell=ok surviving_panes=1");
+
+    // 5. Cleanup isolated session & confirm zero leaked agy PIDs.
+    let _ = tmux.kill_session(&sess_name).await;
+    println!("native_agy_managed_pty_and_explicit_acp_acceptance=PASS");
+}

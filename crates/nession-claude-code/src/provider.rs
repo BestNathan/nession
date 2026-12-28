@@ -1009,6 +1009,12 @@ impl Provider for ClaudeProvider {
     }
 
     async fn enter(&self, target: &EnterTarget) -> Result<EnterOutcome, Refusal> {
+        if target
+            .control_transport
+            .is_some_and(|t| t != RuntimeControlTransport::NativeStreamJson)
+        {
+            return Err(Refusal::Unsupported);
+        }
         let _admission = self.admission_lock.lock().await;
         self.reap_stale_slots().await;
 

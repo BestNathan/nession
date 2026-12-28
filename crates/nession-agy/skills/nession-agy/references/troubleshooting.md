@@ -29,12 +29,13 @@ For general MCP connection, auth, and error-kind diagnostics, see the core
 - **`ambiguous`**: multiple live `agy` processes or conversations exist in one
   Session without unique PID correlation. Fails closed rather than guessing.
 
-## Control mode refusals (manual TUI vs managed ACP)
+## Control mode refusals (manual TUI vs Managed PTY / explicit ACP)
 
 - Native `submit`, `cancel`, or `exit` refused with `unsupported` on a manual
   TUI: manually started `agy` TUI processes are observation-only and never fall
   back to PTY keystrokes or terminate unowned TUI processes. Use programmatic
-  `nession_coding_agent_enter` (which always launches managed ACP) or obtain
+  `nession_coding_agent_enter` (defaults to Managed PTY; pass
+  `control_transport = "native_acp"` for headless ACP) or obtain
   explicit operator authorization for core Capture → Input → Capture manual
   interaction. Legacy `NESSION_AGY_CONTROL_MODE` is deprecated and ignored.
 - Genuine `busy`, `waiting`, stale, ambiguous, or mismatched-ID target: returns
