@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "kind": "full_regression_v2_canary_receipt",
+  "repository": "BestNathan/nession",
+  "target_sha": "05d6ddaf8f421ca3689e2f62b3a7233fa8b37031",
+  "request_id": "bba30243f6a9f07b4e1b3ba0669e6be470e7d73a11e84983b2d44f3be96976fe",
+  "execution_id": "d9218895bc9be0c4aa79c0bbcf2c93e6342d160b42060ff4c76057b00d00362c",
+  "attempt": 1,
+  "fencing_token": "defdd45374fb679cde14bbe5",
+  "outbox_action_id": "outbox:d9218895bc9be0c4:2:1",
+  "correlated_run_id": 52202510289,
+  "correlated_run_attempt": 1,
+  "source_event": "workflow_dispatch",
+  "id_count": 62,
+  "tests": 611,
+  "assertions": 9165,
+  "catalog_digest": "ad1d347db1864ea988af2481a7f8f2cf097ba662ab96349e13209a2aa227ab20",
+  "artifact_id": 18015342398,
+  "artifact_digest": "sha256:685a5790d620e0d8bd34e850bba0c41b6f6f0f140dd1a7fcd9e689bf4f851347",
+  "status": "Pass",
+  "verified_at": "2026-12-28T03:28:16.267Z"
+}
