@@ -2011,3 +2011,10 @@
 - Categories: architecture, protocol, agent, session, ownership, integration
 - Reason: Record #5707 (PR #5715, 0d83085de1a77179dc217fc4683eee3d4cf07cfe; PR #5729, 27cee86d78ca38cc7a5e2fccc9d00daac86bd75e; v1.7.0 4b9553d89257ff90c3678b95a97da08d5f88769f): continuous CodingAgentObserver automatic Session binding, exact incarnation/process/scope fencing, orthogonal activity/freshness axes, AGY shared-server cross-talk fence, async startup env backfill, and batch Session/Project projection
 - Source: https://github.com/BestNathan/nession/issues/5707
+
+## 2026-12-28T00:20:42Z | update | Coding Agent Runtime integration standard
+- Path: topics/engineering/coding-agent-runtime-integration-standard.md
+- Topic: engineering
+- Categories: architecture, protocol, agent, session, ownership, integration, web
+- Reason: Record #5711 (PR #5739, 2283f7dfe214235df8daa5da4ed018737bfdb1ea): Session-first Native Coding Agent Workspace UI capability reusing shared AIConversation renderer/runtime/scroller, unified P0 contracts, Web/App single header and capsule chrome ownership, authorized-only permission gating with observe-only Terminal return, and offline read-only retention with cursor replay/snapshot reset and zero auto-resubmit
+- Source: https://github.com/BestNathan/nession/issues/5711

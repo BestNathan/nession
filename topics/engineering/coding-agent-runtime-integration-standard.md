@@ -2,11 +2,11 @@
 title: "Coding Agent Runtime integration standard"
 description: "Standard Coding Agent operations, authorized persistent history and Session control fences"
 topic: engineering
-categories: ["architecture", "protocol", "agent", "session", "ownership", "integration"]
+categories: ["architecture", "protocol", "agent", "session", "ownership", "integration", "web"]
 status: verified
 created_at: 2026-12-04T02:39:34Z
-updated_at: 2026-12-27T16:49:07Z
-sources: ["https://github.com/BestNathan/nession/issues/5093", "https://github.com/BestNathan/nession/issues/5094", "https://github.com/BestNathan/nession/issues/5416", "https://github.com/BestNathan/nession/issues/5689", "https://github.com/BestNathan/nession/issues/5692", "https://github.com/BestNathan/nession/issues/5695", "https://github.com/BestNathan/nession/issues/5707", "https://github.com/BestNathan/nession/issues/5709", "https://github.com/BestNathan/nession/pull/5697", "https://github.com/BestNathan/nession/pull/5698", "https://github.com/BestNathan/nession/pull/5699", "https://github.com/BestNathan/nession/pull/5708", "https://github.com/BestNathan/nession/pull/5714", "https://github.com/BestNathan/nession/pull/5715", "https://github.com/BestNathan/nession/pull/5729", "https://github.com/BestNathan/nession/blob/aa9fcbe71f2efa067714ad5892264a831b178627/docs/architecture/coding-agent.md", "https://github.com/BestNathan/nession/blob/28503be1581519f0c45a6b281f9931ce48362b83/crates/nession-coding-agent/src/read_model.rs", "https://github.com/BestNathan/nession/blob/0d83085de1a77179dc217fc4683eee3d4cf07cfe/crates/nession-agent/src/coding_agent_observer.rs"]
+updated_at: 2026-12-28T00:20:42Z
+sources: ["https://github.com/BestNathan/nession/issues/5093", "https://github.com/BestNathan/nession/issues/5094", "https://github.com/BestNathan/nession/issues/5416", "https://github.com/BestNathan/nession/issues/5689", "https://github.com/BestNathan/nession/issues/5692", "https://github.com/BestNathan/nession/issues/5695", "https://github.com/BestNathan/nession/issues/5707", "https://github.com/BestNathan/nession/issues/5709", "https://github.com/BestNathan/nession/issues/5711", "https://github.com/BestNathan/nession/pull/5697", "https://github.com/BestNathan/nession/pull/5698", "https://github.com/BestNathan/nession/pull/5699", "https://github.com/BestNathan/nession/pull/5708", "https://github.com/BestNathan/nession/pull/5714", "https://github.com/BestNathan/nession/pull/5715", "https://github.com/BestNathan/nession/pull/5729", "https://github.com/BestNathan/nession/pull/5739", "https://github.com/BestNathan/nession/blob/aa9fcbe71f2efa067714ad5892264a831b178627/docs/architecture/coding-agent.md", "https://github.com/BestNathan/nession/blob/28503be1581519f0c45a6b281f9931ce48362b83/crates/nession-coding-agent/src/read_model.rs", "https://github.com/BestNathan/nession/blob/0d83085de1a77179dc217fc4683eee3d4cf07cfe/crates/nession-agent/src/coding_agent_observer.rs", "https://github.com/BestNathan/nession/blob/2283f7dfe214235df8daa5da4ed018737bfdb1ea/docs/architecture/ai-conversation.md", "https://github.com/BestNathan/nession/blob/2283f7dfe214235df8daa5da4ed018737bfdb1ea/web/src/capabilities/coding-agent/hooks/useNativeCodingAgentWorkspace.ts"]
 ---
 
 # Coding Agent Runtime integration standard
@@ -244,6 +244,47 @@ polling:
   exposes a single batch Session/Project binding projection shared across MCP,
   Web, and App consumers.
 
+## Native Coding Agent Workspace UI (#5711)
+
+With [PR #5739](https://github.com/BestNathan/nession/pull/5739)
+(`2283f7dfe214235df8daa5da4ed018737bfdb1ea`), the Session-first Native Coding
+Agent Workspace UI (`web/src/capabilities/coding-agent/`) ships on top of the
+unified P0 contracts (`#5709`/`#5710`/`#5720`/`#5707`) and the shared `#1363`
+`AIConversation` renderer, runtime, and scroller:
+
+- **Session-first, zero auto-enter:** Claude Code, Codex, and AGY share one
+  contextual `coding-agent` capability (`Conversation` / `Native`) with no
+  global provider picker and `#3789` provider-native detail preserved locally.
+  Opening or switching between Terminal and Native is strictly read-only
+  (`providersV3`, `statusV2`, `conversationsV3`, `messagesV3`, `permissionsV1`,
+  `eventsSubscribeV1`, `changesV1` polling) with zero automatic `enter`,
+  `resume`, or `submit`. Agents lacking `agent.coding-agent.status` v2 stay
+  `unavailable`.
+- **In-place streaming, honest tools & scroll discipline:** shared
+  `ai-conversation` is extended incrementally with `AIAttachmentContent` and
+  optional `truncated` text flags. Pure projection/reducer layers omit
+  retracted records, suppress hidden reasoning
+  (`provider_authorized_visible !== true`), pair `tool_call`/`tool_result` by
+  `call_ref` without fabricating `success` for `unknown`/`running` tools, and
+  preserve DOM identity, reader scroll override, tail-follow, and older-page
+  prepend anchors.
+- **Authorized-only permissions & observe-only return:** allow/deny choices
+  render only when authorized by the unified contract, preventing duplicate or
+  stale responses. Observe-only or revoked sessions display explicit reasons
+  and a direct **Return to Terminal** action (never blind PTY input).
+- **Shared Web/App chrome ownership:** Web (1180/1024) renders `NativeComposer`
+  inline with canonical `workspaceFixedContextClearanceClass`; App (390/375)
+  portals it into the single host `WorkspaceBottomActions` slot and registers
+  History depth via `useHistoryAppDepth` so one `AppPageHeader` owns back/title
+  and the Workspace capsule owns contextual actions with zero horizontal
+  overflow. `coding-agent-permissions-tray` declares
+  `data-workspace-fixed-role="context"` and is registered in `scrollCoverage.ts`.
+- **Offline read-only retention & zero auto-resubmit:** disconnecting retains
+  the last-known transcript and approvals read-only with mutations disabled.
+  Reconnecting replays from `(epoch, seq)` cursor when valid, performs snapshot
+  reset with notice when expired, and reconciles uncertain receipts via
+  `receiptV1` without automatic re-submit.
+
 ## Evidence and limits
 
 The provider contract and initial transport evidence are tracked in
@@ -274,5 +315,13 @@ delivery evidence. Automatic Coding Agent Session binding (`#5707`, PR #5715,
 (`4b9553d89257ff90c3678b95a97da08d5f88769f`) and was verified across isolated
 and live production macOS nodes (`claude`, `codex`, `agy` with honest
 `shared_server_hook_crosstalk_fenced` / `unsupported_manual_correlation`
-limits). Protocol Kernel wire units and generated Web bindings in `#5710`
-remain tracked independently.
+limits). The Session-first Native Coding Agent Workspace UI
+([#5711](https://github.com/BestNathan/nession/issues/5711),
+[PR #5739](https://github.com/BestNathan/nession/pull/5739), merged
+`2283f7dfe214235df8daa5da4ed018737bfdb1ea`, PR HEAD
+`5c71ba6abde524de66020f94765c52af6596140b`) is verified by Acceptance run
+`52159601923` (`SC-01..SC-05` Pass), CI Quality Gate run `52158848447`, and
+Chromium/Linux E2E run `52158848444` (`native-coding-agent-workspace` 5/5 plus
+4 regressions), with opt-in `?codingAgent=native` fixture coverage; full
+real-provider end-to-end UI validation remains tracked outside fixture-backed
+browser proofs.

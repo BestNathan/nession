@@ -105,9 +105,10 @@
           "agent",
           "session",
           "ownership",
-          "integration"
+          "integration",
+          "web"
         ],
-        "updated_at": "2026-12-27T16:49:07Z"
+        "updated_at": "2026-12-28T00:20:42Z"
       },
       {
         "title": "Endpoint-owned Server and Agent tokens",
@@ -1322,6 +1323,7 @@
     "web": [
       "topics/engineering/agent-lifecycle-management-and-registry-removal.md",
       "topics/engineering/claude-code-mcp-configuration-and-nession-onboarding.md",
+      "topics/engineering/coding-agent-runtime-integration-standard.md",
       "topics/engineering/endpoint-owned-server-and-agent-tokens.md",
       "topics/engineering/native-antigravity-cli-extension-and-transcript-contract.md",
       "topics/engineering/session-activity-ownership.md",
