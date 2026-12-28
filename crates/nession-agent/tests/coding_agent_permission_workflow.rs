@@ -59,8 +59,24 @@ impl HistoryScopeResolver for EmptyScopes {
     }
 }
 
+/// Install fake executables via a child `cp` so this test process never holds a
+/// writable descriptor on the executed inode when sibling threads fork/exec
+/// (prevents Linux `ETXTBSY`, see `crates/nession-agent/tests/integration/main.rs`).
 fn write_executable(path: &Path, body: &str) {
-    std::fs::write(path, body).unwrap();
+    let src = path.with_extension("src");
+    std::fs::write(&src, body).unwrap();
+    let copy = std::process::Command::new("cp")
+        .arg(&src)
+        .arg(path)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_file(&src);
+    assert!(
+        copy.status.success(),
+        "failed to install fake executable {}: {}",
+        path.display(),
+        String::from_utf8_lossy(&copy.stderr)
+    );
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 

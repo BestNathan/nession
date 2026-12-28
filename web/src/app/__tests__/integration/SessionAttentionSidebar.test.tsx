@@ -244,4 +244,33 @@ describe('Sidebar & AppSessionsSurface attention queue and non-modal multi-selec
     );
     expect(onSelect).not.toHaveBeenCalled();
   });
+
+  it('routes Review button to exact approval request while Acknowledge preserves pending state (#5755)', async () => {
+    const user = userEvent.setup();
+    const sessions = canonicalSessions();
+    const targetSession = sessions.find((s) => s.session_id === 'devbox-01:fix-terminal-reconnect')!;
+    const onOpenPermission = vi.fn();
+
+    render(
+      <FixtureSessionAttentionProvider search="?sessionAttention=canonical">
+        <SessionAttentionBanner
+          session={targetSession}
+          agent={FIXTURE_AGENTS[0]}
+          experience="app"
+          onOpenPermission={onOpenPermission}
+        />
+      </FixtureSessionAttentionProvider>,
+    );
+
+    const reviewBtn = screen.getByTestId('attention-review-perm-1');
+    await user.click(reviewBtn);
+    expect(onOpenPermission).toHaveBeenCalledWith(
+      expect.objectContaining({ attention_ref: 'perm-1', reason: 'approval' }),
+    );
+
+    const ackBtn = screen.getByTestId('attention-ack-perm-1');
+    await user.click(ackBtn);
+    expect(screen.getByTestId('attention-ack-perm-1')).toBeDisabled();
+    expect(screen.getByTestId('session-attention-context')).toBeInTheDocument();
+  });
 });
