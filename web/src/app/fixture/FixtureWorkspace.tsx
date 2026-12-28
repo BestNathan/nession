@@ -33,6 +33,7 @@ import {
   fixtureAiScenario,
   installFixtureAiResourcesSurface,
   withFixtureAiResourcesAgents,
+  withFixtureAiResourcesSessions,
 } from './fixtureAiResources';
 import { fixtureImagesSurface } from './fixtureImages';
 import { fixtureTranscriptsSurface } from './fixtureTranscripts';
@@ -212,9 +213,10 @@ export function FixtureWorkspace() {
     fixtureAgentProcessSessionId,
   );
   const codingAgent = fixtureCodingAgentEnabled(search);
-  const sessions = agentProcessScenario
+  const baseSessions = agentProcessScenario
     ? FIXTURE_AGENT_PROCESS_SESSIONS
     : withFixtureCodingAgentSessions(FIXTURE_SESSIONS, search);
+  const sessions = withFixtureAiResourcesSessions(baseSessions, search);
   const agents = resolveFixtureWorkspaceAgents(
     search,
     agentProcessScenario,

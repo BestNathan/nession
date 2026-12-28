@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 22,
-    "entries": 2355,
+    "entries": 2358,
     "references": 1497,
     "unresolved": 0
   },
@@ -9206,6 +9206,11 @@
       "disposition": "e2e-runtime"
     },
     {
+      "file": "e2e/tests/browser/ai-resources-workspace.spec.ts",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
       "file": "e2e/tests/browser/app-attach-presentation.spec.ts",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
@@ -10606,6 +10611,11 @@
       "disposition": "web-unit"
     },
     {
+      "file": "web/src/app/fixture/__tests__/unit/fixtureAiResources.test.ts",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
       "file": "web/src/app/fixture/__tests__/unit/fixtureCapabilityFacts.test.ts",
       "owner": "web vitest",
       "disposition": "web-unit"
@@ -10782,6 +10792,11 @@
     },
     {
       "file": "web/src/capabilities/ai-resources/__tests__/unit/aiResources.test.ts",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
+      "file": "web/src/capabilities/ai-resources/__tests__/unit/AiResourcesWorkspace.test.tsx",
       "owner": "web vitest",
       "disposition": "web-unit"
     },

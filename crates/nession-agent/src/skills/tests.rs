@@ -412,3 +412,148 @@ async fn sc04_git_pinned_install_file_read_share_and_all_negative_cases() {
     // Confirm original rev is still accessible
     assert!(!claude_rev.is_empty());
 }
+
+#[tokio::test]
+async fn skills_extra_manager_and_adapter_paths() {
+    let home = TempDir::new().expect("home");
+    let ctx = AuthorizedSessionContext::for_test(
+        "agent-1",
+        "agent-1:s1",
+        "inst-1",
+        "alice",
+        home.path().to_path_buf(),
+    );
+    let mgr = SkillManager::new();
+
+    let adapters = mgr.list_adapters(&ctx);
+    assert_eq!(adapters.adapters.len(), 4);
+
+    // Inline install + files list + file read + traversal rejection
+    let installed = mgr
+        .install_skill(
+            &ctx,
+            SkillAdapterId::Global,
+            SkillInstallSource::Inline {
+                name: "helper-skill".into(),
+                description: "Helpful skill".into(),
+                skill_md: "---\nname: helper-skill\ndescription: Helpful skill\n---\n\n# Body\n"
+                    .into(),
+            },
+        )
+        .await;
+    assert!(installed.ok, "{:?}", installed.error);
+    let detail = installed.detail.expect("detail");
+    let sid = detail.instance.instance_id.clone();
+
+    let files = mgr.list_skill_files(&ctx, &sid);
+    assert!(files.ok);
+    assert!(files.files.iter().any(|f| f.relative_path == "SKILL.md"));
+
+    let read_ok = mgr.read_skill_file(&ctx, &sid, "SKILL.md");
+    assert!(read_ok.ok);
+    assert!(read_ok.content.unwrap_or_default().contains("helper-skill"));
+    assert!(!mgr.read_skill_file(&ctx, &sid, "../escape").ok);
+    assert!(!mgr.read_skill_file(&ctx, &sid, "missing.md").ok);
+
+    // Invalid git SHA refused before spawning git
+    let bad_git = mgr
+        .install_skill(
+            &ctx,
+            SkillAdapterId::Global,
+            SkillInstallSource::GitPinned {
+                repo_url: "https://example.invalid/skills.git".into(),
+                commit_sha: "not-a-sha".into(),
+                subdir: None,
+                name: Some("bad".into()),
+            },
+        )
+        .await;
+    assert!(!bad_git.ok);
+
+    // Native share to Codex requires no write
+    let native_prev = mgr.share_preview(
+        &ctx,
+        &sid,
+        SkillAdapterId::Codex,
+        SkillRequestedShareMode::Auto,
+    );
+    assert!(native_prev.ok);
+    assert_eq!(
+        native_prev.preview.expect("p").resolved_mode,
+        Some(SkillShareMode::Native)
+    );
+
+    // Clean copy share -> source edit -> resync succeeds
+    let copy_prev = mgr.share_preview(
+        &ctx,
+        &sid,
+        SkillAdapterId::Agy,
+        SkillRequestedShareMode::Copy,
+    );
+    let copy_tok = copy_prev.preview.expect("cp").preview_token;
+    let copy_apply = mgr.share_apply(&ctx, &copy_tok, "idem-copy-clean");
+    assert!(copy_apply.ok, "{:?}", copy_apply.error);
+    let copy_id = copy_apply
+        .detail
+        .as_ref()
+        .expect("cd")
+        .instance
+        .instance_id
+        .clone();
+    let copy_rev = copy_apply.detail.expect("cd").instance.revision;
+
+    // Idempotency replay returns same result without failing
+    let replay = mgr.share_apply(&ctx, &copy_tok, "idem-copy-clean");
+    assert!(replay.ok);
+
+    // Update original and resync untouched copy
+    let src_upd = mgr
+        .update_skill(
+            &ctx,
+            &sid,
+            &detail.instance.revision,
+            Some("---\nname: helper-skill\ndescription: v2\n---\n\n# V2\n".into()),
+            None,
+            true,
+        )
+        .await;
+    assert!(src_upd.ok);
+    let resync_ok = mgr.share_resync(&ctx, &copy_id, &copy_rev);
+    assert!(resync_ok.ok, "{:?}", resync_ok.error);
+
+    // CAS mismatch refused
+    let stale_upd = mgr
+        .update_skill(&ctx, &sid, "stale-rev", Some("x".into()), None, true)
+        .await;
+    assert!(!stale_upd.ok);
+    assert_eq!(
+        stale_upd.error.expect("e").kind,
+        SkillErrorKind::RevisionConflict
+    );
+
+    // Remove copy then remove managed original
+    let rm_copy = mgr.remove_skill(
+        &ctx,
+        &copy_id,
+        &resync_ok.detail.expect("r").instance.revision,
+        true,
+    );
+    assert!(rm_copy.ok, "{:?}", rm_copy.error);
+    let rm_src = mgr.remove_skill(
+        &ctx,
+        &sid,
+        &src_upd.detail.expect("u").instance.revision,
+        true,
+    );
+    assert!(rm_src.ok, "{:?}", rm_src.error);
+    assert!(!mgr.get_skill(&ctx, &sid).ok);
+
+    // Expired preview token refused
+    let p_exp = mgr.share_preview(
+        &ctx,
+        "missing",
+        SkillAdapterId::Agy,
+        SkillRequestedShareMode::Auto,
+    );
+    assert!(!p_exp.ok);
+}

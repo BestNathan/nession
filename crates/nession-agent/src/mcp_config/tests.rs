@@ -381,3 +381,176 @@ fn sc05_conversion_preserves_unrelated_fields_masks_secrets_and_never_executes_o
         "HTTP listener MUST receive ZERO probes!"
     );
 }
+
+#[test]
+fn mcp_extra_adapters_crud_secrets_and_share_lifecycle() {
+    let home = TempDir::new().expect("home");
+    let ctx = AuthorizedSessionContext::for_test(
+        "agent-1",
+        "agent-1:s1",
+        "inst-1",
+        "alice",
+        home.path().to_path_buf(),
+    );
+    let mgr = McpManager::new();
+
+    let adapters = mgr.list_adapters(&ctx);
+    assert_eq!(adapters.adapters.len(), 4);
+
+    // Seed AGY legacy serverUrl entry
+    let agy_path = home.path().join(".gemini/config/mcp_config.json");
+    fs::create_dir_all(agy_path.parent().expect("parent")).expect("mkdir");
+    fs::write(
+        &agy_path,
+        r#"{ "mcpServers": { "legacy-agy": { "serverUrl": "https://agy.example.invalid/mcp", "headers": { "X-Key": "LEGACY_SECRET" } } } }"#,
+    )
+    .expect("write agy");
+
+    let list = mgr.list_configs(&ctx);
+    assert!(list.ok);
+    let agy_entry = list
+        .groups
+        .iter()
+        .flat_map(|g| &g.instances)
+        .find(|i| i.name == "legacy-agy")
+        .expect("legacy-agy");
+    let agy_detail = mgr
+        .get_config(&ctx, &agy_entry.instance_id)
+        .detail
+        .expect("detail");
+    assert_eq!(
+        agy_detail.definition.url.as_deref(),
+        Some("https://agy.example.invalid/mcp")
+    );
+    assert!(!agy_detail.definition.header_entries[0]
+        .masked_preview
+        .contains("LEGACY_SECRET"));
+
+    // Create + update (Clear secret) + share to Global + resync + remove
+    let created = mgr.create_config(
+        &ctx,
+        McpAdapterId::Codex,
+        McpDefinitionInput {
+            name: "codex-stdio".into(),
+            transport: McpTransportKind::Stdio,
+            command: Some("example-mcp".into()),
+            args: vec!["--flag".into()],
+            cwd: None,
+            url: None,
+            bearer_token_env_var: None,
+            enabled: Some(true),
+            env_mutations: vec![McpSecretMutation {
+                key: "API_KEY".into(),
+                action: McpSecretAction::Set,
+                value: Some("SECRET_ONE".into()),
+            }],
+            header_mutations: vec![],
+        },
+    );
+    assert!(created.ok, "{:?}", created.error);
+    let cid = created
+        .detail
+        .as_ref()
+        .expect("d")
+        .instance
+        .instance_id
+        .clone();
+    let crev = created.detail.expect("d").instance.revision;
+
+    // Duplicate create refused
+    let dup = mgr.create_config(
+        &ctx,
+        McpAdapterId::Codex,
+        McpDefinitionInput {
+            name: "codex-stdio".into(),
+            transport: McpTransportKind::Stdio,
+            command: Some("example-mcp".into()),
+            args: vec![],
+            cwd: None,
+            url: None,
+            bearer_token_env_var: None,
+            enabled: None,
+            env_mutations: vec![],
+            header_mutations: vec![],
+        },
+    );
+    assert!(!dup.ok);
+
+    // Update clears secret
+    let updated = mgr.update_config(
+        &ctx,
+        &cid,
+        &crev,
+        McpDefinitionInput {
+            name: "codex-stdio".into(),
+            transport: McpTransportKind::Stdio,
+            command: Some("example-mcp".into()),
+            args: vec!["--v2".into()],
+            cwd: None,
+            url: None,
+            bearer_token_env_var: None,
+            enabled: Some(true),
+            env_mutations: vec![McpSecretMutation {
+                key: "API_KEY".into(),
+                action: McpSecretAction::Remove,
+                value: None,
+            }],
+            header_mutations: vec![],
+        },
+        true,
+    );
+    assert!(updated.ok, "{:?}", updated.error);
+    let codex_text = fs::read_to_string(home.path().join(".codex/config.toml")).expect("toml");
+    assert!(!codex_text.contains("SECRET_ONE"));
+
+    // Share Codex -> Global and verify idempotency + resync + remove
+    let prev = mgr.share_preview(&ctx, &cid, McpAdapterId::Global, None);
+    assert!(prev.ok);
+    let tok = prev.preview.expect("p").preview_token;
+    let applied = mgr.share_apply(&ctx, &tok, "mcp-idem-clean", vec![]);
+    assert!(applied.ok, "{:?}", applied.error);
+    let replay = mgr.share_apply(&ctx, &tok, "mcp-idem-clean", vec![]);
+    assert!(replay.ok);
+    let gid = applied
+        .detail
+        .as_ref()
+        .expect("g")
+        .instance
+        .instance_id
+        .clone();
+    let grev = applied.detail.expect("g").instance.revision;
+
+    let resync = mgr.share_resync(&ctx, &gid, &grev);
+    assert!(resync.ok, "{:?}", resync.error);
+    let rm_shared = mgr.share_remove(&ctx, &gid, &resync.detail.expect("r").instance.revision);
+    assert!(rm_shared.ok, "{:?}", rm_shared.error);
+
+    // Reject SSE directly on Codex and AGY
+    let bad_sse = mgr.create_config(
+        &ctx,
+        McpAdapterId::Codex,
+        McpDefinitionInput {
+            name: "bad-sse".into(),
+            transport: McpTransportKind::Sse,
+            command: None,
+            args: vec![],
+            cwd: None,
+            url: Some("https://sse.example.invalid/events".into()),
+            bearer_token_env_var: None,
+            enabled: None,
+            env_mutations: vec![],
+            header_mutations: vec![],
+        },
+    );
+    assert!(!bad_sse.ok);
+
+    // Remove Codex entry cleanly
+    let rm = mgr.remove_config(
+        &ctx,
+        &cid,
+        &updated.detail.expect("u").instance.revision,
+        true,
+    );
+    assert!(rm.ok, "{:?}", rm.error);
+    assert!(!mgr.get_config(&ctx, &cid).ok);
+}

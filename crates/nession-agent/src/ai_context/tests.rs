@@ -6,8 +6,9 @@ use tempfile::TempDir;
 
 use super::context::{AuthorizedSessionContext, ContextError, ObservedSessionEnv};
 use super::fs_util::{
-    check_no_symlink_cycle, replace_dir_atomic, validate_relative_path, validate_resource_name,
-    PreviewTokenError, ScopedPreviewTokenStore,
+    check_no_symlink_cycle, compute_directory_digest, copy_dir_bounded, ensure_within_root,
+    replace_dir_atomic, validate_relative_path, validate_resource_name, write_file_atomic,
+    AdvisoryFileLock, PreviewTokenError, ScopedPreviewTokenStore,
 };
 
 #[test]
@@ -136,7 +137,6 @@ fn preview_token_store_enforces_incarnation_context_and_ttl() {
         store.validate_and_consume(&expired, "s1", "inst-1", "ctx-a"),
         Err(PreviewTokenError::Expired)
     );
-
     assert_eq!(
         store.validate_and_consume(&tok, "s1", "inst-1", "ctx-a"),
         Ok("payload")
@@ -145,6 +145,92 @@ fn preview_token_store_enforces_incarnation_context_and_ttl() {
         store.validate_and_consume(&tok, "s1", "inst-1", "ctx-a"),
         Err(PreviewTokenError::Invalid)
     );
+}
+
+#[test]
+fn from_observed_env_supports_custom_dirs_and_rejects_bad_paths() {
+    let home = TempDir::new().expect("home");
+    let claude = home.path().join("custom-claude");
+    let codex = home.path().join("custom-codex");
+    let agy = home.path().join("custom-agy");
+    let ctx = AuthorizedSessionContext::from_observed_env(ObservedSessionEnv {
+        agent_id: "agent-1".into(),
+        session_id: "agent-1:s1".into(),
+        session_name: "s1".into(),
+        instance_id: "inst-1".into(),
+        os_user: Some("alice".into()),
+        home_env: Some(home.path().to_string_lossy().into_owned()),
+        claude_config_dir_env: Some(claude.to_string_lossy().into_owned()),
+        codex_home_env: Some(codex.to_string_lossy().into_owned()),
+        agy_config_dir_env: Some(agy.to_string_lossy().into_owned()),
+    })
+    .expect("valid custom env");
+    assert_eq!(ctx.os_user, "alice");
+    assert_eq!(ctx.claude_config_dir, claude);
+    assert_eq!(ctx.claude_state_file, claude.join(".claude.json"));
+    assert_eq!(ctx.codex_home, codex);
+    assert_eq!(ctx.agy_config_dir, agy);
+
+    let err_rel = AuthorizedSessionContext::from_observed_env(ObservedSessionEnv {
+        agent_id: "agent-1".into(),
+        session_id: "agent-1:s1".into(),
+        session_name: "s1".into(),
+        instance_id: "inst-1".into(),
+        os_user: None,
+        home_env: Some("relative/home".into()),
+        claude_config_dir_env: None,
+        codex_home_env: None,
+        agy_config_dir_env: None,
+    });
+    assert!(err_rel.is_err());
+
+    let missing_home = home.path().join("does-not-exist");
+    let err_missing = AuthorizedSessionContext::from_observed_env(ObservedSessionEnv {
+        agent_id: "agent-1".into(),
+        session_id: "agent-1:s1".into(),
+        session_name: "s1".into(),
+        instance_id: "inst-1".into(),
+        os_user: None,
+        home_env: Some(missing_home.to_string_lossy().into_owned()),
+        claude_config_dir_env: None,
+        codex_home_env: None,
+        agy_config_dir_env: None,
+    });
+    assert!(err_missing.is_err());
+}
+
+#[test]
+fn fs_util_lock_atomic_write_digest_copy_and_idempotency() {
+    let dir = TempDir::new().expect("dir");
+    let root = std::fs::canonicalize(dir.path()).expect("canon");
+    let lock_path = root.join("sub/state.lock");
+    let _lock = AdvisoryFileLock::acquire(&lock_path).expect("lock");
+
+    let file = root.join("src/SKILL.md");
+    write_file_atomic(&file, b"# Skill\n", Some(0o644)).expect("write");
+    assert_eq!(std::fs::read_to_string(&file).expect("read"), "# Skill\n");
+
+    let src_dir = root.join("src");
+    let dst_dir = root.join("dst");
+    let digest_a = compute_directory_digest(&src_dir, 50, 1024 * 1024).expect("digest");
+    assert_eq!(digest_a.file_count, 1);
+    assert!(digest_a.total_bytes > 0);
+    copy_dir_bounded(&src_dir, &dst_dir, 50, 1024 * 1024).expect("copy");
+    let digest_b = compute_directory_digest(&dst_dir, 50, 1024 * 1024).expect("digest dst");
+    assert_eq!(digest_a.revision, digest_b.revision);
+
+    assert!(ensure_within_root(&root, &dst_dir).is_ok());
+    assert!(ensure_within_root(&root, std::path::Path::new("/")).is_err());
+
+    let store: ScopedPreviewTokenStore<&str, String> =
+        ScopedPreviewTokenStore::new(Duration::from_secs(60));
+    assert_eq!(store.lookup_idempotency("s1", "i1", "c1", "k1"), None);
+    store.record_idempotency("s1", "i1", "c1", "k1", "ok".to_string());
+    assert_eq!(
+        store.lookup_idempotency("s1", "i1", "c1", "k1").as_deref(),
+        Some("ok")
+    );
+    assert_eq!(store.lookup_idempotency("s1", "i2", "c1", "k1"), None);
 }
 
 #[test]

@@ -37,6 +37,7 @@ import {
   fixtureAiScenario,
   installFixtureAiResourcesSurface,
   withFixtureAiResourcesAgents,
+  withFixtureAiResourcesSessions,
 } from './fixtureAiResources';
 import { fixtureAgents } from './fixtureAgents';
 import {
@@ -514,7 +515,7 @@ export function FixtureApp() {
   const baseStaleAgents = fixtureStaleAgents(search);
   const { historyDegraded, terminalControl, clipboardNotice } = fixtureStatusInputs(search);
   const baseSessions = useFixtureSessions(search);
-  const sessions = useMemo(() => withFixtureCodingAgentSessions(baseSessions, search), [baseSessions, search]);
+  const sessions = useMemo(() => withFixtureAiResourcesSessions(withFixtureCodingAgentSessions(baseSessions, search), search), [baseSessions, search]);
   const baseAgents = useMemo(
     () =>
       withFixtureAiResourcesAgents(

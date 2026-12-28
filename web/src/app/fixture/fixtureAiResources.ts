@@ -9,7 +9,7 @@
 
 import { ProtocolDirectory } from '@/platform/protocol';
 import type { PluginSurface } from '@/platform/socket/types';
-import type { Agent } from '@/types';
+import type { Agent, Session } from '@/types';
 import {
   mcpConfigApi,
   skillsApi,
@@ -105,6 +105,16 @@ const AI_PROTOCOL_UNITS: Record<string, { versions: number[] }> = Object.fromEnt
     'agent.mcp-config.share-resync',
   ].map((u) => [u, { versions: [1] }]),
 );
+
+export function withFixtureAiResourcesSessions(sessions: Session[], search: string): Session[] {
+  if (!fixtureAiScenario(search)) {
+    return sessions;
+  }
+  return sessions.map((session) => ({
+    ...session,
+    instance_id: session.instance_id ?? `fixture-inst-${session.session_id}`,
+  }));
+}
 
 export function withFixtureAiResourcesAgents(agents: Agent[], search: string): Agent[] {
   const scenario = fixtureAiScenario(search);
