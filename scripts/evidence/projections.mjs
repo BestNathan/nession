@@ -199,6 +199,63 @@ function summarizePayload(item, targetSha) {
       p.observation_type === 'release_publication') {
     return { ...p, assets: p.assets?.slice(0, 3) ?? [] };
   }
+  if (item.kind === 'source.observation' && item.producer === 'ci-actions' &&
+      item.authoritative === true && item.relation?.kind === 'exact_target' &&
+      item.relation.target_sha === targetSha && item.subject?.sha === targetSha &&
+      p.receipt && typeof p.receipt === 'object' && p.receipt.target_sha === targetSha) {
+    const pick = (src, keys) => {
+      const out = {};
+      for (const k of keys) {
+        if (src[k] !== undefined) out[k] = src[k];
+      }
+      return out;
+    };
+    if (p.observation_type === 'full_v2_shadow_parity' && p.receipt.kind === 'full_v2_shadow_parity_receipt') {
+      return {
+        observation_type: p.observation_type,
+        status: p.status,
+        receipt: pick(p.receipt, [
+          'kind', 'target_sha', 'parity', 'deltas', 'legacy_main', 'v2_main',
+          'staging_lanes', 'agent_store_ledger', 'observed_at',
+        ]),
+      };
+    }
+    if (p.observation_type === 'full_v2_controller_canary' && p.receipt.kind === 'full_v2_canary_receipt') {
+      return {
+        observation_type: p.observation_type,
+        status: p.status,
+        receipt: pick(p.receipt, [
+          'kind', 'target_sha', 'consumer_run_id', 'consumer_run_attempt',
+          'request_run_id', 'request_run_attempt', 'request_id', 'execution_id',
+          'action', 'dispatched_count', 'verdict', 'all_catalog_ids_passed',
+          'fencing_id', 'outbox_action_id', 'correlated_run_id', 'correlated_run_attempt',
+          'id_count', 'tests', 'assertions', 'artifact_digest',
+          'agent_store_before_sha', 'agent_store_after_sha',
+          'acceptance_results_before_sha', 'acceptance_results_after_sha',
+          'acceptance_receipt_path',
+        ]),
+      };
+    }
+    if (p.observation_type === 'full_v2_historical_replay' && p.receipt.kind === 'full_v2_replay_receipt') {
+      return {
+        observation_type: p.observation_type,
+        status: p.status,
+        receipt: pick(p.receipt, [
+          'kind', 'target_sha', 'consumer_run_id', 'consumer_run_attempt',
+          'request_run_id', 'request_run_attempt', 'source_run_id', 'source_run_attempt',
+          'source_sha', 'fix_sha', 'fingerprint', 'covered_test_id', 'observation_count',
+          'ledger_before', 'ledger_after', 'ledger_summary', 'reconcile_decision',
+          'ancestry_verified', 'target_full_run_id', 'target_full_run_attempt',
+          'target_full_artifact_digest', 'fix_verification',
+          'duplicate_issue_dispatches', 'duplicate_provider_dispatches',
+          'synthetic_provider_pass', 'issue_closure_authorized',
+          'agent_store_before_sha', 'agent_store_after_sha',
+          'acceptance_results_before_sha', 'acceptance_results_after_sha',
+          'acceptance_receipt_path', 'verified_at',
+        ]),
+      };
+    }
+  }
   // Generic bounded summary for case/e2e/deployment/source/store facts.
   const out = {};
   for (const key of ['receipt_kind', 'case_id', 'mode', 'environment', 'revision',
