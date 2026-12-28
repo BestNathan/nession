@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "trust": "untrusted-task-observation",
+  "provenance": "github-workflow-run-and-independent-exact-source",
+  "task_id": "pnpm-2745-telemetry-web",
+  "source_sha": "df02ad569ce4226c9d05c093c8cc04f1baa7b58d",
+  "source_digest": "3923de7b43af7912e2d1227ddf2542ab6d928c9509ea4f4fbedf11a0ffc6009b",
+  "entry": "verify.mjs",
+  "workflow": {
+    "id": 52236686106,
+    "attempt": 1,
+    "url": "https://github.com/BestNathan/nession/actions/runs/52236686106",
+    "event": "push",
+    "branch": "task/pnpm-2745-telemetry-web",
+    "conclusion": "success"
+  },
+  "execution": {
+    "status": "Success",
+    "exit_code": 0,
+    "started_at": "2026-12-28T06:06:44.536Z",
+    "finished_at": "2026-12-28T06:08:13.961Z",
+    "result": {
+      "target": "e7e385df3867a6713552b175770adf2005d473d3",
+      "results": [
+        {
+          "file": "Dockerfile.server",
+          "target": "web-builder",
+          "image": "sha256:8fb02c181d3b81d81db2ab2670b7e3218497a5faaa7aa423bf682781a8b35b43",
+          "version": "v24.16.0",
+          "elapsed_ms": 86160
+        },
+        {
+          "file": "Dockerfile.agent",
+          "target": "web-builder",
+          "image": "sha256:8fb02c181d3b81d81db2ab2670b7e3218497a5faaa7aa423bf682781a8b35b43",
+          "version": "v24.16.0",
+          "elapsed_ms": 345
+        }
+      ]
+    }
+  },
+  "cleanup_on_success": true,
+  "acceptance_result": null,
+  "source_snapshot_path": "sources/df02ad569ce4226c9d05c093c8cc04f1baa7b58d/pnpm-2745-telemetry-web.json"
+}

@@ -1,0 +1,8 @@
+{
+  "task_id": "pnpm-2745-telemetry-web",
+  "source_sha": "df02ad569ce4226c9d05c093c8cc04f1baa7b58d",
+  "run_id": 52236686106,
+  "run_attempt": 1,
+  "record_path": "runs/pnpm-2745-telemetry-web/52236686106-1/record.json",
+  "source_path": "sources/df02ad569ce4226c9d05c093c8cc04f1baa7b58d/pnpm-2745-telemetry-web.json"
+}
