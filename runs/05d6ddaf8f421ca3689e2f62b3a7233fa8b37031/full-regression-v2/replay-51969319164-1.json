@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "kind": "full_v2_replay_receipt",
+  "repository": "BestNathan/nession",
+  "target_sha": "05d6ddaf8f421ca3689e2f62b3a7233fa8b37031",
+  "consumer_run_id": 52217677459,
+  "consumer_run_attempt": 1,
+  "request_run_id": 52217658141,
+  "request_run_attempt": 1,
+  "source_run_id": 51969319164,
+  "source_run_attempt": 1,
+  "source_sha": "f50588752de7878930aa4544dca5bda1d5283be0",
+  "fix_sha": "8271e0615258963d93261d6ce3f5299f95f15ea6",
+  "fingerprint": "e2e1:2fc27237407ca9bfa659146579b738805fd94fa38131d4f968d3d1149c8a82b0",
+  "covered_test_id": "project-session-create",
+  "observation_count": 1,
+  "ledger_before": {
+    "head_version": 10,
+    "status": "issue_linked",
+    "bug_issue": 5717,
+    "dispatch_run_id": 51798584088
+  },
+  "ledger_after": {
+    "head_version": 10,
+    "status": "issue_linked",
+    "bug_issue": 5717,
+    "dispatch_run_id": 51798584088
+  },
+  "ledger_summary": {
+    "total_fingerprints": 64,
+    "issue_linked": 21,
+    "claimed_active": 0,
+    "claimed_expired": 41,
+    "reconcile_required": 0,
+    "other": 2,
+    "v2_requests": 1,
+    "v2_executions": 1
+  },
+  "reconcile_decision": "REUSE_ANALYSIS",
+  "ancestry_verified": true,
+  "target_full_run_id": 52202510289,
+  "target_full_run_attempt": 1,
+  "target_full_artifact_digest": "sha256:685a5790d620e0d8bd34e850bba0c41b6f6f0f140dd1a7fcd9e689bf4f851347",
+  "fix_verification": {
+    "action": "RESOLVE_FINGERPRINT",
+    "resolved": true,
+    "fixed_sha": "05d6ddaf8f421ca3689e2f62b3a7233fa8b37031",
+    "linked_bug_issue": 5717,
+    "independent_failures_kept_open": [],
+    "issue_closure_authorized": false,
+    "reason": "VERIFIED_FIX_PASS"
+  },
+  "duplicate_issue_dispatches": 0,
+  "duplicate_provider_dispatches": 0,
+  "synthetic_provider_pass": false,
+  "issue_closure_authorized": false,
+  "agent_store_before_sha": "6bf2bde53bd4969af2535fa3bfe41ddb3b468cfd",
+  "agent_store_after_sha": "6bf2bde53bd4969af2535fa3bfe41ddb3b468cfd",
+  "acceptance_receipt_path": "runs/05d6ddaf8f421ca3689e2f62b3a7233fa8b37031/full-regression-v2/replay-51969319164-1.json",
+  "verified_at": "2026-12-28T03:33:25.899Z"
+}
