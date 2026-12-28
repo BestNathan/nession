@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "trust": "untrusted-task-observation",
+  "provenance": "github-workflow-run-and-independent-exact-source",
+  "task_id": "pnpm-2745-visual-probe",
+  "source_sha": "a5d1f9e79f2a3efc0cef03b182f03c4e55c9a14e",
+  "source_digest": "a6d55aad5e6687a861803c637010f46a25e27e660d45278447487d2a4273b088",
+  "entry": "compare.mjs",
+  "workflow": {
+    "id": 52249732263,
+    "attempt": 1,
+    "url": "https://github.com/BestNathan/nession/actions/runs/52249732263",
+    "event": "push",
+    "branch": "task/pnpm-2745-visual-probe",
+    "conclusion": "failure"
+  },
+  "execution": {
+    "status": "Failed",
+    "exit_code": 1,
+    "started_at": "2026-12-28T07:40:11.056Z",
+    "finished_at": "2026-12-28T07:41:29.653Z",
+    "result": {
+      "out": [
+        {
+          "label": "head",
+          "sha": "59503bca50caad251a55f0bc6238d3651e6b146e",
+          "status": 2,
+          "baseline": "70f227b848684b4efdae531a5d8cca96e8dac45b1a5f2596feda0bf16a4e6755"
+        }
+      ]
+    }
+  },
+  "cleanup_on_success": true,
+  "acceptance_result": null,
+  "source_snapshot_path": "sources/a5d1f9e79f2a3efc0cef03b182f03c4e55c9a14e/pnpm-2745-visual-probe.json"
+}
