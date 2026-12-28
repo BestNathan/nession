@@ -7,6 +7,8 @@ on:
       # recover job below; the request workflow itself has no Store credential
       # and no write permission (see e2e-failure-dispatch-request.yml).
       - "E2E / Failure Dispatch Request"
+      # Unprivileged owner/main V2 shadow/canary/replay request router (#4580).
+      - "E2E / Full Reconcile"
     types: [completed]
 permissions:
   actions: write
@@ -452,5 +454,245 @@ jobs:
           path: |
             ${{ runner.temp }}/outbox-inventory.json
             ${{ runner.temp }}/outbox-recovery.json
+          if-no-files-found: warn
+          retention-days: 30
+
+  v2-canary:
+    # Trusted-main SC-07 canary controller (#4580). Zero permission expansion:
+    # reuses this workflow's existing scoped Store App token and CAS writer.
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.repository == 'BestNathan/nession' &&
+      github.event.workflow_run.repository.full_name == github.repository &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.path == '.github/workflows/e2e-full-reconcile.yml' &&
+      github.event.workflow_run.event == 'workflow_dispatch' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.status == 'completed' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.actor.login == 'BestNathan' &&
+      startsWith(github.event.workflow_run.display_title, 'Full Reconcile mode=canary;')
+    concurrency:
+      group: e2e-full-v2-controller
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout trusted Main controller code
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: trusted
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Authenticate owner canary request Run over REST
+        id: request
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REQUEST_RUN_ID: ${{ github.event.workflow_run.id }}
+          REQUEST_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          run_json="$RUNNER_TEMP/reconcile-canary-request.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$REQUEST_RUN_ID/attempts/$REQUEST_ATTEMPT" > "$run_json"
+          jq -e --arg repo "$GITHUB_REPOSITORY" --argjson id "$REQUEST_RUN_ID" --argjson att "$REQUEST_ATTEMPT" '
+            .id == $id and .run_attempt == $att and
+            .repository.full_name == $repo and .head_repository.full_name == $repo and
+            .path == ".github/workflows/e2e-full-reconcile.yml" and
+            .event == "workflow_dispatch" and .head_branch == "main" and
+            .status == "completed" and .conclusion == "success" and
+            .actor.login == "BestNathan" and $att == 1
+          ' "$run_json" >/dev/null
+          title="$(jq -er '.display_title' "$run_json")"
+          node --input-type=module -e '
+            import fs from "node:fs";
+            import { parseReconcileTitle } from "./trusted/scripts/e2e-full-v2-live.mjs";
+            const parsed = parseReconcileTitle(process.argv[1]);
+            if (parsed.mode !== "canary") throw new Error("expected canary mode");
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, "target_sha=" + parsed.target_sha + "\n");
+          ' "$title"
+      - name: Mint existing scoped App token for Store CAS writes
+        id: store_app
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ vars.RUN_STORE_WRITER_APP_ID }}
+          private-key: ${{ secrets.RUN_STORE_WRITER_APP_PRIVATE_KEY }}
+          repositories: nession
+          permission-contents: write
+      - name: Fetch authoritative agent-store and acceptance-results
+        env:
+          STORE_PUSH_TOKEN: ${{ steps.store_app.outputs.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ -n "$STORE_PUSH_TOKEN" ]]
+          for pair in "agent-store:agent-store-repo" "acceptance-results:acceptance-results-repo"; do
+            branch="${pair%%:*}"; dir="${pair#*:}"
+            mkdir "$dir"
+            git -C "$dir" init
+            git -C "$dir" remote add origin "https://x-access-token:$STORE_PUSH_TOKEN@github.com/$GITHUB_REPOSITORY.git"
+            git -C "$dir" fetch --depth=1 origin "$branch"
+            git -C "$dir" checkout -B "$branch" FETCH_HEAD
+          done
+      - name: Execute trusted V2 canary controller
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_SHA: ${{ steps.request.outputs.target_sha }}
+          REQUEST_RUN_ID: ${{ github.event.workflow_run.id }}
+          REQUEST_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node trusted/scripts/e2e-full-v2-live.mjs canary \
+            --target-sha "$TARGET_SHA" \
+            --request-run-id "$REQUEST_RUN_ID" \
+            --request-attempt "$REQUEST_ATTEMPT" \
+            --agent-store "$GITHUB_WORKSPACE/agent-store-repo" \
+            --acceptance-store "$GITHUB_WORKSPACE/acceptance-results-repo" \
+            --out "$RUNNER_TEMP/full-v2-canary-receipt.json"
+          {
+            echo "## Full Regression V2 Canary Receipt"
+            echo
+            echo '```json'
+            cat "$RUNNER_TEMP/full-v2-canary-receipt.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload V2 canary receipt artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: full-v2-canary-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/full-v2-canary-receipt.json
+          if-no-files-found: warn
+          retention-days: 30
+
+  v2-replay:
+    # Trusted-main SC-08 read-only historical red Full replay (#4580).
+    # Never mutates agent-store, creates Issues, or dispatches LLM providers.
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.repository == 'BestNathan/nession' &&
+      github.event.workflow_run.repository.full_name == github.repository &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.path == '.github/workflows/e2e-full-reconcile.yml' &&
+      github.event.workflow_run.event == 'workflow_dispatch' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.status == 'completed' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.actor.login == 'BestNathan' &&
+      startsWith(github.event.workflow_run.display_title, 'Full Reconcile mode=replay;')
+    concurrency:
+      group: e2e-full-v2-replay
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout trusted Main replay code with ancestry history
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          path: trusted
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Authenticate owner replay request Run over REST
+        id: request
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REQUEST_RUN_ID: ${{ github.event.workflow_run.id }}
+          REQUEST_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          run_json="$RUNNER_TEMP/reconcile-replay-request.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$REQUEST_RUN_ID/attempts/$REQUEST_ATTEMPT" > "$run_json"
+          jq -e --arg repo "$GITHUB_REPOSITORY" --argjson id "$REQUEST_RUN_ID" --argjson att "$REQUEST_ATTEMPT" '
+            .id == $id and .run_attempt == $att and
+            .repository.full_name == $repo and .head_repository.full_name == $repo and
+            .path == ".github/workflows/e2e-full-reconcile.yml" and
+            .event == "workflow_dispatch" and .head_branch == "main" and
+            .status == "completed" and .conclusion == "success" and
+            .actor.login == "BestNathan" and $att == 1
+          ' "$run_json" >/dev/null
+          title="$(jq -er '.display_title' "$run_json")"
+          node --input-type=module -e '
+            import fs from "node:fs";
+            import { parseReconcileTitle } from "./trusted/scripts/e2e-full-v2-live.mjs";
+            const parsed = parseReconcileTitle(process.argv[1]);
+            if (parsed.mode !== "replay" || !parsed.source_run_id || !parsed.fix_sha) {
+              throw new Error("expected complete replay request");
+            }
+            fs.appendFileSync(
+              process.env.GITHUB_OUTPUT,
+              "target_sha=" + parsed.target_sha + "\n" +
+              "source_run_id=" + parsed.source_run_id + "\n" +
+              "source_attempt=" + parsed.source_attempt + "\n" +
+              "fix_sha=" + parsed.fix_sha + "\n",
+            );
+          ' "$title"
+      - name: Mint existing scoped App token for acceptance-results replay receipt
+        id: store_app
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ vars.RUN_STORE_WRITER_APP_ID }}
+          private-key: ${{ secrets.RUN_STORE_WRITER_APP_PRIVATE_KEY }}
+          repositories: nession
+          permission-contents: write
+      - name: Fetch read-only agent-store and acceptance-results
+        env:
+          STORE_PUSH_TOKEN: ${{ steps.store_app.outputs.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ -n "$STORE_PUSH_TOKEN" ]]
+          for pair in "agent-store:agent-store-repo" "acceptance-results:acceptance-results-repo"; do
+            branch="${pair%%:*}"; dir="${pair#*:}"
+            mkdir "$dir"
+            git -C "$dir" init
+            git -C "$dir" remote add origin "https://x-access-token:$STORE_PUSH_TOKEN@github.com/$GITHUB_REPOSITORY.git"
+            git -C "$dir" fetch --depth=1 origin "$branch"
+            git -C "$dir" checkout -B "$branch" FETCH_HEAD
+          done
+      - name: Execute trusted historical replay
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_SHA: ${{ steps.request.outputs.target_sha }}
+          SOURCE_RUN_ID: ${{ steps.request.outputs.source_run_id }}
+          SOURCE_ATTEMPT: ${{ steps.request.outputs.source_attempt }}
+          FIX_SHA: ${{ steps.request.outputs.fix_sha }}
+          REQUEST_RUN_ID: ${{ github.event.workflow_run.id }}
+          REQUEST_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node trusted/scripts/e2e-full-v2-live.mjs replay \
+            --target-sha "$TARGET_SHA" \
+            --source-run-id "$SOURCE_RUN_ID" \
+            --source-attempt "$SOURCE_ATTEMPT" \
+            --fix-sha "$FIX_SHA" \
+            --request-run-id "$REQUEST_RUN_ID" \
+            --request-attempt "$REQUEST_ATTEMPT" \
+            --agent-store "$GITHUB_WORKSPACE/agent-store-repo" \
+            --acceptance-store "$GITHUB_WORKSPACE/acceptance-results-repo" \
+            --repo-root "$GITHUB_WORKSPACE/trusted" \
+            --out "$RUNNER_TEMP/full-v2-replay-receipt.json"
+          {
+            echo "## Full Regression V2 Historical Replay Receipt"
+            echo
+            echo '```json'
+            cat "$RUNNER_TEMP/full-v2-replay-receipt.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload V2 replay receipt artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: full-v2-replay-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/full-v2-replay-receipt.json
           if-no-files-found: warn
           retention-days: 30

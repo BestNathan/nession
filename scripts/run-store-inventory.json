@@ -72,7 +72,8 @@
           "source": "github-actions GITHUB_TOKEN (legacy) or scoped GitHub App installation token (app rollout)",
           "execution": "main-owned workflow_run",
           "depends_on": [
-            ".github/workflows/e2e-full-regression.yml"
+            ".github/workflows/e2e-full-regression.yml",
+            ".github/workflows/e2e-full-reconcile.yml"
           ],
           "permissions": [
             "contents: write"
