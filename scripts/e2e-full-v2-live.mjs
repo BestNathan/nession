@@ -56,6 +56,8 @@ import {
   attestFullV2Replay,
   attestFullV2ShadowParity,
 } from './evidence/full-failure-intake.mjs';
+import { buildEvidence } from './evidence/contract.mjs';
+import { buildEvidenceModelSummary } from './evidence/projections.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const INTEGRITY_SCRIPT = path.join(HERE, 'run-store-integrity.mjs');
@@ -212,7 +214,9 @@ function createGithubIo() {
   };
   return {
     getJson: async (apiPath) => JSON.parse(runGh(['api', apiPath])),
-    getText: async (apiPath) => runGh(['api', apiPath], 16 * 1024 * 1024),
+    getText: async (apiPath) =>
+      runGh(['api', '--allow-escape-sequences', apiPath], 16 * 1024 * 1024)
+        .replace(/\u001b\[[0-9;]*m/g, ''),
     dispatchFull: async ({ targetSha }) => {
       runGh([
         'workflow', 'run', 'e2e-full-regression.yml',
@@ -1172,6 +1176,84 @@ async function selfTest() {
       log: `${SHADOW_PARITY_PREFIX}${JSON.stringify(parityOk)}\n`,
     });
     assert.equal(attestedShadow.receipt.parity, true);
+
+    // Descendant-main consumers are accepted when receipt.target_sha matches, rejected when mismatched.
+    const descSha = '1'.repeat(40);
+    const otherSha = '2'.repeat(40);
+    const attestedDescCanary = attestFullV2Canary({
+      repo: REPOSITORY, sha,
+      consumer: { ...consumerBase, id: 204, head_sha: descSha },
+      consumerJobs: { total_count: 1, jobs: [{ id: 558, name: 'v2-canary', run_id: 204, run_attempt: 1, head_sha: descSha, status: 'completed', conclusion: 'success', steps: [{ name: 'Execute trusted V2 canary controller', status: 'completed', conclusion: 'success' }] }] },
+      log: `${CANARY_RECEIPT_PREFIX}${JSON.stringify(w3)}\n`,
+    });
+    assert.equal(attestedDescCanary.receipt.target_sha, sha);
+    const attestedDescReplay = attestFullV2Replay({
+      repo: REPOSITORY, sha,
+      consumer: { ...consumerBase, id: 402, head_sha: descSha },
+      consumerJobs: { total_count: 1, jobs: [{ id: 559, name: 'v2-replay', run_id: 402, run_attempt: 1, head_sha: descSha, status: 'completed', conclusion: 'success', steps: [{ name: 'Execute trusted historical replay', status: 'completed', conclusion: 'success' }] }] },
+      log: `${REPLAY_RECEIPT_PREFIX}${JSON.stringify(rep)}\n`,
+    });
+    assert.equal(attestedDescReplay.receipt.target_sha, sha);
+    assert.throws(() => attestFullV2Canary({
+      repo: REPOSITORY, sha: otherSha,
+      consumer: { ...consumerBase, id: 204, head_sha: descSha },
+      consumerJobs: { total_count: 1, jobs: [{ id: 558, name: 'v2-canary', run_id: 204, run_attempt: 1, head_sha: descSha, status: 'completed', conclusion: 'success', steps: [{ name: 'Execute trusted V2 canary controller', status: 'completed', conclusion: 'success' }] }] },
+      log: `${CANARY_RECEIPT_PREFIX}${JSON.stringify(w3)}\n`,
+    }), /v2-canary receipt mismatch/);
+    assert.throws(() => attestFullV2Replay({
+      repo: REPOSITORY, sha: otherSha,
+      consumer: { ...consumerBase, id: 402, head_sha: descSha },
+      consumerJobs: { total_count: 1, jobs: [{ id: 559, name: 'v2-replay', run_id: 402, run_attempt: 1, head_sha: descSha, status: 'completed', conclusion: 'success', steps: [{ name: 'Execute trusted historical replay', status: 'completed', conclusion: 'success' }] }] },
+      log: `${REPLAY_RECEIPT_PREFIX}${JSON.stringify(rep)}\n`,
+    }), /v2-replay receipt mismatch/);
+    assert.throws(() => attestFullV2Canary({
+      repo: REPOSITORY, sha,
+      consumer: { ...consumerBase, id: 204, head_sha: descSha },
+      consumerJobs: { total_count: 1, jobs: [{ id: 558, name: 'v2-canary', run_id: 204, run_attempt: 1, head_sha: sha, status: 'completed', conclusion: 'success', steps: [{ name: 'Execute trusted V2 canary controller', status: 'completed', conclusion: 'success' }] }] },
+      log: `${CANARY_RECEIPT_PREFIX}${JSON.stringify(w3)}\n`,
+    }), /v2-canary step did not succeed/);
+
+    // End-to-end Evidence envelope (secret-key check) + model summary projection.
+    assert.equal('fencing_token' in attestedCanary.receipt, false);
+    assert.equal(attestedCanary.receipt.fencing_id, w3.fencing_token);
+    const evBase = (id, runId, observation_type, receipt, overrides = {}) => buildEvidence({
+      kind: 'source.observation',
+      subject: { repository: REPOSITORY, sha, kind: 'workflow_job', id: String(id) },
+      producer: 'ci-actions',
+      source: { kind: 'github.api', locator: { repository: REPOSITORY, endpoint: `/repos/${REPOSITORY}/actions/runs/${runId}/attempts/1` } },
+      relation: { kind: 'exact_target', target_sha: sha },
+      observed_at: '2026-12-28T03:35:00.000Z',
+      authoritative: true,
+      payload: { observation_type, status: 'verified', receipt },
+      ...overrides,
+    });
+    const evCanary = evBase(555, 203, 'full_v2_controller_canary', attestedCanary.receipt);
+    const evReplay = evBase(556, 401, 'full_v2_historical_replay', attestedReplay.receipt);
+    const evShadow = evBase(557, 501, 'full_v2_shadow_parity', attestedShadow.receipt);
+    const evUnauth = evBase(558, 502, 'full_v2_controller_canary', attestedCanary.receipt, { authoritative: false });
+    const evMismatch = evBase(559, 503, 'full_v2_historical_replay', { ...attestedReplay.receipt, target_sha: otherSha });
+    const summary = buildEvidenceModelSummary({
+      schema_version: 1,
+      query: { repository: REPOSITORY, stage: 'post-merge', target_sha: sha },
+      providers: [],
+      evidence: [evCanary, evReplay, evShadow, evUnauth, evMismatch],
+    });
+    const byId = new Map(summary.facts.map(f => [f.subject.id, f.facts]));
+    assert.equal(byId.get('555').receipt.verdict, 'PASS');
+    assert.equal(byId.get('555').receipt.all_catalog_ids_passed, true);
+    assert.equal(byId.get('555').receipt.id_count, 1);
+    assert.equal(byId.get('555').receipt.tests, 1);
+    assert.equal(byId.get('555').receipt.assertions, 2);
+    assert.equal(byId.get('555').receipt.correlated_run_id, 9001);
+    assert.equal(byId.get('555').receipt.fencing_id, w3.fencing_token);
+    assert.equal('fencing_token' in byId.get('555').receipt, false);
+    assert.equal(byId.get('556').receipt.ledger_before.bug_issue, 5717);
+    assert.equal(byId.get('556').receipt.ledger_after.bug_issue, 5717);
+    assert.equal(byId.get('556').receipt.fix_verification.resolved, true);
+    assert.equal(byId.get('556').receipt.duplicate_issue_dispatches, 0);
+    assert.equal(byId.get('557').receipt.parity, true);
+    assert.equal(byId.get('558').receipt, undefined);
+    assert.equal(byId.get('559').receipt, undefined);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

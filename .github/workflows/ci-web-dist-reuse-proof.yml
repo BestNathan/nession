@@ -40,8 +40,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-          cache: 'npm'
-          cache-dependency-path: trusted/web/package-lock.json
+      - name: Enable the project-pinned pnpm on Node 24
+        id: pnpm_runtime
+        run: |
+          echo "abi=$(node -p 'process.versions.modules')" >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/pnpm-bin"
+          corepack enable pnpm --install-directory "$RUNNER_TEMP/pnpm-bin"
+          echo "$RUNNER_TEMP/pnpm-bin" >> "$GITHUB_PATH"
+          echo "npm_config_store_dir=$RUNNER_TEMP/pnpm-store" >> "$GITHUB_ENV"
+
 
       - name: Attest exact successful main Quality producer
         id: producer
@@ -73,9 +80,21 @@ jobs:
 
       # The artifact contains dist only. Vite preview (including /api and /ws
       # proxy) still requires its local runtime dependencies.
+      - name: Cache pnpm content store
+        if: steps.producer.outputs.applicable == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/pnpm-store
+          key: pnpm-${{ runner.os }}-${{ runner.arch }}-node24-abi${{ steps.pnpm_runtime.outputs.abi }}-${{ hashFiles('target/package.json', 'target/pnpm-lock.yaml', 'target/pnpm-workspace.yaml', 'target/.pnpmfile.cjs', 'target/web/pnpm-lock.yaml') }}
       - name: Install Web preview dependencies
         if: steps.producer.outputs.applicable == 'true'
-        run: cd target/web && npm ci
+        run: |
+             cd target/web
+             if [[ -f package-lock.json && ! -e ../pnpm-workspace.yaml ]]; then
+               npm ci
+             else
+               pnpm --dir .. --filter nession-web --fail-if-no-match install --frozen-lockfile
+             fi
 
       - name: Download exact producer artifact
         if: steps.producer.outputs.applicable == 'true'
