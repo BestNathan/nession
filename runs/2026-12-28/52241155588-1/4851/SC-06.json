@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "3f1280be38725a92a7516bbfb21b050f6547b5b91ad204ecb54157f499f7f740",
+  "run_id": 52241155588,
+  "run_attempt": 1,
+  "issue": 4851,
+  "criterion": "SC-06",
+  "criterion_text": "Receiver/route security negative cases deny unauthorized config/read/ingest, spoofed agent, forbidden destinations and detectable loops; secrets absent from API/logs; collector failure, spool exhaustion and unsupported capabilities surfaced without blocking terminal lifecycle.",
+  "stage": "post-merge",
+  "target_sha": "6fce4443c1e9154c924cdb236c23f68c24ff791b",
+  "contract_sha256": "9c958b986c19b8ff694a6695099f3d0f5badec5bd7a33f965e61147abc9a5d47",
+  "case_revision": "6fce4443c1e9154c924cdb236c23f68c24ff791b",
+  "case_tree_sha": "c29f85419a475e51f820e2ca09820edd6b8f1e65",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-28T06:44:32.061Z",
+  "finished_at": "2026-12-28T06:44:38.249Z",
+  "duration_ms": 6188,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Security negative cases denied spoofed/oversized/loop/unauthorized requests, kept secrets redacted, and isolated spool exhaustion",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "{\"hop_loop_denied\":true,\"oversized_payload_denied\":true,\"schema_version\":1,\"secret_absent_from_api\":true,\"spoofed_agent_denied\":true,\"spool_exhaustion_surfaced\":true,\"terminal_path_unblocked\":true,\"unauthorized_bearer_denied\":true,\"source_sha\":\"6fce4443c1e9154c924cdb236c23f68c24ff791b\"}"
+        }
+      ],
+      "duration_ms": 306,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 52241155588,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "6fce4443c1e9154c924cdb236c23f68c24ff791b",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/52241155588",
+    "record_path": "runs/2026-12-28/52241155588-1/4851/SC-06.json",
+    "source_result_sha256": "6cbff4f16c0d2ec791368d0c9275314bfc06c7278a064c3e9ec047e0b8112100"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-52241155588-1",
+    "sha256": "6cbff4f16c0d2ec791368d0c9275314bfc06c7278a064c3e9ec047e0b8112100",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/52241155588",
+    "durability": "time-limited; object archival not configured"
+  }
+}
