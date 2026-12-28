@@ -161,12 +161,21 @@ describe('coding-agent capability helpers', () => {
   it('distinguishes managed PTY vs headless ACP transport and unbound initial prompt', () => {
     expect(transportLabel('managed_pty')).toBe('Managed PTY');
     expect(transportLabel('native_acp')).toBe('Headless ACP');
+    expect(transportLabel('native_app_server')).toBe('App Server');
+    expect(transportLabel('native_stream_json')).toBe('Headless stream');
+    expect(transportLabel('observed_pty')).toBe('Observed PTY');
     expect(transportLabel('observation_only')).toBe('Manual TUI');
     expect(transportLabel(undefined)).toBeNull();
 
+    expect(hasVisibleTerminalSurface(null)).toBe(true);
     expect(hasVisibleTerminalSurface(makeStatus({ control_transport: 'managed_pty' }))).toBe(true);
     expect(hasVisibleTerminalSurface(makeStatus({ control_transport: 'native_acp' }))).toBe(false);
     expect(hasVisibleTerminalSurface(makeStatus({ control_transport: 'native_stream_json' }))).toBe(false);
+    expect(
+      hasVisibleTerminalSurface(
+        makeStatus({ control_mode: 'manual_observe_only', control_transport: 'native_acp' }),
+      ),
+    ).toBe(true);
     expect(
       hasVisibleTerminalSurface(
         makeStatus({
