@@ -212,7 +212,9 @@ function createGithubIo() {
   };
   return {
     getJson: async (apiPath) => JSON.parse(runGh(['api', apiPath])),
-    getText: async (apiPath) => runGh(['api', apiPath], 16 * 1024 * 1024),
+    getText: async (apiPath) =>
+      runGh(['api', '--allow-escape-sequences', apiPath], 16 * 1024 * 1024)
+        .replace(/\u001b\[[0-9;]*m/g, ''),
     dispatchFull: async ({ targetSha }) => {
       runGh([
         'workflow', 'run', 'e2e-full-regression.yml',
