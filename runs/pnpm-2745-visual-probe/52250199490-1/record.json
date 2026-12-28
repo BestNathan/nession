@@ -1,0 +1,122 @@
+{
+  "schema_version": 1,
+  "trust": "untrusted-task-observation",
+  "provenance": "github-workflow-run-and-independent-exact-source",
+  "task_id": "pnpm-2745-visual-probe",
+  "source_sha": "10d2a6e4fa799a40dba1d3e0229fabb1317ee30f",
+  "source_digest": "5eb9c88f4e7bf58040e7c8fd0b1d58f2f7ead27746f0b1530582d5e09315ee13",
+  "entry": "compare.mjs",
+  "workflow": {
+    "id": 52250199490,
+    "attempt": 1,
+    "url": "https://github.com/BestNathan/nession/actions/runs/52250199490",
+    "event": "push",
+    "branch": "task/pnpm-2745-visual-probe",
+    "conclusion": "success"
+  },
+  "execution": {
+    "status": "Success",
+    "exit_code": 0,
+    "started_at": "2026-12-28T07:43:29.053Z",
+    "finished_at": "2026-12-28T07:47:05.428Z",
+    "result": {
+      "out": [
+        {
+          "label": "head",
+          "sha": "59503bca50caad251a55f0bc6238d3651e6b146e",
+          "status": 1,
+          "baseline": "70f227b848684b4efdae531a5d8cca96e8dac45b1a5f2596feda0bf16a4e6755",
+          "stats": {
+            "startTime": "2026-12-28T07:44:48.756Z",
+            "duration": 35273.048,
+            "expected": 13,
+            "skipped": 0,
+            "unexpected": 1,
+            "flaky": 0
+          },
+          "actual": "8b19a89a8f21ccab1c783fb126582346c7457bd2ee6cf117d81be51cbfba11bc",
+          "different": 2919,
+          "tiles": [
+            [
+              "0,700",
+              1430
+            ],
+            [
+              "0,800",
+              1120
+            ],
+            [
+              "100,800",
+              216
+            ],
+            [
+              "200,800",
+              89
+            ],
+            [
+              "200,700",
+              38
+            ],
+            [
+              "0,600",
+              17
+            ],
+            [
+              "100,700",
+              9
+            ]
+          ]
+        },
+        {
+          "label": "base",
+          "sha": "4e36dec1e9e0593dc0002bf52a76496bede543a7",
+          "status": 1,
+          "baseline": "70f227b848684b4efdae531a5d8cca96e8dac45b1a5f2596feda0bf16a4e6755",
+          "stats": {
+            "startTime": "2026-12-28T07:46:31.869Z",
+            "duration": 33402.609000000004,
+            "expected": 13,
+            "skipped": 0,
+            "unexpected": 1,
+            "flaky": 0
+          },
+          "actual": "8b19a89a8f21ccab1c783fb126582346c7457bd2ee6cf117d81be51cbfba11bc",
+          "different": 2919,
+          "tiles": [
+            [
+              "0,700",
+              1430
+            ],
+            [
+              "0,800",
+              1120
+            ],
+            [
+              "100,800",
+              216
+            ],
+            [
+              "200,800",
+              89
+            ],
+            [
+              "200,700",
+              38
+            ],
+            [
+              "0,600",
+              17
+            ],
+            [
+              "100,700",
+              9
+            ]
+          ]
+        }
+      ]
+    }
+  },
+  "cleanup_on_success": true,
+  "acceptance_result": null,
+  "source_snapshot_path": "sources/10d2a6e4fa799a40dba1d3e0229fabb1317ee30f/pnpm-2745-visual-probe.json"
+}
