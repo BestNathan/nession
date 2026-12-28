@@ -1,0 +1,8 @@
+{
+  "task_id": "pnpm-2745-builder",
+  "source_sha": "388d24865c082d62150adae3a3e07ec09ff64361",
+  "run_id": 52228896293,
+  "run_attempt": 1,
+  "record_path": "runs/pnpm-2745-builder/52228896293-1/record.json",
+  "source_path": "sources/388d24865c082d62150adae3a3e07ec09ff64361/pnpm-2745-builder.json"
+}
