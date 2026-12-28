@@ -137,7 +137,8 @@ export function attestFullV2Canary({ repo, sha, consumer, consumerJobs, log }) {
   'v2-canary step did not succeed');
   const receipt = extractSingleJsonLine(log, V2_CANARY_PREFIX, 'v2-canary receipt');
   check(receipt.kind === 'full_v2_canary_receipt' && receipt.target_sha === sha, 'v2-canary receipt mismatch');
-  return { consumer_job_id: job.id, receipt };
+  const { fencing_token: fencingToken, ...safeReceipt } = receipt;
+  return { consumer_job_id: job.id, receipt: { ...safeReceipt, fencing_id: fencingToken ?? receipt.fencing_id ?? null } };
 }
 
 export function attestFullV2Replay({ repo, sha, consumer, consumerJobs, log }) {
@@ -233,7 +234,7 @@ export async function collectFullFailureIntakeFacts(query,reader,runs) {
   try {
     const base = '/repos/' + query.repository + '/actions/';
     const recent = await reader.getJson(
-      base + 'workflows/e2e-full-failure-ingest.yml/runs?branch=main&status=completed&per_page=12',
+      base + 'workflows/e2e-full-failure-ingest.yml/runs?branch=main&status=success&per_page=12',
     );
     for (const run of (recent?.workflow_runs ?? [])) {
       if (seenRunIds.has(run.id) || pathOf(run) !== INTAKE || run.status !== 'completed' || run.conclusion !== 'success') continue;
