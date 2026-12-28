@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "139cd5bb0c14d819b6f1d126f6355b7770b4e249401677ecaef85f3a8cb10697",
+  "run_id": 52204980455,
+  "run_attempt": 1,
+  "issue": 5707,
+  "criterion": "SC-06",
+  "criterion_text": "State converges without status polling; Session Events and snapshot agree, no duplicate transition or old-instance overwrite; measure convergence and resource bounds.",
+  "stage": "post-merge",
+  "target_sha": "f894d53cee326d597186774df8e8c46b8f26f03b",
+  "contract_sha256": "6cdce4dae1b2976f4dab1e5e2a34824191e584733f0adae14e564f0cebb7c7c6",
+  "case_revision": "f894d53cee326d597186774df8e8c46b8f26f03b",
+  "case_tree_sha": "996c82c95febc0cfdf4f21282e8362fee48c8272",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-28T02:00:09.013Z",
+  "finished_at": "2026-12-28T02:00:16.646Z",
+  "duration_ms": 7633,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Event-driven observer convergence without external status polling, deduplicated #5581 Session Event forwarding across Claude/Codex/AGY, coalescing/backoff metrics, and bounded elapsed runtime verified.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "sha=f894d53cee326d597186774df8e8c46b8f26f03b, utc=2026-12-28T02:00:15.056Z, platform=darwin/27.2.0/arm64, tmux=tmux 3.6b sha256=74e47d00267734a47daffd0c6d92e6841c671ee88b54aab6c13d239ba8741584"
+        },
+        {
+          "type": "runtime",
+          "value": "SC-06 passed at f894d53cee326d597186774df8e8c46b8f26f03b: observer suite elapsed_ms=923, uniform #5581 forwarding across all 3 providers verified without external status polling."
+        }
+      ],
+      "duration_ms": 1588,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 52204980455,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "f894d53cee326d597186774df8e8c46b8f26f03b",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/52204980455",
+    "record_path": "runs/2026-12-28/52204980455-1/5707/SC-06.json",
+    "source_result_sha256": "79618d03bba7199cbf2eaef9dd6b47994ff8cee45fb12a056b424af27dd7ff73"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-52204980455-1",
+    "sha256": "79618d03bba7199cbf2eaef9dd6b47994ff8cee45fb12a056b424af27dd7ff73",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/52204980455",
+    "durability": "time-limited; object archival not configured"
+  }
+}
