@@ -35,7 +35,7 @@
     },
     {
       "environment_id": "staging-02",
-      "state": "allocated",
+      "state": "releasing",
       "owner_issue": 974,
       "allocation_id": "5ebcacba-08a1-4c89-90f1-0287f9f039b3",
       "issue_epoch": null,
@@ -62,7 +62,8 @@
       "applied_sources": [
         "7de6e2b877706d1f72ae178c35a20528270d50af",
         "00c7d65d5b61918953f100dc1c2d1077522e8457"
-      ]
+      ],
+      "revocation_digest": "sha256:0056190d3aefb17218a820910919ca077452b9c796aae6933ab83679201690f9"
     }
   ],
   "last_requests": {

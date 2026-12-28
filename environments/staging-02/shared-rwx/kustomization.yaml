@@ -30,17 +30,20 @@ images:
   newTag: ui-snapshot-00c7d65d5b61918953f100dc1c2d1077522e8457-8832c3dd1fd880b9208f948a42b922d8ac68262a29e2554fd789f54496e2f879
 
 replicas:
-- count: 1
+- count: 0
   name: nession-agent
-- count: 1
+- count: 0
   name: nession-server
-- count: 1
+- count: 0
   name: nession-ui
 
   # Target workload and service selectors directly. The DNS peer belongs to kube-system.
             # The base images start nginx as root. It owns its temporary
             # directories and switches worker UID/GID during startup.
             # Debian's packaged log files require access beyond this Pod's capabilities.
+          # The base images start nginx as root. It owns its temporary
+          # directories and switches worker UID/GID during startup.
+          # Debian's packaged log files require access beyond this Pod's capabilities.
           # The base images start nginx as root. It owns its temporary
           # directories and switches worker UID/GID during startup.
           # Debian's packaged log files require access beyond this Pod's capabilities.
