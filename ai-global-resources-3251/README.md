@@ -1,42 +1,18 @@
-# AI · Current Session Agent Skills & MCP — Requirement #3251
+# AI Resource Management — #3251
 
-- **Owner:** https://github.com/BestNathan/nession/issues/3251
-- **Direct page (when published):** https://bestnathan.github.io/nession/prototypes/ai-global-resources-3251/index.html
-- **Source:** branch `prototype`, directory `ai-global-resources-3251/`; immutable SHA provided by branch commit.
-- **Prototype decision:** required (one current Session Agent; project resources are still owned by AI client extensions).
-- **Fidelity:** entirely synthetic fixture, native HTML/CSS/JS, no API calls, credentials, real disk writes, runtime downloads, or MCP server execution.
+Owner: https://github.com/BestNathan/nession/issues/3251
+Preview: https://bestnathan.github.io/nession/prototypes/ai-global-resources-3251/index.html
 
-## Ownership / baseline
+## Scenario and fidelity contract (2026-12-28)
+One Workspace capability, two independent domains. User opens AI from current Session and sees Skills or MCP, searches/filter sources, inspects a logical resource's actual locations, edits one instance, explicitly shares to another source and resolves conflicts. Global Skills means the authorized user's ~/.agents/skills, not cluster-wide storage. Global MCP is an optional Nession-owned definition source, not a universal client config. No Agent picker or server distribution. Project/local client scopes remain #3600 and other client extensions. #3772 shared MCP configuration UI may be reused; its connection/tool execution features are not in #3251.
 
-Current main source checked: `web/src/app/experiences/web/WebLayout.tsx`, `app/Sidebar.tsx`, `app/WorkspacePanel.tsx`, `app/workspace/WorkspaceShell.tsx`, `app/workspace/capabilities.ts`, `app/workspace/viewBindings.ts`, `app/experiences/app/AppLayers.tsx`, `app/patterns/AppPageHeader.tsx`, `docs/design/workspace.md`, `docs/design/information-architecture.md`, `design/generated/web.css`.
+Ownership: WebLayout -> Sidebar + ShellMain -> WorkspacePanel -> WorkspaceShell -> AI (master/detail); AppLayers -> WorkspacePanel/AppPageHeader -> WorkspaceShell -> AI (list then detail), single Back and persistent capability capsule; separate Terminal return Web only. Source reviewed main/staging capabilities.ts, viewBindings.ts, WorkspaceShell.tsx, main WorkspacePanel, WebLayout, AppLayers and generated Web CSS. Candidate AI capability does not exist as a shipping view; preserve existing prototype token snapshot and shared frame. Visual parity with actual production fixture is not claimed.
 
-**Web IA:** WebLayout → Sidebar (Agents + Sessions) and ShellMain → WorkspacePanel → WorkspaceShell (AI selected, dock and Terminal return) → AI current Session Agent list/detail. **App IA:** AppLayers → WorkspacePanel/AppPageHeader (exactly one header/Back) → WorkspaceShell → AI list or pushed detail. No Agent selector, cross-node inventory, Project selector, effective-config merger or second Back action. Browser fidelity/production pixel parity not yet checked; this is a source-grounded simplified mock, not a production replica.
+## Try
+- Web 1180/1024, App 390/375: Skills and MCP independent search/filter; row sources, physical origin and sharing mode, detail and Add/Edit/Remove.
+- Claude review-go -> Global via Symlink or Copy; Global -> Codex Native; original preserved; shared link edits disclose impact; remove a link only. Copy can be explicitly resynced; conflicting target blocks overwrite. Duplicate code-review in Global/Claude remains separate.
+- MCP docs -> Codex via native config conversion, masked credentials never copied; edit only selected entry; conflict blocks overwrite. No probe/run.
+- Shell Session switch clears selection/pending mutation; same authorized home sees same data. External review scenario controls App, offline, empty, unsupported or no session. Partial adapter failure distinct from empty.
+- App Back detail -> list -> Terminal, no desktop sidebar or Terminal-return action in App; Escape cancels dialog. Reset replays fixture.
 
-## Test scenarios
-
-1. **Desktop 1180/1024:** AI capability shown inside Session-first Web Shell, switch Skills/MCP, search, inspect provenance and actions; changing the existing Web Session selection changes its Agent and list automatically.
-2. **App 390/375:** single app-level back; select global item -> pushed detail; Back returns list; Back from AI root returns Terminal; AI bottom dock persists across pushed depth.
-3. **Current Session Agent vs project:** AI never scans projects; distinct `Shared` / `Claude Code` / `Codex` user-level locations; extension-specific project scopes are excluded.
-4. **Operations:** explicit install Skill with Git URI and full SHA or add MCP HTTP/stdio; validation and duplicate detection, cancel, local-only result; managed update/remove confirmation. External/unmanaged entry is visible but cannot be removed.
-5. **Negative:** use a current Session whose Agent is offline, empty, or missing (fixture control outside product); do not merge offline/unsupported with an empty live inventory. MCP is configured/not probed and does not claim client-loaded status.
-6. **Accessibility:** keyboard tab through controls, Escape closes modal or App detail; App touch-sized buttons, independent scroll and focus retention.
-
-## Revision 2026-11-11 · current Session context
-
-The AI capability now **derives its Agent exclusively from the active Session** and has **no Agent selector**. It does not aggregate other nodes. Web Sidebar Session changes are the only in-product Agent-context change in this mock. The external review fixture changes Session for App/offline/no Session cases; it is not a product control. Pending simulated mutations are abandoned when Session context changes. Same-Agent Sessions share inventory; another Agent has a separate inventory; no Session or offline Agent must not be rendered as a successful empty list. Project Skills/MCP remain client-extension-owned.
-
-**Evidence:** Source/IA review and syntactic/static checks planned for this revision; actual Chromium and production pixel match require independent browser execution.
-
-## Review frame
-
-Uses sibling `../prototype-frame-2758/frame.css` and `frame.js`, with the required `data-np-root`, `np-device`, Web 1180/1024, App 390/375, Reset and source/gallery links. Design tokens are a small snapshot of generated CSS declarations; viewport size is real CSS pixels, no scaling. Internal mode is driven by bubbling `np:resize`.
-
-### Verification record (at initial authoring)
-
-- Source-based IA mapping: **reviewed**; actual Chromium/Playwright click-through, CSS geometry measurement, visual comparison to production fixture, Pages manifest publish SHA and live integrations: **unverified**.
-- Deterministic interaction script exists in the HTML and is intended for manual/browser review; it is **not** a trusted production Acceptance test.
-- All displayed resource names/paths are invented fixtures, not taken from private hosts.
-
-## Limitations / implementation non-goals
-
-This is not a code implementation: actual OS-user identity, Git download, atomic Skill file mutation, MCP client adapter config preservation and true server/tool reachability need independent PR-level tests in Issue #3251. The `mock` only models relevant user actions and state. Native npm-free manager is an implementation design choice, not a claim that installed Skills/MCP servers are npm-free.
+All resources, capabilities, contents, configuration, mutations and sharing are deterministic in-memory mocks. No API, disk, Git downloads, credentials, client execution, connection checks, runtime loading or production acceptance. Actual adapter compatibility, authorization, atomic file writes and protocol integration require PR Cases. Shared frame uses true CSS pixel sizes, not zoom. Browser evidence recorded separately after execution.

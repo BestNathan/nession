@@ -71,7 +71,7 @@
 
 | Historical Server Images entry (global ownership remains; independent Session-less Workspace navigation superseded by #3408) | [#3181](https://github.com/BestNathan/nession/issues/3181) · [#3408](https://github.com/BestNathan/nession/issues/3408) | [Historical interactive HTML](images-3181/index.html) · [Supersession note](images-3181/README.md) |
 
-| AI · Current Session Agent Skills/MCP, no Agent selector; project discovery stays in client extensions | [#3251](https://github.com/BestNathan/nession/issues/3251) | [Interactive HTML](ai-global-resources-3251/index.html) · [Scenario & fidelity](ai-global-resources-3251/README.md) |
+| AI Resource Management · independent Skills/MCP managers, multi-Harness sources and sharing; current Session Agent | [#3251](https://github.com/BestNathan/nession/issues/3251) | [Interactive HTML](ai-global-resources-3251/index.html) · [Scenario & fidelity](ai-global-resources-3251/README.md) |
 
 
 | Layout Consistency Lab: shared Experience / semantic layout vs local class drift, Web/App / three surfaces / scroll metrics | [#3194](https://github.com/BestNathan/nession/issues/3194) | [Interactive HTML](layout-consistency-3194/index.html) · [Scenario & fidelity](layout-consistency-3194/README.md) |
@@ -222,4 +222,5 @@ The Project/EROFS prototype now provides Projects + Create, per-row edit/delete 
 The shared Project prototype now shows a context-sensed Terminal Project Capsule/Peek derived from the focused Session's explicit project_id, an in-Session Project capability view, and an explicit Associate/Change/Remove form. Sidebar Project remains an independent resource. No Workspace/Project identity conflation or runtime migration.
 
 - [#5658 · Session status & human attention](session-attention-5658/index.html) · [Scenario and fidelity](session-attention-5658/README.md)
+
 
