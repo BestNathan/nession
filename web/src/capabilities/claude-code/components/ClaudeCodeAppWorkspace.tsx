@@ -1,8 +1,10 @@
-import { useCallback } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
+import { CLAUDE_CODE_ID } from '../identity';
+import { parseClaudeConfigFocus } from '../model/configFocus';
 import { cn } from '@/shared/lib/utils';
 import { chromeSansRole } from '@/shared/typography/chromeRoles';
 import { conversationLabel } from '@/shared/ai-conversation';
-import type { WorkspaceAppViewProps } from '@/app/workspace/workspaceContext';
+import type { WorkspaceAppViewProps, WorkspaceContext } from '@/app/workspace/workspaceContext';
 import { useClaudeCodeWorkspace } from '../hooks/useClaudeCodeWorkspace';
 import { transcriptLabel } from '../format';
 import { parseTranscriptRecord } from '../model/transcriptRecord';
@@ -39,6 +41,35 @@ import { McpEditorHost, McpRemoveHost } from './McpView';
  * `useClaudeCodeWorkspace`, so neither owns a second copy of the transport,
  * the generation guards or the provider's state vocabulary.
  */
+function useApplyClaudeConfigFocus(
+  ctx: WorkspaceContext,
+  agentId: string | undefined,
+  sessionId: string | undefined,
+  openConfigFocus: (scope: 'global' | 'project', path: string) => void,
+): void {
+  const configFocusKey =
+    ctx.focus?.capabilityId === CLAUDE_CODE_ID ? ctx.focus.resourceId : undefined;
+  const pushedFocusRef = useRef<string | null>(null);
+  useEffect(() => {
+    const target = parseClaudeConfigFocus(configFocusKey);
+    if (!target || !agentId || !sessionId) {
+      return;
+    }
+    const opKey = `${agentId}:${sessionId}:${configFocusKey}`;
+    if (pushedFocusRef.current === opKey) {
+      return;
+    }
+    pushedFocusRef.current = opKey;
+    openConfigFocus(target.scope, target.path);
+  }, [agentId, configFocusKey, openConfigFocus, sessionId]);
+}
+
+function isAgentOffline(ctx: WorkspaceContext): boolean {
+  return ctx.domain !== null
+    ? ctx.domain.agent.channel === 'offline' || ctx.domain.agent.channel === 'error'
+    : ctx.agent !== undefined && ctx.agent.status !== 'online';
+}
+
 export function ClaudeCodeAppWorkspace({ ctx, depth }: WorkspaceAppViewProps) {
   const state = useClaudeCodeWorkspace(ctx);
 
@@ -90,12 +121,13 @@ export function ClaudeCodeAppWorkspace({ ctx, depth }: WorkspaceAppViewProps) {
   // A selection that disappeared is an invalidation repair, not a leave: it
   // must not become a forward destination the gesture could re-open.
   useClaudeAppSync(state, navigation.top, navigation.retireTop);
+  useApplyClaudeConfigFocus(ctx, state.agentId, state.sessionId, navigation.openConfigFocus);
 
   if (!state.agentId || !state.sessionId) {
     return (
       <div
         data-testid="claude-code-app-workspace"
-        className="flex h-full min-h-0 items-center justify-center p-6"
+        className="flex h-full min-h-0 items-center justify-center p-[var(--nession-shell-space-5)]"
       >
         <p className={cn('text-muted-foreground', chromeSansRole('secondary'))}>
           Select an agent and session to browse Claude Code.
@@ -104,10 +136,7 @@ export function ClaudeCodeAppWorkspace({ ctx, depth }: WorkspaceAppViewProps) {
     );
   }
 
-  const agentOffline =
-    ctx.domain !== null
-      ? ctx.domain.agent.channel === 'offline' || ctx.domain.agent.channel === 'error'
-      : ctx.agent !== undefined && ctx.agent.status !== 'online';
+  const agentOffline = isAgentOffline(ctx);
 
   const data: ClaudeAppData = {
     state,

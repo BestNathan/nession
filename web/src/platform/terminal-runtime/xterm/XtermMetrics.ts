@@ -3,6 +3,7 @@ import { FALLBACK_CELL, type PixelSize } from '../grid';
 import type {
   TerminalBufferSnapshot,
   TerminalCellSize,
+  TerminalClientRect,
   TerminalModeSnapshot,
   TerminalMouseTrackingMode,
 } from '../emulator';
@@ -105,6 +106,8 @@ export interface LogicalLineCell {
 
 /** A physical line plus its wrapped continuations, trimmed at the right. */
 export interface LogicalTerminalLine {
+  readonly startBufferLine: number;
+  readonly endBufferLine: number;
   readonly text: string;
   /**
    * One entry per UTF-16 code unit of {@link text}. A wide character occupies
@@ -119,6 +122,9 @@ export interface LogicalLinePoint {
   readonly line: LogicalTerminalLine;
   /** Offset of the character drawn at that cell, or -1 when the cell is empty. */
   readonly offset: number;
+  readonly bufferLine: number;
+  readonly cell: number;
+  readonly width: number;
 }
 
 /**
@@ -181,7 +187,41 @@ export function logicalLinePoint(
       cell >= entry.cell &&
       cell < entry.cell + entry.width,
   );
-  return { line, offset };
+  const hitCell = offset >= 0 ? line.cells[offset] : undefined;
+  return {
+    line,
+    offset,
+    bufferLine: hitCell?.bufferLine ?? tappedBufferLine,
+    cell: hitCell?.cell ?? cell,
+    width: hitCell?.width ?? 1,
+  };
+}
+
+/** Compute the viewport-relative DOM rectangle for one buffer cell span (#4877). */
+export function cellClientRect(
+  terminal: Terminal,
+  bufferLine: number,
+  cell: number,
+  width: number,
+): TerminalClientRect {
+  const element = terminal.element;
+  const screen = element?.querySelector('.xterm-screen');
+  const coordElement = screen instanceof HTMLElement ? screen : element;
+  const base = coordElement?.getBoundingClientRect() ?? { left: 0, top: 0 };
+  const size = cellDimensionsOf(terminal);
+  const viewportRow = Math.max(0, bufferLine - 1 - terminal.buffer.active.viewportY);
+  const left = base.left + cell * size.width;
+  const top = base.top + viewportRow * size.height;
+  const rectWidth = Math.max(size.width, width * size.width);
+  const rectHeight = size.height;
+  return {
+    left,
+    top,
+    right: left + rectWidth,
+    bottom: top + rectHeight,
+    width: rectWidth,
+    height: rectHeight,
+  };
 }
 
 /**
@@ -198,7 +238,7 @@ export function readLogicalLine(terminal: Terminal, bufferLineNumber: number): L
   const startIndex = bufferLineNumber - 1;
   const first = buffer.getLine(startIndex);
   if (!first || first.isWrapped) {
-    return { text: '', cells: [] };
+    return { startBufferLine: bufferLineNumber, endBufferLine: bufferLineNumber, text: '', cells: [] };
   }
 
   let text = '';
@@ -236,5 +276,10 @@ export function readLogicalLine(terminal: Terminal, bufferLineNumber: number): L
     cells.pop();
   }
 
-  return { text, cells };
+  return {
+    startBufferLine: startIndex + 1,
+    endBufferLine: index + 1,
+    text,
+    cells,
+  };
 }

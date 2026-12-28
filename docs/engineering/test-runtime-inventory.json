@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 22,
-    "entries": 2323,
-    "references": 1484,
+    "entries": 2329,
+    "references": 1485,
     "unresolved": 0
   },
   "crates": [
@@ -10907,6 +10907,11 @@
       "disposition": "web-unit"
     },
     {
+      "file": "web/src/capabilities/files/__tests__/unit/filesReferenceContribution.test.ts",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
       "file": "web/src/capabilities/files/adapters/__tests__/unit/NessionFileSystemProvider.test.ts",
       "owner": "web vitest",
       "disposition": "web-unit"
@@ -11433,6 +11438,11 @@
     },
     {
       "file": "web/src/platform/terminal-runtime/__tests__/unit/terminalConfig.test.ts",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
+      "file": "web/src/platform/terminal-runtime/__tests__/unit/TerminalContentObserver.test.ts",
       "owner": "web vitest",
       "disposition": "web-unit"
     },
@@ -12023,6 +12033,26 @@
     },
     {
       "file": "web/src/product/terminal/patterns/__tests__/integration/TerminalSurface.test.tsx",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
+      "file": "web/src/product/terminal/reference/__tests__/integration/TerminalReferenceInteraction.test.tsx",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
+      "file": "web/src/product/terminal/reference/__tests__/unit/referenceEngine.test.ts",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
+      "file": "web/src/product/terminal/reference/__tests__/unit/referenceLifecycle.test.ts",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
+      "file": "web/src/product/terminal/reference/__tests__/unit/referencePerformance.test.ts",
       "owner": "web vitest",
       "disposition": "web-unit"
     },
@@ -22379,7 +22409,7 @@
     },
     {
       "file": "e2e/tests/browser/terminal-io.spec.ts",
-      "line": 435,
+      "line": 437,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "runtime-constant",
@@ -22388,7 +22418,7 @@
     },
     {
       "file": "e2e/tests/browser/terminal-io.spec.ts",
-      "line": 973,
+      "line": 975,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "runtime-constant",
@@ -25624,6 +25654,15 @@
       "effect": "resolve/read",
       "disposition": "pure-unit",
       "reference": "serverUrl: 'http://127.0.0.1:8080',",
+      "replacement": "Vitest unit environment (no host resource)"
+    },
+    {
+      "file": "web/src/product/terminal/reference/__tests__/unit/referenceEngine.test.ts",
+      "line": 240,
+      "kind": "fixed-port",
+      "effect": "resolve/read",
+      "disposition": "pure-unit",
+      "reference": "expect(isAllowedExternalUrl('http://localhost:3000')).toBe(true);",
       "replacement": "Vitest unit environment (no host resource)"
     },
     {

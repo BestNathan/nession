@@ -48,6 +48,7 @@ describe('workspace capability providers', () => {
       'terminal-keys',
       'project',
       'quick-commands',
+      'references',
       'chrome',
     ]);
   });

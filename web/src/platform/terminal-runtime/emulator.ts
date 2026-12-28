@@ -74,6 +74,63 @@ export interface TerminalCellSize {
   readonly height: number;
 }
 
+/** An OSC 8 hyperlink span projected onto UTF-16 half-open offsets of a logical line. */
+export interface TerminalOsc8Span {
+  readonly start: number;
+  readonly end: number;
+  readonly uri: string;
+  readonly id?: string;
+}
+
+/** Viewport-relative rectangle for anchoring passive popovers without reading DOM text. */
+export interface TerminalClientRect {
+  readonly left: number;
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** Business-neutral read model of one logical buffer line (#4877). */
+export interface ObservedLogicalLine {
+  readonly buffer: 'normal' | 'alternate';
+  readonly generation: number;
+  readonly logicalLineId: string;
+  readonly revision: number;
+  readonly startBufferLine: number;
+  readonly endBufferLine: number;
+  readonly text: string;
+  readonly osc8Spans: readonly TerminalOsc8Span[];
+  readonly visible: boolean;
+}
+
+/** Passive hit-test answer for a viewport client coordinate (#4877). */
+export interface TerminalPointHit {
+  readonly line: ObservedLogicalLine;
+  readonly offset: number;
+  readonly anchorRect: TerminalClientRect;
+  readonly osc8Span?: TerminalOsc8Span;
+}
+
+export type TerminalContentChangeKind =
+  | 'lines'
+  | 'scroll'
+  | 'resize'
+  | 'buffer-change'
+  | 'clear'
+  | 'reset';
+
+export interface TerminalContentChange {
+  readonly kind: TerminalContentChangeKind;
+  readonly buffer: 'normal' | 'alternate';
+  readonly generation: number;
+  readonly origin: 'live' | 'replay';
+  readonly visibleStartLine: number;
+  readonly visibleEndLine: number;
+  readonly changedLines: readonly ObservedLogicalLine[];
+}
+
 /**
  * One logical buffer line: a physical line plus its wrapped continuations,
  * with trailing empty cells trimmed. `text` is what a feature matcher reads.
@@ -138,6 +195,17 @@ export interface TerminalEmulator {
   onModesChange(listener: () => void): TerminalDisposable;
   onResize(listener: () => void): TerminalDisposable;
   onTitleChange(listener: (title: string) => void): TerminalDisposable;
+  onWriteParsed?(listener: (origin: TerminalWriteOrigin) => void): TerminalDisposable;
+  onClear?(listener: () => void): TerminalDisposable;
+  readLogicalLineAt?(bufferLineNumber: number): {
+    readonly startBufferLine: number;
+    readonly endBufferLine: number;
+    readonly text: string;
+    readonly osc8Spans: readonly TerminalOsc8Span[];
+  } | null;
+  bufferGeneration?(): number;
+  hitTestPoint?(clientX: number, clientY: number): TerminalPointHit | null;
+  scrollToBufferLine?(bufferLineNumber: number): void;
 
   /**
    * Register a link matcher. The emulator reads logical lines (joined across

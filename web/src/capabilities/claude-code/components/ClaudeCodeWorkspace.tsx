@@ -153,10 +153,12 @@ export function ContentPanel({
   state,
   scope,
   onLoadMore,
+  focusedSection,
 }: {
   state: ScopeState;
   scope: ClaudeCodeConfigScope;
   onLoadMore: (scope: ClaudeCodeConfigScope) => void;
+  focusedSection?: string | null;
 }) {
   if (!state.selectedFile) {
     return <p className={cn('p-[var(--nession-shell-space-5)] text-muted-foreground', chromeSansRole('secondary'))}>Select a file to view its content.</p>;
@@ -182,6 +184,18 @@ export function ContentPanel({
           </Button>
         )}
       </div>
+      {focusedSection ? (
+        <div
+          data-testid="claude-config-focused-section"
+          data-focused-section={focusedSection}
+          className={cn(
+            'mt-[var(--nession-shell-space-2)] rounded-[var(--nession-radius-control)] border border-border bg-muted px-[var(--nession-shell-space-3)] py-[var(--nession-shell-space-2)] text-foreground',
+            chromeSansRole('secondary'),
+          )}
+        >
+          Section: <span className="capitalize">{focusedSection}</span>
+        </div>
+      ) : null}
       {state.readLoading && <p className={cn('py-[var(--nession-shell-space-3)] text-muted-foreground', chromeSansRole('secondary'))}>Loading content...</p>}
       {state.readError && <p className={cn('py-[var(--nession-shell-space-3)] text-destructive', chromeSansRole('body'))} role="alert">{state.readError}</p>}
       <WorkspaceBoundedScrollport viewportClassName="overflow-auto" data-testid="claude-code-content">
@@ -203,34 +217,15 @@ export function ContentPanel({
  * owner.
  */
 export function ClaudeCodeWorkspace({ ctx }: { ctx: WorkspaceContext }) {
-  const {
-    agentId,
-    sessionId,
-    activeScope,
-    setActiveScope,
-    activeView,
-    setActiveView,
-    scopeStates,
-    handleRetry,
-    handleFileClick,
-    handleLoadMore,
-    conversation,
-    transcripts,
-    transcriptRecords,
-    openTranscript,
-    setOpenTranscript,
-    memory,
-    mcp,
-  } = useClaudeCodeWorkspace(ctx);
-
-  if (!agentId || !sessionId) {
+  const state = useClaudeCodeWorkspace(ctx);
+  if (!state.agentId || !state.sessionId) {
     return (
       <div data-testid="claude-code-workspace" className="flex h-full min-h-0 items-center justify-center p-[var(--nession-shell-space-5)]">
         <p className={cn('text-muted-foreground', chromeSansRole('secondary'))}>Select an agent and session to browse Claude Code files.</p>
       </div>
     );
   }
-
+  const { activeScope, setActiveScope, activeView, setActiveView, focusedSection, scopeStates, handleRetry, handleFileClick, handleLoadMore, conversation, transcripts, transcriptRecords, openTranscript, setOpenTranscript, memory, mcp } = state;
   const activeState = scopeStates[activeScope];
   const showHeading = ctx.experience !== 'app';
   return (
@@ -290,8 +285,8 @@ export function ClaudeCodeWorkspace({ ctx }: { ctx: WorkspaceContext }) {
           list={transcripts.list}
           records={transcriptRecords.records}
           open={openTranscript}
-          agentId={agentId}
-          sessionId={sessionId}
+          agentId={state.agentId}
+          sessionId={state.sessionId}
           // The same split `ConversationView` makes from the same field: the
           // experience decides how much room there is, and App has to push.
           layout={ctx.experience === 'app' ? 'push' : 'master-detail'}
@@ -329,7 +324,12 @@ export function ClaudeCodeWorkspace({ ctx }: { ctx: WorkspaceContext }) {
               ))}
             </aside>
             <main className="flex min-h-0 flex-col">
-              <ContentPanel state={activeState} scope={activeScope} onLoadMore={handleLoadMore} />
+              <ContentPanel
+                state={activeState}
+                scope={activeScope}
+                onLoadMore={handleLoadMore}
+                focusedSection={focusedSection}
+              />
             </main>
           </div>
         </div>

@@ -455,7 +455,7 @@ test('App: a Terminal file reference opens the pushed Files viewer at its line',
   await openFileLinkApp(page, expect, runtime, 'e2e-3187-app');
   await runFileLinkCommand(page, expect, 'cd src/deep');
   await printFileReference(page, expect, 'target.py:7:3');
-  await activateFileReference(page, 'target.py:7:3');
+  await activateFileReference(page, 'target.py:7:3', { expect, experience: 'app' });
   await expectFilesAt(page, expect, 'app');
   await expectFileEditorAt(page, expect, {
     count: 1, line: 7, column: 3, activeLineText: 'target-line-7',
@@ -475,12 +475,17 @@ test('App: a relative reference from the filesystem root never falls back into t
   await openFileLinkApp(page, expect, runtime, 'e2e-3414-app');
   await runFileLinkCommand(page, expect, 'cd /');
   await printFileReference(page, expect, 'src/deep/target.py:3');
-  await activateFileReference(page, 'src/deep/target.py:3');
-  const error = page.getByTestId('files-app-handoff-error');
+  await activateFileReference(page, 'src/deep/target.py:3', {
+    expect,
+    experience: 'app',
+    expectBlocked: true,
+  });
+  const error = page.getByTestId('reference-files-error');
   await expect(error).toBeVisible();
   await expect(error).toContainText('/src/deep/target.py');
   await expect(error).toContainText('moved or deleted');
+  await expect(page.getByTestId('reference-files-open')).toBeDisabled();
   await expect(page.locator('.cm-editor')).toHaveCount(0);
-  await returnFromFiles(page, expect, 'app');
+  await page.getByTestId('capsule-capability-dismiss').click();
   await expect(page.getByTestId('terminal-surface')).toBeVisible();
 });

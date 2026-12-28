@@ -5,6 +5,13 @@ import type { TerminalController } from '@/platform/terminal-runtime/controller/
 import { TerminalViewport } from '@/product/terminal/components/TerminalViewport';
 import { TerminalInputOverlay } from '@/product/terminal/components/input/TerminalInputOverlay';
 import type { TerminalStatus } from '@/product/terminal/state/session';
+import type {
+  ReferenceExperience,
+  ReferenceOccurrence,
+  ReferencePresentationController,
+  ReferenceWorkspaceTarget,
+  TerminalReferenceEngine,
+} from '@/product/terminal/reference';
 
 interface TerminalPaneProps {
   sessionId: string;
@@ -13,6 +20,13 @@ interface TerminalPaneProps {
   viewportReady: boolean;
   onRetry?: () => void;
   onOpenWorkspaceFile?: (path: string, line?: number, column?: number) => void;
+  experience?: ReferenceExperience;
+  referenceEngine?: TerminalReferenceEngine;
+  referencePresentation?: ReferencePresentationController;
+  onBindReferenceController?: (controller: TerminalController | null) => void;
+  onLocateReference?: (occurrence: ReferenceOccurrence) => boolean;
+  onOpenReferenceWorkspace?: (target: ReferenceWorkspaceTarget) => void;
+  onOpenExternalUrl?: (url: string) => void;
   /** False while this client may not send input (observer/reconnect/switch). */
   inputDisabled?: boolean;
   /** The App shell's reserved edge band, supplied by the App layer. */
@@ -30,6 +44,13 @@ export function TerminalPane({
   viewportReady,
   onRetry,
   onOpenWorkspaceFile,
+  experience = 'web',
+  referenceEngine,
+  referencePresentation,
+  onBindReferenceController,
+  onLocateReference,
+  onOpenReferenceWorkspace,
+  onOpenExternalUrl,
   inputDisabled = false,
   touchEdgeReservation,
 }: TerminalPaneProps) {
@@ -51,6 +72,13 @@ export function TerminalPane({
           <TerminalViewport
             controller={controller}
             onOpenWorkspaceFile={onOpenWorkspaceFile}
+            experience={experience}
+            referenceEngine={referenceEngine}
+            referencePresentation={referencePresentation}
+            onBindReferenceController={onBindReferenceController}
+            onLocateReference={onLocateReference}
+            onOpenReferenceWorkspace={onOpenReferenceWorkspace}
+            onOpenExternalUrl={onOpenExternalUrl}
             inputDisabled={inputDisabled}
             touchEdgeReservation={touchEdgeReservation}
           />

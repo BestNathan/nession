@@ -219,6 +219,35 @@ a Product Model concept, so the move is not free and is not made here.
 Claude Code's own contribution — its presence state and its Workspace view —
 does live with the capability, at `capabilities/claude-code/contribution.tsx`.
 
+### Terminal Reference discovery (#4877)
+
+- **`platform/terminal-runtime/`**: React-free, business-neutral
+  `TerminalContentObserver` (100ms batching, 4ms cooperative slice budget,
+  16KiB logical-line cap, visible-first scanning, stable `logicalLineId` and
+  `revision`, buffer-generation invalidation), passive `hitTestPoint` in
+  `XtermMetrics.ts`/`XtermEmulator.ts`, and passive OSC 8 parser observation
+  with xterm's default `linkHandler.activate` disabled.
+- **`product/terminal/reference/`**: `CommonRecognizers`,
+  `TerminalReferenceRegistry` (namespaced view IDs, zero core Claude/Git
+  special cases), `VerificationScheduler` (dedup, concurrency <= 2, TTLs,
+  cancellation, replay-cache-only guard), `SessionReferenceStore` (scoped,
+  bounded 200/30min, cached Capsule snapshot), `TerminalReferenceEngine`
+  (fault-isolated), `ReferencePresentationController`, built-in `url`
+  contribution (`http`/`https` allowlist), deterministic `#4899` issue fixture
+  factory (no live GitHub provider), and shared host UI (`ReferencePicker`,
+  `ReferenceViewHost`, `ReferenceErrorBoundary`,
+  `TerminalReferenceHoverPopover`, `TerminalReferencesPeek`).
+- **`capabilities/{files,claude-code}/`**: peer contributions exported via
+  capability `index.ts`. `capabilities/files/model/terminalFileReference.ts`
+  is the canonical owner of `#3187`/`#3414` exact source/CWD resolution
+  (re-exported by `app/workspace/terminalFileReference.ts`). Claude Code
+  exposes configuration scope/section previews (env **key names only**) and
+  deep-links into `Configuration` + file + focused section on both Web and App.
+- **`app/`**: `useTerminalReferenceRuntime` composes one Session-scoped
+  runtime shared by `TerminalViewport` (passive Web hover) and Capsule
+  `+ -> References` Peek (`referencesProjection.tsx`). Direct click/tap link
+  navigation is removed from `TerminalViewport`.
+
 `shared/markdown/` is `shared` — and that is now structural rather than a table
 entry. Its consumers are `capabilities/files` *and* `languageId`, and a `shared`
 module importing it pins it to the bottom rung, so Phase 5 moved it inside the

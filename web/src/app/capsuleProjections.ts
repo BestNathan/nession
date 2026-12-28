@@ -16,6 +16,9 @@ import {
 } from '@/product/terminal/quickCommands/quickCommands';
 import { projectProjection } from '@/capabilities/project';
 import { ENV_CAPABILITY_ID, envProjection } from '@/capabilities/env';
+import { TERMINAL_REFERENCES_ID } from '@/product/terminal/terminalReferences';
+import type { TerminalReferenceRuntime } from './workspace/useTerminalReferenceRuntime';
+import { referencesProjection } from './referencesProjection';
 
 /**
  * How a capability supplies its Terminal projection body.
@@ -55,6 +58,12 @@ export interface CapsuleProjectionBinding {
    * declaration; the capsule host never learns which capability set it.
    */
   requiresSession?: boolean;
+  /**
+   * Whether the projection requires a live Terminal Reference runtime (#4877).
+   * Custom terminal overrides (such as static fixtures) do not bind a runtime,
+   * so they omit projections that depend on one.
+   */
+  requiresReferenceRuntime?: boolean;
   /**
    * Whether this projection claims the soft keyboard while it is up (#1034).
    *
@@ -122,6 +131,10 @@ export interface CapsuleProjectionBinding {
     ) => void;
     /** Focused Session's Project context (#3082), for the Project Peek only. */
     projectContext?: SessionProjectContext;
+    /** Session-scoped Terminal Reference runtime shared with Web hover (#4877). */
+    referenceRuntime?: TerminalReferenceRuntime | null;
+    /** Dismiss the host Peek overlay cleanly (used by References Peek). */
+    onDismiss?: () => void;
     /** Put text in the composer without executing it (#2710 SC-05). */
     insertText: (text: string) => void;
     /** Send text plus Return as one terminal action (#2710 SC-05). */
@@ -178,6 +191,7 @@ const CAPSULE_PROJECTIONS: readonly CapsuleProjectionBinding[] = [
   projectProjection,
   envProjection,
   quickCommandsProjection,
+  referencesProjection,
 ];
 
 export function projectionBindingFor(id: CapabilityId): CapsuleProjectionBinding | undefined {
@@ -220,4 +234,5 @@ export {
   GIT_ID,
   QUICK_COMMANDS_ID,
   TERMINAL_KEYS_ID,
+  TERMINAL_REFERENCES_ID,
 };
