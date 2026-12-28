@@ -50,6 +50,7 @@ describe('workspace capability providers', () => {
       'quick-commands',
       'references',
       'chrome',
+      'ai',
     ]);
   });
 

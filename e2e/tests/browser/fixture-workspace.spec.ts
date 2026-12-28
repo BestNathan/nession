@@ -349,3 +349,46 @@ test('MCP configuration is adapter-scoped, honors read-only entries, and confirm
   await page.getByTestId('mcp-server-remove-confirm-button').click();
   await expect(page.getByTestId('mcp-server-row').filter({ hasText: 'docs' })).toHaveCount(0);
 });
+
+test('AI Resources exposes independent Skills and MCP tabs on Web and App (#3251)', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1180, height: 900 });
+  await page.goto('/#/fixture/workspace?capability=ai&ai=ready');
+  await expect(page.getByTestId('ai-resources-web')).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId('ai-tab-skills')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByTestId('ai-skill-row-review-go-claude')).toBeVisible();
+  await expect(page.getByTestId('ai-skill-conflict-badge')).toHaveCount(2);
+
+  await page.getByTestId('ai-skill-row-review-go-claude').click();
+  await expect(page.getByTestId('ai-skill-detail-title')).toHaveText('review-go');
+
+  await page.getByTestId('ai-tab-mcp').click();
+  await expect(page.getByTestId('ai-mcp-row-docs-claude')).toBeVisible();
+  await page.getByTestId('ai-mcp-row-docs-claude').click();
+  await expect(page.getByTestId('ai-mcp-detail-title')).toHaveText('docs');
+
+  await page.setViewportSize({ width: 1024, height: 768 });
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    ),
+  ).toBeLessThanOrEqual(1);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/#/fixture/app?ai=ready');
+  await page.reload();
+  await expect(page.getByTestId('ai-resources-app')).toBeVisible({ timeout: 20_000 });
+  await page.getByTestId('ai-tab-skills').click();
+  await page.getByTestId('ai-skill-row-review-go-claude').click();
+  await expect(page.getByTestId('ai-skill-detail-title')).toHaveText('review-go');
+  await page.getByRole('button', { name: /back/i }).first().click();
+  await expect(page.getByTestId('ai-skill-row-review-go-claude')).toBeVisible();
+
+  await page.setViewportSize({ width: 375, height: 812 });
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    ),
+  ).toBeLessThanOrEqual(1);
+});

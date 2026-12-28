@@ -33,6 +33,11 @@ import { envApi } from '@/capabilities/env';
 import { gitApi, githubApi } from '@/capabilities/git';
 import { fixtureAgySurface } from './fixtureAgy';
 import { fixtureChromeScenario, fixtureChromeSurface, withFixtureChromeAgents } from './fixtureChrome';
+import {
+  fixtureAiScenario,
+  installFixtureAiResourcesSurface,
+  withFixtureAiResourcesAgents,
+} from './fixtureAiResources';
 import { fixtureAgents } from './fixtureAgents';
 import {
   FIXTURE_CODING_AGENT_SELECTED_ID,
@@ -395,6 +400,12 @@ function useFixtureAppSurfaces(search: string): void {
     }
     return chromeApi.install(fixtureChromeSurface(search));
   }, [search]);
+  useEffect(() => {
+    if (fixtureAiScenario(search) === null) {
+      return undefined;
+    }
+    return installFixtureAiResourcesSurface(search);
+  }, [search]);
   useEffect(() => installWorkspaceSurface(), []);
 }
 
@@ -487,17 +498,31 @@ export function FixtureApp() {
   useFixtureAppStubs(search);
 
   const codingAgent = fixtureCodingAgentEnabled(search);
-  const [surface, setSurface] = useState<Surface>(() =>
-    new URLSearchParams(search).get('surface') === 'workspace' ? 'workspace' : 'terminal',
+  const aiScenario = fixtureAiScenario(search);
+  const [surface, setSurface] = useState<Surface>(() => {
+    const param = new URLSearchParams(search).get('surface');
+    if (param === 'workspace' || param === 'terminal') {
+      return param;
+    }
+    return aiScenario ? 'workspace' : 'terminal';
+  });
+  const [tool, setTool] = useState<CapabilityId>(
+    codingAgent ? 'coding-agent' : aiScenario ? 'ai' : 'files',
   );
-  const [tool, setTool] = useState<CapabilityId>(codingAgent ? 'coding-agent' : 'files');
   const { searchQuery, setSearchQuery, statusFilter, setStatusFilter, sortField, sortDirection, toggleSort, isSearchActive } = useDashboardFilter();
 
   const baseStaleAgents = fixtureStaleAgents(search);
   const { historyDegraded, terminalControl, clipboardNotice } = fixtureStatusInputs(search);
   const baseSessions = useFixtureSessions(search);
   const sessions = useMemo(() => withFixtureCodingAgentSessions(baseSessions, search), [baseSessions, search]);
-  const baseAgents = useMemo(() => withFixtureCodingAgentAgents(withFixtureChromeAgents(fixtureAgents(search), search), search), [search]);
+  const baseAgents = useMemo(
+    () =>
+      withFixtureAiResourcesAgents(
+        withFixtureCodingAgentAgents(withFixtureChromeAgents(fixtureAgents(search), search), search),
+        search,
+      ),
+    [search],
+  );
   const agents = agentLifecycle ? agentLifecycle.agents : baseAgents;
   const staleAgents = agentLifecycle ? agentLifecycle.staleAgents : baseStaleAgents;
   const codingAgentReady = useFixtureCodingAgentInstall(search, agents);

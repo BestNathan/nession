@@ -47,6 +47,11 @@ import {
 } from '@/capabilities/coding-agent';
 import { SANDBOX_CAPABILITY_ID, SANDBOX_TITLE } from '@/capabilities/sandbox';
 import { TIMERS_CAPABILITY_ID, TIMERS_TITLE } from '@/capabilities/timers';
+import {
+  AI_RESOURCES_CAPABILITY_ID,
+  AI_RESOURCES_TITLE,
+  resolveAiResourcesState,
+} from '@/capabilities/ai-resources';
 import type { WorkspaceContext } from './workspaceContext';
 
 export function workspaceCapabilityContext(ctx: WorkspaceContext): CapabilityContext {
@@ -298,6 +303,21 @@ function codingAgentProvider(workspaceContext: WorkspaceContext): CapabilityDefi
   };
 }
 
+function aiResourcesProvider(workspaceContext: WorkspaceContext): CapabilityDefinition {
+  return {
+    id: AI_RESOURCES_CAPABILITY_ID,
+    title: AI_RESOURCES_TITLE,
+    resolve: (context) => ({
+      scope: resolveScope(context, workspaceContext),
+      state: resolveAiResourcesState(
+        workspaceContext.agent,
+        workspaceContext.session,
+        workspaceContext.activeCapabilityId,
+      ),
+    }),
+  };
+}
+
 /**
  * Shipping capability registry: every capability the app can show, registered
  * once, none of them through a compatibility path.
@@ -319,6 +339,7 @@ export function createWorkspaceCapabilityRegistry(
   registry.register(quickCommandsProvider(workspaceContext));
   registry.register(terminalReferencesProvider(workspaceContext));
   registry.register(chromeProvider(workspaceContext));
+  registry.register(aiResourcesProvider(workspaceContext));
 
   return registry;
 }

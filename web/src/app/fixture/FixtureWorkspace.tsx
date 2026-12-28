@@ -29,6 +29,11 @@ import {
   withFixtureCodingAgentSessions,
 } from './fixtureCodingAgent';
 import { fixtureChromeScenario, fixtureChromeSurface, withFixtureChromeAgents } from './fixtureChrome';
+import {
+  fixtureAiScenario,
+  installFixtureAiResourcesSurface,
+  withFixtureAiResourcesAgents,
+} from './fixtureAiResources';
 import { fixtureImagesSurface } from './fixtureImages';
 import { fixtureTranscriptsSurface } from './fixtureTranscripts';
 import { fixtureEnvSurface } from './fixtureEnv';
@@ -90,27 +95,112 @@ function useFixtureCodingAgentInstall(codingAgent: boolean, agents: Agent[]): bo
   return ready;
 }
 
+function useFixtureGitSessionControl(enabled: boolean, initialId: string): string {
+  const [sessionId, setSessionId] = useState(initialId);
+  const ref = useRef(initialId);
+  useEffect(() => {
+    if (!enabled || typeof window === 'undefined') {
+      return;
+    }
+    const control = window as Window & {
+      fixtureGitSelectSession?: (id: string) => void;
+      fixtureGitSelectedSession?: () => string;
+    };
+    control.fixtureGitSelectSession = (id) => {
+      ref.current = id;
+      setSessionId(id);
+    };
+    control.fixtureGitSelectedSession = () => ref.current;
+    return () => {
+      delete control.fixtureGitSelectSession;
+      delete control.fixtureGitSelectedSession;
+    };
+  }, [enabled]);
+  return sessionId;
+}
+
+function useFixtureAiSessionControl(enabled: boolean, initialId: string): string {
+  const [sessionId, setSessionId] = useState(initialId);
+  const ref = useRef(initialId);
+  useEffect(() => {
+    if (!enabled || typeof window === 'undefined') {
+      return;
+    }
+    const control = window as Window & {
+      fixtureAiSelectSession?: (id: string) => void;
+      fixtureAiSelectedSession?: () => string;
+    };
+    control.fixtureAiSelectSession = (id) => {
+      ref.current = id;
+      setSessionId(id);
+    };
+    control.fixtureAiSelectedSession = () => ref.current;
+    return () => {
+      delete control.fixtureAiSelectSession;
+      delete control.fixtureAiSelectedSession;
+    };
+  }, [enabled]);
+  return sessionId;
+}
+
+function selectFixtureWorkspaceSession(args: {
+  agentProcessScenario: ReturnType<typeof fixtureAgentProcessesScenario>;
+  agentProcessSessionId: string;
+  agyStaleRace: boolean;
+  agySessionId: string;
+  gitSessionScenario: boolean;
+  gitSessionId: string;
+  aiScenario: ReturnType<typeof fixtureAiScenario>;
+  aiSessionId: string;
+  metadataControlled: boolean;
+  ownershipSessionId: string;
+  codingAgent: boolean;
+}): string {
+  if (args.agentProcessScenario) {
+    return args.agentProcessSessionId;
+  }
+  if (args.agyStaleRace) {
+    return args.agySessionId;
+  }
+  if (args.gitSessionScenario) {
+    return args.gitSessionId;
+  }
+  if (args.aiScenario) {
+    return args.aiSessionId;
+  }
+  if (args.metadataControlled) {
+    return args.ownershipSessionId;
+  }
+  return args.codingAgent ? FIXTURE_CODING_AGENT_SELECTED_ID : FIXTURE_SELECTED_ID;
+}
+
+function resolveFixtureWorkspaceAgents(search: string, agentProcessScenario: ReturnType<typeof fixtureAgentProcessesScenario>, agyOffline: boolean): Agent[] {
+  let base = FIXTURE_AGENTS;
+  if (agentProcessScenario) {
+    base = fixtureAgentProcessesAgents(agentProcessScenario);
+  } else if (agyOffline) {
+    base = FIXTURE_AGENTS.map((a) => (a.agent_id === 'devbox-01' ? { ...a, status: 'offline' as const } : a));
+  }
+  return withFixtureAiResourcesAgents(
+    withFixtureCodingAgentAgents(withFixtureChromeAgents(base, search), search),
+    search,
+  );
+}
+
 export function FixtureWorkspace() {
-  // Route parameters express session observations; without them the fixture is
-  // exactly the canonical screen the golden screenshots capture.
   const search = useLocation().search;
   const facts = fixtureCapabilityFacts(search);
-  // The Session metadata stub (#2789): the Session Workspace view reads the
-  // Agent-owned store through the product plugin, so the fixture answers that
-  // wire. The route's `?sessionMetadata=` selects the state; absent is legacy.
   useFixtureSessionMetadata(search);
   const capability = openedCapability(search);
-  const noSession = new URLSearchParams(search).get('session') === 'none';
-  const gitScenario = new URLSearchParams(search).get('git');
-  const [gitSessionId, setGitSessionId] = useState(FIXTURE_SELECTED_ID);
-  const gitSessionIdRef = useRef(FIXTURE_SELECTED_ID);
+  const aiScenario = fixtureAiScenario(search);
+  const noSession = new URLSearchParams(search).get('session') === 'none' || aiScenario === 'no-session';
+  const gitSessionScenario = isGitSessionScenario(new URLSearchParams(search).get('git'));
+  const gitSessionId = useFixtureGitSessionControl(gitSessionScenario, FIXTURE_SELECTED_ID);
+  const aiSessionId = useFixtureAiSessionControl(aiScenario !== null, FIXTURE_SELECTED_ID);
   const agyStaleRace = capability === 'agy' && fixtureAgyScenario(search) === 'stale-race';
   const agySessionId = useFixtureAgySessionControl(agyStaleRace, FIXTURE_SELECTED_ID);
   const fileOps = new URLSearchParams(search).get('files') === 'unavailable' ? null : fixtureOps;
   const capabilitySurfacesReady = useFixtureCapabilitySurfaces(search, capability);
-  // #2803: the Agent capability's two-Agent same-name process scenario. The
-  // route names the environment input, and the mounted capability observes the
-  // Session change like a real Workspace move.
   const agentProcessScenario = fixtureAgentProcessesScenario(search);
   const agentProcessReady = useFixtureSurface(
     capability === 'agent' && agentProcessScenario !== null,
@@ -121,60 +211,33 @@ export function FixtureWorkspace() {
     subscribeFixtureAgentProcessSession,
     fixtureAgentProcessSessionId,
   );
-  // #2972 / #3327: these Cases move the Session while a Git read or mutation
-  // is still in flight. The control is scoped to those routes and removed with
-  // them.
-  const gitSessionScenario = isGitSessionScenario(gitScenario);
-  useEffect(() => {
-    if (!gitSessionScenario || typeof window === 'undefined') {
-      return;
-    }
-    const control = window as Window & {
-      fixtureGitSelectSession?: (sessionId: string) => void;
-      fixtureGitSelectedSession?: () => string;
-    };
-    control.fixtureGitSelectSession = (sessionId) => {
-      gitSessionIdRef.current = sessionId;
-      setGitSessionId(sessionId);
-    };
-    control.fixtureGitSelectedSession = () => gitSessionIdRef.current;
-    return () => {
-      delete control.fixtureGitSelectSession;
-      delete control.fixtureGitSelectedSession;
-    };
-  }, [gitSessionScenario]);
   const codingAgent = fixtureCodingAgentEnabled(search);
   const sessions = agentProcessScenario
     ? FIXTURE_AGENT_PROCESS_SESSIONS
     : withFixtureCodingAgentSessions(FIXTURE_SESSIONS, search);
-  const agyOffline = capability === 'agy' && fixtureAgyScenario(search) === 'offline';
-  const baseAgents = agentProcessScenario
-    ? fixtureAgentProcessesAgents(agentProcessScenario)
-    : agyOffline
-      ? FIXTURE_AGENTS.map((a) => (a.agent_id === 'devbox-01' ? { ...a, status: 'offline' as const } : a))
-      : FIXTURE_AGENTS;
-  const agents = withFixtureCodingAgentAgents(withFixtureChromeAgents(baseAgents, search), search);
-  // The controlled metadata routes (#2970, #3319) move between two Sessions on
-  // the same Agent through the same in-place selection store; the capability
-  // view observes a changed Session without remounting.
-  const metadataControlled = isFixtureControlledScenario(
-    fixtureSessionMetadataScenario(search),
+  const agents = resolveFixtureWorkspaceAgents(
+    search,
+    agentProcessScenario,
+    capability === 'agy' && fixtureAgyScenario(search) === 'offline',
   );
+  const metadataControlled = isFixtureControlledScenario(fixtureSessionMetadataScenario(search));
   const ownershipSessionId = useSyncExternalStore(
     subscribeFixtureOwnershipSession,
     fixtureOwnershipSessionId,
   );
-  const selectedId = agentProcessScenario
-    ? agentProcessSessionId
-    : agyStaleRace
-      ? agySessionId
-      : gitSessionScenario
-        ? gitSessionId
-        : metadataControlled
-          ? ownershipSessionId
-          : codingAgent
-            ? FIXTURE_CODING_AGENT_SELECTED_ID
-            : FIXTURE_SELECTED_ID;
+  const selectedId = selectFixtureWorkspaceSession({
+    agentProcessScenario,
+    agentProcessSessionId,
+    agyStaleRace,
+    agySessionId,
+    gitSessionScenario,
+    gitSessionId,
+    aiScenario,
+    aiSessionId,
+    metadataControlled,
+    ownershipSessionId,
+    codingAgent,
+  });
   const selectedSession = noSession
     ? null
     : (sessions.find((s) => s.session_id === selectedId) ?? null);
@@ -267,6 +330,9 @@ function openedCapability(search: string): CapabilityId {
   }
   if (requested === 'images') {
     return 'images';
+  }
+  if (requested === 'ai') {
+    return 'ai';
   }
   if (requested === 'mcp-kit') {
     return MCP_KIT_FIXTURE_VIEW_ID;
@@ -406,6 +472,11 @@ function useFixtureCapabilitySurfaces(search: string, capability: CapabilityId):
     search,
     installChromeSurface,
   );
+  const aiReady = useFixtureSurface(
+    capability === 'ai' || fixtureAiScenario(search) !== null,
+    search,
+    installFixtureAiResourcesSurface,
+  );
   const workspacesReady = useFixtureSurface(
     capability === 'sandbox',
     search,
@@ -413,6 +484,7 @@ function useFixtureCapabilitySurfaces(search: string, capability: CapabilityId):
   );
   return [
     agyReady,
+    aiReady,
     chromeReady,
     gitReady,
     githubReady,

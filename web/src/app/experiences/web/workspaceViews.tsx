@@ -1,11 +1,12 @@
 import type { ComponentType } from 'react';
 import { AgentDetail } from '@/product/agent/patterns/AgentDetail';
 import { SessionDetails } from '@/product/session/components/SessionDetails';
-import { WorkspaceScrollRegion } from '@/app/workspace/layout/workspaceLayout';
+import { WorkspaceMasterDetail, WorkspaceScrollRegion } from '@/app/workspace/layout/workspaceLayout';
 import { FilesWebLayout } from './FilesWebLayout';
 import { EnvWebLayout } from './EnvWebLayout';
 import { SandboxWebLayout } from '@/capabilities/sandbox';
 import { TimersWebLayout } from '@/capabilities/timers';
+import { AiResourcesWebLayout } from '@/capabilities/ai-resources';
 import type { WorkspaceContext, WorkspaceViewId } from '@/app/workspace/workspaceContext';
 
 /**
@@ -51,5 +52,13 @@ export const WEB_WORKSPACE_VIEWS: Record<WorkspaceViewId, ComponentType<{ ctx: W
     <WorkspaceScrollRegion data-testid="timers-web-scroll">
       <TimersWebLayout ctx={ctx} />
     </WorkspaceScrollRegion>
+  ),
+  ai: ({ ctx }) => (
+    <AiResourcesWebLayout
+      ctx={ctx}
+      renderMasterDetail={(navigation, detail) => (
+        <WorkspaceMasterDetail navigation={navigation}>{detail}</WorkspaceMasterDetail>
+      )}
+    />
   ),
 };

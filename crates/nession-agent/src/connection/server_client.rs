@@ -405,6 +405,10 @@ pub struct ServerClient {
     timer_run_manager: Arc<crate::timer::run_manager::TimerRunManager>,
     /// Agent-owned Telemetry Capability controller (#4851).
     telemetry_controller: Arc<crate::telemetry_controller::AgentTelemetryController>,
+    /// Independent non-project, user-level Skills Management domain (#3251).
+    skills_manager: Arc<crate::skills::SkillManager>,
+    /// Independent non-project, user-level MCP Configuration domain (#3251).
+    mcp_config_manager: Arc<crate::mcp_config::McpManager>,
 }
 
 /// The Session identity fields carried by an inventory update (#4601).
@@ -894,6 +898,8 @@ impl ServerClient {
             timer_store,
             timer_run_manager,
             telemetry_controller,
+            skills_manager: Arc::new(crate::skills::SkillManager::new()),
+            mcp_config_manager: Arc::new(crate::mcp_config::McpManager::new()),
         }
     }
 
@@ -5374,6 +5380,62 @@ fn sandbox_session_by_name(payload: &serde_json::Value) -> ResourceKey {
     ResourceKey::Session(str_field(payload, "session_name"))
 }
 
+fn ai_resource_session_by_id(payload: &serde_json::Value) -> ResourceKey {
+    ResourceKey::Session(str_field(payload, "session_id"))
+}
+
+async fn reply_skills_json(
+    responses: &ResponseSender,
+    request_id: String,
+    command: &str,
+    body: serde_json::Value,
+) -> anyhow::Result<()> {
+    let mut payload = body;
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("request_id".into(), serde_json::Value::String(request_id));
+        obj.insert(
+            "command".into(),
+            serde_json::Value::String(command.to_string()),
+        );
+    }
+    let response = serde_json::json!({
+        "msg_type": "server.agent.command-response",
+        "id": uuid::Uuid::new_v4().to_string(),
+        "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+        "payload": payload,
+    });
+    responses
+        .send(WsMessage::Text(response.to_string()))
+        .await?;
+    Ok(())
+}
+
+async fn reply_mcp_config_json(
+    responses: &ResponseSender,
+    request_id: String,
+    command: &str,
+    body: serde_json::Value,
+) -> anyhow::Result<()> {
+    let mut payload = body;
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("request_id".into(), serde_json::Value::String(request_id));
+        obj.insert(
+            "command".into(),
+            serde_json::Value::String(command.to_string()),
+        );
+    }
+    let response = serde_json::json!({
+        "msg_type": "server.agent.command-response",
+        "id": uuid::Uuid::new_v4().to_string(),
+        "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+        "payload": payload,
+    });
+    responses
+        .send(WsMessage::Text(response.to_string()))
+        .await?;
+    Ok(())
+}
+
 /// The managed Workspace a create/delete payload names, as a lane key.
 fn workspace_by_name(payload: &serde_json::Value) -> ResourceKey {
     let namespace = payload
@@ -8418,6 +8480,434 @@ core_routes!(agent, msg, responses;
                         "payload": payload,
                     });
                     responses.send(WsMessage::Text(response.to_string())).await?;
+    }
+    // ── Non-project, user-level Skills Management (#3251) ──────────────────
+    "agent.skills.adapters" => "agent.skills.adapters" => 1 => Query => {
+        let request_id = str_field(&msg.payload, "request_id");
+        let body = match serde_json::from_value::<nession_protocol::contracts::skills::v1::SkillsContextRequest>(msg.payload.clone()) {
+            Ok(req) => match crate::ai_context::context::resolve_authorized_session_context(&agent.agent_id, &agent.tmux, &req.session_id, &req.expected_instance_id).await {
+                Ok(ctx) => serde_json::to_value(agent.skills_manager.list_adapters(&ctx)).unwrap_or_default(),
+                Err(err) => {
+                    let dom = crate::skills::SkillDomainError::from(err);
+                    serde_json::to_value(nession_protocol::contracts::skills::v1::SkillsAdaptersResponse {
+                        session_id: req.session_id, instance_id: req.expected_instance_id, ok: false,
+                        context_key: None, os_user: None, adapters: Vec::new(), error: Some(dom.into_proto()),
+                    }).unwrap_or_default()
+                }
+            },
+            Err(e) => serde_json::to_value(nession_protocol::contracts::skills::v1::SkillsAdaptersResponse {
+                session_id: str_field(&msg.payload, "session_id"), instance_id: str_field(&msg.payload, "expected_instance_id"), ok: false,
+                context_key: None, os_user: None, adapters: Vec::new(),
+                error: Some(nession_protocol::contracts::skills::v1::SkillError::new(nession_protocol::contracts::skills::v1::SkillErrorKind::InvalidRequest, e.to_string())),
+            }).unwrap_or_default(),
+        };
+        reply_skills_json(responses, request_id, "skills.adapters", body).await?;
+    }
+    "agent.skills.list" => "agent.skills.list" => 1 => Query => {
+        let request_id = str_field(&msg.payload, "request_id");
+        let body = match serde_json::from_value::<nession_protocol::contracts::skills::v1::SkillsContextRequest>(msg.payload.clone()) {
+            Ok(req) => match crate::ai_context::context::resolve_authorized_session_context(&agent.agent_id, &agent.tmux, &req.session_id, &req.expected_instance_id).await {
+                Ok(ctx) => serde_json::to_value(agent.skills_manager.list_skills(&ctx)).unwrap_or_default(),
+                Err(err) => {
+                    let dom = crate::skills::SkillDomainError::from(err);
+                    serde_json::to_value(nession_protocol::contracts::skills::v1::SkillsListResponse {
+                        session_id: req.session_id, instance_id: req.expected_instance_id, ok: false,
+                        context_key: None, os_user: None, adapters: Vec::new(), groups: Vec::new(), partial_errors: Vec::new(), error: Some(dom.into_proto()),
+                    }).unwrap_or_default()
+                }
+            },
+            Err(e) => serde_json::to_value(nession_protocol::contracts::skills::v1::SkillsListResponse {
+                session_id: str_field(&msg.payload, "session_id"), instance_id: str_field(&msg.payload, "expected_instance_id"), ok: false,
+                context_key: None, os_user: None, adapters: Vec::new(), groups: Vec::new(), partial_errors: Vec::new(),
+                error: Some(nession_protocol::contracts::skills::v1::SkillError::new(nession_protocol::contracts::skills::v1::SkillErrorKind::InvalidRequest, e.to_string())),
+            }).unwrap_or_default(),
+        };
+        reply_skills_json(responses, request_id, "skills.list", body).await?;
+    }
+    "agent.skills.get" => "agent.skills.get" => 1 => Query => {
+        let request_id = str_field(&msg.payload, "request_id");
+        let body = match serde_json::from_value::<nession_protocol::contracts::skills::v1::SkillsGetRequest>(msg.payload.clone()) {
+            Ok(req) => match crate::ai_context::context::resolve_authorized_session_context(&agent.agent_id, &agent.tmux, &req.session_id, &req.expected_instance_id).await {
+                Ok(ctx) => serde_json::to_value(agent.skills_manager.get_skill(&ctx, &req.skill_instance_id)).unwrap_or_default(),
+                Err(err) => {
+                    let dom = crate::skills::SkillDomainError::from(err);
+                    serde_json::to_value(nession_protocol::contracts::skills::v1::SkillsGetResponse {
+                        session_id: req.session_id, instance_id: req.expected_instance_id, ok: false, detail: None, error: Some(dom.into_proto()),
+                    }).unwrap_or_default()
+                }
+            },
+            Err(e) => serde_json::to_value(nession_protocol::contracts::skills::v1::SkillsGetResponse {
+                session_id: str_field(&msg.payload, "session_id"), instance_id: str_field(&msg.payload, "expected_instance_id"), ok: false, detail: None,
+                error: Some(nession_protocol::contracts::skills::v1::SkillError::new(nession_protocol::contracts::skills::v1::SkillErrorKind::InvalidRequest, e.to_string())),
+            }).unwrap_or_default(),
+        };
+        reply_skills_json(responses, request_id, "skills.get", body).await?;
+    }
+    "agent.skills.install" => "agent.skills.install" => 1 => Key(ai_resource_session_by_id(&msg.payload)) => {
+        let request_id = str_field(&msg.payload, "request_id");
+        let body = match serde_json::from_value::<nession_protocol::contracts::skills::v1::SkillsInstallRequest>(msg.payload.clone()) {
+            Ok(req) => match crate::ai_context::context::resolve_authorized_session_context(&agent.agent_id, &agent.tmux, &req.session_id, &req.expected_instance_id).await {
+                Ok(ctx) => serde_json::to_value(agent.skills_manager.install_skill(&ctx, req.adapter, req.source).await).unwrap_or_default(),
+                Err(err) => {
+                    let dom = crate::skills::SkillDomainError::from(err);
+                    serde_json::to_value(nession_protocol::contracts::skills::v1::SkillsMutationResponse {
+                        session_id: req.session_id, instance_id: req.expected_instance_id, ok: false, detail: None, affected_locations: Vec::new(), message: None, error: Some(dom.into_proto()),
+                    }).unwrap_or_default()
+                }
+            },
+            Err(e) => serde_json::to_value(nession_protocol::contracts::skills::v1::SkillsMutationResponse {
+                session_id: str_field(&msg.payload, "session_id"), instance_id: str_field(&msg.payload, "expected_instance_id"), ok: false, detail: None, affected_locations: Vec::new(), message: None,
+                error: Some(nession_protocol::contracts::skills::v1::SkillError::new(nession_protocol::contracts::skills::v1::SkillErrorKind::InvalidRequest, e.to_string())),
+            }).unwrap_or_default(),
+        };
+        reply_skills_json(responses, request_id, "skills.install", body).await?;
+    }
+    "agent.skills.update" => "agent.skills.update" => 1 => Key(ai_resource_session_by_id(&msg.payload)) => {
+        let request_id = str_field(&msg.payload, "request_id");
+        let body = match serde_json::from_value::<nession_protocol::contracts::skills::v1::SkillsUpdateRequest>(msg.payload.clone()) {
+            Ok(req) => match crate::ai_context::context::resolve_authorized_session_context(&agent.agent_id, &agent.tmux, &req.session_id, &req.expected_instance_id).await {
+                Ok(ctx) => serde_json::to_value(agent.skills_manager.update_skill(&ctx, &req.skill_instance_id, &req.expected_revision, req.skill_md, req.git_commit_sha, req.confirm_external).await).unwrap_or_default(),
+                Err(err) => {
+                    let dom = crate::skills::SkillDomainError::from(err);
+                    serde_json::to_value(nession_protocol::contracts::skills::v1::SkillsMutationResponse {
+                        session_id: req.session_id, instance_id: req.expected_instance_id, ok: false, detail: None, affected_locations: Vec::new(), message: None, error: Some(dom.into_proto()),
+                    }).unwrap_or_default()
+                }
+            },
+            Err(e) => serde_json::to_value(nession_protocol::contracts::skills::v1::SkillsMutationResponse {
+                session_id: str_field(&msg.payload, "session_id"), instance_id: str_field(&msg.payload, "expected_instance_id"), ok: false, detail: None, affected_locations: Vec::new(), message: None,
+                error: Some(nession_protocol::contracts::skills::v1::SkillError::new(nession_protocol::contracts::skills::v1::SkillErrorKind::InvalidRequest, e.to_string())),
+            }).unwrap_or_default(),
+        };
+        reply_skills_json(responses, request_id, "skills.update", body).await?;
+    }
+    "agent.skills.remove" => "agent.skills.remove" => 1 => Key(ai_resource_session_by_id(&msg.payload)) => {
+        let request_id = str_field(&msg.payload, "request_id");
+        let body = match serde_json::from_value::<nession_protocol::contracts::skills::v1::SkillsRemoveRequest>(msg.payload.clone()) {
+            Ok(req) => match crate::ai_context::context::resolve_authorized_session_context(&agent.agent_id, &agent.tmux, &req.session_id, &req.expected_instance_id).await {
+                Ok(ctx) => serde_json::to_value(agent.skills_manager.remove_skill(&ctx, &req.skill_instance_id, &req.expected_revision, req.confirm_external)).unwrap_or_default(),
+                Err(err) => {
+                    let dom = crate::skills::SkillDomainError::from(err);
+                    serde_json::to_value(nession_protocol::contracts::skills::v1::SkillsRemoveResponse {
+                        session_id: req.session_id, instance_id: req.expected_instance_id, ok: false, removed_link_only: false, message: None, error: Some(dom.into_proto()),
+                    }).unwrap_or_default()
+                }
+            },
+            Err(e) => serde_json::to_value(nession_protocol::contracts::skills::v1::SkillsRemoveResponse {
+                session_id: str_field(&msg.payload, "session_id"), instance_id: str_field(&msg.payload, "expected_instance_id"), ok: false, removed_link_only: false, message: None,
+                error: Some(nession_protocol::contracts::skills::v1::SkillError::new(nession_protocol::contracts::skills::v1::SkillErrorKind::InvalidRequest, e.to_string())),
+            }).unwrap_or_default(),
+        };
+        reply_skills_json(responses, request_id, "skills.remove", body).await?;
+    }
+    "agent.skills.files-list" => "agent.skills.files-list" => 1 => Query => {
+        let request_id = str_field(&msg.payload, "request_id");
+        let body = match serde_json::from_value::<nession_protocol::contracts::skills::v1::SkillsFilesListRequest>(msg.payload.clone()) {
+            Ok(req) => match crate::ai_context::context::resolve_authorized_session_context(&agent.agent_id, &agent.tmux, &req.session_id, &req.expected_instance_id).await {
+                Ok(ctx) => serde_json::to_value(agent.skills_manager.list_skill_files(&ctx, &req.skill_instance_id)).unwrap_or_default(),
+                Err(err) => {
+                    let dom = crate::skills::SkillDomainError::from(err);
+                    serde_json::to_value(nession_protocol::contracts::skills::v1::SkillsFilesListResponse {
+                        session_id: req.session_id, instance_id: req.expected_instance_id, ok: false, files: Vec::new(), error: Some(dom.into_proto()),
+                    }).unwrap_or_default()
+                }
+            },
+            Err(e) => serde_json::to_value(nession_protocol::contracts::skills::v1::SkillsFilesListResponse {
+                session_id: str_field(&msg.payload, "session_id"), instance_id: str_field(&msg.payload, "expected_instance_id"), ok: false, files: Vec::new(),
+                error: Some(nession_protocol::contracts::skills::v1::SkillError::new(nession_protocol::contracts::skills::v1::SkillErrorKind::InvalidRequest, e.to_string())),
+            }).unwrap_or_default(),
+        };
+        reply_skills_json(responses, request_id, "skills.files-list", body).await?;
+    }
+    "agent.skills.file-read" => "agent.skills.file-read" => 1 => Query => {
+        let request_id = str_field(&msg.payload, "request_id");
+        let body = match serde_json::from_value::<nession_protocol::contracts::skills::v1::SkillsFileReadRequest>(msg.payload.clone()) {
+            Ok(req) => match crate::ai_context::context::resolve_authorized_session_context(&agent.agent_id, &agent.tmux, &req.session_id, &req.expected_instance_id).await {
+                Ok(ctx) => serde_json::to_value(agent.skills_manager.read_skill_file(&ctx, &req.skill_instance_id, &req.relative_path)).unwrap_or_default(),
+                Err(err) => {
+                    let dom = crate::skills::SkillDomainError::from(err);
+                    serde_json::to_value(nession_protocol::contracts::skills::v1::SkillsFileReadResponse {
+                        session_id: req.session_id, instance_id: req.expected_instance_id, ok: false, relative_path: None, content: None, truncated: false, size_bytes: 0, error: Some(dom.into_proto()),
+                    }).unwrap_or_default()
+                }
+            },
+            Err(e) => serde_json::to_value(nession_protocol::contracts::skills::v1::SkillsFileReadResponse {
+                session_id: str_field(&msg.payload, "session_id"), instance_id: str_field(&msg.payload, "expected_instance_id"), ok: false, relative_path: None, content: None, truncated: false, size_bytes: 0,
+                error: Some(nession_protocol::contracts::skills::v1::SkillError::new(nession_protocol::contracts::skills::v1::SkillErrorKind::InvalidRequest, e.to_string())),
+            }).unwrap_or_default(),
+        };
+        reply_skills_json(responses, request_id, "skills.file-read", body).await?;
+    }
+    "agent.skills.share-preview" => "agent.skills.share-preview" => 1 => Query => {
+        let request_id = str_field(&msg.payload, "request_id");
+        let body = match serde_json::from_value::<nession_protocol::contracts::skills::v1::SkillsSharePreviewRequest>(msg.payload.clone()) {
+            Ok(req) => match crate::ai_context::context::resolve_authorized_session_context(&agent.agent_id, &agent.tmux, &req.session_id, &req.expected_instance_id).await {
+                Ok(ctx) => serde_json::to_value(agent.skills_manager.share_preview(&ctx, &req.source_instance_id, req.target_adapter, req.requested_mode)).unwrap_or_default(),
+                Err(err) => {
+                    let dom = crate::skills::SkillDomainError::from(err);
+                    serde_json::to_value(nession_protocol::contracts::skills::v1::SkillsSharePreviewResponse {
+                        session_id: req.session_id, instance_id: req.expected_instance_id, ok: false, preview: None, error: Some(dom.into_proto()),
+                    }).unwrap_or_default()
+                }
+            },
+            Err(e) => serde_json::to_value(nession_protocol::contracts::skills::v1::SkillsSharePreviewResponse {
+                session_id: str_field(&msg.payload, "session_id"), instance_id: str_field(&msg.payload, "expected_instance_id"), ok: false, preview: None,
+                error: Some(nession_protocol::contracts::skills::v1::SkillError::new(nession_protocol::contracts::skills::v1::SkillErrorKind::InvalidRequest, e.to_string())),
+            }).unwrap_or_default(),
+        };
+        reply_skills_json(responses, request_id, "skills.share-preview", body).await?;
+    }
+    "agent.skills.share-apply" => "agent.skills.share-apply" => 1 => Key(ai_resource_session_by_id(&msg.payload)) => {
+        let request_id = str_field(&msg.payload, "request_id");
+        let body = match serde_json::from_value::<nession_protocol::contracts::skills::v1::SkillsShareApplyRequest>(msg.payload.clone()) {
+            Ok(req) => match crate::ai_context::context::resolve_authorized_session_context(&agent.agent_id, &agent.tmux, &req.session_id, &req.expected_instance_id).await {
+                Ok(ctx) => serde_json::to_value(agent.skills_manager.share_apply(&ctx, &req.preview_token, &req.idempotency_key)).unwrap_or_default(),
+                Err(err) => {
+                    let dom = crate::skills::SkillDomainError::from(err);
+                    serde_json::to_value(nession_protocol::contracts::skills::v1::SkillsMutationResponse {
+                        session_id: req.session_id, instance_id: req.expected_instance_id, ok: false, detail: None, affected_locations: Vec::new(), message: None, error: Some(dom.into_proto()),
+                    }).unwrap_or_default()
+                }
+            },
+            Err(e) => serde_json::to_value(nession_protocol::contracts::skills::v1::SkillsMutationResponse {
+                session_id: str_field(&msg.payload, "session_id"), instance_id: str_field(&msg.payload, "expected_instance_id"), ok: false, detail: None, affected_locations: Vec::new(), message: None,
+                error: Some(nession_protocol::contracts::skills::v1::SkillError::new(nession_protocol::contracts::skills::v1::SkillErrorKind::InvalidRequest, e.to_string())),
+            }).unwrap_or_default(),
+        };
+        reply_skills_json(responses, request_id, "skills.share-apply", body).await?;
+    }
+    "agent.skills.share-remove" => "agent.skills.share-remove" => 1 => Key(ai_resource_session_by_id(&msg.payload)) => {
+        let request_id = str_field(&msg.payload, "request_id");
+        let body = match serde_json::from_value::<nession_protocol::contracts::skills::v1::SkillsShareRemoveRequest>(msg.payload.clone()) {
+            Ok(req) => match crate::ai_context::context::resolve_authorized_session_context(&agent.agent_id, &agent.tmux, &req.session_id, &req.expected_instance_id).await {
+                Ok(ctx) => serde_json::to_value(agent.skills_manager.share_remove(&ctx, &req.skill_instance_id, &req.expected_revision)).unwrap_or_default(),
+                Err(err) => {
+                    let dom = crate::skills::SkillDomainError::from(err);
+                    serde_json::to_value(nession_protocol::contracts::skills::v1::SkillsRemoveResponse {
+                        session_id: req.session_id, instance_id: req.expected_instance_id, ok: false, removed_link_only: false, message: None, error: Some(dom.into_proto()),
+                    }).unwrap_or_default()
+                }
+            },
+            Err(e) => serde_json::to_value(nession_protocol::contracts::skills::v1::SkillsRemoveResponse {
+                session_id: str_field(&msg.payload, "session_id"), instance_id: str_field(&msg.payload, "expected_instance_id"), ok: false, removed_link_only: false, message: None,
+                error: Some(nession_protocol::contracts::skills::v1::SkillError::new(nession_protocol::contracts::skills::v1::SkillErrorKind::InvalidRequest, e.to_string())),
+            }).unwrap_or_default(),
+        };
+        reply_skills_json(responses, request_id, "skills.share-remove", body).await?;
+    }
+    "agent.skills.share-resync" => "agent.skills.share-resync" => 1 => Key(ai_resource_session_by_id(&msg.payload)) => {
+        let request_id = str_field(&msg.payload, "request_id");
+        let body = match serde_json::from_value::<nession_protocol::contracts::skills::v1::SkillsShareResyncRequest>(msg.payload.clone()) {
+            Ok(req) => match crate::ai_context::context::resolve_authorized_session_context(&agent.agent_id, &agent.tmux, &req.session_id, &req.expected_instance_id).await {
+                Ok(ctx) => serde_json::to_value(agent.skills_manager.share_resync(&ctx, &req.skill_instance_id, &req.expected_revision)).unwrap_or_default(),
+                Err(err) => {
+                    let dom = crate::skills::SkillDomainError::from(err);
+                    serde_json::to_value(nession_protocol::contracts::skills::v1::SkillsMutationResponse {
+                        session_id: req.session_id, instance_id: req.expected_instance_id, ok: false, detail: None, affected_locations: Vec::new(), message: None, error: Some(dom.into_proto()),
+                    }).unwrap_or_default()
+                }
+            },
+            Err(e) => serde_json::to_value(nession_protocol::contracts::skills::v1::SkillsMutationResponse {
+                session_id: str_field(&msg.payload, "session_id"), instance_id: str_field(&msg.payload, "expected_instance_id"), ok: false, detail: None, affected_locations: Vec::new(), message: None,
+                error: Some(nession_protocol::contracts::skills::v1::SkillError::new(nession_protocol::contracts::skills::v1::SkillErrorKind::InvalidRequest, e.to_string())),
+            }).unwrap_or_default(),
+        };
+        reply_skills_json(responses, request_id, "skills.share-resync", body).await?;
+    }
+    // ── Non-project, user-level MCP Configuration Management (#3251) ───────
+    "agent.mcp-config.adapters" => "agent.mcp-config.adapters" => 1 => Query => {
+        let request_id = str_field(&msg.payload, "request_id");
+        let body = match serde_json::from_value::<nession_protocol::contracts::mcp_config::v1::McpConfigContextRequest>(msg.payload.clone()) {
+            Ok(req) => match crate::ai_context::context::resolve_authorized_session_context(&agent.agent_id, &agent.tmux, &req.session_id, &req.expected_instance_id).await {
+                Ok(ctx) => serde_json::to_value(agent.mcp_config_manager.list_adapters(&ctx)).unwrap_or_default(),
+                Err(err) => {
+                    let dom = crate::mcp_config::McpConfigDomainError::from(err);
+                    serde_json::to_value(nession_protocol::contracts::mcp_config::v1::McpConfigAdaptersResponse {
+                        session_id: req.session_id, instance_id: req.expected_instance_id, ok: false,
+                        context_key: None, os_user: None, adapters: Vec::new(), error: Some(dom.into_proto()),
+                    }).unwrap_or_default()
+                }
+            },
+            Err(e) => serde_json::to_value(nession_protocol::contracts::mcp_config::v1::McpConfigAdaptersResponse {
+                session_id: str_field(&msg.payload, "session_id"), instance_id: str_field(&msg.payload, "expected_instance_id"), ok: false,
+                context_key: None, os_user: None, adapters: Vec::new(),
+                error: Some(nession_protocol::contracts::mcp_config::v1::McpConfigError::new(nession_protocol::contracts::mcp_config::v1::McpConfigErrorKind::InvalidRequest, e.to_string())),
+            }).unwrap_or_default(),
+        };
+        reply_mcp_config_json(responses, request_id, "mcp-config.adapters", body).await?;
+    }
+    "agent.mcp-config.list" => "agent.mcp-config.list" => 1 => Query => {
+        let request_id = str_field(&msg.payload, "request_id");
+        let body = match serde_json::from_value::<nession_protocol::contracts::mcp_config::v1::McpConfigContextRequest>(msg.payload.clone()) {
+            Ok(req) => match crate::ai_context::context::resolve_authorized_session_context(&agent.agent_id, &agent.tmux, &req.session_id, &req.expected_instance_id).await {
+                Ok(ctx) => serde_json::to_value(agent.mcp_config_manager.list_configs(&ctx)).unwrap_or_default(),
+                Err(err) => {
+                    let dom = crate::mcp_config::McpConfigDomainError::from(err);
+                    serde_json::to_value(nession_protocol::contracts::mcp_config::v1::McpConfigListResponse {
+                        session_id: req.session_id, instance_id: req.expected_instance_id, ok: false,
+                        context_key: None, os_user: None, adapters: Vec::new(), groups: Vec::new(), partial_errors: Vec::new(), error: Some(dom.into_proto()),
+                    }).unwrap_or_default()
+                }
+            },
+            Err(e) => serde_json::to_value(nession_protocol::contracts::mcp_config::v1::McpConfigListResponse {
+                session_id: str_field(&msg.payload, "session_id"), instance_id: str_field(&msg.payload, "expected_instance_id"), ok: false,
+                context_key: None, os_user: None, adapters: Vec::new(), groups: Vec::new(), partial_errors: Vec::new(),
+                error: Some(nession_protocol::contracts::mcp_config::v1::McpConfigError::new(nession_protocol::contracts::mcp_config::v1::McpConfigErrorKind::InvalidRequest, e.to_string())),
+            }).unwrap_or_default(),
+        };
+        reply_mcp_config_json(responses, request_id, "mcp-config.list", body).await?;
+    }
+    "agent.mcp-config.get" => "agent.mcp-config.get" => 1 => Query => {
+        let request_id = str_field(&msg.payload, "request_id");
+        let body = match serde_json::from_value::<nession_protocol::contracts::mcp_config::v1::McpConfigGetRequest>(msg.payload.clone()) {
+            Ok(req) => match crate::ai_context::context::resolve_authorized_session_context(&agent.agent_id, &agent.tmux, &req.session_id, &req.expected_instance_id).await {
+                Ok(ctx) => serde_json::to_value(agent.mcp_config_manager.get_config(&ctx, &req.config_instance_id)).unwrap_or_default(),
+                Err(err) => {
+                    let dom = crate::mcp_config::McpConfigDomainError::from(err);
+                    serde_json::to_value(nession_protocol::contracts::mcp_config::v1::McpConfigGetResponse {
+                        session_id: req.session_id, instance_id: req.expected_instance_id, ok: false, detail: None, error: Some(dom.into_proto()),
+                    }).unwrap_or_default()
+                }
+            },
+            Err(e) => serde_json::to_value(nession_protocol::contracts::mcp_config::v1::McpConfigGetResponse {
+                session_id: str_field(&msg.payload, "session_id"), instance_id: str_field(&msg.payload, "expected_instance_id"), ok: false, detail: None,
+                error: Some(nession_protocol::contracts::mcp_config::v1::McpConfigError::new(nession_protocol::contracts::mcp_config::v1::McpConfigErrorKind::InvalidRequest, e.to_string())),
+            }).unwrap_or_default(),
+        };
+        reply_mcp_config_json(responses, request_id, "mcp-config.get", body).await?;
+    }
+    "agent.mcp-config.create" => "agent.mcp-config.create" => 1 => Key(ai_resource_session_by_id(&msg.payload)) => {
+        let request_id = str_field(&msg.payload, "request_id");
+        let body = match serde_json::from_value::<nession_protocol::contracts::mcp_config::v1::McpConfigCreateRequest>(msg.payload.clone()) {
+            Ok(req) => match crate::ai_context::context::resolve_authorized_session_context(&agent.agent_id, &agent.tmux, &req.session_id, &req.expected_instance_id).await {
+                Ok(ctx) => serde_json::to_value(agent.mcp_config_manager.create_config(&ctx, req.adapter, req.definition)).unwrap_or_default(),
+                Err(err) => {
+                    let dom = crate::mcp_config::McpConfigDomainError::from(err);
+                    serde_json::to_value(nession_protocol::contracts::mcp_config::v1::McpConfigMutationResponse {
+                        session_id: req.session_id, instance_id: req.expected_instance_id, ok: false, detail: None, message: None, error: Some(dom.into_proto()),
+                    }).unwrap_or_default()
+                }
+            },
+            Err(e) => serde_json::to_value(nession_protocol::contracts::mcp_config::v1::McpConfigMutationResponse {
+                session_id: str_field(&msg.payload, "session_id"), instance_id: str_field(&msg.payload, "expected_instance_id"), ok: false, detail: None, message: None,
+                error: Some(nession_protocol::contracts::mcp_config::v1::McpConfigError::new(nession_protocol::contracts::mcp_config::v1::McpConfigErrorKind::InvalidRequest, e.to_string())),
+            }).unwrap_or_default(),
+        };
+        reply_mcp_config_json(responses, request_id, "mcp-config.create", body).await?;
+    }
+    "agent.mcp-config.update" => "agent.mcp-config.update" => 1 => Key(ai_resource_session_by_id(&msg.payload)) => {
+        let request_id = str_field(&msg.payload, "request_id");
+        let body = match serde_json::from_value::<nession_protocol::contracts::mcp_config::v1::McpConfigUpdateRequest>(msg.payload.clone()) {
+            Ok(req) => match crate::ai_context::context::resolve_authorized_session_context(&agent.agent_id, &agent.tmux, &req.session_id, &req.expected_instance_id).await {
+                Ok(ctx) => serde_json::to_value(agent.mcp_config_manager.update_config(&ctx, &req.config_instance_id, &req.expected_revision, req.definition, req.confirm_external)).unwrap_or_default(),
+                Err(err) => {
+                    let dom = crate::mcp_config::McpConfigDomainError::from(err);
+                    serde_json::to_value(nession_protocol::contracts::mcp_config::v1::McpConfigMutationResponse {
+                        session_id: req.session_id, instance_id: req.expected_instance_id, ok: false, detail: None, message: None, error: Some(dom.into_proto()),
+                    }).unwrap_or_default()
+                }
+            },
+            Err(e) => serde_json::to_value(nession_protocol::contracts::mcp_config::v1::McpConfigMutationResponse {
+                session_id: str_field(&msg.payload, "session_id"), instance_id: str_field(&msg.payload, "expected_instance_id"), ok: false, detail: None, message: None,
+                error: Some(nession_protocol::contracts::mcp_config::v1::McpConfigError::new(nession_protocol::contracts::mcp_config::v1::McpConfigErrorKind::InvalidRequest, e.to_string())),
+            }).unwrap_or_default(),
+        };
+        reply_mcp_config_json(responses, request_id, "mcp-config.update", body).await?;
+    }
+    "agent.mcp-config.remove" => "agent.mcp-config.remove" => 1 => Key(ai_resource_session_by_id(&msg.payload)) => {
+        let request_id = str_field(&msg.payload, "request_id");
+        let body = match serde_json::from_value::<nession_protocol::contracts::mcp_config::v1::McpConfigRemoveRequest>(msg.payload.clone()) {
+            Ok(req) => match crate::ai_context::context::resolve_authorized_session_context(&agent.agent_id, &agent.tmux, &req.session_id, &req.expected_instance_id).await {
+                Ok(ctx) => serde_json::to_value(agent.mcp_config_manager.remove_config(&ctx, &req.config_instance_id, &req.expected_revision, req.confirm_external)).unwrap_or_default(),
+                Err(err) => {
+                    let dom = crate::mcp_config::McpConfigDomainError::from(err);
+                    serde_json::to_value(nession_protocol::contracts::mcp_config::v1::McpConfigRemoveResponse {
+                        session_id: req.session_id, instance_id: req.expected_instance_id, ok: false, message: None, error: Some(dom.into_proto()),
+                    }).unwrap_or_default()
+                }
+            },
+            Err(e) => serde_json::to_value(nession_protocol::contracts::mcp_config::v1::McpConfigRemoveResponse {
+                session_id: str_field(&msg.payload, "session_id"), instance_id: str_field(&msg.payload, "expected_instance_id"), ok: false, message: None,
+                error: Some(nession_protocol::contracts::mcp_config::v1::McpConfigError::new(nession_protocol::contracts::mcp_config::v1::McpConfigErrorKind::InvalidRequest, e.to_string())),
+            }).unwrap_or_default(),
+        };
+        reply_mcp_config_json(responses, request_id, "mcp-config.remove", body).await?;
+    }
+    "agent.mcp-config.share-preview" => "agent.mcp-config.share-preview" => 1 => Query => {
+        let request_id = str_field(&msg.payload, "request_id");
+        let body = match serde_json::from_value::<nession_protocol::contracts::mcp_config::v1::McpConfigSharePreviewRequest>(msg.payload.clone()) {
+            Ok(req) => match crate::ai_context::context::resolve_authorized_session_context(&agent.agent_id, &agent.tmux, &req.session_id, &req.expected_instance_id).await {
+                Ok(ctx) => serde_json::to_value(agent.mcp_config_manager.share_preview(&ctx, &req.source_instance_id, req.target_adapter, req.target_name)).unwrap_or_default(),
+                Err(err) => {
+                    let dom = crate::mcp_config::McpConfigDomainError::from(err);
+                    serde_json::to_value(nession_protocol::contracts::mcp_config::v1::McpConfigSharePreviewResponse {
+                        session_id: req.session_id, instance_id: req.expected_instance_id, ok: false, preview: None, error: Some(dom.into_proto()),
+                    }).unwrap_or_default()
+                }
+            },
+            Err(e) => serde_json::to_value(nession_protocol::contracts::mcp_config::v1::McpConfigSharePreviewResponse {
+                session_id: str_field(&msg.payload, "session_id"), instance_id: str_field(&msg.payload, "expected_instance_id"), ok: false, preview: None,
+                error: Some(nession_protocol::contracts::mcp_config::v1::McpConfigError::new(nession_protocol::contracts::mcp_config::v1::McpConfigErrorKind::InvalidRequest, e.to_string())),
+            }).unwrap_or_default(),
+        };
+        reply_mcp_config_json(responses, request_id, "mcp-config.share-preview", body).await?;
+    }
+    "agent.mcp-config.share-apply" => "agent.mcp-config.share-apply" => 1 => Key(ai_resource_session_by_id(&msg.payload)) => {
+        let request_id = str_field(&msg.payload, "request_id");
+        let body = match serde_json::from_value::<nession_protocol::contracts::mcp_config::v1::McpConfigShareApplyRequest>(msg.payload.clone()) {
+            Ok(req) => match crate::ai_context::context::resolve_authorized_session_context(&agent.agent_id, &agent.tmux, &req.session_id, &req.expected_instance_id).await {
+                Ok(ctx) => serde_json::to_value(agent.mcp_config_manager.share_apply(&ctx, &req.preview_token, &req.idempotency_key, req.explicit_credentials)).unwrap_or_default(),
+                Err(err) => {
+                    let dom = crate::mcp_config::McpConfigDomainError::from(err);
+                    serde_json::to_value(nession_protocol::contracts::mcp_config::v1::McpConfigMutationResponse {
+                        session_id: req.session_id, instance_id: req.expected_instance_id, ok: false, detail: None, message: None, error: Some(dom.into_proto()),
+                    }).unwrap_or_default()
+                }
+            },
+            Err(e) => serde_json::to_value(nession_protocol::contracts::mcp_config::v1::McpConfigMutationResponse {
+                session_id: str_field(&msg.payload, "session_id"), instance_id: str_field(&msg.payload, "expected_instance_id"), ok: false, detail: None, message: None,
+                error: Some(nession_protocol::contracts::mcp_config::v1::McpConfigError::new(nession_protocol::contracts::mcp_config::v1::McpConfigErrorKind::InvalidRequest, e.to_string())),
+            }).unwrap_or_default(),
+        };
+        reply_mcp_config_json(responses, request_id, "mcp-config.share-apply", body).await?;
+    }
+    "agent.mcp-config.share-remove" => "agent.mcp-config.share-remove" => 1 => Key(ai_resource_session_by_id(&msg.payload)) => {
+        let request_id = str_field(&msg.payload, "request_id");
+        let body = match serde_json::from_value::<nession_protocol::contracts::mcp_config::v1::McpConfigShareRemoveRequest>(msg.payload.clone()) {
+            Ok(req) => match crate::ai_context::context::resolve_authorized_session_context(&agent.agent_id, &agent.tmux, &req.session_id, &req.expected_instance_id).await {
+                Ok(ctx) => serde_json::to_value(agent.mcp_config_manager.share_remove(&ctx, &req.config_instance_id, &req.expected_revision)).unwrap_or_default(),
+                Err(err) => {
+                    let dom = crate::mcp_config::McpConfigDomainError::from(err);
+                    serde_json::to_value(nession_protocol::contracts::mcp_config::v1::McpConfigRemoveResponse {
+                        session_id: req.session_id, instance_id: req.expected_instance_id, ok: false, message: None, error: Some(dom.into_proto()),
+                    }).unwrap_or_default()
+                }
+            },
+            Err(e) => serde_json::to_value(nession_protocol::contracts::mcp_config::v1::McpConfigRemoveResponse {
+                session_id: str_field(&msg.payload, "session_id"), instance_id: str_field(&msg.payload, "expected_instance_id"), ok: false, message: None,
+                error: Some(nession_protocol::contracts::mcp_config::v1::McpConfigError::new(nession_protocol::contracts::mcp_config::v1::McpConfigErrorKind::InvalidRequest, e.to_string())),
+            }).unwrap_or_default(),
+        };
+        reply_mcp_config_json(responses, request_id, "mcp-config.share-remove", body).await?;
+    }
+    "agent.mcp-config.share-resync" => "agent.mcp-config.share-resync" => 1 => Key(ai_resource_session_by_id(&msg.payload)) => {
+        let request_id = str_field(&msg.payload, "request_id");
+        let body = match serde_json::from_value::<nession_protocol::contracts::mcp_config::v1::McpConfigShareResyncRequest>(msg.payload.clone()) {
+            Ok(req) => match crate::ai_context::context::resolve_authorized_session_context(&agent.agent_id, &agent.tmux, &req.session_id, &req.expected_instance_id).await {
+                Ok(ctx) => serde_json::to_value(agent.mcp_config_manager.share_resync(&ctx, &req.config_instance_id, &req.expected_revision)).unwrap_or_default(),
+                Err(err) => {
+                    let dom = crate::mcp_config::McpConfigDomainError::from(err);
+                    serde_json::to_value(nession_protocol::contracts::mcp_config::v1::McpConfigMutationResponse {
+                        session_id: req.session_id, instance_id: req.expected_instance_id, ok: false, detail: None, message: None, error: Some(dom.into_proto()),
+                    }).unwrap_or_default()
+                }
+            },
+            Err(e) => serde_json::to_value(nession_protocol::contracts::mcp_config::v1::McpConfigMutationResponse {
+                session_id: str_field(&msg.payload, "session_id"), instance_id: str_field(&msg.payload, "expected_instance_id"), ok: false, detail: None, message: None,
+                error: Some(nession_protocol::contracts::mcp_config::v1::McpConfigError::new(nession_protocol::contracts::mcp_config::v1::McpConfigErrorKind::InvalidRequest, e.to_string())),
+            }).unwrap_or_default(),
+        };
+        reply_mcp_config_json(responses, request_id, "mcp-config.share-resync", body).await?;
     }
 );
 
