@@ -158,6 +158,15 @@ describe('TelemetryConsole', () => {
             preview: { generation: 1, enabled: true, bindings: [], destinations: [] },
           };
         }
+        if (wire === 'server.telemetry.test-destination') {
+          return {
+            ok: true,
+            sanitized_endpoint: 'https://collector.example.com:4318/v1/metrics',
+            status_code: 200,
+            latency_ms: 14,
+            message: 'reachable',
+          };
+        }
         return {
           history_available: true,
           events: [],
@@ -207,6 +216,11 @@ describe('TelemetryConsole', () => {
     await user.click(screen.getByTestId('telemetry-tab-destinations'));
     expect(screen.getByTestId('telemetry-dest-alloy-main').textContent).toContain('[REDACTED]');
     expect(screen.getByTestId('telemetry-dest-alloy-main').textContent).not.toContain('token=secret');
+    await user.click(screen.getByTestId('telemetry-test-dest-alloy-main'));
+    await waitFor(() => {
+      expect(screen.getByTestId('telemetry-probe-result').textContent).toContain('HTTP 200');
+      expect(screen.getByTestId('telemetry-probe-result').textContent).toContain('14ms');
+    });
 
     await user.click(screen.getByTestId('telemetry-tab-live'));
     expect(screen.getByTestId('telemetry-live-metrics').textContent).toContain('ws_connection_active');
