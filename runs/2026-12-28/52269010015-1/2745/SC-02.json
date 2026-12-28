@@ -1,0 +1,97 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "22b4120d8795e1ba1fd983e1fc4e045c1453df108d9cef92f791b38f769820e2",
+  "run_id": 52269010015,
+  "run_attempt": 1,
+  "issue": 2745,
+  "criterion": "SC-02",
+  "criterion_text": "Existing Web lint/typecheck/unit/integration/build outputs and font-license integrity succeed under pnpm; scoped browser smoke demonstrates Playwright execution and `vite preview` WebSocket/API proxy parity, with no weakened quality gates.",
+  "stage": "pr",
+  "target_sha": "05afc1e33cbad4a74d7c2ca14ac090279ee77c6f",
+  "contract_sha256": "2e2f90a1f20b5ccb13e22bb8ccadb2fa695c60564f1b090644953bc24d6f595a",
+  "case_revision": "05afc1e33cbad4a74d7c2ca14ac090279ee77c6f",
+  "case_tree_sha": "311bb353b64031e83a49e7782aab82ac0ef51397",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-28T09:49:31.380Z",
+  "finished_at": "2026-12-28T09:49:43.646Z",
+  "duration_ms": 12266,
+  "verifiers": [
+    {
+      "type": "browser",
+      "entry": "verify.spec.js",
+      "result": "Pass",
+      "summary": "Playwright JSON confirms executed passing tests and assertions with no skips",
+      "evidence": [
+        {
+          "type": "browser",
+          "value": "Playwright discovered=1 passed=1 skipped=0 assertions=3"
+        }
+      ],
+      "execution": {
+        "discovered": 1,
+        "passed": 1,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "assertions": 3
+      },
+      "duration_ms": 2550,
+      "exit_code": 0
+    },
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Exact Web dist HTML, HTTP proxy, WebSocket upgrade and font licenses verified.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "WEB_PREVIEW_PARITY_V1 {\"status\":\"Pass\",\"sha\":\"05afc1e33cbad4a74d7c2ca14ac090279ee77c6f\",\"html\":true,\"api\":true,\"ws\":true,\"licenses\":2}"
+        }
+      ],
+      "duration_ms": 2776,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 52269010015,
+      "run_attempt": 1,
+      "event": "pull_request",
+      "head_sha": "05afc1e33cbad4a74d7c2ca14ac090279ee77c6f",
+      "head_branch": "chore/2745-pnpm",
+      "workflow_id": 378248506,
+      "source_kind": "pr-smoke",
+      "pr_binding": {
+        "pr_number": 5726,
+        "issue": 2745,
+        "head_sha": "05afc1e33cbad4a74d7c2ca14ac090279ee77c6f",
+        "case_job_id": 161641041729,
+        "artifact_id": 18037119673,
+        "quality_run_id": 52269010003,
+        "e2e_run_id": 52269009983
+      }
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/52269010015",
+    "record_path": "runs/2026-12-28/52269010015-1/2745/SC-02.json",
+    "source_result_sha256": "a33365ff0f699ab9e959a8e7ddd5dacafab1081394e23f22608c0bd0196c22b3"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-52269010015-1",
+    "sha256": "a33365ff0f699ab9e959a8e7ddd5dacafab1081394e23f22608c0bd0196c22b3",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/52269010015",
+    "durability": "time-limited; object archival not configured"
+  }
+}

@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "07983d59d4c1de5cf4273c3be57e2ccf868f17c2a3416c16535f229a243f2039",
+  "run_id": 52269010015,
+  "run_attempt": 1,
+  "issue": 2745,
+  "criterion": "SC-05",
+  "criterion_text": "Web dist exact-SHA provenance and restore reject mismatched pnpm/lockfile/Node inputs and corrupted artifacts, preserve cold fallback and validated reuse; staging/release Web builder and prebuilt images still package the same verified Web assets without embedding `node_modules`.",
+  "stage": "pr",
+  "target_sha": "05afc1e33cbad4a74d7c2ca14ac090279ee77c6f",
+  "contract_sha256": "2e2f90a1f20b5ccb13e22bb8ccadb2fa695c60564f1b090644953bc24d6f595a",
+  "case_revision": "05afc1e33cbad4a74d7c2ca14ac090279ee77c6f",
+  "case_tree_sha": "cfa3aa0476f7aa2906d4a25b55cb84dbf36d58f1",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-28T09:49:56.785Z",
+  "finished_at": "2026-12-28T09:50:06.958Z",
+  "duration_ms": 10173,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Exact Web artifact restore accepted the producer and rejected stale toolchain, lock, identity and tampered bytes.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "05afc1e33cbad4a74d7c2ca14ac090279ee77c6f: web-build-artifact self-test: roundtrip, SHA, producer, tamper and env negatives pass"
+        }
+      ],
+      "duration_ms": 3226,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 52269010015,
+      "run_attempt": 1,
+      "event": "pull_request",
+      "head_sha": "05afc1e33cbad4a74d7c2ca14ac090279ee77c6f",
+      "head_branch": "chore/2745-pnpm",
+      "workflow_id": 378248506,
+      "source_kind": "pr-smoke",
+      "pr_binding": {
+        "pr_number": 5726,
+        "issue": 2745,
+        "head_sha": "05afc1e33cbad4a74d7c2ca14ac090279ee77c6f",
+        "case_job_id": 161641041729,
+        "artifact_id": 18037119673,
+        "quality_run_id": 52269010003,
+        "e2e_run_id": 52269009983
+      }
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/52269010015",
+    "record_path": "runs/2026-12-28/52269010015-1/2745/SC-05.json",
+    "source_result_sha256": "782c032e06e13b4b038fac881b004ddd699ff419a55d16e0be3ea9bb02055356"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-52269010015-1",
+    "sha256": "782c032e06e13b4b038fac881b004ddd699ff419a55d16e0be3ea9bb02055356",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/52269010015",
+    "durability": "time-limited; object archival not configured"
+  }
+}

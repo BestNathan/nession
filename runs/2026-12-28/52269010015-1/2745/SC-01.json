@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "bc574415ad13e3f554dc5805b9631f1e0e23f3102b030f8a192616e1b3107b2a",
+  "run_id": 52269010015,
+  "run_attempt": 1,
+  "issue": 2745,
+  "criterion": "SC-01",
+  "criterion_text": "A clean checkout and at least two independent worktrees can reproducibly install Web/E2E from pinned pnpm/toolchain versions and frozen project lockfiles; reusing the shared store reduces measured redundant package storage/download work without shared mutable `node_modules` or undeclared-dependency behavior.",
+  "stage": "pr",
+  "target_sha": "05afc1e33cbad4a74d7c2ca14ac090279ee77c6f",
+  "contract_sha256": "2e2f90a1f20b5ccb13e22bb8ccadb2fa695c60564f1b090644953bc24d6f595a",
+  "case_revision": "05afc1e33cbad4a74d7c2ca14ac090279ee77c6f",
+  "case_tree_sha": "58ecc8e55cf5294a39b44d305220e3f4b936db16",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-28T09:49:07.548Z",
+  "finished_at": "2026-12-28T09:49:31.379Z",
+  "duration_ms": 23831,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Frozen Web/E2E installs reused immutable package content offline in an independent workspace.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "05afc1e33cbad4a74d7c2ca14ac090279ee77c6f: pnpm 10.34.10 bootstrapped Web/E2E in isolated workspaces, offline reuse of Vite inode 9453121 with independent dependency paths and no Pages install"
+        }
+      ],
+      "duration_ms": 16609,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 52269010015,
+      "run_attempt": 1,
+      "event": "pull_request",
+      "head_sha": "05afc1e33cbad4a74d7c2ca14ac090279ee77c6f",
+      "head_branch": "chore/2745-pnpm",
+      "workflow_id": 378248506,
+      "source_kind": "pr-smoke",
+      "pr_binding": {
+        "pr_number": 5726,
+        "issue": 2745,
+        "head_sha": "05afc1e33cbad4a74d7c2ca14ac090279ee77c6f",
+        "case_job_id": 161641041729,
+        "artifact_id": 18037119673,
+        "quality_run_id": 52269010003,
+        "e2e_run_id": 52269009983
+      }
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/52269010015",
+    "record_path": "runs/2026-12-28/52269010015-1/2745/SC-01.json",
+    "source_result_sha256": "42496e3f17263306657ba4022c89c81c0164768ff5091d9295b4884f578f0cbb"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-52269010015-1",
+    "sha256": "42496e3f17263306657ba4022c89c81c0164768ff5091d9295b4884f578f0cbb",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/52269010015",
+    "durability": "time-limited; object archival not configured"
+  }
+}

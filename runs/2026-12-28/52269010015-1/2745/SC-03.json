@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "e23dbd73f8a111b9a0fb8e28d3a87cf2736d87b547f58a3435a2db21ec8937e1",
+  "run_id": 52269010015,
+  "run_attempt": 1,
+  "issue": 2745,
+  "criterion": "SC-03",
+  "criterion_text": "In a clean checkout without node_modules or network, native Node 24 Pages projection and security checks pass. The independent #4448 React/TypeScript/Vite UI installs with its own frozen pnpm lockfile, passes tests and builds without Web dependencies. Prototype publication and exact publication checks pass. SCN-08 artifact Case with executable build and publication checks at PR HEAD covers both modes.",
+  "stage": "pr",
+  "target_sha": "05afc1e33cbad4a74d7c2ca14ac090279ee77c6f",
+  "contract_sha256": "2e2f90a1f20b5ccb13e22bb8ccadb2fa695c60564f1b090644953bc24d6f595a",
+  "case_revision": "05afc1e33cbad4a74d7c2ca14ac090279ee77c6f",
+  "case_tree_sha": "b783bb2cabbb6bf5b5cec1b7598fd36d18db80ff",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-28T09:49:43.647Z",
+  "finished_at": "2026-12-28T09:49:56.784Z",
+  "duration_ms": 13137,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Native projection and publication checks precede the independent UI install.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "05afc1e33cbad4a74d7c2ca14ac090279ee77c6f: pass 29 native projection/security checks without dependencies, frozen Pages typecheck and two Vite entrypoints without Web"
+        }
+      ],
+      "duration_ms": 5960,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 52269010015,
+      "run_attempt": 1,
+      "event": "pull_request",
+      "head_sha": "05afc1e33cbad4a74d7c2ca14ac090279ee77c6f",
+      "head_branch": "chore/2745-pnpm",
+      "workflow_id": 378248506,
+      "source_kind": "pr-smoke",
+      "pr_binding": {
+        "pr_number": 5726,
+        "issue": 2745,
+        "head_sha": "05afc1e33cbad4a74d7c2ca14ac090279ee77c6f",
+        "case_job_id": 161641041729,
+        "artifact_id": 18037119673,
+        "quality_run_id": 52269010003,
+        "e2e_run_id": 52269009983
+      }
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/52269010015",
+    "record_path": "runs/2026-12-28/52269010015-1/2745/SC-03.json",
+    "source_result_sha256": "0681dc7c5c0047aa2719aa04915ad6a6d77ac984d0b9ebac86d59172a6574a03"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-52269010015-1",
+    "sha256": "0681dc7c5c0047aa2719aa04915ad6a6d77ac984d0b9ebac86d59172a6574a03",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/52269010015",
+    "durability": "time-limited; object archival not configured"
+  }
+}
