@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "request_id": "bba30243f6a9f07b4e1b3ba0669e6be470e7d73a11e84983b2d44f3be96976fe",
+  "purpose": "manual",
+  "requested_at": "2026-12-28T01:28:46.725Z",
+  "repository": "BestNathan/nession",
+  "target_ref": "main",
+  "target_sha": "05d6ddaf8f421ca3689e2f62b3a7233fa8b37031",
+  "source_event_identity": {
+    "kind": "full_v2_canary",
+    "target_sha": "05d6ddaf8f421ca3689e2f62b3a7233fa8b37031"
+  },
+  "suite_contract_id": "full-playwright-v1",
+  "runtime_profile": "ubuntu-24.04-chromium-w1",
+  "priority": 200,
+  "force_generation": 0,
+  "execution_id": "d9218895bc9be0c4aa79c0bbcf2c93e6342d160b42060ff4c76057b00d00362c",
+  "state": "satisfied",
+  "disposition": "VERIFIED_PASS",
+  "reason": "EXACT_MAIN_ALL_ID_PASS",
+  "version": 2
+}
