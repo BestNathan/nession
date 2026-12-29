@@ -574,6 +574,21 @@
           "recovery"
         ],
         "updated_at": "2026-12-04T14:24:16Z"
+      },
+      {
+        "title": "Work V1 pure-reference multi-source Work capability and Session bindings",
+        "description": "Pure-reference WorkRef model separating external source truth from Server-owned native_works and M:N incarnation-pinned work_session_bindings, live Git remote scoping via nession-github, source-isolated Workspace UI, and confirmation-gated Coding Agent dispatch",
+        "path": "topics/engineering/work-v1-pure-reference-multi-source-work-capability-and-session-bindings.md",
+        "status": "verified",
+        "categories": [
+          "architecture",
+          "protocol",
+          "server",
+          "storage",
+          "web",
+          "workspace"
+        ],
+        "updated_at": "2026-12-29T11:53:57Z"
       }
     ],
     "terminal": [
@@ -688,7 +703,7 @@
           "telemetry",
           "freshness"
         ],
-        "updated_at": "2026-12-01T23:04:58Z"
+        "updated_at": "2026-12-29T11:53:57Z"
       },
       {
         "title": "Git Changes read-only worktree preview and repository-scoped file read authority",
@@ -979,6 +994,7 @@
       "topics/engineering/websocket-execution-budgets-and-backpressure.md",
       "topics/engineering/websocket-runtime-observability-and-reliability.md",
       "topics/engineering/websocket-stream-delivery-and-recovery.md",
+      "topics/engineering/work-v1-pure-reference-multi-source-work-capability-and-session-bindings.md",
       "topics/terminal/native-cli-terminal-runtime-and-protocol-convergence.md",
       "topics/terminal/terminal-parser-progress-and-exception-reconciliation.md",
       "topics/terminal/web-terminal-emulator-engine-and-component-ownership.md",
@@ -1223,6 +1239,7 @@
       "topics/engineering/session-events-orthogonal-status-axes-and-attention-queue-ownership.md",
       "topics/engineering/session-parent-association-and-incarnation-exact-relationship-ownership.md",
       "topics/engineering/unified-opentelemetry-telemetry-capability.md",
+      "topics/engineering/work-v1-pure-reference-multi-source-work-capability-and-session-bindings.md",
       "topics/terminal/native-cli-terminal-runtime-and-protocol-convergence.md",
       "topics/terminal/terminal-parser-progress-and-exception-reconciliation.md",
       "topics/web/chrome-workspace-application-and-shared-remote-page-control.md",
@@ -1325,7 +1342,8 @@
       "topics/engineering/project-declaration-and-workspace-location-ownership.md",
       "topics/engineering/session-events-orthogonal-status-axes-and-attention-queue-ownership.md",
       "topics/engineering/unified-opentelemetry-telemetry-capability.md",
-      "topics/engineering/websocket-execution-budgets-and-backpressure.md"
+      "topics/engineering/websocket-execution-budgets-and-backpressure.md",
+      "topics/engineering/work-v1-pure-reference-multi-source-work-capability-and-session-bindings.md"
     ],
     "session": [
       "topics/engineering/claude-conversation-identity-resolution.md",
@@ -1353,7 +1371,8 @@
       "topics/engineering/global-erofs-image-manager.md",
       "topics/engineering/nession-cli-release-versioning-and-single-active-daemons.md",
       "topics/engineering/nession-runtime-directories-and-daemon-process-state-ownership.md",
-      "topics/engineering/unified-opentelemetry-telemetry-capability.md"
+      "topics/engineering/unified-opentelemetry-telemetry-capability.md",
+      "topics/engineering/work-v1-pure-reference-multi-source-work-capability-and-session-bindings.md"
     ],
     "streaming": [
       "topics/engineering/websocket-stream-delivery-and-recovery.md"
@@ -1397,6 +1416,7 @@
       "topics/engineering/session-metadata-and-display-identity-ownership.md",
       "topics/engineering/session-parent-association-and-incarnation-exact-relationship-ownership.md",
       "topics/engineering/unified-opentelemetry-telemetry-capability.md",
+      "topics/engineering/work-v1-pure-reference-multi-source-work-capability-and-session-bindings.md",
       "topics/terminal/terminal-parser-progress-and-exception-reconciliation.md",
       "topics/terminal/web-terminal-emulator-engine-and-component-ownership.md",
       "topics/web/chrome-workspace-application-and-shared-remote-page-control.md",
@@ -1430,6 +1450,7 @@
     "workspace": [
       "topics/engineering/global-erofs-image-manager.md",
       "topics/engineering/project-declaration-and-workspace-location-ownership.md",
+      "topics/engineering/work-v1-pure-reference-multi-source-work-capability-and-session-bindings.md",
       "topics/web/chrome-workspace-application-and-shared-remote-page-control.md"
     ],
     "worktree": [

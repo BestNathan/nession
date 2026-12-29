@@ -2144,3 +2144,17 @@
 - Categories: architecture, protocol, agent, integration, ownership
 - Reason: Record #5767 (PR #5776, main 339949b6b0a85c627b21176a8a32a1108c3e52ed): retire nession_chrome_auth_request as a tombstone (24 active Chrome tools, 63 dynamic total in standalone discovery), remove obsolete relay.rs principal stamping, and simplify ui://nession/chrome-auth.html to read-only status plus allowlist view
 - Source: https://github.com/BestNathan/nession/issues/5767
+
+## 2026-12-29T11:53:57Z | create | Work V1 pure-reference multi-source Work capability and Session bindings
+- Path: topics/engineering/work-v1-pure-reference-multi-source-work-capability-and-session-bindings.md
+- Topic: engineering
+- Categories: architecture, protocol, server, storage, web, workspace
+- Reason: Record #2541 (PR #5774, main e1ddaa60f9c188a85e74b20d5e233425c54dfe85): pure-reference WorkRef model, Server DB native_works and M:N incarnation-pinned work_session_bindings (m022_work_v1), 9 server.work.* v1 contracts and handlers with boxed route futures, live Git remote scoping via nession-github, source-isolated Workspace capability with DegradedWorkRefCard, and Flow A/B confirmation-gated Coding Agent dispatch
+- Source: https://github.com/BestNathan/nession/issues/2541
+
+## 2026-12-29T11:53:57Z | update | Git capability local repository and read-only GitHub hosting context ownership
+- Path: topics/web/git-capability-local-repository-and-read-only-github-hosting-context-ownership.md
+- Topic: web
+- Categories: git, github, architecture, ownership, protocol, security, read-only, web, mutation, concurrency, safety, performance, telemetry, freshness
+- Reason: Add incoming cross-link to Work V1 pure-reference multi-source Work capability and Session bindings (#2541, PR #5774), which reuses nession-github read-only Issue endpoints and live Git remote scoping
+- Source: https://github.com/BestNathan/nession/issues/2541
