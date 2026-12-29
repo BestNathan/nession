@@ -63,13 +63,15 @@ impl SessionRegistry {
     }
 
     /// Whether this Agent currently holds an attachment for the Session.
-    pub(crate) fn is_attached(&self, session_name: &str) -> bool {
+    #[doc(hidden)]
+    pub fn is_attached(&self, session_name: &str) -> bool {
         self.lock().contains_key(session_name)
     }
 
     /// Create the Session's runtime from a freshly attached backend and
     /// subscribe its first client as the controller.
-    pub(crate) fn insert_new(
+    #[doc(hidden)]
+    pub fn insert_new(
         &self,
         session_name: &str,
         backend: Box<dyn TmuxSession>,
@@ -300,7 +302,8 @@ impl SessionRegistry {
     /// existing-runtime path. The temporary runtime starts with the scoped
     /// identity as the ControlLease holder, so the batch has explicit
     /// authority from its first byte and no Web client was displaced.
-    pub(crate) fn insert_scoped(
+    #[doc(hidden)]
+    pub fn insert_scoped(
         &self,
         session_name: &str,
         backend: Box<dyn TmuxSession>,
@@ -439,7 +442,8 @@ impl SessionRegistry {
     /// generation is still the one it took; a takeover that superseded it is
     /// never restored. A temporary attachment this release leaves empty is
     /// closed here, outside every lock.
-    pub(crate) async fn end_scoped(&self, lease: &ScopedLease) {
+    #[doc(hidden)]
+    pub async fn end_scoped(&self, lease: &ScopedLease) {
         let session_name = lease.session_name.clone();
         let finish = self.finish_scoped(lease);
         deliver_control_notice(finish.notice).await;
@@ -817,7 +821,8 @@ impl SessionRegistry {
     /// nothing is written, the cursor is restated, and the caller receives
     /// [`InputRejected::StreamOverflow`]. The check is non-blocking, so the
     /// physical reader is never parked on stream admission.
-    pub(crate) async fn apply_input(
+    #[doc(hidden)]
+    pub async fn apply_input(
         &self,
         session_name: &str,
         client_id: &str,
@@ -1085,14 +1090,16 @@ pub(crate) struct NotAttached;
 /// Grouped so `insert_new` keeps one parameter per resource rather than one
 /// per property of that subscriber; the four values are written and read as a
 /// unit at every call site.
-pub(crate) struct FirstSubscriber<'a> {
+#[doc(hidden)]
+pub struct FirstSubscriber<'a> {
     pub client_id: &'a str,
     pub subscription_id: Option<&'a str>,
     pub peer_token: &'a Arc<()>,
     pub outbound: P2pOutbound,
 }
 
-pub(crate) struct NewAttachment {
+#[doc(hidden)]
+pub struct NewAttachment {
     pub response: ClientAttachResponse,
     /// The epoch the attach capture is an exact cut at (#2124).
     pub stream_epoch: u64,
@@ -1123,7 +1130,8 @@ pub(crate) struct RecordedOutput {
 
 /// The Agent could not mint a fresh subscription generation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct InvalidStreamIdentity;
+#[doc(hidden)]
+pub struct InvalidStreamIdentity;
 
 /// Why subscribing to a Session was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1149,7 +1157,8 @@ struct InputPlan {
 
 /// Why an input frame was not acknowledged.
 #[derive(Debug)]
-pub(crate) enum InputRejected {
+#[doc(hidden)]
+pub enum InputRejected {
     /// The Session has no attachment in this Agent.
     NotAttached,
     /// The sender does not hold the ControlLease generation it claimed.
@@ -1215,7 +1224,8 @@ pub(crate) enum ControlAcquireRejected {
 }
 
 /// One scoped participant's established authority over a Session (#4860).
-pub(crate) struct ScopedLease {
+#[doc(hidden)]
+pub struct ScopedLease {
     pub(crate) session_name: String,
     pub(crate) identity: String,
     /// The generation this batch writes under.
@@ -1248,7 +1258,8 @@ pub(crate) async fn deliver_control_notice(notice: Option<ControlNotice>) {
 }
 
 /// Why a scoped runtime could not be installed.
-pub(crate) enum ScopedInsertRejected {
+#[doc(hidden)]
+pub enum ScopedInsertRejected {
     /// A Web attach owns the name; the caller must use that runtime. The
     /// unused backend is returned so the caller closes it instead of dropping
     /// an attached tmux client's ownership on the floor.

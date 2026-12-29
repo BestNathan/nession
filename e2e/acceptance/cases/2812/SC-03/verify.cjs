@@ -37,10 +37,10 @@ run(({ evidence }) => {
   const success = crateTests('nession-agent', ['--lib', SUCCESS], 300000, tmuxEnv);
   assertRan(success, [SUCCESS]);
 
-  const geometry = crateTests('nession-agent', ['--lib', GEOMETRY], 300000, tmuxEnv);
+  const geometry = crateTests('nession-agent', ['--test', 'tmux_runtime', GEOMETRY], 300000, tmuxEnv);
   assertRan(geometry, [GEOMETRY]);
 
-  const binding = crateTests('nession-agent', ['--lib', BINDING], 300000, tmuxEnv);
+  const binding = crateTests('nession-agent', ['--test', 'tmux_runtime', BINDING], 300000, tmuxEnv);
   assertRan(binding, [BINDING]);
 
   evidence.push(

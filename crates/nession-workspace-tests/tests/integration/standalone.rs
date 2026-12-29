@@ -440,10 +440,57 @@ async fn websocket_call(
     .unwrap_or_else(|_| panic!("{wire} reply timeout"))
 }
 
+fn nession_mcp_bin() -> &'static Path {
+    static BIN: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    BIN.get_or_init(|| {
+        if let Some(path) = std::env::var_os("CARGO_BIN_EXE_nession-mcp") {
+            let p = std::path::PathBuf::from(path);
+            if p.is_file() {
+                return p;
+            }
+        }
+        let exe_name = if cfg!(windows) {
+            "nession-mcp.exe"
+        } else {
+            "nession-mcp"
+        };
+        let exe = std::env::current_exe().expect("current_exe");
+        for dir in exe.ancestors().skip(1) {
+            let candidate = dir.join(exe_name);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut cmd = Command::new("cargo");
+        cmd.args(["build", "-p", "nession-mcp", "--bin", "nession-mcp"])
+            .current_dir(manifest_dir.join("../.."));
+        if let Some(target_dir) = exe
+            .parent()
+            .and_then(|p| p.parent())
+            .and_then(|p| p.parent())
+        {
+            cmd.arg("--target-dir").arg(target_dir);
+        }
+        let status = cmd.status().expect("build nession-mcp binary");
+        assert!(
+            status.success(),
+            "cargo build -p nession-mcp --bin nession-mcp failed"
+        );
+        for dir in exe.ancestors().skip(1) {
+            let candidate = dir.join(exe_name);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+        panic!("nession-mcp binary not found next to {}", exe.display());
+    })
+}
+
 fn spawn_standalone(config_path: &Path) -> ChildGuard {
     // not-tmux: this starts the standalone MCP host, which owns no tmux
     // server or Session and spawns no tmux process.
-    let child = Command::new(env!("CARGO_BIN_EXE_nession-mcp"))
+    let child = Command::new(nession_mcp_bin())
         .arg("--config")
         .arg(config_path)
         .env("RUST_LOG", "warn")
@@ -5813,7 +5860,8 @@ async fn relayed_chrome_screenshot_preserves_native_image_block_and_enforces_bou
 
     let (server_addr, server_task, _db) = start_server_with_mcp(true).await;
 
-    let png_bytes = include_bytes!("fixtures/chrome-screenshot.png");
+    let png_bytes =
+        include_bytes!("../../../nession-mcp/tests/integration/fixtures/chrome-screenshot.png");
     let png_b64 = base64::engine::general_purpose::STANDARD.encode(png_bytes);
     let secret_b64 = base64::engine::general_purpose::STANDARD.encode(b"private-tab-pixels");
     let svg_b64 = base64::engine::general_purpose::STANDARD.encode(b"<svg onload=alert(1)/>");

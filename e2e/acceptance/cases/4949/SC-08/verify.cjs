@@ -11,7 +11,7 @@ run(({ evidence }) => {
     assertRan(crateTests(crate, args, 900000, env), names);
 
   const route = 'standalone::coding_agent_routes_share_one_admission_and_receipt';
-  check('nession-mcp', ['--test', 'integration', route], [route]);
+  check('nession-workspace-tests', ['--test', 'integration', route], [route]);
   check('nession-coding-agent', ['--test', 'contract'], [
     'a_dropped_submit_is_indeterminate_and_the_same_id_never_resends',
     'fences_stale_targets_and_replays_the_original_delivery_without_a_second_write',
@@ -26,9 +26,9 @@ run(({ evidence }) => {
     'server::command_broker::tests::an_old_generations_late_reply_cannot_settle_the_new_owners_request',
   ]);
   const lease = 'session::scoped_input::tests::a_web_controller_lease_is_refused_until_take_control_and_the_old_generation_is_fenced';
-  check('nession-agent', ['--lib', lease], [lease]);
+  check('nession-agent', ['--test', 'tmux_runtime', lease], [lease]);
   const fallback = 'standalone::session_capture_and_input_are_native_across_hosts';
-  check('nession-mcp', ['--test', 'integration', fallback], [fallback]);
+  check('nession-workspace-tests', ['--test', 'integration', fallback], [fallback]);
 
   evidence.push({
     type: 'runtime',

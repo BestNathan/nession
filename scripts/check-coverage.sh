@@ -62,7 +62,7 @@ declare -A FIX_HINTS=(
     ["nession-git"]="Add unit tests in crates/nession-git/src/ and integration tests in crates/nession-git/tests/ (they build a real temporary repository). Run: cargo test -p nession-git"
     ["nession-protocol"]="Add unit tests in crates/nession-protocol/src/. The kernel is pure data and resolution and the contracts are pure wire shapes, so every rule it enforces has a test that fails when the rule is removed: kernel rules in src/kernel/, a contract's own tests in src/contracts/<family>/tests.rs. Run: cargo test -p nession-protocol"
     ["nession-runtime"]="Add unit tests in crates/nession-runtime/src/. The lanes and the outbound queue are pure mechanism, so every rule they enforce has a `#[tokio::test]` that fails when the rule is removed — including the ones the three runtimes' copies were each carrying. Run: cargo test -p nession-runtime"
-    ["nession-client"]="Add tests in crates/nession-client/. The mock suite in tests/mock_server.rs owns correlation (it answers by `id` and echoes the request's own wire, so it cannot disagree with the client about a name); tests/against_server.rs owns the contracts, and runs every call against a real Server so a contract that drifted from its handler fails there. Run: cargo test -p nession-client"
+    ["nession-client"]="Add unit/mock tests in crates/nession-client/ (e.g. tests/mock_server.rs owns correlation). Cross-crate against_agent/against_server integration tests live in crates/nession-workspace-tests/. Run: cargo test -p nession-client"
 )
 
 # Filter to specified crates if arguments provided
@@ -103,6 +103,13 @@ PACKAGE_FLAGS=""
 for crate in "${!THRESHOLDS[@]}"; do
     PACKAGE_FLAGS="$PACKAGE_FLAGS -p $crate"
 done
+# Cross-crate integration tests relocated out of cyclic dev-dependencies (#5777
+# M5b) live in the leaf `nession-workspace-tests` crate. Run them under LLVM
+# instrumentation when measuring affected crates without adding the test-only
+# crate to THRESHOLDS.
+if [ -n "${THRESHOLDS[nession-server]+x}" ] || [ -n "${THRESHOLDS[nession-agent]+x}" ] || [ -n "${THRESHOLDS[nession-client]+x}" ]; then
+    PACKAGE_FLAGS="$PACKAGE_FLAGS -p nession-workspace-tests"
+fi
 
 # Run llvm-cov with JSON output on just the target crates.
 # bash ≥5.0 exits on $(failing_cmd) with set -e (unlike bash 3.2 on macOS),

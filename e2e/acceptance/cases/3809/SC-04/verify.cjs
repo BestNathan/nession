@@ -5,7 +5,7 @@ run(({ evidence }) => {
   const sha = targetSha();
   const intProof = 'timer_execution::timer_3809_sc04_reconnect_sanitized_projection_and_local_raw_logs';
   const out = checked('cargo', [
-    'test', '-p', 'nession-server', '--test', 'integration', intProof, '--', '--exact',
+    'test', '-p', 'nession-workspace-tests', '--test', 'integration', intProof, '--', '--exact',
   ], 600000, { CARGO_BUILD_JOBS: '2' });
   assertRan(out, [intProof]);
   evidence.push({

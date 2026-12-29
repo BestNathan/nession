@@ -12,15 +12,17 @@ const path = require('node:path');
 const { cargoTests, assertRan } = require('./control-mode-cases.cjs');
 
 /**
- * Run one filtered nession-agent `--lib` test set against a private tmux
- * socket and assert every named test actually reported a pass.
+ * Run one filtered nession-agent activity test set across unit (`--lib`) and
+ * real-tmux (`--test tmux_runtime`) targets against a private tmux socket and
+ * assert every named test actually reported a pass.
  */
 function runSessionActivityTests(filter, tests) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nession-activity-case-'));
   try {
-    const output = cargoTests(['--lib', filter], 90000, {
-      NESSION_TMUX_SOCKET: path.join(dir, 'tmux.sock'),
-    });
+    const env = { NESSION_TMUX_SOCKET: path.join(dir, 'tmux.sock') };
+    const unitOutput = cargoTests(['--lib', filter], 90000, env);
+    const tmuxOutput = cargoTests(['--test', 'tmux_runtime', filter], 90000, env);
+    const output = unitOutput + '\n' + tmuxOutput;
     assertRan(output, tests);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

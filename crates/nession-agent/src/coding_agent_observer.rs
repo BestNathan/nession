@@ -1931,46 +1931,4 @@ mod tests {
         observer.reconcile_session("", "inst-live", true).await;
         assert_eq!(observer.metrics().reconcile_runs, 4);
     }
-
-    #[tokio::test]
-    async fn reconcile_all_and_existing_session_env_reapply_work_on_private_tmux_session() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let outbox = SessionEventOutbox::in_memory("agent-1");
-        let producer = Arc::new(SessionEventProducer::new(Arc::clone(&outbox)));
-        let tmux = Arc::new(SessionManager::new());
-        let stub = Arc::new(StubProvider {
-            fail: std::sync::atomic::AtomicBool::new(false),
-        });
-        let service = Arc::new(
-            CodingAgentService::new(
-                "agent-1",
-                vec![stub as Arc<dyn nession_coding_agent::Provider>],
-                Arc::new(EmptyScopeResolver),
-            )
-            .expect("service"),
-        );
-        let observer = CodingAgentObserver::new("agent-1", Arc::clone(&tmux), service, producer);
-
-        let name = format!(
-            "obs-test-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos() % 1_000_000)
-        );
-        tmux.create_session(&name, 80, 24, &dir.path().to_string_lossy(), &[])
-            .await
-            .expect("create private session");
-
-        let _ = tmux.ensure_observation_env_for_existing_sessions().await;
-        assert_eq!(
-            tmux.ensure_observation_env_for_existing_sessions().await,
-            0,
-            "second reapply pass must be idempotent"
-        );
-
-        observer.reconcile_all("test-sweep", true).await;
-        assert!(observer.metrics().reconcile_runs >= 1);
-
-        let _ = tmux.kill_session(&name).await;
-    }
 }

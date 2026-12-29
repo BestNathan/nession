@@ -9,7 +9,7 @@ const TEST = 'a_bound_claude_pane_maps_busy_waiting_idle_and_releases_on_exit';
 run(({ evidence }) => {
   const sha = targetSha();
   const output = cargoTests(
-    ['--lib', 'session::activity::claude::runtime_tests::'],
+    ['--test', 'tmux_runtime', 'session::activity::claude::runtime_tests::'],
     110000,
   );
   assertRan(output, [TEST]);

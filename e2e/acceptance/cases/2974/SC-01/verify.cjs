@@ -31,7 +31,7 @@ run(({ evidence }) => {
   const sha = targetSha();
   const version = tmuxVersion();
 
-  const output = cargoTests(['--lib', TEST], 300000, env);
+  const output = cargoTests(['--test', 'tmux_runtime', TEST], 300000, env);
   assertRan(output, [TEST]);
 
   evidence.push({

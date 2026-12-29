@@ -10,7 +10,7 @@ run(({ evidence }) => {
   const env = isolatedTmuxEnv('nession-5416-sc08');
 
   assertRan(
-    crateTests('nession-mcp', ['--locked', '--test', 'integration', routeTest], 900_000, env),
+    crateTests('nession-workspace-tests', ['--locked', '--test', 'integration', routeTest], 900_000, env),
     [routeTest],
   );
   assertRan(

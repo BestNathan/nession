@@ -41,10 +41,12 @@ use crate::{
     tmux::manager::SessionManager,
 };
 
-const RUNTIME_OPTION: &str = "@nession_codex_runtime";
+#[doc(hidden)]
+pub const RUNTIME_OPTION: &str = "@nession_codex_runtime";
 const RUNTIME_WINDOW: &str = "nession-codex-runtime";
 
-fn window_marker(window: &Window) -> String {
+#[doc(hidden)]
+pub fn window_marker(window: &Window) -> String {
     format!(
         "{}:{}:{}:{}",
         window.id, window.pid, window.start.0, window.start.1
@@ -129,7 +131,8 @@ pub(crate) fn is_codex_executable(path: &Path) -> bool {
     )
 }
 
-struct CodexSessionHost {
+#[doc(hidden)]
+pub struct CodexSessionHost {
     tmux: Arc<SessionManager>,
     scope_key: Option<Aes256SivAead>,
     version: Option<String>,
@@ -220,7 +223,8 @@ fn resolve_codex(path: &OsStr, cwd: &Path) -> Option<PathBuf> {
     })
 }
 
-fn window_of(pane: &PaneSummary) -> Option<Window> {
+#[doc(hidden)]
+pub fn window_of(pane: &PaneSummary) -> Option<Window> {
     if pane.window_linked {
         return None;
     }
@@ -238,8 +242,8 @@ fn observed_window(pane: &PaneSummary) -> Option<Window> {
 }
 
 impl CodexSessionHost {
-    #[cfg(test)]
-    fn new(tmux: Arc<SessionManager>, scope_key: Option<Aes256SivAead>) -> Self {
+    #[doc(hidden)]
+    pub fn new(tmux: Arc<SessionManager>, scope_key: Option<Aes256SivAead>) -> Self {
         Self {
             tmux,
             scope_key,
@@ -249,8 +253,8 @@ impl CodexSessionHost {
         }
     }
 
-    #[cfg(test)]
-    fn with_runtimes_dir(mut self, dir: PathBuf) -> Self {
+    #[doc(hidden)]
+    pub fn with_runtimes_dir(mut self, dir: PathBuf) -> Self {
         self.runtimes_dir = Some(dir);
         self
     }
@@ -316,7 +320,8 @@ impl CodexSessionHost {
         Ok(())
     }
 
-    fn scope_for(&self, agent: &str, root: &Path) -> Result<HistoryScope, Refusal> {
+    #[doc(hidden)]
+    pub fn scope_for(&self, agent: &str, root: &Path) -> Result<HistoryScope, Refusal> {
         let path = root.as_os_str().as_bytes();
         if path.len() > MAX_ROOT_BYTES {
             return Err(Refusal::Unsupported);
@@ -349,7 +354,8 @@ impl CodexSessionHost {
         Ok(())
     }
 
-    async fn native_session(
+    #[doc(hidden)]
+    pub async fn native_session(
         &self,
         session: &SessionRef,
     ) -> Result<(String, String, Vec<PaneSummary>), Refusal> {

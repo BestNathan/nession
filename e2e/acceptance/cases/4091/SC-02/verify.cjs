@@ -13,7 +13,7 @@ const MEASURED = /^#4091 SC-02 measured: .*$/m;
 
 run(({ evidence }) => {
   const sha = targetSha();
-  const output = crateTests('nession-agent', ['--lib', TEST], 600000);
+  const output = crateTests('nession-workspace-tests', ['--test', 'integration', TEST], 600000);
   assertRan(output, [TEST]);
   const measured = output.match(MEASURED);
   if (!measured) throw new Error('the SC-02 identity/credential-isolation measurement line was not emitted');

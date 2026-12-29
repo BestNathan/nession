@@ -988,5 +988,167 @@ mod tests {
             bins,
             vec![access_path.join("usr/bin").to_string_lossy().into_owned()]
         );
+        assert!(discover_verified_bin_paths(&tmp.path().join("missing"), &access_path).is_empty());
+    }
+
+    #[test]
+    fn paths_helpers_validation_operations_journals_and_alias_guards() {
+        let tmp = tempfile::tempdir().unwrap();
+        let legacy = tmp.path().join("legacy-sandbox");
+        let paths = AgentMountPaths::from_agent_dir(tmp.path().to_path_buf(), Some(legacy.clone()));
+        assert_eq!(
+            paths.physical_state_dir(),
+            tmp.path().join("state/mounts/physical")
+        );
+        assert_eq!(
+            paths.legacy_receipts_dir(),
+            Some(legacy.join("session-image-mounts"))
+        );
+        assert_eq!(
+            paths.legacy_erofs_mounts_root(),
+            Some(legacy.join("erofs-mounts"))
+        );
+        assert!(paths
+            .session_virtual_dir("inst-1")
+            .unwrap()
+            .ends_with("inst-1/mounts"));
+        assert!(paths.session_virtual_dir("../bad").is_err());
+        assert!(!current_namespace_id().is_empty());
+        assert!(now_unix_seconds() > 0);
+
+        assert_eq!(
+            owner_scope_key(MountOwnerType::Agent, "agent-1", None),
+            "agent:agent-1"
+        );
+        assert_eq!(
+            owner_scope_key(MountOwnerType::Session, "agent-1", Some("inst-9")),
+            "session:inst-9"
+        );
+        let fp1 = payload_fingerprint(&["a", "b"]);
+        let fp2 = payload_fingerprint(&["ab", ""]);
+        assert!(fp1.starts_with("sha256:"));
+        assert_ne!(fp1, fp2);
+
+        assert_eq!(validate_alias("tool_v1.0-rc").unwrap(), "tool_v1.0-rc");
+        for bad in ["", ".hidden", "a/b", "a\\b", "a..b", "bad space"] {
+            assert!(validate_alias(bad).is_err(), "alias {bad:?} must fail");
+        }
+        assert_eq!(sanitize_instance_segment("inst_01-a").unwrap(), "inst_01-a");
+        for bad in ["", "a/b", "a..b", "bad.dot", "a b"] {
+            assert!(
+                sanitize_instance_segment(bad).is_err(),
+                "segment {bad:?} must fail"
+            );
+        }
+
+        let store = DurableMountStore::open(
+            AgentMountPaths::from_root(tmp.path().join("store")),
+            "agent-1".to_string(),
+            "ns-1".to_string(),
+            true,
+        );
+        assert_eq!(store.agent_id(), "agent-1");
+        assert_eq!(store.namespace_id(), "ns-1");
+        assert!(store.is_writable());
+
+        let binding = sample_binding("b-1", MountOwnerType::Agent, "agent-1", "ns-1", "tool");
+        assert_eq!(binding.owner_scope_key(), "agent:agent-1");
+        store.write_binding(&binding).unwrap();
+        assert_eq!(store.load_bindings().0.len(), 1);
+        store.remove_binding("b-1");
+        assert!(store.load_bindings().0.is_empty());
+
+        // Operations write, load, foreign-agent filter, and prune past MAX_OPERATION_RECORDS.
+        for idx in 0..(MAX_OPERATION_RECORDS + 3) {
+            store
+                .write_operation(&MountOperationRecord {
+                    schema_version: MOUNT_RECORD_SCHEMA_VERSION,
+                    operation_id: format!("op-{idx:04}"),
+                    request_id: format!("req-{idx:04}"),
+                    owner_scope_key: "agent:agent-1".to_string(),
+                    owner_type: MountOwnerType::Agent,
+                    agent_id: "agent-1".to_string(),
+                    session_instance_id: None,
+                    payload_fingerprint: fp1.clone(),
+                    action: "mount".to_string(),
+                    binding_id: Some("b-1".to_string()),
+                    observed_state: MountObservedState::Ready,
+                    revision: Some(idx as u64),
+                    observed_at: 1000 + idx as i64,
+                    error: None,
+                    error_kind: None,
+                })
+                .unwrap();
+        }
+        store
+            .write_operation(&MountOperationRecord {
+                schema_version: MOUNT_RECORD_SCHEMA_VERSION,
+                operation_id: "op-foreign".to_string(),
+                request_id: "req-foreign".to_string(),
+                owner_scope_key: "agent:other".to_string(),
+                owner_type: MountOwnerType::Agent,
+                agent_id: "other".to_string(),
+                session_instance_id: None,
+                payload_fingerprint: fp1,
+                action: "mount".to_string(),
+                binding_id: None,
+                observed_state: MountObservedState::Failed,
+                revision: None,
+                observed_at: 999_999,
+                error: Some("foreign".to_string()),
+                error_kind: Some(SessionImageMountErrorKind::Unauthorized),
+            })
+            .unwrap();
+        let ops = store.load_operations();
+        assert!(!ops.contains_key("op-foreign"));
+        assert!(ops.len() <= MAX_OPERATION_RECORDS);
+        assert!(ops.contains_key(&format!("op-{:04}", MAX_OPERATION_RECORDS + 2)));
+
+        // Journals write, load (filtering foreign agent/namespace), and remove.
+        let own_journal = MountIntentJournal {
+            schema_version: MOUNT_RECORD_SCHEMA_VERSION,
+            operation_id: "j-own".to_string(),
+            binding_id: "b-1".to_string(),
+            consumer_id: "c-1".to_string(),
+            owner_type: MountOwnerType::Agent,
+            agent_id: "agent-1".to_string(),
+            namespace_id: "ns-1".to_string(),
+            session_instance_id: None,
+            alias: Some("tool".to_string()),
+            alias_path: None,
+            mount_digest: None,
+            generation: None,
+            physical_path: None,
+            stage: "pending".to_string(),
+            created_at: 123,
+        };
+        let mut foreign_journal = own_journal.clone();
+        foreign_journal.operation_id = "j-foreign".to_string();
+        foreign_journal.namespace_id = "ns-other".to_string();
+        store.write_journal(&own_journal).unwrap();
+        store.write_journal(&foreign_journal).unwrap();
+        let loaded_journals = store.load_journals();
+        assert_eq!(loaded_journals.len(), 1);
+        assert_eq!(loaded_journals[0].operation_id, "j-own");
+        store.remove_journal("j-own");
+        assert!(store.load_journals().is_empty());
+
+        // Non-existent and non-symlink alias removal behavior.
+        let missing_alias = tmp.path().join("missing-alias");
+        assert!(remove_owned_alias(&missing_alias, Path::new("/tmp/x")).is_ok());
+        let plain_file = tmp.path().join("plain-file");
+        std::fs::write(&plain_file, "data").unwrap();
+        assert!(remove_owned_alias(&plain_file, Path::new("/tmp/x")).is_err());
+
+        // Symlinked parent directory is rejected by publish_alias_atomic.
+        #[cfg(unix)]
+        {
+            let real_dir = tmp.path().join("real-parent");
+            std::fs::create_dir_all(&real_dir).unwrap();
+            let linked_parent = tmp.path().join("linked-parent");
+            std::os::unix::fs::symlink(&real_dir, &linked_parent).unwrap();
+            let err = publish_alias_atomic(&linked_parent, "tool", &real_dir, false).unwrap_err();
+            assert_eq!(err.0, SessionImageMountErrorKind::Unauthorized);
+        }
     }
 }

@@ -13,8 +13,7 @@ run(({ evidence }) => {
 
   // Server-embedded and Standalone clients, one fixture contribution, with the
   // offline/wrong-target/unknown-Session/conflicting/stale negative paths.
-  const routing = crateTests(
-    'nession-mcp',
+  const routing = crateTests('nession-workspace-tests',
     ['--test', 'integration', 'standalone::extension_tool_routes_to_the_named_agent_across_hosts'],
     900000,
     env,

@@ -24,8 +24,7 @@ run(({ evidence }) => {
     900000,
     isolatedTmuxEnv('nession-565-sc08-agent'),
   );
-  const standalone = crateTests(
-    'nession-mcp',
+  const standalone = crateTests('nession-workspace-tests',
     ['--test', 'integration', 'standalone::standalone_host_serves_cluster_and_node_tools_over_its_own_endpoint'],
     900000,
     isolatedTmuxEnv('nession-565-sc08-node'),

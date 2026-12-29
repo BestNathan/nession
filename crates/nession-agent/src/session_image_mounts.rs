@@ -3706,3 +3706,277 @@ mod tests {
         assert!(shared.snapshot().is_empty());
     }
 }
+
+#[cfg(test)]
+mod cross_platform_coverage_tests {
+    use super::*;
+    use crate::mount_store::sanitize_instance_segment;
+
+    fn new_manager(dir: &Path) -> Arc<SessionImageMountManager> {
+        #[cfg(target_os = "linux")]
+        {
+            SessionImageMountManager::new_with_paths(
+                AgentMountPaths::from_root(dir.to_path_buf()),
+                "agent-test".to_string(),
+                None,
+                None,
+                false,
+            )
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            SessionImageMountManager::new_with_paths(
+                AgentMountPaths::from_root(dir.to_path_buf()),
+                "agent-test".to_string(),
+                None,
+                false,
+            )
+        }
+    }
+
+    fn session_binding(
+        id: &str,
+        session_name: &str,
+        instance_id: &str,
+        alias: &str,
+        physical_path: &Path,
+        access_path: &Path,
+    ) -> MountBindingRecord {
+        MountBindingRecord {
+            schema_version: MOUNT_RECORD_SCHEMA_VERSION,
+            binding_id: id.to_string(),
+            consumer_id: format!("session:{instance_id}:{id}"),
+            owner_type: MountOwnerType::Session,
+            agent_id: "agent-test".to_string(),
+            namespace_id: current_namespace_id(),
+            session_name: Some(session_name.to_string()),
+            session_instance_id: Some(instance_id.to_string()),
+            alias: Some(alias.to_string()),
+            image_ref: Some("ghcr.io/nession/tool:1.0".to_string()),
+            image_digest: "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+                .to_string(),
+            resolved_manifest_digest: Some(
+                "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+                    .to_string(),
+            ),
+            mount_digest: "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+                .to_string(),
+            component_digests: vec![],
+            generation: Some("gen-1".to_string()),
+            physical_path: physical_path.to_string_lossy().into_owned(),
+            access_path: access_path.to_string_lossy().into_owned(),
+            alias_path: Some(access_path.to_string_lossy().into_owned()),
+            source: SessionImageMountSource::Manual,
+            role: SessionImageMountRole::Toolchain,
+            capability_id: None,
+            capability_pid: None,
+            lifecycle: MountLifecycle::Durable,
+            desired_state: "mounted".to_string(),
+            observed_state: MountObservedState::Ready,
+            observed_error: None,
+            revision: 1,
+            request_id: format!("req-{id}"),
+            created_via: Some("cli".to_string()),
+            env_activated: false,
+            env_bin_paths: vec![],
+            created_at: 100,
+            updated_at: 100,
+            legacy_receipt: false,
+        }
+    }
+
+    #[test]
+    fn bindings_operations_observations_env_bins_and_receipt_index_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = new_manager(dir.path());
+        assert_eq!(mgr.agent_id(), "agent-test");
+
+        let phys = dir.path().join("phys-tool");
+        std::fs::create_dir_all(phys.join("bin")).unwrap();
+        let access = dir.path().join("virtual/tool");
+
+        // validate_alias & sanitize_instance_segment
+        assert_eq!(
+            SessionImageMountManager::validate_alias("tool-1").unwrap(),
+            "tool-1"
+        );
+        assert!(SessionImageMountManager::validate_alias("../escape").is_err());
+        assert!(sanitize_instance_segment("inst_01").is_ok());
+        assert!(sanitize_instance_segment("../bad").is_err());
+
+        // Missing operation returns NotFound.
+        let missing_op = mgr.get_operation("op-missing");
+        assert!(!missing_op.success);
+        assert_eq!(
+            missing_op.error_kind,
+            Some(SessionImageMountErrorKind::NotFound)
+        );
+
+        // Record and read back an operation.
+        mgr.record_operation(MountOperationRecord {
+            schema_version: MOUNT_RECORD_SCHEMA_VERSION,
+            operation_id: "op-1".to_string(),
+            request_id: "req-op-1".to_string(),
+            owner_scope_key: "agent:agent-test".to_string(),
+            owner_type: MountOwnerType::Agent,
+            agent_id: "agent-test".to_string(),
+            session_instance_id: None,
+            payload_fingerprint: "sha256:abc".to_string(),
+            action: "mount".to_string(),
+            binding_id: Some("b-sess-1".to_string()),
+            observed_state: MountObservedState::Ready,
+            revision: Some(1),
+            observed_at: 100,
+            error: None,
+            error_kind: None,
+        });
+        let found_op = mgr.get_operation("op-1");
+        assert!(found_op.success);
+        assert_eq!(found_op.operation.unwrap().operation_id, "op-1");
+
+        // Index a session binding, discover bin paths, activate env, and observe.
+        let b1 = session_binding("b-sess-1", "sess-a", "inst-a", "tool-a", &phys, &access);
+        {
+            let mut guard = lock(&mgr.leases);
+            SessionImageMountManager::index_binding_locked(&mut guard, b1.clone());
+        }
+        let bins = mgr.discover_binding_bin_paths("b-sess-1");
+        assert_eq!(
+            bins,
+            vec![access.join("bin").to_string_lossy().into_owned()]
+        );
+        assert!(mgr.discover_binding_bin_paths("b-missing").is_empty());
+
+        mgr.set_session_binding_env_state("b-sess-1", true, bins.clone());
+        assert_eq!(mgr.active_session_env_bin_paths("inst-a"), bins);
+        assert!(mgr.active_session_env_bin_paths("inst-other").is_empty());
+
+        let obs_sess = mgr.observe_session_mounts("sess-a", "inst-a", None);
+        assert!(obs_sess.success);
+        assert_eq!(obs_sess.uses.len(), 1);
+        assert_eq!(obs_sess.uses[0].binding_id.as_deref(), Some("b-sess-1"));
+
+        // Index an agent binding and observe agent mounts.
+        let mut agent_rec = b1.clone();
+        agent_rec.binding_id = "b-agent-1".to_string();
+        agent_rec.owner_type = MountOwnerType::Agent;
+        agent_rec.session_name = None;
+        agent_rec.session_instance_id = None;
+        agent_rec.alias = Some("agent-tool".to_string());
+        agent_rec.request_id = "req-agent-1".to_string();
+        {
+            let mut guard = lock(&mgr.leases);
+            SessionImageMountManager::index_binding_locked(&mut guard, agent_rec.clone());
+        }
+        let obs_agent = mgr.observe_agent_mounts();
+        assert!(obs_agent.success);
+        assert!(obs_agent
+            .bindings
+            .iter()
+            .any(|b| b.binding_id == "b-agent-1"));
+
+        // Capability receipt write/register/remove lifecycle.
+        let cap_receipt = SessionImageMountReceipt {
+            mount_id: "cap-1".to_string(),
+            consumer_id: "cap:inst-a:cap-1".to_string(),
+            session_name: "sess-a".to_string(),
+            session_instance_id: "inst-a".to_string(),
+            request_id: "req-cap-1".to_string(),
+            image_digest: "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+                .to_string(),
+            resolved_manifest_digest: None,
+            mount_digest: "sha256:5555555555555555555555555555555555555555555555555555555555555555"
+                .to_string(),
+            component_digests: vec![],
+            generation: "gen-cap".to_string(),
+            physical_path: phys.to_string_lossy().into_owned(),
+            alias: Some("cap-tool".to_string()),
+            alias_path: Some(access.to_string_lossy().into_owned()),
+            source: SessionImageMountSource::Capability,
+            role: SessionImageMountRole::Directory,
+            capability_id: Some("cap-id".to_string()),
+            capability_pid: Some(42),
+            created_at: 200,
+        };
+        mgr.register_capability_receipt(cap_receipt.clone())
+            .unwrap();
+        assert!(mgr.receipt_path("cap-1").exists());
+        mgr.remove_from_table(&cap_receipt);
+        mgr.remove_receipt("cap-1");
+        assert!(!mgr.receipt_path("cap-1").exists());
+
+        // Unindex both bindings cleanly.
+        {
+            let mut guard = lock(&mgr.leases);
+            SessionImageMountManager::unindex_binding_locked(&mut guard, &b1);
+            SessionImageMountManager::unindex_binding_locked(&mut guard, &agent_rec);
+        }
+        assert!(mgr
+            .observe_session_mounts("sess-a", "inst-a", None)
+            .uses
+            .is_empty());
+        assert!(mgr.observe_agent_mounts().bindings.is_empty());
+
+        // infer_sandbox_role_from_policy fallback.
+        let exec = nession_sandbox::ExecutionRecord {
+            execution_id: "ex-1".to_string(),
+            session_name: "sess-a".to_string(),
+            instance_id: "inst-a".to_string(),
+            backend: "test".to_string(),
+            policy_digest: "sha256:0".to_string(),
+            created_at: 1,
+            pane_pid: None,
+            pane_id: None,
+            window_id: None,
+            working_dir: dir.path().to_string_lossy().into_owned(),
+            effective_policy: None,
+            channel_dir: None,
+            mounts: vec![],
+            shared_mounts: vec![],
+            overlay: None,
+            transient_rootfs: None,
+            recovery_pending: false,
+            mechanisms: vec![],
+            warnings: vec![],
+            proxy_endpoint: None,
+            native_window_id: None,
+            native_pane_id: None,
+            cgroup_path: None,
+            execution_dir: dir.path().to_string_lossy().into_owned(),
+            restricted_network: false,
+            agent_pid: std::process::id(),
+        };
+        assert_eq!(
+            infer_sandbox_role_from_policy(&exec, "sha256:9999"),
+            SessionImageMountRole::Directory
+        );
+
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(
+                classify_mount_error("erofsfuse missing"),
+                SessionImageMountErrorKind::Unsupported
+            );
+            assert_eq!(
+                classify_mount_error("device EBUSY"),
+                SessionImageMountErrorKind::Busy
+            );
+            assert_eq!(
+                classify_mount_error("outside authorized root"),
+                SessionImageMountErrorKind::Unauthorized
+            );
+            assert_eq!(
+                classify_mount_error("other error"),
+                SessionImageMountErrorKind::Failed
+            );
+            assert_eq!(
+                mount_state_label(nession_erofs::mount_manager::MountState::Mounted),
+                "mounted"
+            );
+            assert_eq!(
+                mount_state_label(nession_erofs::mount_manager::MountState::Unmounted),
+                "unmounted"
+            );
+        }
+    }
+}

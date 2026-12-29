@@ -8,4 +8,3 @@ mod oauth;
 mod oauth_telemetry;
 mod protocol;
 mod skills;
-mod standalone;

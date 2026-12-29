@@ -52,11 +52,8 @@ uuid.workspace = true
 # boundary's own code ever needs it, that is the signal it has started owning a
 # Server instead of talking to one.
 [dev-dependencies]
-nession-server = { path = "../nession-server" }
-nession-common = { path = "../nession-common" }
-# The Agent-management connection needs a real Agent to prove the typed
-# `agent.session.*` calls and the operator credential handshake.
-nession-agent = { path = "../nession-agent" }
+# Cross-crate `against_agent` and `against_server` integration tests live in
+# `crates/nession-workspace-tests` (#5777 M5b) to keep the workspace graph acyclic.
 tempfile = "3"
 rand.workspace = true
 

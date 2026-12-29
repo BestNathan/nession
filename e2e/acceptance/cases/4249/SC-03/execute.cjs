@@ -39,7 +39,7 @@ if (!capabilities.backend || !capabilities.erofs) {
     const sha = targetSha();
     const output = checked(
       'cargo',
-      ['test', '-p', 'nession-agent', '--test', 'toolchain_chain', TEST, '--', '--ignored', '--exact', '--nocapture'],
+      ['test', '-p', 'nession-workspace-tests', '--test', 'toolchain_chain', TEST, '--', '--ignored', '--exact', '--nocapture'],
       110000,
       { NESSION_SANDBOX_BRIDGE_BIN: path.resolve('target/debug/nession-agent') },
     );

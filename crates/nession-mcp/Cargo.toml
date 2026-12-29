@@ -95,13 +95,8 @@ rmcp = { version = "3.9.0", default-features = false, features = [
     "client",
     "transport-streamable-http-client-reqwest",
 ] }
-# A real Server proves the standalone path end to end. Dev-only, so the
-# shipped library still cannot name a provider.
-nession-server = { path = "../nession-server" }
-nession-common = { path = "../nession-common" }
-nession-agent = { path = "../nession-agent" }
-nession-agy = { path = "../nession-agy" }
-nession-coding-agent = { path = "../nession-coding-agent" }
+# Cross-crate standalone tests live in `crates/nession-workspace-tests` (#5777 M5b)
+# so this crate has zero dev-dependency cycles back into hosts or providers.
 axum.workspace = true
 opentelemetry-proto.workspace = true
 prost.workspace = true

@@ -5,7 +5,7 @@ run(({ evidence }) => {
   const sha = targetSha();
   const intProof = 'timer_session_executor::timer_5675_sc03_new_session_lineage_and_server_projection';
   const out = checked('cargo', [
-    'test', '-p', 'nession-server', '--test', 'integration', intProof, '--', '--exact',
+    'test', '-p', 'nession-workspace-tests', '--test', 'integration', intProof, '--', '--exact',
   ], 600000, { CARGO_BUILD_JOBS: '2' });
   assertRan(out, [intProof]);
   evidence.push({

@@ -9,7 +9,7 @@ const { run, targetSha, crateTests, assertRan, isolatedTmuxEnv } =
 run(({ evidence }) => {
   const sha = targetSha();
   const out = crateTests(
-    'nession-mcp',
+    'nession-workspace-tests',
     ['--test', 'integration', 'session_metadata_tools_share_owner_truth_across_hosts'],
     110000,
     isolatedTmuxEnv('nession-4007-sc02-hosts'),

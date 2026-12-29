@@ -3,8 +3,7 @@ const { run, targetSha, assertRan, crateTests } = require('../../../shared/contr
 
 run(({ evidence }) => {
   const sha = targetSha();
-  const out = crateTests(
-    'nession-server',
+  const out = crateTests('nession-workspace-tests',
     ['--locked', '--test', 'integration', 'telemetry_capability::sc06_security_negative_cases_and_fault_isolation'],
     600_000,
   );

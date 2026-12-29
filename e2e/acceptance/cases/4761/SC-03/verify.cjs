@@ -60,8 +60,7 @@ run(({ evidence }) => {
 
   // The same real fixture also exercises a duplicate-name Project create: the
   // refusal leaves the live incarnation and its committed record unchanged.
-  const runtime = crateTests(
-    'nession-mcp',
+  const runtime = crateTests('nession-workspace-tests',
     [
       '--test',
       'integration',
@@ -78,7 +77,7 @@ run(({ evidence }) => {
   // tests are the existing #4081 rollback/fencing contract this route reuses.
   const owner = crateTests(
     'nession-agent',
-    ['--lib', 'metadata_create_tests'],
+    ['--test', 'tmux_runtime', 'metadata_create_tests'],
     600_000,
     env,
   );
@@ -89,7 +88,7 @@ run(({ evidence }) => {
 
   const fencing = crateTests(
     'nession-agent',
-    ['--lib', 'initial_metadata_is_fenced_to_the_incarnation_it_was_created_with'],
+    ['--test', 'tmux_runtime', 'initial_metadata_is_fenced_to_the_incarnation_it_was_created_with'],
     600_000,
     env,
   );
@@ -115,7 +114,7 @@ run(({ evidence }) => {
   // silently creating a Native Session that the Server would record as ready.
   const peer = crateTests(
     'nession-agent',
-    ['--lib', 'a_managed_create_without_a_sandbox_runtime_is_refused_not_created_native'],
+    ['--test', 'tmux_runtime', 'a_managed_create_without_a_sandbox_runtime_is_refused_not_created_native'],
     600_000,
     env,
   );

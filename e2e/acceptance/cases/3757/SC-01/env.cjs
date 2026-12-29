@@ -9,7 +9,7 @@ run(({ evidence }) => {
   checked('tmux', ['-V'], 5000);
   const out = crateTests(
     'nession-agent',
-    ['--lib', 'mcp_token_profile_materializes_in_real_tmux_without_spoofing_identity'],
+    ['--test', 'tmux_runtime', 'mcp_token_profile_materializes_in_real_tmux_without_spoofing_identity'],
     110000,
     isolatedTmuxEnv('nession-3757-sc01-env'),
   );

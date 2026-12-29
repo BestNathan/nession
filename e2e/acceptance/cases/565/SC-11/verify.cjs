@@ -26,8 +26,8 @@ run(({ evidence }) => {
   );
   assertRan(agent, ['mcp::agent_mcp_serves_local_tools_and_reports_a_missing_server']);
   const standalone = crateTests(
-    'nession-mcp',
-    ['--test', 'integration'],
+    'nession-workspace-tests',
+    ['--test', 'integration', 'standalone::'],
     900000,
     isolatedTmuxEnv('nession-565-sc11-node'),
   );

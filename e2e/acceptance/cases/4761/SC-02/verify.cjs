@@ -27,8 +27,7 @@ run(({ evidence }) => {
     'tools::nession_session_create::tests::the_success_schema_publishes_the_committed_identity_and_context',
   ]);
 
-  const runtime = crateTests(
-    'nession-mcp',
+  const runtime = crateTests('nession-workspace-tests',
     [
       '--test',
       'integration',

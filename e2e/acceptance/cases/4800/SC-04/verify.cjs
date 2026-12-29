@@ -21,7 +21,7 @@ run(({ evidence }) => {
   ]);
   const agentOut = crateTests(
     'nession-agent',
-    ['--lib', 'tmux::env::tests::env_baseline_sc04_'],
+    ['--test', 'tmux_runtime', 'tmux::env::tests::env_baseline_sc04_'],
     900000,
     isolatedTmuxEnv('nession-4800-sc04-agent'),
   );

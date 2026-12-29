@@ -272,6 +272,7 @@ impl FakeTmux {
     }
 
     /// Recorded stdin payloads for `source-file -` calls, in call order.
+    #[allow(dead_code)]
     pub(crate) fn stdins(&self) -> Vec<String> {
         let mut out = Vec::new();
         for n in 0.. {

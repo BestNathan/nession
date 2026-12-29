@@ -32,7 +32,7 @@ run(({ evidence }) => {
   ]);
   const delivery = crateTests(
     'nession-agent',
-    ['--lib', 'claude_control::submit_delivery_tests::'],
+    ['--test', 'tmux_runtime', 'claude_control::submit_delivery_tests::'],
     600000,
     isolatedTmuxEnv('nession-4665-sc01-delivery'),
   );

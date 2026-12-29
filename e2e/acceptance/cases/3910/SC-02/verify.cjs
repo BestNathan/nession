@@ -30,8 +30,7 @@ run(({ evidence }) => {
     'a_malformed_project_identity_never_reaches_the_backend',
   ]);
 
-  const runtime = crateTests(
-    'nession-mcp',
+  const runtime = crateTests('nession-workspace-tests',
     [
       '--test',
       'integration',

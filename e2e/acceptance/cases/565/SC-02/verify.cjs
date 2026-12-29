@@ -7,8 +7,7 @@ const { run, targetSha, checked, crateTests, assertRan, isolatedTmuxEnv } = requ
 run(({ evidence }) => {
   const sha = targetSha();
   checked('cargo', ['build', '-p', 'nession-mcp', '--bin', 'nession-mcp'], 600000);
-  const out = crateTests(
-    'nession-mcp',
+  const out = crateTests('nession-workspace-tests',
     ['--test', 'integration', 'standalone::standalone_host_serves_cluster_and_node_tools_over_its_own_endpoint'],
     900000,
     isolatedTmuxEnv('nession-565-sc02'),

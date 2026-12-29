@@ -9,8 +9,7 @@ const TEST = 'standalone::session_metadata_creation_is_equivalent_across_hosts';
 
 run(({ evidence }) => {
   const sha = targetSha();
-  const out = crateTests(
-    'nession-mcp',
+  const out = crateTests('nession-workspace-tests',
     ['--test', 'integration', TEST],
     300000,
     isolatedTmuxEnv('nession-4081-sc02-hosts'),

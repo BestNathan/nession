@@ -1261,3 +1261,180 @@ mod tests {
         assert!(runtime.executions.lock().expect("executions").is_empty());
     }
 }
+
+#[cfg(test)]
+mod cross_platform_tests {
+    use super::*;
+    use crate::workspace_manager::WorkspaceUseGuard;
+    use nession_protocol::contracts::sandbox::v1::SandboxPolicy;
+
+    fn test_settings(dir: &std::path::Path) -> SandboxSettings {
+        SandboxSettings::new(
+            dir.join("state"),
+            PathBuf::from("/usr/bin/true"),
+            PathBuf::from("bwrap"),
+            PathBuf::from("/usr/bin/sandbox-exec"),
+        )
+    }
+
+    fn sample_record(
+        dir: &std::path::Path,
+        execution_id: &str,
+        session_name: &str,
+        instance_id: &str,
+        pane_id: Option<&str>,
+        pane_pid: Option<u32>,
+    ) -> ExecutionRecord {
+        ExecutionRecord {
+            execution_id: execution_id.to_string(),
+            session_name: session_name.to_string(),
+            instance_id: instance_id.to_string(),
+            backend: "test-backend".to_string(),
+            policy_digest: "sha256:0".to_string(),
+            created_at: 1,
+            pane_pid,
+            pane_id: pane_id.map(str::to_string),
+            window_id: Some("@1".to_string()),
+            working_dir: dir.to_string_lossy().into_owned(),
+            effective_policy: None,
+            channel_dir: None,
+            mounts: Vec::new(),
+            shared_mounts: Vec::new(),
+            overlay: None,
+            transient_rootfs: None,
+            recovery_pending: false,
+            mechanisms: Vec::new(),
+            warnings: Vec::new(),
+            proxy_endpoint: None,
+            native_window_id: None,
+            native_pane_id: None,
+            cgroup_path: None,
+            execution_dir: dir.join(execution_id).to_string_lossy().into_owned(),
+            restricted_network: false,
+            agent_pid: std::process::id(),
+        }
+    }
+
+    #[test]
+    fn tracker_queries_keys_retry_backoff_and_recent_enter_bounds() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let runtime = SandboxRuntime::new(test_settings(dir.path()));
+
+        assert_eq!(cleanup_retry_delay(1), CLEANUP_RETRY_BASE);
+        assert_eq!(cleanup_retry_delay(2), CLEANUP_RETRY_BASE * 2);
+        assert_eq!(cleanup_retry_delay(20), CLEANUP_RETRY_MAX);
+
+        let pane_rec = sample_record(dir.path(), "ex-pane", "s1", "i1", Some("%10"), Some(100));
+        let legacy_rec = sample_record(dir.path(), "ex-legacy", "s1", "i1", None, Some(200));
+        let other_inst = sample_record(dir.path(), "ex-other", "s1", "i2", Some("%20"), Some(300));
+        let pending_rec =
+            sample_record(dir.path(), "ex-pending", "s1", "i1", Some("%30"), Some(400));
+
+        assert_eq!(execution_key(&pane_rec), "pane:%10");
+        assert_eq!(execution_key(&legacy_rec), "session:s1");
+        assert!(!record_uses_workspace(&pane_rec, dir.path()));
+
+        let ws_dir = dir.path().join("ws");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        let mut with_ws = pane_rec.clone();
+        with_ws.effective_policy = Some(
+            serde_json::from_value::<SandboxPolicy>(serde_json::json!({
+                "enabled": true,
+                "filesystem": {
+                    "access": { "read": [], "write": [] },
+                    "composition": {
+                        "workspace": {
+                            "write": ws_dir.to_string_lossy().into_owned()
+                        }
+                    }
+                }
+            }))
+            .expect("valid workspace policy"),
+        );
+        assert!(record_uses_workspace(&with_ws, &ws_dir));
+        assert!(!record_uses_workspace(&with_ws, dir.path()));
+
+        {
+            let mut execs = runtime.executions.lock().unwrap();
+            execs.insert(
+                execution_key(&pane_rec),
+                TrackedExecution::Recovered(Box::new(pane_rec.clone())),
+            );
+            execs.insert(
+                execution_key(&legacy_rec),
+                TrackedExecution::Recovered(Box::new(legacy_rec.clone())),
+            );
+            execs.insert(
+                execution_key(&other_inst),
+                TrackedExecution::Recovered(Box::new(other_inst.clone())),
+            );
+            execs.insert(
+                execution_key(&pending_rec),
+                TrackedExecution::CleanupPending {
+                    record: Box::new(pending_rec.clone()),
+                    attempts: 2,
+                    next_attempt: Instant::now() + Duration::from_secs(60),
+                },
+            );
+        }
+
+        assert!(runtime.is_tracked("s1"));
+        assert!(!runtime.is_tracked("missing"));
+        assert_eq!(
+            runtime
+                .execution_for_pane("s1", "%10")
+                .map(|r| r.execution_id),
+            Some("ex-pane".to_string())
+        );
+        assert!(runtime.execution_for_pane("s1", "%99").is_none());
+        assert_eq!(
+            runtime
+                .legacy_execution_for_pane("s1", Some(200))
+                .map(|r| r.execution_id),
+            Some("ex-legacy".to_string())
+        );
+        assert!(runtime.legacy_execution_for_pane("s1", None).is_none());
+        assert_eq!(runtime.sandbox_panes("s1").len(), 3);
+
+        let inc_ids: Vec<String> = runtime
+            .executions_for_session_incarnation("s1", "i1")
+            .into_iter()
+            .map(|r| r.execution_id)
+            .collect();
+        assert_eq!(inc_ids.len(), 2);
+        assert!(inc_ids.contains(&"ex-pane".to_string()));
+        assert!(inc_ids.contains(&"ex-legacy".to_string()));
+        assert!(!inc_ids.contains(&"ex-pending".to_string()));
+
+        assert!(runtime.cleanup_pane("s1", "%999").unwrap().is_none());
+        assert!(runtime.cleanup_entry("pane:%999").unwrap().is_none());
+        assert_eq!(
+            runtime
+                .cleanup_pane("s1", "%10")
+                .unwrap()
+                .unwrap()
+                .execution_id,
+            "ex-pane"
+        );
+        assert_eq!(runtime.cleanup_session("s1").unwrap(), 3);
+        assert!(!runtime.is_tracked("s1"));
+
+        // action_failure + recent_enter eviction past RECENT_ENTER_LIMIT.
+        let fail = action_failure(SandboxActionErrorKind::Unavailable, "sandbox unavailable");
+        assert!(!fail.success);
+        assert_eq!(fail.error_kind, Some(SandboxActionErrorKind::Unavailable));
+        for i in 0..(RECENT_ENTER_LIMIT + 3) {
+            runtime.remember_enter(&format!("enter-{i}"), fail.clone());
+        }
+        assert!(runtime.recent_enter("enter-0").is_none());
+        assert!(runtime
+            .recent_enter(&format!("enter-{}", RECENT_ENTER_LIMIT + 2))
+            .is_some());
+
+        // Workspace use guard reports unused when no active execution references the workspace.
+        let guard = SandboxWorkspaceUse::new(Arc::clone(&runtime));
+        let obs = guard.observe_workspace("ws-1", &ws_dir);
+        assert!(obs.in_use.is_none());
+        assert!(obs.consumers.is_empty());
+    }
+}

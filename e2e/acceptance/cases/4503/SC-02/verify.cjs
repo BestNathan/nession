@@ -30,7 +30,7 @@ run(({ evidence }) => {
     assertRan(crateTests('nession-agent', ['--test', 'integration', test], 900_000), [test]);
   }
   for (const test of SERVER) {
-    assertRan(crateTests('nession-server', ['--test', 'integration', test], 900_000), [test]);
+    assertRan(crateTests('nession-workspace-tests', ['--test', 'integration', test], 900_000), [test]);
   }
   evidence.push({
     type: 'runtime',

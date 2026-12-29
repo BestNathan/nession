@@ -45,7 +45,8 @@ mod redact;
 mod linux;
 
 #[cfg(target_os = "macos")]
-mod macos;
+#[doc(hidden)]
+pub mod macos;
 
 /// Hard bound on processes in one Session snapshot.
 const MAX_PROCESSES: usize = 512;
@@ -109,13 +110,16 @@ impl ProcessTty {
 }
 
 /// Static facts one platform read can produce for one process.
-struct ProcessFacts {
+#[doc(hidden)]
+pub struct ProcessFacts {
     ppid: Option<u32>,
     pgid: Option<u32>,
     sid: Option<u32>,
     tty: Option<ProcessTty>,
-    start_time_ms: Option<i64>,
-    rss_bytes: Option<u64>,
+    #[doc(hidden)]
+    pub start_time_ms: Option<i64>,
+    #[doc(hidden)]
+    pub rss_bytes: Option<u64>,
     threads: Option<u32>,
 }
 
@@ -139,7 +143,8 @@ struct Sample {
 }
 
 /// Native start identity for a local PID. The units are platform-specific.
-pub(crate) fn process_start(pid: u32) -> Option<(u64, u64)> {
+#[doc(hidden)]
+pub fn process_start(pid: u32) -> Option<(u64, u64)> {
     #[cfg(target_os = "linux")]
     return linux::process_start(pid);
     #[cfg(target_os = "macos")]
@@ -264,7 +269,8 @@ impl ProcessTable {
 /// Agent's private tmux server. A Session with no Panes is an error, because
 /// "no such Session" and "a Session with an empty process tree" are different
 /// answers.
-pub(crate) async fn discover_session_processes(
+#[doc(hidden)]
+pub async fn discover_session_processes(
     tmux: &TmuxDep,
     session_name: &str,
 ) -> Result<ProcessSnapshot> {
@@ -278,7 +284,8 @@ pub(crate) async fn discover_session_processes(
 }
 
 /// The synchronous half: membership, sampling, projection.
-fn discover_panes(
+#[doc(hidden)]
+pub fn discover_panes(
     session_name: &str,
     panes: Vec<nession_tmux::PaneSummary>,
 ) -> Result<ProcessSnapshot> {
@@ -836,17 +843,20 @@ fn platform_name() -> &'static str {
 }
 
 #[cfg(target_os = "linux")]
-fn platform_table() -> Option<HashMap<u32, ProcessFacts>> {
+#[doc(hidden)]
+pub fn platform_table() -> Option<HashMap<u32, ProcessFacts>> {
     linux::table().ok()
 }
 
 #[cfg(target_os = "macos")]
-fn platform_table() -> Option<HashMap<u32, ProcessFacts>> {
+#[doc(hidden)]
+pub fn platform_table() -> Option<HashMap<u32, ProcessFacts>> {
     macos::table().ok()
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn platform_table() -> Option<HashMap<u32, ProcessFacts>> {
+#[doc(hidden)]
+pub fn platform_table() -> Option<HashMap<u32, ProcessFacts>> {
     None
 }
 

@@ -12,7 +12,7 @@ run(({ evidence }) => {
   const sha = targetSha();
   const env = isolatedTmuxEnv('nession-3264-sc04');
 
-  const standalone = crateTests('nession-mcp', ['--test', 'integration', 'standalone::'], 900000, env);
+  const standalone = crateTests('nession-workspace-tests', ['--test', 'integration', 'standalone::'], 900000, env);
   assertRan(standalone, [
     'standalone::standalone_routes_agent_session_tools_through_the_server',
     'standalone::standalone_direct_agent_mode_uses_the_real_agent_tmux',

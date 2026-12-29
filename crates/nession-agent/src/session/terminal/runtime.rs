@@ -58,7 +58,8 @@ pub(crate) async fn close(backend: &SharedBackend) -> anyhow::Result<()> {
 pub(crate) type OutputChunk = (Vec<u8>, u64, u64);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum SubscriberEvent {
+#[doc(hidden)]
+pub enum SubscriberEvent {
     Output(OutputChunk),
     Resize {
         cols: u16,
