@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Nession · Worker V1 · Reusable Execution Configuration Templates (#5770)</title>
+<link rel="stylesheet" href="../prototype-frame-2758/frame.css">
+<link rel="stylesheet" href="./styles.css">
+</head>
+<body data-nession-prototype-frame="v1">
+<div class="np-page" data-np-root>
+  <header class="np-overview">
+    <nav class="np-breadcrumb" aria-label="Prototype navigation">
+      <a data-nession-gallery-link href="../../#/prototypes">← Nession / Prototypes</a><span>·</span><span>Worker V1</span>
+    </nav>
+    <span class="np-eyebrow">WORKER / EXECUTION TEMPLATE</span>
+    <div class="np-header-main">
+      <div>
+        <h1 class="np-title">Workers V1 · Reusable Execution Configuration Templates</h1>
+        <p class="np-subtitle">Worker 是可复用的标准化执行配置模板：可选关联 Project 或直接指定 Agent + 目录，选择 Provider、运行模式与基础提示词；model / account / 凭据统一由 <code>#170</code> ENV 抽象管理。关联 <code>#2541</code> Work 时自动实时拼装 <code>## Work Context</code> 并建立 M:N 绑定。</p>
+      </div>
+      <div class="np-links">
+        <a href="https://github.com/BestNathan/nession/issues/5770" target="_blank" rel="noopener noreferrer">Issue #5770</a>
+        <a href="https://github.com/BestNathan/nession/issues/5771" target="_blank" rel="noopener noreferrer">Timer #5771</a>
+        <a data-nession-source-link href="https://github.com/BestNathan/nession/tree/prototype" target="_blank" rel="noopener noreferrer">View source</a>
+      </div>
+    </div>
+    <div class="np-meta">
+      <span>Surface: <strong>WorkspaceShell → Workers / Work</strong></span>
+      <span>Target: <strong>Project (optional) | Direct</strong></span>
+      <span>ENV owner: <strong>#170 (no model/account fields)</strong></span>
+      <span>Fidelity: <strong>Interactive mock, no API</strong></span>
+    </div>
+  </header>
+
+  <main>
+    <section class="np-preview" aria-label="Interactive Worker V1 prototype">
+      <div class="np-section-heading">
+        <div>
+          <h2>1:1 CSS px · Workers Workspace capability</h2>
+          <p>仅框内区域属于产品 UI。调整宽度不会缩放像素；外部模拟场景控制位于下方独立区域。</p>
+        </div>
+        <div class="np-preview-toolbar" aria-label="Viewport controls">
+          <button type="button" data-np-size="1180" aria-pressed="true">Web 1180</button>
+          <button type="button" data-np-size="1024">Web 1024</button>
+          <button type="button" data-np-size="430">App 430</button>
+          <button type="button" data-np-size="390">App 390</button>
+          <button type="button" data-np-size="375">App 375</button>
+          <button type="button" data-np-reset>Reset</button>
+        </div>
+      </div>
+
+      <div class="np-stage">
+        <div class="np-device" data-np-device style="--np-device-width:1180px;--np-device-height:740px">
+          <div id="worker-product" class="w-product" aria-label="Nession Worker V1 Workspace capability"></div>
+        </div>
+      </div>
+      <p class="np-stage-label" data-np-current-size>1180 CSS px · 1:1</p>
+
+      <div class="np-fixtures" aria-label="External scenario controls">
+        <span class="np-fixtures-title">Scenarios (mock only)</span>
+        <button type="button" data-fixture="normal" aria-pressed="true">Ready (Projects + Work)</button>
+        <button type="button" data-fixture="github-offline">GitHub Work offline (fail-closed)</button>
+        <button type="button" data-fixture="empty">Empty Workers</button>
+      </div>
+    </section>
+
+    <section class="np-details" aria-label="Functional design and verification">
+      <h2>Functional design &amp; verification</h2>
+      <p class="np-details-lede">Worker V1 将“谁来干、在哪干、用什么引擎、怎么干”抽离为独立可复用对象，供手动运行、<code>#2541</code> Work 派发与 <code>#5771</code> Timer 共同复用。</p>
+      <div class="np-detail-grid">
+        <article class="np-detail">
+          <h3>关键体验路径</h3>
+          <ol class="np-steps">
+            <li>在 <strong>Workers</strong> 列表中按 Target（All / Project / Direct）筛选或搜索，点击查看 <code>ResourceDetail</code>（含 <code>worker_id@rev</code>、ENV 继承/覆写、无 model/account 字段说明、<code>{{work}}</code> 模板与派生 Session）。</li>
+            <li>点击 <strong>New Worker</strong>，在 <code>Project</code>（可选）与 <code>Direct {agent_id, working_dir}</code> 之间切换：选择 <code>Direct</code> 时自动禁用 <code>InheritProject</code> ENV，防止非法配置。</li>
+            <li>点击 <strong>Run</strong>，选择可选 Work（Nession Native 或 GitHub Issue）并填写补充提示词，实时查看 <code>PromptComposer</code> 拼装预览（原地替换 <code>{{work}}</code> 或末尾追加 <code>## Work Context</code>）。</li>
+            <li>切换外部场景为 <strong>GitHub Work offline</strong>，再次用 GitHub Work 运行，确认严格 fail-closed 报错且不创建 Session。</li>
+            <li>通过底部胶囊切换至 <strong>Work</strong> 能力，点击 <strong>Dispatch with Worker</strong>，验证一键预绑定 Work 启动托管 Session 并自动写入 M:N 关联。</li>
+            <li>编辑/删除 Worker：编辑递增 <code>revision</code>；删除需二次确认，且保留已创建的 Session 与 Work。</li>
+          </ol>
+        </article>
+        <article class="np-detail">
+          <h3>IA 归属与响应切换</h3>
+          <p><strong>Web：</strong><code>WebLayout → Sidebar (Agents + Sessions) + ShellMain → WorkspaceShell → Workers / Work</code>；底部胶囊提供能力切换与独立 Terminal 返回按钮。</p>
+          <p><strong>App：</strong><code>AppLayout → single AppPageHeader (Back + title) → WorkspaceShell → Workers / Work</code>；无重复返回按钮或嵌套 Web 侧栏。</p>
+          <p>响应式布局严格监听 <code>[data-np-device]</code> 的 <code>np:resize</code> 事件与设备当前宽度，绝不读取外层 <code>window.innerWidth</code>。</p>
+        </article>
+        <article class="np-detail">
+          <h3>核心边界决策</h3>
+          <p><strong>ENV 单一归属：</strong>Worker 表单与契约均不包含 <code>model</code> / <code>account_ref</code>，所有模型、账号及 API Key 均通过 <code>#170</code> ENV files 或 Project 默认 ENV 提供。</p>
+          <p><strong>纯引用 Work Context：</strong>不固化外部 Issue 正文到本地；运行时由单一 <code>PromptComposer</code> 实时解析并拼装，失败即终止。</p>
+        </article>
+        <article class="np-detail">
+          <h3>Fidelity 与验证说明</h3>
+          <p>本页面为纯前端内存 mock，未连接真实 Server/Agent/GitHub API，不等同于生产 Acceptance 证据。</p>
+          <p>本地校验命令：<code>node --test worker-templates-5770/smoke.test.mjs</code>；浏览器验证结果与实测尺寸见 <a href="./README.md">README.md</a>。</p>
+        </article>
+      </div>
+    </section>
+  </main>
+</div>
+<script type="module" src="./app.js"></script>
+<script defer src="../prototype-frame-2758/frame.js"></script>
+</body>
+</html>

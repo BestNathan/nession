@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Nession · Timer Multi-Execution &amp; Lifecycle (#5771)</title>
+<link rel="stylesheet" href="../prototype-frame-2758/frame.css">
+<link rel="stylesheet" href="./styles.css">
+</head>
+<body data-nession-prototype-frame="v1">
+<div class="np-page" data-np-root>
+  <header class="np-overview">
+    <nav class="np-breadcrumb" aria-label="Prototype navigation">
+      <a data-nession-gallery-link href="../../#/prototypes">← Nession / Prototypes</a><span>·</span><span>Timer Multi-Execution</span>
+    </nav>
+    <span class="np-eyebrow">TIMER / PLUGGABLE EXECUTIONS</span>
+    <div class="np-header-main">
+      <div>
+        <h1 class="np-title">Timers · Multi-Execution Architecture &amp; Lifecycle</h1>
+        <p class="np-subtitle">Timer 只负责触发时间与执行策略（Overlap / Lease / Timeout），通过单一 <code>ExecutorRegistry</code> 调度两类一等 Execution：<code>worker_execution</code>（引用 <code>#5770</code> Worker 并由 Server 预物化快照）与 <code>session_submit_execution</code>（向已有 Session 投喂提示词，永不回收）。</p>
+      </div>
+      <div class="np-links">
+        <a href="https://github.com/BestNathan/nession/issues/5771" target="_blank" rel="noopener noreferrer">Issue #5771</a>
+        <a href="https://github.com/BestNathan/nession/issues/5770" target="_blank" rel="noopener noreferrer">Worker #5770</a>
+        <a data-nession-source-link href="https://github.com/BestNathan/nession/tree/prototype" target="_blank" rel="noopener noreferrer">View source</a>
+      </div>
+    </div>
+    <div class="np-meta">
+      <span>Surface: <strong>WorkspaceShell → Timers</strong></span>
+      <span>Built-ins: <strong>worker_execution v1 · session_submit_execution v1</strong></span>
+      <span>ENV owner: <strong>#170 (no model/account fields)</strong></span>
+      <span>Fidelity: <strong>Interactive mock, no API</strong></span>
+    </div>
+  </header>
+
+  <main>
+    <section class="np-preview" aria-label="Interactive Timer multi-execution prototype">
+      <div class="np-section-heading">
+        <div>
+          <h2>1:1 CSS px · Timers Workspace capability</h2>
+          <p>仅框内区域属于产品 UI。调整宽度不会缩放像素；外部运行环境/事件模拟位于下方独立区域。</p>
+        </div>
+        <div class="np-preview-toolbar" aria-label="Viewport controls">
+          <button type="button" data-np-size="1180" aria-pressed="true">Web 1180</button>
+          <button type="button" data-np-size="1024">Web 1024</button>
+          <button type="button" data-np-size="430">App 430</button>
+          <button type="button" data-np-size="390">App 390</button>
+          <button type="button" data-np-size="375">App 375</button>
+          <button type="button" data-np-reset>Reset</button>
+        </div>
+      </div>
+
+      <div class="np-stage">
+        <div class="np-device" data-np-device style="--np-device-width:1180px;--np-device-height:760px">
+          <div id="timer-product" class="tm-product" aria-label="Nession Timer Multi-Execution Workspace capability"></div>
+        </div>
+      </div>
+      <p class="np-stage-label" data-np-current-size>1180 CSS px · 1:1</p>
+
+      <div class="np-fixtures" aria-label="External simulation controls">
+        <span class="np-fixtures-title">Scenarios (mock only)</span>
+        <button type="button" data-scenario="healthy" aria-pressed="true">All healthy</button>
+        <button type="button" data-scenario="offline">Agent offline (lease test)</button>
+        <button type="button" data-scenario="busy">Target session busy / stale</button>
+        <button type="button" data-scenario="empty">Empty timers</button>
+        <button type="button" data-sim="bump-worker">Simulate Worker update (rev +1)</button>
+        <button type="button" data-sim="quiet-terminal">Event: Quiet terminal</button>
+        <button type="button" data-sim="attention">Event: WaitingAttention</button>
+        <button type="button" data-sim="complete">Event: Completed</button>
+        <button type="button" data-sim="timeout-stop">Timeout (confirmed stopped)</button>
+        <button type="button" data-sim="timeout-ambiguous">Timeout (ambiguous)</button>
+      </div>
+    </section>
+
+    <section class="np-details" aria-label="Functional design and verification">
+      <h2>Functional design &amp; verification</h2>
+      <p class="np-details-lede">本原型对比展示了旧 <code>session</code> v1 退场后的插件化 Execution 模型，并完整演示了物化快照、离线租约、<code>#5581</code> 事件完结闭环与 9 条件安全回收。</p>
+      <div class="np-detail-grid">
+        <article class="np-detail">
+          <h3>关键体验路径</h3>
+          <ol class="np-steps">
+            <li>点击 <strong>New Timer</strong>，在 <strong>Worker Execution</strong> 与 <strong>Session Submit Execution</strong> 之间切换：前者只需引用 Worker 并选择 <code>follow_latest</code> / <code>pinned</code>，后者绑定既有 Session 的 <code>instance_id</code> 与真实 <code>runtime_instance_id</code>（均无 <code>model</code> / <code>account_ref</code> 字段）。</li>
+            <li>在外部模拟条点击 <strong>Simulate Worker update</strong>：观察 <code>follow_latest</code> 的 Timer 自动重物化到新 revision，而 <code>pinned</code> 的 Timer 严格锁定旧 revision。</li>
+            <li>切换到 <strong>Agent offline</strong> 后点 <code>Run Now</code>：<code>OfflineAllowed</code> Timer 依赖本地物化快照照常运行；<code>OnlineRequired</code> Timer 明确 <code>Blocked</code>。</li>
+            <li>运行 <code>worker_execution</code> 后依次触发 <strong>Quiet terminal</strong>（确认始终保持 <code>Running</code>，绝不误判完成）、<strong>WaitingAttention</strong>、<strong>Completed</strong>（触发 9 条件回收为 <code>Reclaimed</code>；若此前点了 <strong>Keep Session</strong> 则为 <code>DetachedKeepSession</code>）并自动拉起排队的 <code>Scheduled</code> Run。</li>
+            <li>在 <strong>Target session busy / stale</strong> 场景触发 <code>session_submit_execution</code>，确认明确拒绝注入且从不自动回收。</li>
+          </ol>
+        </article>
+        <article class="np-detail">
+          <h3>IA 归属与响应切换</h3>
+          <p><strong>Web：</strong><code>WebLayout → Sidebar + ShellMain → WorkspaceShell → Timers</code>（含底栏能力胶囊与 Terminal 返回）。</p>
+          <p><strong>App：</strong><code>AppLayout → single AppPageHeader (Back + title) → WorkspaceShell → Timers</code>。</p>
+          <p>响应式布局严格监听 <code>[data-np-device]</code> 的 <code>np:resize</code> 事件，绝不读取外层 <code>window.innerWidth</code>。</p>
+        </article>
+        <article class="np-detail">
+          <h3>补齐的 5 个生产闭环</h3>
+          <p>1) 真实 <code>LiveSessionRuntimeAdapter</code>（非 <code>"."</code> 占位）；2) <code>session_submit</code> 传真实 <code>runtime_instance_id</code>；3) 后台 <code>observe_run</code> + <code>#5581</code> 事件流与 9 条件回收；4) 全周期 <code>Running</code> 超时与 <code>Queue</code> 出队 / <code>internal</code> 定时驱动；5) macOS <code>launchd Once</code> 本机时区转换与单次清理。</p>
+        </article>
+        <article class="np-detail">
+          <h3>Fidelity 与验证说明</h3>
+          <p>纯前端内存 mock，不连接真实 Server/Agent/OS Scheduler，不等同于生产 Acceptance 证据。</p>
+          <p>本地校验命令：<code>node --test timer-multi-execution-5771/smoke.test.mjs</code>；浏览器验证结果与实测尺寸见 <a href="./README.md">README.md</a>。</p>
+        </article>
+      </div>
+    </section>
+  </main>
+</div>
+<script type="module" src="./app.js"></script>
+<script defer src="../prototype-frame-2758/frame.js"></script>
+</body>
+</html>
