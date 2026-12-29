@@ -162,7 +162,7 @@ type CapOverride = {
 function makeCaps(overrides: Partial<Record<OperationCapability['operation'], CapOverride>> = {}): OperationCapability[] {
   const ops: OperationCapability['operation'][] = [
     'messages', 'conversations', 'submit_text', 'submit_image', 'submit_file',
-    'cancel', 'permission_respond', 'enter_new', 'enter_resume',
+    'cancel', 'exit', 'permission_respond', 'enter_new', 'enter_resume',
   ];
   return ops.map((operation) => {
     const custom = overrides[operation];
@@ -359,7 +359,7 @@ function makeInitialSessionState(seed: SessionSeed): SessionState {
       binding: { state: 'verified', conversation_ref: conversationRef, confidence: 'authoritative', source: 'managed_handshake' },
       state: 'idle',
       control_mode: 'native_managed',
-      control_transport: 'native_acp',
+      control_transport: seed.providerId === 'agy' ? 'managed_pty' : seed.providerId === 'codex' ? 'native_app_server' : 'native_stream_json',
       freshness: 'current',
       observed_at_ms: 1_735_300_800_000,
       revision: 1,
@@ -388,6 +388,7 @@ export interface FixtureCodingAgentControl {
   emitRunningTool: (sessionName: string, callRef: string, name: string, command: string) => void;
   emitTurnSettled: (sessionName: string) => void;
   emitPermission: (sessionName: string, actionDescription?: string, options?: EmitPermissionOptions) => void;
+  setWaitingStartupPrompt: (sessionName: string, reason?: 'startup_prompt' | 'auth') => void;
   revokeControl: (sessionName: string, reason?: string) => void;
   setOffline: (offline: boolean) => void;
   expireCursor: (sessionName: string) => void;
@@ -398,6 +399,7 @@ export interface FixtureCodingAgentControl {
 
 interface CallCounts {
   enter: number;
+  exit: number;
   submit: number;
   cancel: number;
   permissionRespond: number;
@@ -691,10 +693,129 @@ function dispatchFixtureRequest(store: FixtureStore, wire: string, payload: Reco
     [receiptV1.WIRE]: () => handleReceipt(store, payload),
     [enterV2.WIRE]: () => {
       store.callCounts.enter += 1;
-      throw new Error('Unexpected auto-enter in fixture');
+      const env = payload.envelope as { request_id: string; session_ref: { session: string } };
+      const st = store.bySession(env.session_ref.session);
+      const requested = (payload.control_transport as string | undefined) ?? (st.providerId === 'agy' ? 'managed_pty' : st.statusEntry.control_transport ?? 'native_acp');
+      if (st.statusEntry.state !== 'offline') {
+        throw new Error('Unexpected auto-enter in fixture: cannot enter while runtime is still active');
+      }
+      if (st.providerId === 'agy' && requested !== 'managed_pty' && requested !== 'native_acp') {
+        return {
+          contract_version: 2,
+          receipt: makeReceipt(env.request_id, 'enter_new', st, { executionOutcome: 'failed' }),
+          error: { code: 'unsupported', message: `Unsupported transport ${requested}`, retryable: false },
+        };
+      }
+      const nextGen = (st.statusEntry.runtime_ref?.runtime_generation ?? st.runtimeGeneration) + 1;
+      st.runtimeGeneration = nextGen;
+      const rtRef = {
+        session_ref: { agent_id: AGENT_ID, session: st.sessionName, session_instance_id: st.instanceId },
+        session_instance_id: st.instanceId,
+        runtime_instance_id: `rt-${nextGen}`,
+        runtime_generation: nextGen,
+        provider_id: st.providerId,
+      };
+      st.statusEntry = {
+        ...st.statusEntry,
+        runtime_ref: rtRef,
+        binding: { state: 'verified', conversation_ref: st.conversationRef, confidence: 'authoritative', source: 'managed_handshake' },
+        state: 'idle',
+        waiting_reason: null,
+        control_mode: 'native_managed',
+        control_transport: requested as RuntimeStatusEntryV2['control_transport'],
+        revision: st.statusEntry.revision + 1,
+        capabilities: makeCaps(),
+      };
+      return {
+        contract_version: 2,
+        receipt: makeReceipt(env.request_id, 'enter_new', st, { executionOutcome: 'succeeded' }),
+        runtime_ref: rtRef,
+        binding: st.statusEntry.binding,
+        control_mode: 'native_managed',
+        control_transport: requested,
+      };
+    },
+    [exitV2.WIRE]: () => {
+      store.callCounts.exit += 1;
+      const env = payload.envelope as { request_id: string; session_ref: { session: string } };
+      const st = store.bySession(env.session_ref.session);
+      st.statusEntry = {
+        ...st.statusEntry,
+        runtime_ref: null,
+        binding: { state: 'unbound', reason: 'no running provider process in session' },
+        state: 'offline',
+        waiting_reason: null,
+        control_mode: 'unknown',
+        control_transport: null,
+        revision: st.statusEntry.revision + 1,
+        capabilities: makeCaps({
+          submit_text: { availability: 'blocked', reason_code: 'runtime_not_running', reason_detail: 'Runtime exited; shell preserved.' },
+          cancel: { availability: 'blocked', reason_code: 'runtime_not_running' },
+          exit: { availability: 'blocked', reason_code: 'runtime_not_running' },
+          permission_respond: { availability: 'blocked', reason_code: 'runtime_not_running' },
+        }),
+      };
+      return {
+        contract_version: 2,
+        receipt: makeReceipt(env.request_id, 'exit', st, { executionOutcome: 'succeeded' }),
+        session_preserved: true,
+      };
     },
   };
   return handlers[wire] ? handlers[wire]() : { contract_version: 1 };
+}
+
+function emitPermissionOnSession(
+  st: SessionState,
+  actionDescription: string,
+  options: EmitPermissionOptions,
+): void {
+  const permRef = options.permissionRef ?? `perm-${st.sessionName}-${st.seq + 1}`;
+  const isFallback = Boolean(options.readOnlyFallback);
+  const perm: PermissionRequest = {
+    permission_ref: permRef,
+    session_ref: { agent_id: AGENT_ID, session: st.sessionName, session_instance_id: st.instanceId },
+    session_instance_id: st.instanceId,
+    runtime_generation: st.runtimeGeneration,
+    conversation_ref: st.conversationRef,
+    provider_id: st.providerId,
+    action_kind: options.actionKind ?? (isFallback ? 'headless_permission_unavailable' : 'command'),
+    action_description: actionDescription,
+    parameters: options.parameters ?? [{ key: 'command', value_preview: 'npm test', value_kind: 'command', truncated: false, redacted: false }],
+    choices: isFallback
+      ? []
+      : [
+          { choice_id: 'allow_once', label: 'Allow once', decision_kind: 'allow_once', is_destructive: false },
+          { choice_id: 'deny', label: 'Deny', decision_kind: 'deny', is_destructive: false },
+        ],
+    revision: 1,
+    created_at_ms: Date.now(),
+    outcome: 'pending',
+    read_only_fallback: isFallback,
+    ...(options.nativeDetailSummary ? { native_detail_summary: options.nativeDetailSummary } : {}),
+  };
+  if (options.controlTransport) {
+    st.statusEntry = { ...st.statusEntry, control_transport: options.controlTransport };
+  }
+  st.permissions = [...st.permissions, perm];
+  st.events.push({ epoch: st.epoch, seq: ++st.seq, occurred_at_ms: Date.now(), payload: { event_kind: 'permission_requested', permission: perm } });
+  if (options.syncAttention && window.nessionFixtureSessionAttention) {
+    const sessionId = `${AGENT_ID}:${st.sessionName}`;
+    window.nessionFixtureSessionAttention.addUrgentRequest(
+      sessionId,
+      `${st.providerId}:perm:${permRef}`,
+      `${st.providerLabel} permission required`,
+      { reference: permRef, providerId: st.providerId, instanceId: st.instanceId, summary: actionDescription },
+    );
+    if (options.emitPairedRuntimeWait) {
+      window.nessionFixtureSessionAttention.addUrgentRequest(
+        sessionId,
+        `${st.providerId}:permission_required`,
+        `${st.providerId} requires attention (permission_required)`,
+        { providerId: st.providerId, instanceId: st.instanceId, summary: 'Runtime is waiting on permission_required' },
+      );
+    }
+  }
 }
 
 function buildFixtureControl(store: FixtureStore, setOffline: (offline: boolean) => void): FixtureCodingAgentControl {
@@ -731,53 +852,15 @@ function buildFixtureControl(store: FixtureStore, setOffline: (offline: boolean)
       st.events.push({ epoch: st.epoch, seq: ++st.seq, occurred_at_ms: Date.now(), payload: { event_kind: 'turn_activity', state: 'idle' } });
     },
     emitPermission(sessionName, actionDescription = 'Execute npm test in workspace', options = {}) {
+      emitPermissionOnSession(store.bySession(sessionName), actionDescription, options);
+    },
+    setWaitingStartupPrompt(sessionName, reason = 'startup_prompt') {
       const st = store.bySession(sessionName);
-      const permRef = options.permissionRef ?? `perm-${st.sessionName}-${st.seq + 1}`;
-      const isFallback = Boolean(options.readOnlyFallback);
-      const perm: PermissionRequest = {
-        permission_ref: permRef,
-        session_ref: { agent_id: AGENT_ID, session: st.sessionName, session_instance_id: st.instanceId },
-        session_instance_id: st.instanceId,
-        runtime_generation: st.runtimeGeneration,
-        conversation_ref: st.conversationRef,
-        provider_id: st.providerId,
-        action_kind: options.actionKind ?? (isFallback ? 'headless_permission_unavailable' : 'command'),
-        action_description: actionDescription,
-        parameters: options.parameters ?? [{ key: 'command', value_preview: 'npm test', value_kind: 'command', truncated: false, redacted: false }],
-        choices: isFallback
-          ? []
-          : [
-              { choice_id: 'allow_once', label: 'Allow once', decision_kind: 'allow_once', is_destructive: false },
-              { choice_id: 'deny', label: 'Deny', decision_kind: 'deny', is_destructive: false },
-            ],
-        revision: 1,
-        created_at_ms: Date.now(),
-        outcome: 'pending',
-        read_only_fallback: isFallback,
-        ...(options.nativeDetailSummary ? { native_detail_summary: options.nativeDetailSummary } : {}),
-      };
-      if (options.controlTransport) {
-        st.statusEntry = { ...st.statusEntry, control_transport: options.controlTransport };
-      }
-      st.permissions = [...st.permissions, perm];
-      st.events.push({ epoch: st.epoch, seq: ++st.seq, occurred_at_ms: Date.now(), payload: { event_kind: 'permission_requested', permission: perm } });
-      if (options.syncAttention && window.nessionFixtureSessionAttention) {
-        const sessionId = `${AGENT_ID}:${st.sessionName}`;
-        window.nessionFixtureSessionAttention.addUrgentRequest(
-          sessionId,
-          `${st.providerId}:perm:${permRef}`,
-          `${st.providerLabel} permission required`,
-          { reference: permRef, providerId: st.providerId, instanceId: st.instanceId, summary: actionDescription },
-        );
-        if (options.emitPairedRuntimeWait) {
-          window.nessionFixtureSessionAttention.addUrgentRequest(
-            sessionId,
-            `${st.providerId}:permission_required`,
-            `${st.providerId} requires attention (permission_required)`,
-            { providerId: st.providerId, instanceId: st.instanceId, summary: 'Runtime is waiting on permission_required' },
-          );
-        }
-      }
+      const nextCaps = makeCaps({
+        submit_text: { availability: 'blocked', reason_code: 'runtime_waiting_permission', reason_detail: 'Waiting for startup prompt confirmation in Terminal.' },
+      });
+      st.statusEntry = { ...st.statusEntry, state: 'waiting_input', waiting_reason: reason, capabilities: nextCaps };
+      st.events.push({ epoch: st.epoch, seq: ++st.seq, occurred_at_ms: Date.now(), payload: { event_kind: 'turn_activity', state: 'waiting_input', waiting_reason: reason } });
     },
     revokeControl(sessionName, reason = 'Manual CLI session is observe-only. Return to Terminal to interact.') {
       const st = store.bySession(sessionName);
@@ -786,7 +869,12 @@ function buildFixtureControl(store: FixtureStore, setOffline: (offline: boolean)
         cancel: { availability: 'blocked', reason_code: 'manual_observe_only', reason_detail: reason },
         permission_respond: { availability: 'blocked', reason_code: 'manual_observe_only', reason_detail: reason },
       });
-      st.statusEntry = { ...st.statusEntry, control_mode: 'manual_observe_only', capabilities: nextCaps };
+      st.statusEntry = {
+        ...st.statusEntry,
+        control_mode: 'manual_observe_only',
+        control_transport: 'observation_only',
+        capabilities: nextCaps,
+      };
       st.events.push({ epoch: st.epoch, seq: ++st.seq, occurred_at_ms: Date.now(), payload: { event_kind: 'capability_changed', capabilities: nextCaps, generation: st.seq } });
     },
     setOffline,
@@ -823,7 +911,7 @@ export function installFixtureCodingAgentSurface(agents: Agent[]): () => void {
 
   const store: FixtureStore = {
     states,
-    callCounts: { enter: 0, submit: 0, cancel: 0, permissionRespond: 0, receipt: 0, messages: 0, changes: 0 },
+    callCounts: { enter: 0, exit: 0, submit: 0, cancel: 0, permissionRespond: 0, receipt: 0, messages: 0, changes: 0 },
     bySession: (name) => states.get(name) ?? states.get('claude-refactor')!,
     byConvRef: (ref) => [...states.values()].find((s) => s.conversationRef.provider_conversation_id === ref.provider_conversation_id) ?? states.get('claude-refactor')!,
   };

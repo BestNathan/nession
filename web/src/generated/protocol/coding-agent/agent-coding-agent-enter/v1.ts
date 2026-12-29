@@ -27,13 +27,14 @@ export type RuntimeRef = { target: SessionRef, session_instance_id: string, runt
 export type SessionRef = { agent_id: string, session: string, };
 export type ConversationRef = { scope: HistoryScope, provider_conversation_id: string, };
 export type HistoryScope = { agent_id: string, provider_id: string, storage_scope_id: string, };
-export type EnterRequestV1 = { contract_version: number, agent_id: string, session: string, expected_session_instance_id: string, provider_id: string, operation_request_id: string, mode: EnterAction, conversation_ref?: ConversationRef | null, };
+export type RuntimeControlTransport = "native_acp" | "native_app_server" | "native_stream_json" | "managed_pty" | "observed_pty" | "observation_only";
+export type EnterRequestV1 = { contract_version: number, agent_id: string, session: string, expected_session_instance_id: string, provider_id: string, operation_request_id: string, mode: EnterAction, conversation_ref?: ConversationRef | null, control_transport?: RuntimeControlTransport | null, };
 export type EnterResponseV1 = { contract_version: number, result: EnterOutcome, };
 
 // ── Operations ──
 
 /** The payload a caller sends. */
-export type EnterRequest = { contract_version: number, agent_id: string, session: string, expected_session_instance_id: string, provider_id: string, operation_request_id: string, mode: EnterAction, conversation_ref?: ConversationRef | null, };
+export type EnterRequest = { contract_version: number, agent_id: string, session: string, expected_session_instance_id: string, provider_id: string, operation_request_id: string, mode: EnterAction, conversation_ref?: ConversationRef | null, control_transport?: RuntimeControlTransport | null, };
 
 /** The payload the provider answers with. */
 export type EnterResponse = { contract_version: number, result: EnterOutcome, };

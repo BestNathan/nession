@@ -2,6 +2,7 @@ import type { ProviderInfoV3 } from '@/generated/protocol/coding-agent/agent-cod
 import type {
   CapabilityReasonCode,
   CodingAgentOperation,
+  ControlTransport,
   OperationCapability,
   RuntimeStatusEntryV2,
 } from '@/generated/protocol/coding-agent/agent-coding-agent-status/v2';
@@ -142,6 +143,40 @@ export function permissionActionBlockedReason(
   return null;
 }
 
+export function transportLabel(
+  transport: ControlTransport | null | undefined,
+): string | null {
+  switch (transport) {
+    case 'managed_pty':
+      return 'Managed PTY';
+    case 'native_acp':
+      return 'Headless ACP';
+    case 'native_app_server':
+      return 'App Server';
+    case 'native_stream_json':
+      return 'Headless stream';
+    case 'observed_pty':
+      return 'Observed PTY';
+    case 'observation_only':
+      return 'Manual TUI';
+    default:
+      return null;
+  }
+}
+
+export function hasVisibleTerminalSurface(entry: RuntimeStatusEntryV2 | null): boolean {
+  if (!entry) {
+    return true;
+  }
+  if (
+    entry.control_mode === 'manual_observe_only' ||
+    operationCapability(entry.capabilities, 'submit_text')?.reason_code === 'manual_observe_only'
+  ) {
+    return true;
+  }
+  return entry.control_transport !== 'native_acp' && entry.control_transport !== 'native_stream_json';
+}
+
 export function composerReadOnlyReason(
   online: boolean,
   viewMode: 'bound' | 'history',
@@ -160,15 +195,29 @@ export function composerReadOnlyReason(
   if (!entry) {
     return 'Waiting for verified Session runtime status.';
   }
-  if (entry.binding.state !== 'verified') {
-    return entry.binding.reason?.trim() || 'No verified conversation binding for this Session.';
-  }
   if (isObserveOnlyStatus(entry)) {
     const submitCap = operationCapability(entry.capabilities, 'submit_text');
     return describeOperationReason(
       submitCap,
       'Observe-only runtime: this CLI was not launched with native control. Return to Terminal to interact.',
     );
+  }
+  if (entry.state === 'waiting_input') {
+    if (entry.waiting_reason === 'auth') {
+      return 'Authentication required in the Terminal before sending messages.';
+    }
+    if (entry.waiting_reason === 'startup_prompt') {
+      return 'Startup prompt waiting in the Terminal (e.g. workspace trust). Confirm in Terminal first.';
+    }
+  }
+  const allowUnboundInitialManagedPty =
+    entry.control_mode === 'native_managed' &&
+    entry.control_transport === 'managed_pty' &&
+    entry.binding.state === 'unbound' &&
+    entry.state === 'idle' &&
+    isOperationAvailable(entry.capabilities, 'submit_text');
+  if (entry.binding.state !== 'verified' && !allowUnboundInitialManagedPty) {
+    return entry.binding.reason?.trim() || 'No verified conversation binding for this Session.';
   }
   const submitCap = operationCapability(entry.capabilities, 'submit_text');
   if (!submitCap || submitCap.availability !== 'available') {

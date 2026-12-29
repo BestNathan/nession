@@ -1,16 +1,22 @@
 //! Common Coding Agent [`Provider`] implementation for Antigravity CLI (`agy`)
-//! (#5416, #5620).
+//! (#5416, #5620, #5754).
 //!
 //! ## Ownership & control policy
 //!
 //! - Registers statically as `provider_id = "agy"`, `display_name = "Antigravity CLI"`
 //!   with no version gate, `--help`/`--version` probe, or startup availability check.
-//! - Programmatic Coding Agent `enter` (`new` / `resume`) exclusively launches
-//!   Nession-managed ACP (`agy acp --stdio`) over bounded stdio JSON-RPC using
-//!   the Session's authorized account/storage scope, enforcing a single-writer
-//!   fence across all live TUI and ACP candidates sharing that scope.
+//! - Programmatic Coding Agent `enter` (`new` / `resume`) defaults to
+//!   Nession-managed interactive PTY (`managed_pty`) launching an isolated owned
+//!   `agy --no-server --settings '{"altScreenMode":"never"}'` TUI inside the
+//!   Session via `AgyPtyDriver` and canonical `ControlLease` arbitration
+//!   without auto-trusting workspaces or skipping approvals.
+//! - Explicit `control_transport = Some(NativeAcp)` launches a headless
+//!   Nession-managed ACP child (`agy acp --stdio --process-per-session`) over
+//!   bounded stdio JSON-RPC with stdout/stderr separation.
+//! - Unsupported explicit transports refuse with `Refusal::Unsupported` and
+//!   never fall back.
 //! - Legacy `NESSION_AGY_CONTROL_MODE` is deprecated and ignored; it can never
-//!   select a native TUI launch branch.
+//!   select a runtime launch transport.
 //! - Manually launched `agy` TUI processes remain observation-only for Coding
 //!   Agent APIs (`status`, `conversations`, `messages`); native `submit`,
 //!   `cancel`, and `exit` refuse with `Refusal::Unsupported` (never PTY
@@ -28,11 +34,12 @@ use nession_coding_agent::{
     Binding, CancelOutcome, CancelTarget, ConversationRef, DeliveryGuarantee, Discovery, EnterMode,
     EnterOutcome, EnterTarget, ExitOutcome, Freshness, GuardedRuntime, HistoryScope,
     HistorySnapshot, MessageSnapshot, NativePermissionResponseOutcome, NativePermissionSnapshot,
-    ObservationSource, ProcessPresence, Provider, ProviderDescriptor, RecoveryHint, Refusal,
-    RuntimeActivity, RuntimeControlMode, RuntimeControlOperation, RuntimeControlTransport,
-    RuntimeObservation, RuntimeRef, SessionRef, SubmitOutcome,
+    ObservationSource, ProcessPresence, Provider, ProviderDescriptor, PtyScreenState, PtyTransport,
+    RecoveryHint, Refusal, RuntimeActivity, RuntimeControlMode, RuntimeControlOperation,
+    RuntimeControlTransport, RuntimeObservation, RuntimeRef, SessionRef, SubmitOutcome,
 };
 use nession_protocol::contracts::coding_agent::{PermissionChoice, PermissionDecisionKind};
+use nession_protocol::contracts::session::v1::{SessionInputAction, SessionInputDelivery};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::sync::{oneshot, Mutex, Notify, OwnedSemaphorePermit, Semaphore};
@@ -45,7 +52,8 @@ use crate::binding::{resolve_binding_and_activity_with_context, AgyBindingState,
 use crate::conversations::ParsedConversationList;
 use crate::history;
 use crate::process::{AgyActivityState, ObservedAgyProcess};
-use crate::restart_state::AgyManagedRestartRecord;
+use crate::pty::{AgyPtyDriver, AgyPtyLaunchSpec, AgyTranscriptReadbackVerifier};
+use crate::restart_state::{AgyManagedRestartRecord, AgyManagedTransport};
 use crate::security::is_full_conversation_id;
 
 /// Structured lifecycle events forwarded to the Agent's `#5581` `SessionEventProducer`.
@@ -150,6 +158,10 @@ pub struct AgyHandshakeTimeouts {
     pub total_handshake_timeout: Duration,
     /// Retention window for terminal async handshake failure diagnostics in `status()`.
     pub failure_retention: Duration,
+    /// Bounded wait for a newly launched managed PTY to render a recognizable screen.
+    pub pty_boot_wait: Duration,
+    /// Poll interval while waiting for managed PTY boot screen settlement.
+    pub pty_boot_poll_interval: Duration,
 }
 
 impl Default for AgyHandshakeTimeouts {
@@ -160,8 +172,36 @@ impl Default for AgyHandshakeTimeouts {
             session_timeout: Duration::from_secs(30),
             total_handshake_timeout: Duration::from_secs(45),
             failure_retention: Duration::from_secs(300),
+            pty_boot_wait: Duration::from_secs(3),
+            pty_boot_poll_interval: Duration::from_millis(150),
         }
     }
+}
+
+/// Exact durable process/pane identity fencing an owned AGY managed PTY.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgyOwnedPtyIdentity {
+    pub window_id: String,
+    pub pane_id: String,
+    pub pid: u32,
+    pub start: (u64, u64),
+}
+
+impl AgyOwnedPtyIdentity {
+    pub fn start_time_ms(&self) -> u64 {
+        self.start
+            .0
+            .saturating_mul(1_000)
+            .saturating_add(self.start.1 / 1_000_000)
+    }
+}
+
+/// Spawn outcome for a Nession-managed interactive AGY PTY window.
+#[derive(Debug, Clone)]
+pub struct AgySpawnedPty {
+    pub owned: AgyOwnedPtyIdentity,
+    pub runtime_ref: RuntimeRef,
+    pub hook_log_path: Option<PathBuf>,
 }
 
 /// One live `agy` process observed in a Session Pane with real OS identity.
@@ -271,6 +311,94 @@ pub trait AgyHost: Send + Sync {
         strict_unbound_fence: bool,
     ) -> Result<bool, Refusal>;
 
+    /// Variant of [`Self::has_competing_tui`] that excludes one exact verified
+    /// owned managed PTY `(pane_id, pid, start)` inside `target_session` so an
+    /// active owned PTY does not conflict with itself.
+    async fn has_competing_tui_excluding(
+        &self,
+        target_session: &SessionRef,
+        scope: &HistoryScope,
+        target_conversation_id: Option<&str>,
+        strict_unbound_fence: bool,
+        _exclude_owned: Option<&AgyOwnedPtyIdentity>,
+    ) -> Result<bool, Refusal> {
+        self.has_competing_tui(
+            target_session,
+            scope,
+            target_conversation_id,
+            strict_unbound_fence,
+        )
+        .await
+    }
+
+    /// Spawn one Nession-owned AGY interactive PTY window inside the Session.
+    async fn spawn_pty_window(
+        &self,
+        _ctx: &AgyLaunchContext,
+        _args: Vec<String>,
+    ) -> Result<AgySpawnedPty, Refusal> {
+        Err(Refusal::Unsupported)
+    }
+
+    /// Verify that `owned` still matches this Session's durable ownership marker
+    /// and live OS process identity.
+    async fn verify_pty_owner(
+        &self,
+        _session: &SessionRef,
+        _session_instance_id: &str,
+        _owned: &AgyOwnedPtyIdentity,
+    ) -> Result<bool, Refusal> {
+        Ok(false)
+    }
+
+    /// Safely close ONLY the verified owned PTY window while preserving the
+    /// Session's shell window.
+    async fn close_owned_pty_window(
+        &self,
+        _session: &SessionRef,
+        _session_instance_id: &str,
+        _owned: &AgyOwnedPtyIdentity,
+    ) -> Result<bool, Refusal> {
+        Err(Refusal::Unsupported)
+    }
+
+    /// Clear the Session's durable PTY ownership marker if it still names `expected_window_id`.
+    async fn clear_pty_owner_marker(
+        &self,
+        _session: &SessionRef,
+        _session_instance_id: &str,
+        _expected_window_id: &str,
+    ) {
+    }
+
+    /// Capture bounded pane content from the exact verified owned PTY pane.
+    async fn capture_pty_pane(
+        &self,
+        _session: &SessionRef,
+        _session_instance_id: &str,
+        _owned: &AgyOwnedPtyIdentity,
+        _lines: u32,
+    ) -> Result<Vec<u8>, Refusal> {
+        Err(Refusal::Unsupported)
+    }
+
+    /// Write validated `SessionInputAction`s to the exact owned PTY pane under
+    /// canonical `ControlLease` arbitration (zero raw `tmux send-keys`).
+    async fn write_pty_actions(
+        &self,
+        _target: &GuardedRuntime,
+        _owned: &AgyOwnedPtyIdentity,
+        _actions: Vec<SessionInputAction>,
+        _take_control: bool,
+    ) -> SessionInputDelivery {
+        SessionInputDelivery::Refused
+    }
+
+    /// Verify that the owning Session shell survived after closing `owned_window_id`.
+    async fn pty_shell_retained(&self, _target: &GuardedRuntime, _owned_window_id: &str) -> bool {
+        false
+    }
+
     /// Load persisted restart metadata for a managed ACP runtime belonging to
     /// `(session, session_instance_id)`.
     async fn load_restart_record(
@@ -286,6 +414,17 @@ pub trait AgyHost: Send + Sync {
 
     /// Clear persisted restart metadata on clean exit.
     async fn clear_restart_record(&self, _session: &SessionRef, _session_instance_id: &str) {}
+
+    /// Optional lookup of this Session incarnation's instance-fenced AGY hook
+    /// history log path, used when reattaching a surviving managed PTY after
+    /// an Agent restart.
+    async fn session_hook_log_path(
+        &self,
+        _session: &SessionRef,
+        _session_instance_id: &str,
+    ) -> Option<PathBuf> {
+        None
+    }
 
     /// Optional OS start identity `(secs, nanos)` for `pid`, used to replace
     /// synthetic `(now_ms, pid)` runtime references on managed ACP launches.
@@ -315,6 +454,73 @@ struct ManagedAcpRuntime {
     created_new: bool,
     client: Arc<AcpClient>,
     _permit: OwnedSemaphorePermit,
+}
+
+struct ManagedPtyRuntime {
+    session: SessionRef,
+    instance_id: String,
+    cwd: PathBuf,
+    app_data_root: PathBuf,
+    scope: HistoryScope,
+    owned: AgyOwnedPtyIdentity,
+    runtime_ref: RuntimeRef,
+    hook_log_path: Option<PathBuf>,
+    expected_resume_conv: Option<ConversationRef>,
+    confirmed_conv: Mutex<Option<ConversationRef>>,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl ManagedPtyRuntime {
+    async fn current_conv(&self) -> Option<ConversationRef> {
+        self.confirmed_conv
+            .lock()
+            .await
+            .clone()
+            .or_else(|| self.expected_resume_conv.clone())
+    }
+
+    async fn claims_conversation(&self, conversation: &ConversationRef) -> bool {
+        let confirmed = self.confirmed_conv.lock().await;
+        confirmed.as_ref() == Some(conversation)
+            || self.expected_resume_conv.as_ref() == Some(conversation)
+    }
+}
+
+struct BoundAgyPtyTransport {
+    host: Arc<dyn AgyHost>,
+    session: SessionRef,
+    instance_id: String,
+    owned: AgyOwnedPtyIdentity,
+}
+
+#[async_trait]
+impl PtyTransport for BoundAgyPtyTransport {
+    async fn capture_screen(
+        &self,
+        _target: &GuardedRuntime,
+        lines: u32,
+    ) -> Result<Vec<u8>, Refusal> {
+        self.host
+            .capture_pty_pane(&self.session, &self.instance_id, &self.owned, lines)
+            .await
+    }
+
+    async fn write_actions(
+        &self,
+        target: &GuardedRuntime,
+        actions: Vec<SessionInputAction>,
+        take_control: bool,
+    ) -> SessionInputDelivery {
+        self.host
+            .write_pty_actions(target, &self.owned, actions, take_control)
+            .await
+    }
+
+    async fn shell_retained_after_exit(&self, target: &GuardedRuntime) -> bool {
+        self.host
+            .pty_shell_retained(target, &self.owned.window_id)
+            .await
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -376,10 +582,11 @@ struct FailedAcpLaunch {
     failed_at: Instant,
 }
 
-enum SessionAcpSlot {
-    Pending(Arc<PendingAcpLaunch>),
-    Ready(Arc<ManagedAcpRuntime>),
-    Failed(Box<FailedAcpLaunch>),
+enum SessionRuntimeSlot {
+    PendingAcp(Arc<PendingAcpLaunch>),
+    ReadyAcp(Arc<ManagedAcpRuntime>),
+    FailedAcp(Box<FailedAcpLaunch>),
+    ManagedPty(Arc<ManagedPtyRuntime>),
 }
 
 enum HandshakeFailure {
@@ -414,7 +621,7 @@ impl HandshakeFailure {
 /// Common Coding Agent [`Provider`] for Antigravity CLI (`agy`).
 pub struct AgyProvider {
     host: Arc<dyn AgyHost>,
-    slots: Arc<Mutex<HashMap<String, SessionAcpSlot>>>,
+    slots: Arc<Mutex<HashMap<String, SessionRuntimeSlot>>>,
     capacity: Arc<Semaphore>,
     history_capacity: Arc<Semaphore>,
     admission_lock: Mutex<()>,
@@ -425,7 +632,7 @@ impl Drop for AgyProvider {
     fn drop(&mut self) {
         if let Ok(guard) = self.slots.try_lock() {
             for slot in guard.values() {
-                if let SessionAcpSlot::Pending(pending) = slot {
+                if let SessionRuntimeSlot::PendingAcp(pending) = slot {
                     pending.cancel();
                 }
             }
@@ -454,9 +661,12 @@ impl AgyProvider {
         let retention = self.timeouts.failure_retention;
         let mut guard = self.slots.lock().await;
         guard.retain(|_, slot| match slot {
-            SessionAcpSlot::Ready(rt) => rt.client.is_alive(),
-            SessionAcpSlot::Pending(p) => !p.is_cancelled(),
-            SessionAcpSlot::Failed(f) => now.saturating_duration_since(f.failed_at) < retention,
+            SessionRuntimeSlot::ReadyAcp(rt) => rt.client.is_alive(),
+            SessionRuntimeSlot::PendingAcp(p) => !p.is_cancelled(),
+            SessionRuntimeSlot::FailedAcp(f) => {
+                now.saturating_duration_since(f.failed_at) < retention
+            }
+            SessionRuntimeSlot::ManagedPty(_) => true,
         });
     }
 
@@ -472,32 +682,86 @@ impl AgyProvider {
         }
     }
 
-    fn slot_claims_conversation(slot: &SessionAcpSlot, conversation: &ConversationRef) -> bool {
+    fn build_pty_driver(
+        &self,
+        rt: &ManagedPtyRuntime,
+        include_readback: bool,
+    ) -> Result<AgyPtyDriver, Refusal> {
+        let transport = Arc::new(BoundAgyPtyTransport {
+            host: Arc::clone(&self.host),
+            session: rt.session.clone(),
+            instance_id: rt.instance_id.clone(),
+            owned: rt.owned.clone(),
+        });
+        let readback = include_readback.then(|| {
+            Arc::new(
+                AgyTranscriptReadbackVerifier::new(
+                    rt.app_data_root.clone(),
+                    rt.hook_log_path.clone(),
+                )
+                .with_scope(rt.scope.clone())
+                .with_owned_process(rt.owned.pid, Some(rt.owned.start_time_ms())),
+            )
+        });
+        AgyPtyDriver::new(transport, readback, RuntimeControlTransport::ManagedPty)
+    }
+
+    fn slot_claims_conversation_sync(
+        slot: &SessionRuntimeSlot,
+        conversation: &ConversationRef,
+    ) -> bool {
         match slot {
-            SessionAcpSlot::Ready(rt) => {
+            SessionRuntimeSlot::ReadyAcp(rt) => {
                 rt.client.is_alive() && rt.conversation_ref == *conversation
             }
-            SessionAcpSlot::Pending(p) => {
+            SessionRuntimeSlot::PendingAcp(p) => {
                 !p.is_cancelled()
                     && matches!(
                         &p.mode,
                         EnterMode::Resume { conversation_ref } if conversation_ref == conversation
                     )
             }
-            SessionAcpSlot::Failed(_) => false,
+            SessionRuntimeSlot::ManagedPty(rt) => {
+                rt.expected_resume_conv.as_ref() == Some(conversation)
+                    || rt
+                        .confirmed_conv
+                        .try_lock()
+                        .ok()
+                        .is_some_and(|c| c.as_ref() == Some(conversation))
+            }
+            SessionRuntimeSlot::FailedAcp(_) => false,
         }
     }
 
-    async fn has_other_acp_claiming_conversation(
+    async fn has_other_runtime_claiming_conversation(
         &self,
         conversation: &ConversationRef,
         exclude_session: Option<&str>,
     ) -> bool {
-        let guard = self.slots.lock().await;
-        guard.iter().any(|(sess, slot)| {
-            exclude_session != Some(sess.as_str())
-                && Self::slot_claims_conversation(slot, conversation)
-        })
+        let pty_candidates: Vec<Arc<ManagedPtyRuntime>> = {
+            let guard = self.slots.lock().await;
+            let mut ptys = Vec::new();
+            for (sess, slot) in guard.iter() {
+                if exclude_session == Some(sess.as_str()) {
+                    continue;
+                }
+                match slot {
+                    SessionRuntimeSlot::ManagedPty(rt) => ptys.push(Arc::clone(rt)),
+                    other => {
+                        if Self::slot_claims_conversation_sync(other, conversation) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            ptys
+        };
+        for rt in pty_candidates {
+            if rt.claims_conversation(conversation).await {
+                return true;
+            }
+        }
+        false
     }
 
     fn map_hook_activity(activity: AgyActivityState) -> RuntimeActivity {
@@ -518,7 +782,7 @@ impl AgyProvider {
         let client = {
             let guard = self.slots.lock().await;
             match guard.get(&session.session) {
-                Some(SessionAcpSlot::Ready(rt))
+                Some(SessionRuntimeSlot::ReadyAcp(rt))
                     if rt.context.session == *session && rt.client.is_alive() =>
                 {
                     Arc::clone(&rt.client)
@@ -544,7 +808,7 @@ impl AgyProvider {
         let runtime = {
             let guard = self.slots.lock().await;
             match guard.get(&session.session) {
-                Some(SessionAcpSlot::Ready(rt)) => Arc::clone(rt),
+                Some(SessionRuntimeSlot::ReadyAcp(rt)) => Arc::clone(rt),
                 _ => return Err(Refusal::Unsupported),
             }
         };
@@ -564,21 +828,39 @@ impl AgyProvider {
         &self,
         conversation: &ConversationRef,
     ) -> Option<PathBuf> {
-        let guard = self.slots.lock().await;
-        guard.values().find_map(|slot| match slot {
-            SessionAcpSlot::Ready(rt)
-                if rt.client.is_alive() && rt.conversation_ref == *conversation =>
-            {
-                Some(rt.context.cwd.clone())
+        let (acp_cwd, pty_candidates) = {
+            let guard = self.slots.lock().await;
+            let mut ptys = Vec::new();
+            let mut found = None;
+            for slot in guard.values() {
+                match slot {
+                    SessionRuntimeSlot::ReadyAcp(rt)
+                        if rt.client.is_alive() && rt.conversation_ref == *conversation =>
+                    {
+                        found = Some(rt.context.cwd.clone());
+                        break;
+                    }
+                    SessionRuntimeSlot::ManagedPty(rt) => ptys.push(Arc::clone(rt)),
+                    _ => {}
+                }
             }
-            _ => None,
-        })
+            (found, ptys)
+        };
+        if acp_cwd.is_some() {
+            return acp_cwd;
+        }
+        for rt in pty_candidates {
+            if rt.claims_conversation(conversation).await {
+                return Some(rt.cwd.clone());
+            }
+        }
+        None
     }
 }
 
 async fn run_pending_handshake(
     host: Arc<dyn AgyHost>,
-    slots: Arc<Mutex<HashMap<String, SessionAcpSlot>>>,
+    slots: Arc<Mutex<HashMap<String, SessionRuntimeSlot>>>,
     pending: Arc<PendingAcpLaunch>,
     permit: OwnedSemaphorePermit,
     timeouts: AgyHandshakeTimeouts,
@@ -685,12 +967,12 @@ async fn run_pending_handshake(
                 let mut guard = slots.lock().await;
                 let still_owns_slot = matches!(
                     guard.get(&session_key),
-                    Some(SessionAcpSlot::Pending(active))
+                    Some(SessionRuntimeSlot::PendingAcp(active))
                         if active.runtime_ref == pending.runtime_ref && !active.is_cancelled()
                 );
                 let conversation_claimed_elsewhere = guard.iter().any(|(sess, slot)| {
                     sess != &session_key
-                        && AgyProvider::slot_claims_conversation(slot, &conversation_ref)
+                        && AgyProvider::slot_claims_conversation_sync(slot, &conversation_ref)
                 });
                 if !still_owns_slot {
                     Err(HandshakeFailure::Cancelled)
@@ -713,7 +995,7 @@ async fn run_pending_handshake(
                         client: Arc::clone(&pending.client),
                         _permit: permit,
                     });
-                    guard.insert(session_key.clone(), SessionAcpSlot::Ready(rt));
+                    guard.insert(session_key.clone(), SessionRuntimeSlot::ReadyAcp(rt));
                     Ok((
                         EnterOutcome::Entered {
                             runtime_ref: Box::new(pending.runtime_ref.clone()),
@@ -723,7 +1005,13 @@ async fn run_pending_handshake(
                             session: pending.context.session.clone(),
                             session_instance_id: pending.context.instance_id.clone(),
                             runtime_instance_id: pending.runtime_ref.runtime_instance_id.clone(),
-                            conversation_ref,
+                            transport: AgyManagedTransport::NativeAcp,
+                            conversation_ref: Some(conversation_ref),
+                            scope: Some(pending.context.scope.clone()),
+                            window_id: None,
+                            pane_id: None,
+                            pid: None,
+                            process_start: None,
                             last_known_turn_ref: None,
                             recorded_at_ms: history::now_epoch_ms(),
                         },
@@ -736,8 +1024,9 @@ async fn run_pending_handshake(
                     host.save_restart_record(&restart_record).await;
                     let conv_id = restart_record
                         .conversation_ref
-                        .provider_conversation_id
-                        .clone();
+                        .as_ref()
+                        .map(|c| c.provider_conversation_id.clone())
+                        .unwrap_or_default();
                     let is_resume = matches!(pending.mode, EnterMode::Resume { .. });
                     if outcome_tx.send(Ok(entered)).is_err() {
                         let event = if is_resume {
@@ -775,7 +1064,7 @@ async fn run_pending_handshake(
 }
 
 async fn record_or_clear_failed_slot(
-    slots: &Arc<Mutex<HashMap<String, SessionAcpSlot>>>,
+    slots: &Arc<Mutex<HashMap<String, SessionRuntimeSlot>>>,
     session_key: &str,
     pending: &PendingAcpLaunch,
     failure: &HandshakeFailure,
@@ -783,7 +1072,7 @@ async fn record_or_clear_failed_slot(
     let mut guard = slots.lock().await;
     let still_owns_slot = matches!(
         guard.get(session_key),
-        Some(SessionAcpSlot::Pending(active)) if active.runtime_ref == pending.runtime_ref
+        Some(SessionRuntimeSlot::PendingAcp(active)) if active.runtime_ref == pending.runtime_ref
     );
     if !still_owns_slot {
         return;
@@ -798,7 +1087,7 @@ async fn record_or_clear_failed_slot(
     if retain_diagnostic {
         guard.insert(
             session_key.to_string(),
-            SessionAcpSlot::Failed(Box::new(FailedAcpLaunch {
+            SessionRuntimeSlot::FailedAcp(Box::new(FailedAcpLaunch {
                 session: pending.context.session.clone(),
                 instance_id: pending.context.instance_id.clone(),
                 runtime_ref: pending.runtime_ref.clone(),
@@ -808,6 +1097,355 @@ async fn record_or_clear_failed_slot(
         );
     } else {
         guard.remove(session_key);
+    }
+}
+
+impl AgyProvider {
+    async fn enter_managed_pty(
+        &self,
+        target: &EnterTarget,
+        ctx: AgyLaunchContext,
+        resume_conv: Option<ConversationRef>,
+    ) -> Result<EnterOutcome, Refusal> {
+        let session_key = target.session.session.clone();
+
+        let rt = {
+            let _admission = self.admission_lock.lock().await;
+
+            // Never silently switch an in-flight runtime or replace a live slot.
+            let stale_client = {
+                let mut guard = self.slots.lock().await;
+                match guard.get(&session_key) {
+                    Some(SessionRuntimeSlot::PendingAcp(existing)) => {
+                        if existing.context.instance_id == ctx.instance_id
+                            && !existing.is_cancelled()
+                        {
+                            return Err(Refusal::Conflict);
+                        }
+                        if let Some(SessionRuntimeSlot::PendingAcp(stale)) =
+                            guard.remove(&session_key)
+                        {
+                            stale.cancel();
+                            Some(stale.client.clone())
+                        } else {
+                            None
+                        }
+                    }
+                    Some(SessionRuntimeSlot::ReadyAcp(rt)) => {
+                        if rt.context.instance_id == ctx.instance_id && rt.client.is_alive() {
+                            return Err(Refusal::Conflict);
+                        }
+                        if let Some(SessionRuntimeSlot::ReadyAcp(stale)) =
+                            guard.remove(&session_key)
+                        {
+                            Some(stale.client.clone())
+                        } else {
+                            None
+                        }
+                    }
+                    Some(SessionRuntimeSlot::ManagedPty(existing)) => {
+                        if existing.instance_id == ctx.instance_id {
+                            return Err(Refusal::Conflict);
+                        }
+                        guard.remove(&session_key);
+                        None
+                    }
+                    Some(SessionRuntimeSlot::FailedAcp(_)) => {
+                        guard.remove(&session_key);
+                        None
+                    }
+                    None => None,
+                }
+            };
+            if let Some(client) = stale_client {
+                client.abort_and_reap().await;
+            }
+
+            let (target_conv_id, strict_unbound_fence) = match &resume_conv {
+                Some(conv) => (Some(conv.provider_conversation_id.as_str()), true),
+                None => (None, false),
+            };
+            if self
+                .host
+                .has_competing_tui_excluding(
+                    &ctx.session,
+                    &ctx.scope,
+                    target_conv_id,
+                    strict_unbound_fence,
+                    None,
+                )
+                .await?
+            {
+                return Err(Refusal::Conflict);
+            }
+            if let Some(conv) = &resume_conv {
+                if self
+                    .has_other_runtime_claiming_conversation(conv, None)
+                    .await
+                {
+                    return Err(Refusal::Conflict);
+                }
+            }
+
+            let permit = self.acquire_runtime_permit().await?;
+            let args = AgyPtyLaunchSpec::build_args(
+                &ctx.cwd,
+                resume_conv
+                    .as_ref()
+                    .map(|c| c.provider_conversation_id.as_str()),
+            )?;
+            let spawned = self.host.spawn_pty_window(&ctx, args).await?;
+
+            let rt = Arc::new(ManagedPtyRuntime {
+                session: ctx.session.clone(),
+                instance_id: ctx.instance_id.clone(),
+                cwd: ctx.cwd.clone(),
+                app_data_root: ctx.app_data_root.clone(),
+                scope: ctx.scope.clone(),
+                owned: spawned.owned.clone(),
+                runtime_ref: spawned.runtime_ref.clone(),
+                hook_log_path: spawned.hook_log_path.clone(),
+                expected_resume_conv: resume_conv.clone(),
+                confirmed_conv: Mutex::new(None),
+                _permit: permit,
+            });
+
+            self.host
+                .save_restart_record(&AgyManagedRestartRecord {
+                    session: rt.session.clone(),
+                    session_instance_id: rt.instance_id.clone(),
+                    runtime_instance_id: rt.runtime_ref.runtime_instance_id.clone(),
+                    transport: AgyManagedTransport::ManagedPty,
+                    conversation_ref: resume_conv.clone(),
+                    scope: Some(rt.scope.clone()),
+                    window_id: Some(rt.owned.window_id.clone()),
+                    pane_id: Some(rt.owned.pane_id.clone()),
+                    pid: Some(rt.owned.pid),
+                    process_start: Some(rt.owned.start),
+                    last_known_turn_ref: None,
+                    recorded_at_ms: history::now_epoch_ms(),
+                })
+                .await;
+
+            self.slots.lock().await.insert(
+                session_key.clone(),
+                SessionRuntimeSlot::ManagedPty(Arc::clone(&rt)),
+            );
+            rt
+        };
+
+        // Bounded boot settle loop: never auto-trust, never claim verified prematurely.
+        let driver = self.build_pty_driver(&rt, false)?;
+        let dummy_target = GuardedRuntime {
+            runtime_ref: rt.runtime_ref.clone(),
+            expected_conversation_ref: resume_conv.clone(),
+        };
+        let deadline = Instant::now() + self.timeouts.pty_boot_wait;
+        loop {
+            let observed = self.host.discover(&rt.session).await?;
+            let alive = observed.processes.iter().any(|p| {
+                p.pane_id == rt.owned.pane_id
+                    && p.process.pid == rt.owned.pid
+                    && p.start == rt.owned.start
+            });
+            if !alive && Instant::now() >= deadline {
+                let mut guard = self.slots.lock().await;
+                if matches!(
+                    guard.get(&session_key),
+                    Some(SessionRuntimeSlot::ManagedPty(cur))
+                        if cur.runtime_ref == rt.runtime_ref
+                ) {
+                    guard.remove(&session_key);
+                }
+                drop(guard);
+                let _ = self
+                    .host
+                    .close_owned_pty_window(&rt.session, &rt.instance_id, &rt.owned)
+                    .await;
+                self.host
+                    .clear_restart_record(&rt.session, &rt.instance_id)
+                    .await;
+                return Err(Refusal::Unavailable);
+            }
+
+            if alive {
+                let raw_procs: Vec<ObservedAgyProcess> = observed
+                    .processes
+                    .iter()
+                    .filter(|p| {
+                        p.pane_id == rt.owned.pane_id
+                            && p.process.pid == rt.owned.pid
+                            && p.start == rt.owned.start
+                    })
+                    .map(|p| p.process.clone())
+                    .collect();
+                let descendants_opt = (!observed.process_descendants.is_empty())
+                    .then_some(&observed.process_descendants);
+                let (binding_state, _) = resolve_binding_and_activity_with_context(
+                    &observed.session_instance_id,
+                    &raw_procs,
+                    &observed.hook_events,
+                    observed.authorized_app_data_root.as_deref(),
+                    observed.shared_server_pid,
+                    descendants_opt,
+                );
+                if let AgyBindingState::Bound { binding } = &binding_state {
+                    let bound_conv = ConversationRef {
+                        scope: rt.scope.clone(),
+                        provider_conversation_id: binding.conversation_id.clone(),
+                    };
+                    *rt.confirmed_conv.lock().await = Some(bound_conv.clone());
+                    self.host
+                        .save_restart_record(&AgyManagedRestartRecord {
+                            session: rt.session.clone(),
+                            session_instance_id: rt.instance_id.clone(),
+                            runtime_instance_id: rt.runtime_ref.runtime_instance_id.clone(),
+                            transport: AgyManagedTransport::ManagedPty,
+                            conversation_ref: Some(bound_conv.clone()),
+                            scope: Some(rt.scope.clone()),
+                            window_id: Some(rt.owned.window_id.clone()),
+                            pane_id: Some(rt.owned.pane_id.clone()),
+                            pid: Some(rt.owned.pid),
+                            process_start: Some(rt.owned.start),
+                            last_known_turn_ref: None,
+                            recorded_at_ms: history::now_epoch_ms(),
+                        })
+                        .await;
+                    if let Some(expected) = resume_conv.as_ref() {
+                        if expected == &bound_conv {
+                            self.host.on_lifecycle_event(
+                                &rt.session,
+                                &rt.instance_id,
+                                AgyLifecycleEvent::BindingRestored {
+                                    conversation_id: bound_conv.provider_conversation_id.clone(),
+                                    reason: "managed_pty_resume_verified",
+                                },
+                            );
+                            return Ok(EnterOutcome::Entered {
+                                runtime_ref: Box::new(rt.runtime_ref.clone()),
+                                conversation_ref: Some(bound_conv),
+                            });
+                        }
+                    } else {
+                        return Ok(EnterOutcome::Entered {
+                            runtime_ref: Box::new(rt.runtime_ref.clone()),
+                            conversation_ref: Some(bound_conv),
+                        });
+                    }
+                }
+
+                let screen = driver.observe_screen(&dummy_target).await.ok();
+                match screen {
+                    Some(PtyScreenState::Ready) | Some(PtyScreenState::Waiting { .. }) => {
+                        if resume_conv.is_none() {
+                            return Ok(EnterOutcome::Entered {
+                                runtime_ref: Box::new(rt.runtime_ref.clone()),
+                                conversation_ref: None,
+                            });
+                        }
+                        if matches!(screen, Some(PtyScreenState::Waiting { .. })) {
+                            return Ok(EnterOutcome::Pending);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            if Instant::now() >= deadline {
+                return Ok(EnterOutcome::Pending);
+            }
+            tokio::time::sleep(self.timeouts.pty_boot_poll_interval).await;
+        }
+    }
+
+    async fn verify_managed_pty_live(
+        &self,
+        rt: &ManagedPtyRuntime,
+    ) -> Result<(AgyObservedSession, AgyObservedProcess), Refusal> {
+        let observed = self.host.discover(&rt.session).await?;
+        if observed.session_instance_id != rt.instance_id {
+            return Err(Refusal::Conflict);
+        }
+        let proc_entry = observed
+            .processes
+            .iter()
+            .find(|p| {
+                p.pane_id == rt.owned.pane_id
+                    && p.process.pid == rt.owned.pid
+                    && p.start == rt.owned.start
+            })
+            .cloned()
+            .ok_or(Refusal::Unavailable)?;
+        Ok((observed, proc_entry))
+    }
+
+    async fn try_reattach_managed_pty(
+        &self,
+        session: &SessionRef,
+        observed: &AgyObservedSession,
+        record: &AgyManagedRestartRecord,
+    ) -> Option<Arc<ManagedPtyRuntime>> {
+        if record.transport != AgyManagedTransport::ManagedPty {
+            return None;
+        }
+        let (window_id, pane_id, pid, start) = (
+            record.window_id.clone()?,
+            record.pane_id.clone()?,
+            record.pid?,
+            record.process_start?,
+        );
+        let rec_scope = record.scope.clone()?;
+        if observed.scope.as_ref() != Some(&rec_scope) {
+            return None;
+        }
+        let app_data_root = observed.authorized_app_data_root.clone()?;
+        let proc_entry = observed
+            .processes
+            .iter()
+            .find(|p| p.pane_id == pane_id && p.process.pid == pid && p.start == start)?;
+        let owned = AgyOwnedPtyIdentity {
+            window_id,
+            pane_id,
+            pid,
+            start,
+        };
+        if !self
+            .host
+            .verify_pty_owner(session, &observed.session_instance_id, &owned)
+            .await
+            .ok()
+            .unwrap_or(false)
+        {
+            return None;
+        }
+        let hook_log_path = self
+            .host
+            .session_hook_log_path(session, &observed.session_instance_id)
+            .await;
+        let permit = self.acquire_runtime_permit().await.ok()?;
+        let rt = Arc::new(ManagedPtyRuntime {
+            session: session.clone(),
+            instance_id: observed.session_instance_id.clone(),
+            cwd: PathBuf::from("/"),
+            app_data_root,
+            scope: rec_scope,
+            owned,
+            runtime_ref: proc_entry.runtime_ref.clone(),
+            hook_log_path,
+            expected_resume_conv: record.conversation_ref.clone(),
+            confirmed_conv: Mutex::new(record.conversation_ref.clone()),
+            _permit: permit,
+        });
+        let mut guard = self.slots.lock().await;
+        if !guard.contains_key(&session.session) {
+            guard.insert(
+                session.session.clone(),
+                SessionRuntimeSlot::ManagedPty(Arc::clone(&rt)),
+            );
+            Some(rt)
+        } else {
+            None
+        }
     }
 }
 
@@ -827,38 +1465,39 @@ impl Provider for AgyProvider {
 
         enum ObservedSlot {
             None,
-            Ready(Arc<ManagedAcpRuntime>),
-            Pending(Arc<PendingAcpLaunch>),
-            Failed(Box<FailedAcpLaunch>),
+            ReadyAcp(Arc<ManagedAcpRuntime>),
+            PendingAcp(Arc<PendingAcpLaunch>),
+            FailedAcp(Box<FailedAcpLaunch>),
+            ManagedPty(Arc<ManagedPtyRuntime>),
         }
 
         let (slot_obs, stale_client_to_reap) = {
             let mut guard = self.slots.lock().await;
             match guard.get(&session.session) {
                 None => (ObservedSlot::None, None),
-                Some(SessionAcpSlot::Ready(rt)) => {
+                Some(SessionRuntimeSlot::ReadyAcp(rt)) => {
                     if rt.context.session == *session
                         && rt.context.instance_id == observed.session_instance_id
                         && rt.client.is_alive()
                     {
-                        (ObservedSlot::Ready(Arc::clone(rt)), None)
+                        (ObservedSlot::ReadyAcp(Arc::clone(rt)), None)
                     } else {
                         let client = match guard.remove(&session.session) {
-                            Some(SessionAcpSlot::Ready(stale)) => Some(stale.client.clone()),
+                            Some(SessionRuntimeSlot::ReadyAcp(stale)) => Some(stale.client.clone()),
                             _ => None,
                         };
                         (ObservedSlot::None, client)
                     }
                 }
-                Some(SessionAcpSlot::Pending(pending)) => {
+                Some(SessionRuntimeSlot::PendingAcp(pending)) => {
                     if pending.context.session == *session
                         && pending.context.instance_id == observed.session_instance_id
                         && !pending.is_cancelled()
                     {
-                        (ObservedSlot::Pending(Arc::clone(pending)), None)
+                        (ObservedSlot::PendingAcp(Arc::clone(pending)), None)
                     } else {
                         let client = match guard.remove(&session.session) {
-                            Some(SessionAcpSlot::Pending(stale)) => {
+                            Some(SessionRuntimeSlot::PendingAcp(stale)) => {
                                 stale.cancel();
                                 Some(stale.client.clone())
                             }
@@ -867,12 +1506,20 @@ impl Provider for AgyProvider {
                         (ObservedSlot::None, client)
                     }
                 }
-                Some(SessionAcpSlot::Failed(failed)) => {
+                Some(SessionRuntimeSlot::FailedAcp(failed)) => {
                     if failed.session == *session
                         && failed.instance_id == observed.session_instance_id
                         && now_instant.saturating_duration_since(failed.failed_at) < retention
                     {
-                        (ObservedSlot::Failed(failed.clone()), None)
+                        (ObservedSlot::FailedAcp(failed.clone()), None)
+                    } else {
+                        guard.remove(&session.session);
+                        (ObservedSlot::None, None)
+                    }
+                }
+                Some(SessionRuntimeSlot::ManagedPty(rt)) => {
+                    if rt.session == *session && rt.instance_id == observed.session_instance_id {
+                        (ObservedSlot::ManagedPty(Arc::clone(rt)), None)
                     } else {
                         guard.remove(&session.session);
                         (ObservedSlot::None, None)
@@ -885,12 +1532,39 @@ impl Provider for AgyProvider {
         }
 
         let mut observations: Vec<RuntimeObservation> = Vec::new();
+        let mut owned_pty_identity: Option<AgyOwnedPtyIdentity> = None;
         let now = Utc::now();
 
-        // 1. Live managed ACP runtime, in-flight pending handshake, or retained
-        //    post-Pending failure diagnostic for this exact Session incarnation.
-        match slot_obs {
-            ObservedSlot::Ready(rt) => {
+        // 1. Live managed ACP runtime, managed PTY runtime, in-flight pending
+        //    handshake, or restart recovery / reattach.
+        let effective_slot = match slot_obs {
+            ObservedSlot::None => {
+                if let Some(record) = self
+                    .host
+                    .load_restart_record(session, &observed.session_instance_id)
+                    .await
+                {
+                    if record.transport == AgyManagedTransport::ManagedPty {
+                        if let Some(reattached) = self
+                            .try_reattach_managed_pty(session, &observed, &record)
+                            .await
+                        {
+                            ObservedSlot::ManagedPty(reattached)
+                        } else {
+                            ObservedSlot::None
+                        }
+                    } else {
+                        ObservedSlot::None
+                    }
+                } else {
+                    ObservedSlot::None
+                }
+            }
+            other => other,
+        };
+
+        match effective_slot {
+            ObservedSlot::ReadyAcp(rt) => {
                 let live = rt.client.live_state().await;
                 if live.alive {
                     let recovery_hint =
@@ -920,7 +1594,155 @@ impl Provider for AgyProvider {
                     });
                 }
             }
-            ObservedSlot::Pending(pending) => {
+            ObservedSlot::ManagedPty(rt) => {
+                let matching_proc = observed.processes.iter().find(|p| {
+                    p.pane_id == rt.owned.pane_id
+                        && p.process.pid == rt.owned.pid
+                        && p.start == rt.owned.start
+                });
+                if let Some(proc_entry) = matching_proc {
+                    owned_pty_identity = Some(rt.owned.clone());
+                    let descendants_opt = (!observed.process_descendants.is_empty())
+                        .then_some(&observed.process_descendants);
+                    let (binding_state, hook_activity) = resolve_binding_and_activity_with_context(
+                        &observed.session_instance_id,
+                        std::slice::from_ref(&proc_entry.process),
+                        &observed.hook_events,
+                        observed.authorized_app_data_root.as_deref(),
+                        observed.shared_server_pid,
+                        descendants_opt,
+                    );
+                    let (binding, binding_reason, hook_act) = match &binding_state {
+                        AgyBindingState::Bound { binding } => match &observed.scope {
+                            Some(scope) => {
+                                let conv = ConversationRef {
+                                    scope: scope.clone(),
+                                    provider_conversation_id: binding.conversation_id.clone(),
+                                };
+                                *rt.confirmed_conv.lock().await = Some(conv.clone());
+                                (
+                                    Binding::Verified {
+                                        conversation_ref: conv,
+                                    },
+                                    None,
+                                    Self::map_hook_activity(hook_activity),
+                                )
+                            }
+                            None => (
+                                Binding::Unbound,
+                                Some("storage_scope_unavailable".to_string()),
+                                RuntimeActivity::Unknown,
+                            ),
+                        },
+                        AgyBindingState::Unbound { reason } => {
+                            let diagnosed = if reason == "shared_server_hook_crosstalk_fenced" {
+                                reason.clone()
+                            } else if !observed.hook_env_present {
+                                "missing_hook_env".to_string()
+                            } else if !observed.plugin_installed {
+                                "missing_hook_plugin".to_string()
+                            } else if reason == "no_authoritative_hook_evidence" {
+                                "pre_first_turn".to_string()
+                            } else {
+                                reason.clone()
+                            };
+                            (Binding::Unbound, Some(diagnosed), RuntimeActivity::Unknown)
+                        }
+                        AgyBindingState::Stale { reason } => (
+                            Binding::Stale,
+                            Some(reason.clone()),
+                            RuntimeActivity::Unknown,
+                        ),
+                        AgyBindingState::Ambiguous { reason, .. } => (
+                            Binding::Ambiguous,
+                            Some(reason.clone()),
+                            RuntimeActivity::Unknown,
+                        ),
+                        AgyBindingState::Unsupported { reason } => (
+                            Binding::Unsupported,
+                            Some(reason.clone()),
+                            RuntimeActivity::Unknown,
+                        ),
+                    };
+
+                    let last_verified = rt.current_conv().await;
+                    let dummy_target = GuardedRuntime {
+                        runtime_ref: rt.runtime_ref.clone(),
+                        expected_conversation_ref: match &binding {
+                            Binding::Verified { conversation_ref } => {
+                                Some(conversation_ref.clone())
+                            }
+                            _ => None,
+                        },
+                    };
+                    let screen = self.build_pty_driver(&rt, false).ok();
+                    let screen_state = match screen {
+                        Some(driver) => driver
+                            .observe_screen(&dummy_target)
+                            .await
+                            .unwrap_or(PtyScreenState::NotRecognized),
+                        None => PtyScreenState::NotRecognized,
+                    };
+                    let (activity, waiting_reason, recovery_hint) = match screen_state {
+                        PtyScreenState::Waiting {
+                            reason,
+                            recovery_hint,
+                        } => (RuntimeActivity::Waiting, Some(reason), recovery_hint),
+                        PtyScreenState::Dirty { .. } => (
+                            RuntimeActivity::Waiting,
+                            Some("dirty_composer".to_string()),
+                            RecoveryHint::None,
+                        ),
+                        PtyScreenState::Busy => (RuntimeActivity::Busy, None, RecoveryHint::None),
+                        PtyScreenState::NotRecognized => {
+                            (RuntimeActivity::Unknown, None, RecoveryHint::None)
+                        }
+                        PtyScreenState::Ready => {
+                            if hook_act == RuntimeActivity::Busy {
+                                (RuntimeActivity::Busy, None, RecoveryHint::None)
+                            } else {
+                                (RuntimeActivity::Idle, None, RecoveryHint::None)
+                            }
+                        }
+                    };
+
+                    observations.push(RuntimeObservation {
+                        runtime_ref: rt.runtime_ref.clone(),
+                        process: ProcessPresence::Running,
+                        activity,
+                        waiting_reason,
+                        native_turn_ref: None,
+                        binding,
+                        observed_at: now,
+                        source: ObservationSource::Provider,
+                        freshness: Freshness::Current,
+                        control_mode: Some(RuntimeControlMode::NativeManaged),
+                        recovery_hint: Some(recovery_hint),
+                        control_transport: Some(RuntimeControlTransport::ManagedPty),
+                        delivery_guarantee: Some(DeliveryGuarantee::HookAndTranscriptReadback),
+                        binding_reason,
+                        last_verified_conversation_ref: last_verified,
+                    });
+                } else {
+                    // Owned managed PTY exited or disappeared; release slot and marker.
+                    let mut guard = self.slots.lock().await;
+                    if matches!(
+                        guard.get(&session.session),
+                        Some(SessionRuntimeSlot::ManagedPty(cur))
+                            if cur.runtime_ref == rt.runtime_ref
+                    ) {
+                        guard.remove(&session.session);
+                    }
+                    drop(guard);
+                    self.host
+                        .clear_pty_owner_marker(session, &rt.instance_id, &rt.owned.window_id)
+                        .await;
+                    self.host
+                        .clear_restart_record(session, &rt.instance_id)
+                        .await;
+                }
+            }
+            ObservedSlot::PendingAcp(pending) => {
                 if pending.client.is_alive() && !pending.is_cancelled() {
                     observations.push(RuntimeObservation {
                         runtime_ref: pending.runtime_ref.clone(),
@@ -941,7 +1763,7 @@ impl Provider for AgyProvider {
                     });
                 }
             }
-            ObservedSlot::Failed(failed) => {
+            ObservedSlot::FailedAcp(failed) => {
                 // Only surface terminal post-Pending failure diagnostics when
                 // no live manual TUI has taken over the Session.
                 if observed.processes.is_empty() {
@@ -965,61 +1787,75 @@ impl Provider for AgyProvider {
                 }
             }
             ObservedSlot::None => {
-                // After an Agent restart, stdio-bound ACP children cannot survive.
-                // Surface honest orphaned metadata so callers invoke `enter(resume)`.
+                // After an Agent restart, stdio-bound ACP children cannot survive,
+                // and dead managed PTY records with a confirmed conversation surface
+                // honest orphaned metadata so callers can explicitly invoke enter(resume).
                 if observed.processes.is_empty() {
                     if let Some(record) = self
                         .host
                         .load_restart_record(session, &observed.session_instance_id)
                         .await
                     {
-                        let last_verified = record.conversation_ref.clone();
-                        let binding = match (&observed.scope, &observed.authorized_app_data_root) {
-                            (Some(scope), Some(root))
-                                if *scope == record.conversation_ref.scope
-                                    && history::conversation_exists_in_root(
-                                        root,
-                                        &record.conversation_ref.provider_conversation_id,
-                                    )
-                                    .unwrap_or(false) =>
-                            {
-                                Binding::Verified {
-                                    conversation_ref: record.conversation_ref,
-                                }
-                            }
-                            _ => Binding::Stale,
-                        };
-                        observations.push(RuntimeObservation {
-                            runtime_ref: RuntimeRef {
-                                target: session.clone(),
-                                session_instance_id: record.session_instance_id,
-                                runtime_instance_id: record.runtime_instance_id,
-                                provider_id: AGY_PROVIDER_ID.to_string(),
-                            },
-                            process: ProcessPresence::NotRunning,
-                            activity: RuntimeActivity::Unknown,
-                            waiting_reason: Some("orphaned_on_restart".to_string()),
-                            native_turn_ref: record.last_known_turn_ref,
-                            binding,
-                            observed_at: now,
-                            source: ObservationSource::Provider,
-                            freshness: Freshness::Stale,
-                            control_mode: Some(RuntimeControlMode::ObservationOnly),
-                            recovery_hint: Some(RecoveryHint::ResumeAfterRestart),
-                            control_transport: Some(RuntimeControlTransport::ObservationOnly),
-                            delivery_guarantee: Some(DeliveryGuarantee::None),
-                            binding_reason: Some("orphaned_on_restart".to_string()),
-                            last_verified_conversation_ref: Some(last_verified),
-                        });
+                        if let Some(conv_ref) = record.conversation_ref {
+                            let last_verified = conv_ref.clone();
+                            let binding =
+                                match (&observed.scope, &observed.authorized_app_data_root) {
+                                    (Some(scope), Some(root))
+                                        if *scope == conv_ref.scope
+                                            && history::conversation_exists_in_root(
+                                                root,
+                                                &conv_ref.provider_conversation_id,
+                                            )
+                                            .unwrap_or(false) =>
+                                    {
+                                        Binding::Verified {
+                                            conversation_ref: conv_ref,
+                                        }
+                                    }
+                                    _ => Binding::Stale,
+                                };
+                            observations.push(RuntimeObservation {
+                                runtime_ref: RuntimeRef {
+                                    target: session.clone(),
+                                    session_instance_id: record.session_instance_id,
+                                    runtime_instance_id: record.runtime_instance_id,
+                                    provider_id: AGY_PROVIDER_ID.to_string(),
+                                },
+                                process: ProcessPresence::NotRunning,
+                                activity: RuntimeActivity::Unknown,
+                                waiting_reason: Some("orphaned_on_restart".to_string()),
+                                native_turn_ref: record.last_known_turn_ref,
+                                binding,
+                                observed_at: now,
+                                source: ObservationSource::Provider,
+                                freshness: Freshness::Stale,
+                                control_mode: Some(RuntimeControlMode::ObservationOnly),
+                                recovery_hint: Some(RecoveryHint::ResumeAfterRestart),
+                                control_transport: Some(RuntimeControlTransport::ObservationOnly),
+                                delivery_guarantee: Some(DeliveryGuarantee::None),
+                                binding_reason: Some("orphaned_on_restart".to_string()),
+                                last_verified_conversation_ref: Some(last_verified),
+                            });
+                        }
                     }
                 }
             }
         }
 
-        // 2. Live native `agy` TUI processes discovered in Session Panes.
-        if !observed.processes.is_empty() {
-            let raw_procs: Vec<ObservedAgyProcess> = observed
-                .processes
+        // 2. Remaining unowned/manual native `agy` TUI processes discovered in Session Panes.
+        let unowned_processes: Vec<&AgyObservedProcess> = observed
+            .processes
+            .iter()
+            .filter(|p| {
+                !owned_pty_identity.as_ref().is_some_and(|owned| {
+                    p.pane_id == owned.pane_id
+                        && p.process.pid == owned.pid
+                        && p.start == owned.start
+                })
+            })
+            .collect();
+        if !unowned_processes.is_empty() {
+            let raw_procs: Vec<ObservedAgyProcess> = unowned_processes
                 .iter()
                 .map(|p| p.process.clone())
                 .collect();
@@ -1034,8 +1870,8 @@ impl Provider for AgyProvider {
                 descendants_opt,
             );
 
-            for proc_entry in &observed.processes {
-                let (binding, activity, binding_reason) = if observed.processes.len() == 1 {
+            for proc_entry in &unowned_processes {
+                let (binding, activity, binding_reason) = if unowned_processes.len() == 1 {
                     let (b, reason) = match &binding_state {
                         AgyBindingState::Bound { binding } => match &observed.scope {
                             Some(scope) => (
@@ -1136,6 +1972,16 @@ impl Provider for AgyProvider {
             return Err(Refusal::InvalidArgument);
         }
 
+        let requested_transport = target
+            .control_transport
+            .unwrap_or(RuntimeControlTransport::ManagedPty);
+        if !matches!(
+            requested_transport,
+            RuntimeControlTransport::ManagedPty | RuntimeControlTransport::NativeAcp
+        ) {
+            return Err(Refusal::Unsupported);
+        }
+
         let ctx = self.host.launch_context(target).await?;
 
         // Validate Resume target strictly before launching anything.
@@ -1160,7 +2006,7 @@ impl Provider for AgyProvider {
         };
 
         // Prevent launching a second runtime into a Session that already has
-        // an observed live AGY process or managed ACP runtime.
+        // an observed live AGY process or managed runtime.
         let observed = self.host.discover(&ctx.session).await?;
         if !observed.inventory_complete {
             return Err(Refusal::Unavailable);
@@ -1170,6 +2016,10 @@ impl Provider for AgyProvider {
         }
         if !observed.processes.is_empty() {
             return Err(Refusal::Conflict);
+        }
+
+        if requested_transport == RuntimeControlTransport::ManagedPty {
+            return self.enter_managed_pty(target, ctx, resume_conv).await;
         }
 
         let session_key = target.session.session.clone();
@@ -1183,7 +2033,7 @@ impl Provider for AgyProvider {
             let stale_client = {
                 let mut guard = self.slots.lock().await;
                 match guard.get(&session_key) {
-                    Some(SessionAcpSlot::Pending(existing)) => {
+                    Some(SessionRuntimeSlot::PendingAcp(existing)) => {
                         if existing.context.instance_id == ctx.instance_id
                             && !existing.is_cancelled()
                         {
@@ -1193,24 +2043,35 @@ impl Provider for AgyProvider {
                             }
                             return Err(Refusal::Conflict);
                         }
-                        if let Some(SessionAcpSlot::Pending(stale)) = guard.remove(&session_key) {
+                        if let Some(SessionRuntimeSlot::PendingAcp(stale)) =
+                            guard.remove(&session_key)
+                        {
                             stale.cancel();
                             Some(stale.client.clone())
                         } else {
                             None
                         }
                     }
-                    Some(SessionAcpSlot::Ready(rt)) => {
+                    Some(SessionRuntimeSlot::ReadyAcp(rt)) => {
                         if rt.context.instance_id == ctx.instance_id && rt.client.is_alive() {
                             return Err(Refusal::Conflict);
                         }
-                        if let Some(SessionAcpSlot::Ready(stale)) = guard.remove(&session_key) {
+                        if let Some(SessionRuntimeSlot::ReadyAcp(stale)) =
+                            guard.remove(&session_key)
+                        {
                             Some(stale.client.clone())
                         } else {
                             None
                         }
                     }
-                    Some(SessionAcpSlot::Failed(_)) => {
+                    Some(SessionRuntimeSlot::ManagedPty(existing)) => {
+                        if existing.instance_id == ctx.instance_id {
+                            return Err(Refusal::Conflict);
+                        }
+                        guard.remove(&session_key);
+                        None
+                    }
+                    Some(SessionRuntimeSlot::FailedAcp(_)) => {
                         guard.remove(&session_key);
                         None
                     }
@@ -1221,7 +2082,7 @@ impl Provider for AgyProvider {
                 client.abort_and_reap().await;
             }
 
-            // Fail closed on scoped competing live TUI or another managed ACP
+            // Fail closed on scoped competing live TUI or another managed
             // runtime/pending launch claiming the resumed conversation.
             let (target_conv_id, strict_unbound_fence) = match &resume_conv {
                 Some(conv) => (Some(conv.provider_conversation_id.as_str()), true),
@@ -1240,7 +2101,10 @@ impl Provider for AgyProvider {
                 return Err(Refusal::Conflict);
             }
             if let Some(conv) = &resume_conv {
-                if self.has_other_acp_claiming_conversation(conv, None).await {
+                if self
+                    .has_other_runtime_claiming_conversation(conv, None)
+                    .await
+                {
                     return Err(Refusal::Conflict);
                 }
             }
@@ -1282,7 +2146,7 @@ impl Provider for AgyProvider {
 
             self.slots.lock().await.insert(
                 session_key.clone(),
-                SessionAcpSlot::Pending(Arc::clone(&pending)),
+                SessionRuntimeSlot::PendingAcp(Arc::clone(&pending)),
             );
 
             let (outcome_tx, outcome_rx) = oneshot::channel();
@@ -1313,7 +2177,7 @@ impl Provider for AgyProvider {
                     return outcome;
                 }
                 let guard = self.slots.lock().await;
-                if let Some(SessionAcpSlot::Pending(active)) = guard.get(&session_key) {
+                if let Some(SessionRuntimeSlot::PendingAcp(active)) = guard.get(&session_key) {
                     if active.runtime_ref == pending.runtime_ref && !active.is_cancelled() {
                         active.handed_off_pending.store(true, Ordering::SeqCst);
                         return Ok(EnterOutcome::Pending);
@@ -1336,8 +2200,15 @@ impl Provider for AgyProvider {
         let session = &observation.runtime_ref.target;
         let guard = self.slots.lock().await;
         match guard.get(&session.session) {
-            Some(SessionAcpSlot::Ready(rt)) if rt.runtime_ref == observation.runtime_ref => Ok(()),
-            Some(SessionAcpSlot::Pending(pending))
+            Some(SessionRuntimeSlot::ReadyAcp(rt)) if rt.runtime_ref == observation.runtime_ref => {
+                Ok(())
+            }
+            Some(SessionRuntimeSlot::ManagedPty(rt))
+                if rt.runtime_ref == observation.runtime_ref =>
+            {
+                Ok(())
+            }
+            Some(SessionRuntimeSlot::PendingAcp(pending))
                 if pending.runtime_ref == observation.runtime_ref && !pending.is_cancelled() =>
             {
                 match operation {
@@ -1359,11 +2230,17 @@ impl Provider for AgyProvider {
         }
 
         let session = &target.runtime_ref.target;
-        let runtime = {
+        enum SubmitSlot {
+            Acp(Arc<ManagedAcpRuntime>),
+            Pty(Arc<ManagedPtyRuntime>),
+        }
+
+        let slot = {
             let guard = self.slots.lock().await;
             match guard.get(&session.session) {
-                Some(SessionAcpSlot::Ready(rt)) => Ok(Arc::clone(rt)),
-                Some(SessionAcpSlot::Pending(pending))
+                Some(SessionRuntimeSlot::ReadyAcp(rt)) => Ok(SubmitSlot::Acp(Arc::clone(rt))),
+                Some(SessionRuntimeSlot::ManagedPty(rt)) => Ok(SubmitSlot::Pty(Arc::clone(rt))),
+                Some(SessionRuntimeSlot::PendingAcp(pending))
                     if pending.runtime_ref == target.runtime_ref =>
                 {
                     Err(Refusal::Conflict)
@@ -1372,12 +2249,121 @@ impl Provider for AgyProvider {
             }
         };
 
-        let runtime = match runtime {
-            Ok(rt) => rt,
+        let slot = match slot {
+            Ok(s) => s,
             Err(reason) => {
-                // Manual TUI or unowned runtime has no verified shared RPC endpoint.
-                // Never fall back to PTY send-keys!
+                // Manual TUI or unowned runtime has no verified owned endpoint.
+                // Never fall back to raw PTY send-keys!
                 return SubmitOutcome::RefusedBeforeSend { reason };
+            }
+        };
+
+        let runtime = match slot {
+            SubmitSlot::Acp(rt) => rt,
+            SubmitSlot::Pty(rt) => {
+                if rt.runtime_ref != target.runtime_ref {
+                    return SubmitOutcome::RefusedBeforeSend {
+                        reason: Refusal::Conflict,
+                    };
+                }
+                // Re-authorize scope on every submit (fails closed on revocation).
+                if let Err(reason) = self.host.history_root(&rt.scope).await {
+                    return SubmitOutcome::RefusedBeforeSend { reason };
+                }
+                if let Err(reason) = self.verify_managed_pty_live(&rt).await {
+                    return SubmitOutcome::RefusedBeforeSend { reason };
+                }
+                let expected_bound = rt.confirmed_conv.lock().await.clone();
+                if expected_bound.is_some()
+                    && target.expected_conversation_ref.as_ref() != expected_bound.as_ref()
+                {
+                    return SubmitOutcome::RefusedBeforeSend {
+                        reason: Refusal::Conflict,
+                    };
+                }
+                if expected_bound.is_none() && target.expected_conversation_ref.is_some() {
+                    return SubmitOutcome::RefusedBeforeSend {
+                        reason: Refusal::Conflict,
+                    };
+                }
+                let check_conv_id = expected_bound
+                    .as_ref()
+                    .or(rt.expected_resume_conv.as_ref())
+                    .map(|c| c.provider_conversation_id.as_str());
+                let strict_unbound = rt.expected_resume_conv.is_some();
+                match self
+                    .host
+                    .has_competing_tui_excluding(
+                        &rt.session,
+                        &rt.scope,
+                        check_conv_id,
+                        strict_unbound,
+                        Some(&rt.owned),
+                    )
+                    .await
+                {
+                    Ok(false) => {}
+                    Ok(true) => {
+                        return SubmitOutcome::RefusedBeforeSend {
+                            reason: Refusal::Conflict,
+                        };
+                    }
+                    Err(reason) => {
+                        return SubmitOutcome::RefusedBeforeSend { reason };
+                    }
+                }
+                if let Some(conv) = expected_bound.as_ref().or(rt.expected_resume_conv.as_ref()) {
+                    if self
+                        .has_other_runtime_claiming_conversation(conv, Some(&session.session))
+                        .await
+                    {
+                        return SubmitOutcome::RefusedBeforeSend {
+                            reason: Refusal::Conflict,
+                        };
+                    }
+                }
+
+                let driver = match self.build_pty_driver(&rt, true) {
+                    Ok(d) => d,
+                    Err(reason) => return SubmitOutcome::RefusedBeforeSend { reason },
+                };
+                // take_control=false ensures held human ControlLease refuses with zero writes.
+                let outcome = driver.submit(target, prompt, false).await;
+                if let SubmitOutcome::Accepted {
+                    ref conversation_ref,
+                    ref native_turn_ref,
+                } = outcome
+                {
+                    let was_unbound = rt.confirmed_conv.lock().await.is_none();
+                    *rt.confirmed_conv.lock().await = Some(conversation_ref.clone());
+                    self.host
+                        .save_restart_record(&AgyManagedRestartRecord {
+                            session: rt.session.clone(),
+                            session_instance_id: rt.instance_id.clone(),
+                            runtime_instance_id: rt.runtime_ref.runtime_instance_id.clone(),
+                            transport: AgyManagedTransport::ManagedPty,
+                            conversation_ref: Some(conversation_ref.clone()),
+                            scope: Some(rt.scope.clone()),
+                            window_id: Some(rt.owned.window_id.clone()),
+                            pane_id: Some(rt.owned.pane_id.clone()),
+                            pid: Some(rt.owned.pid),
+                            process_start: Some(rt.owned.start),
+                            last_known_turn_ref: native_turn_ref.clone(),
+                            recorded_at_ms: history::now_epoch_ms(),
+                        })
+                        .await;
+                    if was_unbound {
+                        self.host.on_lifecycle_event(
+                            &rt.session,
+                            &rt.instance_id,
+                            AgyLifecycleEvent::BindingEstablished {
+                                conversation_id: conversation_ref.provider_conversation_id.clone(),
+                                reason: "managed_pty_first_turn_hook",
+                            },
+                        );
+                    }
+                }
+                return outcome;
             }
         };
 
@@ -1398,7 +2384,7 @@ impl Provider for AgyProvider {
         }
 
         // Recheck single-writer fence at actual send boundary: no competing
-        // live TUI or other ACP runtime may share this conversation.
+        // live TUI or other managed runtime may share this conversation.
         match self
             .host
             .has_competing_tui(
@@ -1420,7 +2406,10 @@ impl Provider for AgyProvider {
             }
         }
         if self
-            .has_other_acp_claiming_conversation(&runtime.conversation_ref, Some(&session.session))
+            .has_other_runtime_claiming_conversation(
+                &runtime.conversation_ref,
+                Some(&session.session),
+            )
             .await
         {
             return SubmitOutcome::RefusedBeforeSend {
@@ -1442,7 +2431,13 @@ impl Provider for AgyProvider {
                     session: runtime.context.session.clone(),
                     session_instance_id: runtime.context.instance_id.clone(),
                     runtime_instance_id: runtime.runtime_ref.runtime_instance_id.clone(),
-                    conversation_ref: conversation_ref.clone(),
+                    transport: AgyManagedTransport::NativeAcp,
+                    conversation_ref: Some(conversation_ref.clone()),
+                    scope: Some(runtime.context.scope.clone()),
+                    window_id: None,
+                    pane_id: None,
+                    pid: None,
+                    process_start: None,
                     last_known_turn_ref: native_turn_ref.clone(),
                     recorded_at_ms: history::now_epoch_ms(),
                 })
@@ -1456,11 +2451,17 @@ impl Provider for AgyProvider {
             return Err(Refusal::InvalidArgument);
         }
         let session = &target.target.runtime_ref.target;
-        let runtime = {
+        enum CancelSlot {
+            Acp(Arc<ManagedAcpRuntime>),
+            Pty(Arc<ManagedPtyRuntime>),
+        }
+
+        let slot = {
             let guard = self.slots.lock().await;
             match guard.get(&session.session) {
-                Some(SessionAcpSlot::Ready(rt)) => Ok(Arc::clone(rt)),
-                Some(SessionAcpSlot::Pending(pending))
+                Some(SessionRuntimeSlot::ReadyAcp(rt)) => Ok(CancelSlot::Acp(Arc::clone(rt))),
+                Some(SessionRuntimeSlot::ManagedPty(rt)) => Ok(CancelSlot::Pty(Arc::clone(rt))),
+                Some(SessionRuntimeSlot::PendingAcp(pending))
                     if pending.runtime_ref == target.target.runtime_ref =>
                 {
                     Err(Refusal::Conflict)
@@ -1468,6 +2469,31 @@ impl Provider for AgyProvider {
                 _ => Err(Refusal::Unsupported),
             }
         }?;
+
+        let runtime = match slot {
+            CancelSlot::Acp(rt) => rt,
+            CancelSlot::Pty(rt) => {
+                if rt.runtime_ref != target.target.runtime_ref {
+                    return Err(Refusal::Conflict);
+                }
+                self.verify_managed_pty_live(&rt).await?;
+                let expected_bound = rt.confirmed_conv.lock().await.clone();
+                if expected_bound.is_some()
+                    && target.target.expected_conversation_ref.as_ref() != expected_bound.as_ref()
+                {
+                    return Err(Refusal::Conflict);
+                }
+                let driver = self.build_pty_driver(&rt, false)?;
+                let screen = driver.observe_screen(&target.target).await?;
+                if !matches!(
+                    screen,
+                    PtyScreenState::Busy | PtyScreenState::Waiting { .. }
+                ) {
+                    return Err(Refusal::Conflict);
+                }
+                return driver.cancel(&target.target, false).await;
+            }
+        };
 
         if runtime.runtime_ref != target.target.runtime_ref {
             return Err(Refusal::Conflict);
@@ -1494,27 +2520,28 @@ impl Provider for AgyProvider {
         }
         let session = &target.runtime_ref.target;
 
-        // Only owned managed ACP runtimes (ready or pending handshake) may be
-        // terminated through native exit; unowned manual TUI processes are
-        // never killed.
+        // Only owned managed runtimes (ready ACP, pending ACP, or managed PTY)
+        // may be terminated through native exit; unowned manual TUI processes
+        // are never killed.
         enum ExitAction {
-            Ready(Arc<ManagedAcpRuntime>),
-            Pending(Arc<PendingAcpLaunch>),
+            ReadyAcp(Arc<ManagedAcpRuntime>),
+            PendingAcp(Arc<PendingAcpLaunch>),
+            ManagedPty(Arc<ManagedPtyRuntime>),
         }
 
         let action = {
             let mut guard = self.slots.lock().await;
             match guard.get(&session.session) {
-                Some(SessionAcpSlot::Ready(rt)) => {
+                Some(SessionRuntimeSlot::ReadyAcp(rt)) => {
                     if rt.runtime_ref != target.runtime_ref {
                         return Err(Refusal::Conflict);
                     }
                     if target.expected_conversation_ref.as_ref() != Some(&rt.conversation_ref) {
                         return Err(Refusal::Conflict);
                     }
-                    ExitAction::Ready(Arc::clone(rt))
+                    ExitAction::ReadyAcp(Arc::clone(rt))
                 }
-                Some(SessionAcpSlot::Pending(pending)) => {
+                Some(SessionRuntimeSlot::PendingAcp(pending)) => {
                     if pending.runtime_ref != target.runtime_ref {
                         return Err(Refusal::Conflict);
                     }
@@ -1522,25 +2549,38 @@ impl Provider for AgyProvider {
                         return Err(Refusal::Conflict);
                     }
                     pending.cancel();
-                    let Some(SessionAcpSlot::Pending(removed)) = guard.remove(&session.session)
+                    let Some(SessionRuntimeSlot::PendingAcp(removed)) =
+                        guard.remove(&session.session)
                     else {
                         return Err(Refusal::Conflict);
                     };
-                    ExitAction::Pending(removed)
+                    ExitAction::PendingAcp(removed)
+                }
+                Some(SessionRuntimeSlot::ManagedPty(rt)) => {
+                    if rt.runtime_ref != target.runtime_ref {
+                        return Err(Refusal::Conflict);
+                    }
+                    let expected_bound = rt.confirmed_conv.lock().await.clone();
+                    if expected_bound.is_some()
+                        && target.expected_conversation_ref.as_ref() != expected_bound.as_ref()
+                    {
+                        return Err(Refusal::Conflict);
+                    }
+                    ExitAction::ManagedPty(Arc::clone(rt))
                 }
                 _ => return Err(Refusal::Unsupported),
             }
         };
 
         match action {
-            ExitAction::Ready(rt) => {
+            ExitAction::ReadyAcp(rt) => {
                 rt.client
                     .close_and_shutdown(Some(&rt.conversation_ref.provider_conversation_id))
                     .await?;
                 let mut guard = self.slots.lock().await;
                 if matches!(
                     guard.get(&session.session),
-                    Some(SessionAcpSlot::Ready(current)) if current.runtime_ref == rt.runtime_ref
+                    Some(SessionRuntimeSlot::ReadyAcp(current)) if current.runtime_ref == rt.runtime_ref
                 ) {
                     guard.remove(&session.session);
                 }
@@ -1550,11 +2590,78 @@ impl Provider for AgyProvider {
                     .await;
                 Ok(ExitOutcome::Exited)
             }
-            ExitAction::Pending(pending) => {
+            ExitAction::PendingAcp(pending) => {
                 pending.client.abort_and_reap().await;
                 self.host
                     .clear_restart_record(session, &pending.context.instance_id)
                     .await;
+                Ok(ExitOutcome::Exited)
+            }
+            ExitAction::ManagedPty(rt) => {
+                let alive = self.verify_managed_pty_live(&rt).await.is_ok();
+                if alive {
+                    let driver = self.build_pty_driver(&rt, false)?;
+                    let screen = driver.observe_screen(target).await?;
+                    match screen {
+                        PtyScreenState::Busy => return Err(Refusal::Conflict),
+                        PtyScreenState::Ready => match driver.exit(target, false).await {
+                            Ok(ExitOutcome::Exited) => {}
+                            Ok(ExitOutcome::Pending) => {
+                                let closed = self
+                                    .host
+                                    .close_owned_pty_window(&rt.session, &rt.instance_id, &rt.owned)
+                                    .await?;
+                                if !closed {
+                                    return Ok(ExitOutcome::Pending);
+                                }
+                            }
+                            Ok(ExitOutcome::Indeterminate) => {
+                                return Ok(ExitOutcome::Indeterminate);
+                            }
+                            Err(err) => return Err(err),
+                        },
+                        PtyScreenState::Waiting { .. }
+                        | PtyScreenState::Dirty { .. }
+                        | PtyScreenState::NotRecognized => {
+                            let closed = self
+                                .host
+                                .close_owned_pty_window(&rt.session, &rt.instance_id, &rt.owned)
+                                .await?;
+                            if !closed {
+                                return Ok(ExitOutcome::Pending);
+                            }
+                        }
+                    }
+                }
+                let conv_id = rt
+                    .confirmed_conv
+                    .lock()
+                    .await
+                    .as_ref()
+                    .map(|c| c.provider_conversation_id.clone());
+                let mut guard = self.slots.lock().await;
+                if matches!(
+                    guard.get(&session.session),
+                    Some(SessionRuntimeSlot::ManagedPty(current))
+                        if current.runtime_ref == rt.runtime_ref
+                ) {
+                    guard.remove(&session.session);
+                }
+                drop(guard);
+                self.host
+                    .clear_pty_owner_marker(session, &rt.instance_id, &rt.owned.window_id)
+                    .await;
+                self.host
+                    .clear_restart_record(session, &rt.instance_id)
+                    .await;
+                self.host.on_lifecycle_event(
+                    session,
+                    &rt.instance_id,
+                    AgyLifecycleEvent::BindingInvalidated {
+                        conversation_id: conv_id,
+                        reason: "managed_pty_exited",
+                    },
+                );
                 Ok(ExitOutcome::Exited)
             }
         }
@@ -1667,17 +2774,44 @@ impl Provider for AgyProvider {
         &self,
         session: &SessionRef,
     ) -> Result<Vec<NativePermissionSnapshot>, Refusal> {
-        let runtime = {
+        enum PermissionSlot {
+            Acp(Arc<ManagedAcpRuntime>),
+            Pty(Arc<ManagedPtyRuntime>),
+        }
+
+        let slot = {
             let guard = self.slots.lock().await;
             match guard.get(&session.session) {
-                Some(SessionAcpSlot::Ready(rt))
+                Some(SessionRuntimeSlot::ReadyAcp(rt))
                     if rt.context.session == *session && rt.client.is_alive() =>
                 {
-                    Arc::clone(rt)
+                    PermissionSlot::Acp(Arc::clone(rt))
+                }
+                Some(SessionRuntimeSlot::ManagedPty(rt)) if rt.session == *session => {
+                    PermissionSlot::Pty(Arc::clone(rt))
                 }
                 _ => return Ok(Vec::new()),
             }
         };
+
+        let runtime = match slot {
+            PermissionSlot::Acp(rt) => rt,
+            PermissionSlot::Pty(rt) => {
+                if self.verify_managed_pty_live(&rt).await.is_err() {
+                    return Ok(Vec::new());
+                }
+                let target = GuardedRuntime {
+                    runtime_ref: rt.runtime_ref.clone(),
+                    expected_conversation_ref: rt.current_conv().await,
+                };
+                let driver = self.build_pty_driver(&rt, false)?;
+                let snap = driver
+                    .observe_permission_snapshot(&target, &rt.owned.pane_id, None)
+                    .await?;
+                return Ok(snap.into_iter().collect());
+            }
+        };
+
         let live = runtime.client.live_state().await;
         let Some(pending) = live.pending_permission else {
             return Ok(Vec::new());
@@ -1759,28 +2893,63 @@ impl Provider for AgyProvider {
         if target.runtime_ref.provider_id != AGY_PROVIDER_ID {
             return Err(Refusal::InvalidArgument);
         }
-        let Some(raw_rpc_id) = native_key.strip_prefix("acp:") else {
-            return Err(Refusal::InvalidArgument);
-        };
-        let expected_rpc_id: Value =
-            serde_json::from_str(raw_rpc_id).map_err(|_| Refusal::InvalidArgument)?;
-        let session = &target.runtime_ref.target;
-        let runtime = {
-            let guard = self.slots.lock().await;
-            match guard.get(&session.session) {
-                Some(SessionAcpSlot::Ready(rt)) => Arc::clone(rt),
-                _ => return Err(Refusal::Unsupported),
+        if let Some(raw_rpc_id) = native_key.strip_prefix("acp:") {
+            let expected_rpc_id: Value =
+                serde_json::from_str(raw_rpc_id).map_err(|_| Refusal::InvalidArgument)?;
+            let session = &target.runtime_ref.target;
+            let runtime = {
+                let guard = self.slots.lock().await;
+                match guard.get(&session.session) {
+                    Some(SessionRuntimeSlot::ReadyAcp(rt)) => Arc::clone(rt),
+                    _ => return Err(Refusal::Unsupported),
+                }
+            };
+            if runtime.runtime_ref != target.runtime_ref {
+                return Err(Refusal::Conflict);
             }
-        };
-        if runtime.runtime_ref != target.runtime_ref {
-            return Err(Refusal::Conflict);
+            if target.expected_conversation_ref.as_ref() != Some(&runtime.conversation_ref) {
+                return Err(Refusal::Conflict);
+            }
+            return runtime
+                .client
+                .respond_permission_choice(&expected_rpc_id, choice_id)
+                .await;
         }
-        if target.expected_conversation_ref.as_ref() != Some(&runtime.conversation_ref) {
-            return Err(Refusal::Conflict);
+        if let Some(rest) = native_key.strip_prefix("pty:") {
+            let Some((pane_id, expected_fp)) = rest.split_once(':') else {
+                return Err(Refusal::InvalidArgument);
+            };
+            if pane_id.is_empty() || expected_fp.is_empty() {
+                return Err(Refusal::InvalidArgument);
+            }
+            let session = &target.runtime_ref.target;
+            let rt = {
+                let guard = self.slots.lock().await;
+                match guard.get(&session.session) {
+                    Some(SessionRuntimeSlot::ManagedPty(rt)) => Arc::clone(rt),
+                    _ => return Err(Refusal::Unsupported),
+                }
+            };
+            if rt.runtime_ref != target.runtime_ref || rt.owned.pane_id != pane_id {
+                return Err(Refusal::Conflict);
+            }
+            // Re-authorize scope and verify owned PTY identity before any write.
+            let _ = self.host.history_root(&rt.scope).await?;
+            let _ = self.verify_managed_pty_live(&rt).await?;
+            let expected_bound = rt.confirmed_conv.lock().await.clone();
+            if expected_bound.is_some()
+                && target.expected_conversation_ref.as_ref() != expected_bound.as_ref()
+            {
+                return Err(Refusal::Conflict);
+            }
+            if expected_bound.is_none() && target.expected_conversation_ref.is_some() {
+                return Err(Refusal::Conflict);
+            }
+            let driver = self.build_pty_driver(&rt, false)?;
+            return driver
+                .respond_permission_under_lease(target, pane_id, expected_fp, choice_id, None)
+                .await;
         }
-        runtime
-            .client
-            .respond_permission_choice(&expected_rpc_id, choice_id)
-            .await
+        Err(Refusal::InvalidArgument)
     }
 }

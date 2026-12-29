@@ -397,6 +397,7 @@ async fn newly_entered_empty_live_conversation_returns_empty_baseline_and_preser
             expected_session_instance_id: "inst-1".into(),
             provider_id: "codex".into(),
             mode: EnterMode::New,
+            control_transport: None,
         })
         .await
         .unwrap();
@@ -694,6 +695,7 @@ async fn codex_capability_probe_refuses_unsupported_rpc_and_cleans_up_window() {
                 expected_session_instance_id: "inst-1".into(),
                 provider_id: "codex".into(),
                 mode: EnterMode::New,
+                control_transport: None,
             })
             .await
             .expect_err("incompatible server must fail with Unsupported");
@@ -1034,6 +1036,7 @@ async fn durable_codex_runtime_reattaches_after_provider_restart_and_cleans_sock
                 expected_session_instance_id: "inst-1".into(),
                 provider_id: "codex".into(),
                 mode: EnterMode::New,
+                control_transport: None,
             })
             .await
             .expect("enter");
@@ -1384,6 +1387,7 @@ async fn loaded_thread_not_loaded_status_verifies_idle_via_turns_list_and_fails_
                 expected_session_instance_id: "inst-1".into(),
                 provider_id: "codex".into(),
                 mode: EnterMode::New,
+                control_transport: None,
             })
             .await
             .unwrap(),

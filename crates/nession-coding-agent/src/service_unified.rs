@@ -23,10 +23,11 @@ use crate::replay::{
     ReceiptOutcome,
 };
 use crate::unified::{
-    build_status_entry_v2, derive_capabilities, from_wire_conversation_ref, from_wire_operation,
-    from_wire_page_direction, now_ms, receipt_record_to_command_receipt,
-    refusal_to_coding_agent_error, rejected_receipt, to_conversations_response_v3,
-    to_messages_response_v3, to_providers_response_v3, to_wire_binding_state, to_wire_control_mode,
+    build_status_entry_v2, derive_capabilities, from_wire_control_transport,
+    from_wire_conversation_ref, from_wire_operation, from_wire_page_direction, now_ms,
+    receipt_record_to_command_receipt, refusal_to_coding_agent_error, rejected_receipt,
+    to_conversations_response_v3, to_messages_response_v3, to_providers_response_v3,
+    to_wire_binding_state, to_wire_control_mode, to_wire_control_transport,
     to_wire_conversation_ref, to_wire_runtime_ref, to_wire_session_ref, to_wire_waiting_reason,
 };
 use crate::{
@@ -1029,6 +1030,7 @@ impl CodingAgentService {
                     conversation_ref: from_wire_conversation_ref(conversation_ref),
                 },
             },
+            control_transport: from_wire_control_transport(req.control_transport),
         };
 
         // Check replay BEFORE preflight so retries replay the recorded receipt
@@ -1061,6 +1063,7 @@ impl CodingAgentService {
                     runtime_ref: None,
                     binding: None,
                     control_mode: None,
+                    control_transport: None,
                     error: Some(err),
                 });
             }
@@ -1077,6 +1080,7 @@ impl CodingAgentService {
                 runtime_ref: None,
                 binding: None,
                 control_mode: None,
+                control_transport: None,
                 error: err,
             });
         }
@@ -1097,6 +1101,7 @@ impl CodingAgentService {
                 runtime_ref: None,
                 binding: None,
                 control_mode: None,
+                control_transport: None,
                 error: Some(err),
             });
         }
@@ -1130,6 +1135,7 @@ impl CodingAgentService {
                     runtime_ref: None,
                     binding: None,
                     control_mode: None,
+                    control_transport: None,
                     error: Some(err),
                 });
             }
@@ -1147,7 +1153,8 @@ impl CodingAgentService {
             &req.envelope.request_id,
             Some(ReceiptOperation::Enter),
         )?;
-        let (runtime_ref, binding, rt_gen) = match &provider_result {
+        let (runtime_ref, binding, rt_gen, control_mode, control_transport) = match &provider_result
+        {
             Ok(EnterOutcome::Entered {
                 runtime_ref,
                 conversation_ref,
@@ -1167,9 +1174,31 @@ impl CodingAgentService {
                     source:
                         nession_protocol::contracts::coding_agent::BindingSource::ManagedHandshake,
                 });
-                (Some(to_wire_runtime_ref(runtime_ref, gen)), b, Some(gen))
+                let (obs_mode, obs_transport) = match self.provider(&target.provider_id) {
+                    Ok(provider) => match provider.status(authority.session).await {
+                        Ok(Discovery::Present { observation }) => (
+                            Some(to_wire_control_mode(observation.control_mode)),
+                            to_wire_control_transport(observation.control_transport),
+                        ),
+                        _ => (None, req.control_transport),
+                    },
+                    Err(_) => (None, req.control_transport),
+                };
+                (
+                    Some(to_wire_runtime_ref(runtime_ref, gen)),
+                    b,
+                    Some(gen),
+                    obs_mode,
+                    obs_transport,
+                )
             }
-            _ => (None, None, req.envelope.expected_runtime_generation),
+            _ => (
+                None,
+                None,
+                req.envelope.expected_runtime_generation,
+                None,
+                req.control_transport,
+            ),
         };
         let receipt = match stored {
             Some(rec) => receipt_record_to_command_receipt(&rec, rt_gen, false),
@@ -1192,7 +1221,8 @@ impl CodingAgentService {
             receipt,
             runtime_ref,
             binding,
-            control_mode: None,
+            control_mode,
+            control_transport,
             error: err,
         })
     }
@@ -1413,7 +1443,13 @@ impl CodingAgentService {
                 SubmitOutcome::Accepted {
                     ref conversation_ref,
                     ..
-                } if target.expected_conversation_ref.as_ref() != Some(conversation_ref) => {
+                } if target
+                    .expected_conversation_ref
+                    .as_ref()
+                    .is_some_and(|expected| expected != conversation_ref)
+                    || conversation_ref.scope.agent_id != target.runtime_ref.target.agent_id
+                    || conversation_ref.scope.provider_id != target.runtime_ref.provider_id =>
+                {
                     Ok(SubmitOutcome::Indeterminate)
                 }
                 other => Ok(other),

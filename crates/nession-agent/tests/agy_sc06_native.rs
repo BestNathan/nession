@@ -192,6 +192,7 @@ async fn native_agy_managed_acp_prompt_cancel_and_history_readback() {
                 expected_session_instance_id: instance_id.clone(),
                 provider_id: AGY_PROVIDER_ID.to_string(),
                 mode: EnterMode::New,
+                control_transport: Some(nession_coding_agent::RuntimeControlTransport::NativeAcp),
             },
             "sc06-enter-1",
         )
@@ -312,6 +313,7 @@ async fn native_agy_managed_acp_prompt_cancel_and_history_readback() {
                 expected_session_instance_id: instance_id.clone(),
                 provider_id: AGY_PROVIDER_ID.to_string(),
                 mode: EnterMode::New,
+                control_transport: Some(nession_coding_agent::RuntimeControlTransport::NativeAcp),
             },
             "sc06-enter-2",
         )
@@ -573,6 +575,7 @@ async fn native_agy_5663_cold_start_pending_handoff_and_convergence() {
                 expected_session_instance_id: instance_id.clone(),
                 provider_id: AGY_PROVIDER_ID.to_string(),
                 mode: EnterMode::New,
+                control_transport: Some(nession_coding_agent::RuntimeControlTransport::NativeAcp),
             },
             "issue-5663-enter-1",
         )

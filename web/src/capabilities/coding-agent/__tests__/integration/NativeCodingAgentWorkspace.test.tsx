@@ -67,6 +67,7 @@ function makeCaps(overrides: Partial<Record<OperationCapability['operation'], Op
     'submit_image',
     'submit_file',
     'cancel',
+    'exit',
     'permission_respond',
     'enter_new',
     'enter_resume',
@@ -178,12 +179,14 @@ function makeFakeBackend() {
   let events: CodingAgentEvent[] = [];
   const callCounts = {
     enter: 0,
+    exit: 0,
     submit: 0,
     cancel: 0,
     permissionRespond: 0,
     receipt: 0,
     older: 0,
   };
+  let lastEnterTransport: string | undefined;
 
   const snapshot = (): ConversationSnapshotV3 => ({
     conversation: {
@@ -413,7 +416,36 @@ function makeFakeBackend() {
       }
       if (wire === enterV2.WIRE) {
         callCounts.enter += 1;
-        return { contract_version: 2 } as T;
+        const requested = payload?.control_transport as string | undefined;
+        lastEnterTransport = requested;
+        const nextTransport =
+          (requested as RuntimeStatusEntryV2['control_transport'] | undefined) ??
+          (statusEntry.provider_id === 'agy' ? 'managed_pty' : statusEntry.control_transport);
+        statusEntry = {
+          ...statusEntry,
+          state: 'idle',
+          control_mode: 'native_managed',
+          control_transport: nextTransport,
+          binding: {
+            state: 'verified',
+            conversation_ref: CONV_REF,
+            confidence: 'authoritative',
+            source: 'managed_handshake',
+          },
+          capabilities: makeCaps(),
+        };
+        return { contract_version: 2, control_transport: nextTransport } as T;
+      }
+      if (wire === exitV2.WIRE) {
+        callCounts.exit += 1;
+        statusEntry = {
+          ...statusEntry,
+          state: 'offline',
+          control_mode: 'detached',
+          binding: { state: 'unbound', reason: 'runtime_exited' },
+          capabilities: makeCaps({ submit_text: 'blocked', exit: 'blocked' }),
+        };
+        return { contract_version: 2, session_preserved: true } as T;
       }
       if (wire === submitV2.WIRE) {
         callCounts.submit += 1;
@@ -462,7 +494,18 @@ function makeFakeBackend() {
   const uninstall = codingAgentApi.install(surface);
   return {
     callCounts,
+    getLastEnterTransport: () => lastEnterTransport,
     uninstall,
+    setAgyManagedPty() {
+      statusEntry = {
+        ...statusEntry,
+        provider_id: 'agy',
+        control_transport: 'managed_pty',
+        runtime_ref: statusEntry.runtime_ref
+          ? { ...statusEntry.runtime_ref, provider_id: 'agy' }
+          : undefined,
+      };
+    },
     setConnectionState(next: ConnectionState) {
       connectionState = next;
       for (const listener of listeners) {
@@ -984,6 +1027,78 @@ describe('NativeCodingAgentWorkspace integration', () => {
         expect(screen.getByTestId('native-permission-status')).toHaveTextContent('Outcome unknown');
       });
       expect(backend.callCounts.permissionRespond).toBe(1);
+    } finally {
+      backend.uninstall();
+    }
+  });
+
+  it('supports AGY managed PTY exit, explicit ACP launch, and PTY/ACP history resume', async () => {
+    const backend = makeFakeBackend();
+    backend.setAgyManagedPty();
+    try {
+      render(<NativeCodingAgentWorkspace ctx={makeCtx('web')} />);
+      expect(await screen.findByTestId('coding-agent-transport-badge')).toHaveTextContent(
+        'Managed PTY',
+      );
+
+      // Exit runtime (preserve shell) from Capabilities popover.
+      fireEvent.click(screen.getByTestId('coding-agent-capabilities-trigger'));
+      fireEvent.click(await screen.findByTestId('coding-agent-exit-runtime'));
+      await waitFor(() => {
+        expect(backend.callCounts.exit).toBe(1);
+      });
+
+      // Both AGY launch options appear when offline; launch explicit Headless ACP.
+      const enterPtyBtn = await screen.findByTestId('coding-agent-enter-new');
+      const enterAcpBtn = await screen.findByTestId('coding-agent-enter-new-acp');
+      expect(enterPtyBtn).toHaveTextContent('Start managed PTY');
+      expect(enterAcpBtn).toHaveTextContent('Headless ACP');
+      fireEvent.click(enterAcpBtn);
+      await waitFor(() => {
+        expect(backend.callCounts.enter).toBe(1);
+        expect(backend.getLastEnterTransport()).toBe('native_acp');
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId('coding-agent-transport-badge')).toHaveTextContent(
+          'Headless ACP',
+        );
+      });
+
+      // Select historic conversation and resume via ACP then PTY.
+      fireEvent.click(screen.getByTestId('coding-agent-history-open'));
+      fireEvent.click(await screen.findByText('Older refactor thread'));
+      fireEvent.click(await screen.findByTestId('coding-agent-history-open'));
+      fireEvent.click(await screen.findByTestId('coding-agent-resume-acp-button'));
+      await waitFor(() => {
+        expect(backend.callCounts.enter).toBe(2);
+        expect(backend.getLastEnterTransport()).toBe('native_acp');
+      });
+
+      fireEvent.click(await screen.findByTestId('coding-agent-history-open'));
+      fireEvent.click(await screen.findByText('Older refactor thread'));
+      fireEvent.click(await screen.findByTestId('coding-agent-history-open'));
+      fireEvent.click(await screen.findByTestId('coding-agent-resume-button'));
+      await waitFor(() => {
+        expect(backend.callCounts.enter).toBe(3);
+        expect(backend.getLastEnterTransport()).toBe('managed_pty');
+      });
+
+      // Exit again and relaunch default Managed PTY.
+      await waitFor(() => {
+        expect(screen.getByTestId('coding-agent-transport-badge')).toHaveTextContent(
+          'Managed PTY',
+        );
+      });
+      fireEvent.click(screen.getByTestId('coding-agent-capabilities-trigger'));
+      fireEvent.click(await screen.findByTestId('coding-agent-exit-runtime'));
+      await waitFor(() => {
+        expect(backend.callCounts.exit).toBe(2);
+      });
+      fireEvent.click(await screen.findByTestId('coding-agent-enter-new'));
+      await waitFor(() => {
+        expect(backend.callCounts.enter).toBe(4);
+        expect(backend.getLastEnterTransport()).toBe('managed_pty');
+      });
     } finally {
       backend.uninstall();
     }

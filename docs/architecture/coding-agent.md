@@ -242,18 +242,70 @@ statically alongside Codex with no version gate, `--help`/`--version` probe, or
 startup availability check, sharing the Agent's single `AgyAgentExtension`
 context for accounts, native read routes, and storage authorization.
 
-Programmatic Coding Agent `enter` (`new` / `resume`) for AGY exclusively
-launches a Nession-managed ACP child (`agy acp --stdio --process-per-session`)
+Programmatic Coding Agent `enter` (`new` / `resume`) for AGY **defaults to
+`managed_pty`** (#5754, superseding the ACP-only default of #5623/#5620 whose
+historical acceptance remains preserved). Explicit
+`control_transport = "native_acp"` on `agent.coding-agent.enter` (v1/v2) launches
+a headless Nession-managed ACP child (`agy acp --stdio --process-per-session`)
 over bounded stdio JSON-RPC with stdout/stderr separation using the Session's
 inherited `PATH`, `HOME`, `cwd`, and authorized account/storage scope (#5620,
-#5695). Headless ACP launch does not require active pane focus, and its
-`RuntimeRef` binds the real OS `process_start(pid)` identity when available.
+#5695). Unsupported explicit `control_transport` values refuse with
+`Refusal::Unsupported` and never fall back.
+
+- **Managed PTY (default):** launches one owned isolated `agy --no-server
+  --settings '{"altScreenMode":"never"}'` TUI window (`nession-agy-tui`) in
+  the owning Session via the canonical tmux owner, recorded under
+  `@nession_agy_pty_runtime` (`window_id:pane_id:pid:start0:start1`) and
+  persisted in `0600` restart metadata (`$NESSION_HOME/agent/agy-runtimes/`).
+  It never injects `trustedWorkspaces`, `--dangerously-skip-permissions`, or
+  approval-skipping flags; startup authentication/trust prompts surface as
+  `Waiting` (`startup_authentication` / `startup_trust`,
+  `recovery_hint = resolve_startup_prompt`) requiring human confirmation.
+  Runtime I/O delegates exclusively to [`AgyPtyDriver`](../../crates/nession-agy/src/pty.rs)
+  over [`ScopedPtyTransport`](../../crates/nession-agent/src/coding_agent_pty.rs)
+  under canonical `ControlLease` arbitration (`take_control = false`, zero raw
+  `tmux send-keys`). Fresh unbound Managed PTYs report `present` / `unbound`
+  (`pre_first_turn`); a guarded initial prompt on a verified clean composer
+  correlates acceptance strictly via post-baseline instance-fenced
+  `PreInvocation` hook (`rootConversationId` + `lastUserInput`) or canonical
+  `transcript.rs` readback. On Agent restart, a surviving owned PTY reattaches
+  ONLY when the tmux ownership marker, `(pane_id, pid, start)` OS identity, and
+  authorized storage scope all verify; otherwise it stays observation-only.
+  Safe `exit` preserves the owning Session shell and refuses while `Busy`.
+- **Headless ACP (explicit `control_transport = "native_acp"`):** does not
+  require active pane focus, binds real OS `process_start(pid)` identity when
+  available, never pretends to have a terminal surface, and surfaces
+  `waiting_reason = orphaned_on_restart` / `recovery_hint = resume_after_restart`
+  after an Agent restart.
+- **Transport switching & mutual exclusion:** Managed PTY and ACP share a
+  single-writer fence per authorized conversation; switching requires explicit
+  cancel/readback → safe exit (preserving shell) → explicit resume with the
+  desired `control_transport`.
+
 Legacy `NESSION_AGY_CONTROL_MODE` is deprecated and ignored without leaking its
-value and can never select a native TUI launch branch. Failed or missing resume
-refuses before launch and never creates a new conversation. `enter` returns
-`Entered` only with a verified conversation reference and authoritative ready
-runtime (`Pending` while startup is in progress, explicit refusal on auth or
-capability failure, and cleanup of only the owned child).
+value and can never select a runtime launch transport. Failed or missing resume
+refuses before launch and never creates a new conversation.
+
+### Coordination boundary with #5755 (Unified Permission Approval Workflow)
+
+`#5754` owns AGY runtime launch/selection (`managed_pty` default, explicit
+`native_acp`), owned PTY identity/marker/restart-reattach, guarded
+submit/cancel/exit, screen classification (`permission_required` waiting state
+with `RecoveryHint::ResolvePermission`), and contextual UI transport badges /
+explicit exit-switch controls (hiding fake terminal handoff on headless ACP).
+
+`#5755` owns structured permission registration into `PermissionArbiter`,
+`permissions` v1 / `permission.respond` v1 live wiring, Attention sidebar
+deduplication/routing, `NativePermissionCard` decision lifecycle, and MCP
+`nession_coding_agent_permissions` / `nession_coding_agent_permission_respond`
+tools. `#5754` deliberately does **not** add parallel permission registries,
+auto-approve prompts, or change MCP permission tools.
+
+Shared files where concurrent edits with `#5755` should be reconciled:
+- `crates/nession-agy/src/provider.rs` (`pending_permission` / `respond_permission` / `AcpEventBridge` vs `ManagedPtyRuntime` slots)
+- `crates/nession-agy/src/pty.rs` (`AgyScreenClassifier` permission prompt detection)
+- `crates/nession-coding-agent/src/service_unified.rs` (`enter_v2` / `submit_v2` vs `register_permission` / `permission_respond_v1`)
+- `web/src/capabilities/coding-agent/components/NativeCodingAgentWorkspace.tsx` (`terminalHandoff` gating vs attention routing)
 
 Manually launched `agy` CLI/TUI processes remain observation-only for Coding
 Agent APIs: `status` observes them via real OS process identity (`ProcessTable`

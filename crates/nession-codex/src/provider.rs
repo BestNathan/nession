@@ -1028,6 +1028,12 @@ impl Provider for CodexProvider {
     }
 
     async fn enter(&self, target: &EnterTarget) -> Result<EnterOutcome, Refusal> {
+        if target
+            .control_transport
+            .is_some_and(|t| t != nession_coding_agent::RuntimeControlTransport::NativeAppServer)
+        {
+            return Err(Refusal::Unsupported);
+        }
         if !self.host.discover(&target.session).await?.is_empty() {
             return Err(Refusal::Conflict);
         }

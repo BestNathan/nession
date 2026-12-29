@@ -315,6 +315,7 @@ impl SessionRuntimeAdapter for LiveSessionRuntimeAdapter {
             mode: EnterAction::New,
             conversation_ref: None,
             operation_request_id: operation_request_id.to_string(),
+            control_transport: None,
         };
         match self.coding_agent.enter(args).await {
             Ok(EnterOutcome::Entered {

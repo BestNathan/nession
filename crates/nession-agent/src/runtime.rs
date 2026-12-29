@@ -563,6 +563,7 @@ pub async fn run(
         providers: Vec<Arc<dyn nession_coding_agent::Provider>>,
         history_scopes: Arc<dyn nession_coding_agent::HistoryScopeResolver>,
         claude_provider: Option<Arc<nession_claude_code::provider::ClaudeProvider>>,
+        agy_host: Option<Arc<crate::agy_session_host::AgySessionHost>>,
     }
     let agy_plugin_ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let claude_plugin_ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -577,12 +578,13 @@ pub async fn run(
         if cleaned > 0 {
             info!("cleaned {cleaned} stale Codex runtime record/socket(s)");
         }
-        let (agy_provider, agy_scopes) = crate::agy_session_host::integration_with_plugin_state(
-            Arc::clone(&tmux_for_client),
-            Arc::clone(&agy_extension),
-            Some(Arc::clone(&shared_event_producer)),
-            Arc::clone(&agy_plugin_ready),
-        );
+        let (agy_provider, agy_scopes, agy_host_handle) =
+            crate::agy_session_host::integration_with_handles(
+                Arc::clone(&tmux_for_client),
+                Arc::clone(&agy_extension),
+                Some(Arc::clone(&shared_event_producer)),
+                Arc::clone(&agy_plugin_ready),
+            );
         let (claude_provider, claude_scopes) =
             crate::claude_session_host::integration_with_plugin_state(
                 Arc::clone(&tmux_for_client),
@@ -610,6 +612,7 @@ pub async fn run(
             ],
             history_scopes: routed_scopes,
             claude_provider: Some(claude_handle),
+            agy_host: Some(agy_host_handle),
         }
     };
     #[cfg(not(unix))]
@@ -617,11 +620,13 @@ pub async fn run(
         providers: Vec::new(),
         history_scopes: Arc::new(crate::coding_agent::NoPersistentHistory),
         claude_provider: None,
+        agy_host: None,
     };
     let CodingAgentComposition {
         providers: coding_agent_providers,
         history_scopes,
         claude_provider: claude_provider_handle,
+        agy_host: agy_host_handle,
     } = coding_agent_composition;
     let coding_agent_receipts = match nession_common::paths::agent_coding_agent_receipts_path() {
         Ok(path) => match nession_coding_agent::ReceiptStore::open_file(&path) {
@@ -924,8 +929,18 @@ pub async fn run(
             }
         }
     }
+    #[cfg(unix)]
+    if let Some(agy_host) = agy_host_handle.as_ref() {
+        let pty_transport = Arc::new(crate::coding_agent_pty::ScopedPtyTransport::new(
+            Arc::clone(&tmux_for_client),
+            Arc::clone(&session_service),
+            Arc::clone(&session_registry),
+            Arc::new(nession_agy::process::is_agy_command),
+        ));
+        agy_host.attach_pty_transport(pty_transport);
+    }
     #[cfg(not(unix))]
-    let _ = (claude_provider_handle, claude_reader);
+    let _ = (claude_provider_handle, claude_reader, agy_host_handle);
     // #4869: the central connection shares the listener's one filesystem view;
     // `start` consumes the listener, so take the handle first.
     let shared_file_ops = agent_server.file_ops();

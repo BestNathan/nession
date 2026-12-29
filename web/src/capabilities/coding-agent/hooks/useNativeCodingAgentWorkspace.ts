@@ -9,6 +9,7 @@ import type {
   CodingAgentConversationRef,
   CodingAgentOperation,
   CodingAgentSessionRef,
+  ControlTransport,
   RuntimeStatusEntryV2,
 } from '@/generated/protocol/coding-agent/agent-coding-agent-status/v2';
 import type { PermissionRequest } from '@/generated/protocol/coding-agent/agent-coding-agent-permissions/v1';
@@ -622,6 +623,35 @@ async function respondPermissionAction(
   }
 }
 
+async function exitRuntimeAction(
+  target: SessionTarget | null,
+  helpers: SyncHelpers,
+  refresh: (forceReset?: boolean) => Promise<void>,
+): Promise<void> {
+  const current = helpers.getState();
+  if (!target || !current.connectionOnline || !current.statusEntry || !isOperationAvailable(current.statusEntry.capabilities, 'exit')) {
+    return;
+  }
+  const envelope = makeEnvelope(target, current, 'exit');
+  if (!envelope) {
+    return;
+  }
+  try {
+    const res = await codingAgentApi.exitV2({
+      agent_id: target.agentId,
+      envelope,
+      preserve_session: true,
+    });
+    if (res.error) {
+      helpers.commit((prev) => ({ ...prev, notice: { kind: 'warning', message: res.error!.message } }));
+      return;
+    }
+    await refresh(true);
+  } catch (error) {
+    helpers.commit((prev) => ({ ...prev, notice: { kind: 'warning', message: errorMessageOf(error) } }));
+  }
+}
+
 function useNativeMutations(
   target: SessionTarget | null,
   helpers: SyncHelpers,
@@ -662,7 +692,7 @@ function useNativeMutations(
     }
   }, [target, helpers]);
 
-  const enterNew = useCallback(async () => {
+  const enterNew = useCallback(async (controlTransport?: ControlTransport) => {
     const current = helpers.getState();
     if (!target || !current.connectionOnline || !current.statusEntry || !isOperationAvailable(current.statusEntry.capabilities, 'enter_new')) {
       return;
@@ -672,7 +702,12 @@ function useNativeMutations(
       return;
     }
     try {
-      const res = await codingAgentApi.enterV2({ agent_id: target.agentId, envelope, mode: { mode: 'new' } });
+      const res = await codingAgentApi.enterV2({
+        agent_id: target.agentId,
+        envelope,
+        mode: { mode: 'new' },
+        ...(controlTransport ? { control_transport: controlTransport } : {}),
+      });
       if (res.error) {
         helpers.commit((prev) => ({ ...prev, notice: { kind: 'warning', message: res.error!.message } }));
         return;
@@ -683,7 +718,10 @@ function useNativeMutations(
     }
   }, [target, helpers, refresh]);
 
-  const enterResume = useCallback(async (conversationRef: CodingAgentConversationRef) => {
+  const enterResume = useCallback(async (
+    conversationRef: CodingAgentConversationRef,
+    controlTransport?: ControlTransport,
+  ) => {
     const current = helpers.getState();
     if (!target || !current.connectionOnline || !current.statusEntry || !isOperationAvailable(current.statusEntry.capabilities, 'enter_resume')) {
       return;
@@ -693,7 +731,12 @@ function useNativeMutations(
       return;
     }
     try {
-      const res = await codingAgentApi.enterV2({ agent_id: target.agentId, envelope, mode: { mode: 'resume', conversation_ref: conversationRef } });
+      const res = await codingAgentApi.enterV2({
+        agent_id: target.agentId,
+        envelope,
+        mode: { mode: 'resume', conversation_ref: conversationRef },
+        ...(controlTransport ? { control_transport: controlTransport } : {}),
+      });
       if (res.error) {
         helpers.commit((prev) => ({ ...prev, notice: { kind: 'warning', message: res.error!.message } }));
         return;
@@ -706,13 +749,18 @@ function useNativeMutations(
     }
   }, [target, helpers, setHistoryOpen, refresh]);
 
+  const exitRuntime = useCallback(
+    () => exitRuntimeAction(target, helpers, refresh),
+    [target, helpers, refresh],
+  );
+
   const reconcilePendingReceipt = useCallback(async () => {
     if (target) {
       await reconcilePendingReceiptCall(target, helpers);
     }
   }, [target, helpers]);
 
-  return { submitPrompt, cancelTurn, respondPermission, reconcilePermission, enterNew, enterResume, reconcilePendingReceipt };
+  return { submitPrompt, cancelTurn, respondPermission, reconcilePermission, enterNew, enterResume, exitRuntime, reconcilePendingReceipt };
 }
 
 function useNativePolling(
@@ -858,8 +906,9 @@ export interface NativeCodingAgentWorkspaceHandle {
   respondPermission: (permissionRef: string, choiceId: string) => Promise<void>;
   reconcilePermission: (permissionRef: string) => Promise<void>;
   reconcilePendingReceipt: () => Promise<void>;
-  enterNew: () => Promise<void>;
-  enterResume: (conversationRef: CodingAgentConversationRef) => Promise<void>;
+  enterNew: (controlTransport?: ControlTransport) => Promise<void>;
+  enterResume: (conversationRef: CodingAgentConversationRef, controlTransport?: ControlTransport) => Promise<void>;
+  exitRuntime: () => Promise<void>;
   openHistoryList: () => Promise<void>;
   pendingPermissions: PermissionRequest[];
   resolvedPermissions: PermissionRequest[];

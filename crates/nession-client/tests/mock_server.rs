@@ -2107,6 +2107,7 @@ async fn coding_agent_v5710_units_roundtrip_wire_and_payloads() {
                     agent_id: "agent-a".into(),
                     envelope: make_env(CodingAgentOperation::EnterNew),
                     mode: EnterModeV2::New,
+                    control_transport: None,
                 })
                 .await
                 .unwrap()

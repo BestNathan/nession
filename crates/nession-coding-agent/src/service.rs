@@ -472,7 +472,13 @@ impl CodingAgentService {
                     SubmitOutcome::Accepted {
                         ref conversation_ref,
                         ..
-                    } if target.expected_conversation_ref.as_ref() != Some(conversation_ref) => {
+                    } if target
+                        .expected_conversation_ref
+                        .as_ref()
+                        .is_some_and(|expected| expected != conversation_ref)
+                        || conversation_ref.scope.agent_id != runtime.target.agent_id
+                        || conversation_ref.scope.provider_id != runtime.provider_id =>
+                    {
                         Ok(SubmitOutcome::Indeterminate)
                     }
                     outcome => Ok(outcome),

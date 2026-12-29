@@ -2052,12 +2052,33 @@
                   "storage_scope_id"
                 ],
                 "type": "object"
+              },
+              "RuntimeControlTransport": {
+                "enum": [
+                  "native_acp",
+                  "native_app_server",
+                  "native_stream_json",
+                  "managed_pty",
+                  "observed_pty",
+                  "observation_only"
+                ],
+                "type": "string"
               }
             },
             "additionalProperties": false,
             "properties": {
               "agent_id": {
                 "type": "string"
+              },
+              "control_transport": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/RuntimeControlTransport"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "conversation_ref": {
                 "anyOf": [
