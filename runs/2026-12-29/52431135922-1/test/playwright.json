@@ -1,0 +1,80 @@
+{
+  "schema_version": 1,
+  "kind": "e2e_test_run",
+  "mode": "test",
+  "target_sha": "9791b4185ae21e32d7d9bf06f8d90a5279727ba0",
+  "source_tree_sha": "3770666fa8bb00e7c5afc4ea3130207bdff33a1f",
+  "run_id": 52431135922,
+  "run_attempt": 1,
+  "source": {
+    "repository": "BestNathan/nession",
+    "workflow_id": 382193593,
+    "run_id": 52431135922,
+    "run_attempt": 1,
+    "head_sha": "9791b4185ae21e32d7d9bf06f8d90a5279727ba0",
+    "head_branch": "main",
+    "event": "push"
+  },
+  "started_at": "2026-12-29T02:11:46Z",
+  "status": "Completed",
+  "evaluation": null,
+  "test_scope": "selected",
+  "test_scope_receipt": {
+    "kind": "verified_e2e_selected_run",
+    "run_id": 52431135922,
+    "run_attempt": 1,
+    "sha": "9791b4185ae21e32d7d9bf06f8d90a5279727ba0",
+    "event": "push",
+    "branch": "main",
+    "selected_ids": [
+      "fixture-visual",
+      "fixture-visual-app",
+      "fixture-visual-app-compact",
+      "fixture-visual-app-landscape",
+      "fixture-visual-web-compact"
+    ],
+    "selected_count": 5,
+    "provisioned_runtimes": 1,
+    "reused_full": null,
+    "one_runtime_for_selected_run": true,
+    "evidence": "GitHub API Run/Attempt/job/step outcomes + exact original selected E2E job log receipt emitted by the measured run"
+  },
+  "test_scope_assertion": {
+    "scope": "selected",
+    "target_sha": "9791b4185ae21e32d7d9bf06f8d90a5279727ba0",
+    "run_id": 52431135922,
+    "run_attempt": 1,
+    "verified_ids": [
+      "fixture-visual",
+      "fixture-visual-app",
+      "fixture-visual-app-compact",
+      "fixture-visual-app-landscape",
+      "fixture-visual-web-compact"
+    ],
+    "plan_digest": "182e3ab79c2a2a58207b470b076f5b330d06abcfb43ddb616c9623cb4c241d8c",
+    "evidence": "authenticated SHA256 artifact + independent per-ID assertions"
+  },
+  "selected_e2e_artifact": {
+    "artifact_id": 18108437675,
+    "name": "issue-e2e-verification",
+    "size_bytes": 41417,
+    "sha256": "cd0fd02fe54a8dec26956cf2664205e209cc67d0b4d16aa9f1dcee58b9586006",
+    "expires_at": "2027-01-12T02:35:46Z",
+    "durability": "GitHub Actions artifact; time-limited, not indefinitely archived"
+  },
+  "test_job": {
+    "job_id": 162190630760,
+    "name": "e2e",
+    "conclusion": "success",
+    "run_attempt": 1
+  },
+  "evidence": {
+    "artifact_id": 18108437675,
+    "name": "issue-e2e-verification",
+    "size_bytes": 41417,
+    "sha256": "cd0fd02fe54a8dec26956cf2664205e209cc67d0b4d16aa9f1dcee58b9586006",
+    "expires_at": "2027-01-12T02:35:46Z",
+    "durability": "GitHub Actions artifact; time-limited, not indefinitely archived"
+  },
+  "execution_id": "ec80d0761f3e3041b07b6cab3977af5d45f7bfccd3d7e49d74bcd57c8d9e819d"
+}
