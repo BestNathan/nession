@@ -157,9 +157,39 @@ runtime key. That migration is the consumer slice of #4601. Audit baseline:
 | Server Activity commit/pending | `(session_id, instance_id, scope?)` + `ActivityFence` | scope fence added; held levels are scope-keyed |
 | Server raw `split_once(':')` resolvers | attach, relay begin, kill migrated; env query, project set, capture-preview, processes, sandbox/metadata targets, create fallback | consumer slice (#4601 Slice D); a scoped id reaching an unmigrated resolver is refused, not rebound |
 | Agent id construction | `format!("{agent_id}:{name}")` in websocket list/resize/create, activity, Server MCP | **unmigrated** (slice D) |
-| Web runtime/terminal protocol name | opaque scoped id (`sessionWireNameAtom`), display name for UI | migrated for attach/input/resize/detach/relay |
-| CLI/MCP attach/kill/status | legacy `agent:name` parsing | consumer slice |
+| Web runtime/terminal protocol name | opaque scoped id (`sessionWireNameAtom`), display name for UI | migrated; Web declares `session.scoped_id.v1` on `server.auth` and `client.auth` |
+| CLI/MCP attach/kill/status | `session.scoped_id.v1` capability negotiation (#4832) | CLI negotiates on `sessions list/attach/kill` (refusing scoped ids if Server/Agent omits capability, passing `expected_instance_id` on kill); undeclared MCP hides external scoped rows and refuses `s1_…` ids with `Unsupported` / `scoped_session_capability_required` |
 | Terminal stream/relay/P2P payloads | bare Session name | consumer slice |
+
+## Consumer capability negotiation (#4832)
+
+Scoped external Session ids (`s1_…`) are exposed and addressable only to
+consumers that explicitly declare `session.scoped_id.v1`
+(`CAPABILITY_SCOPED_SESSION_ID`) in `ClientAuthPayload.capabilities` during
+`server.auth` or `client.auth`. Endpoints echo only supported negotiated
+capabilities in `AuthResponsePayload.capabilities` (omitted when empty; unknown
+future capabilities are ignored).
+
+- **Undeclared consumers** keep legacy primary-only behavior:
+  `server.session.list` (cached and `observe_live`), `server.sessions.changed`,
+  P2P `client.sessions.list`, and `agent.session.list` omit external scoped
+  rows; `server.session.attach`, `server.session.relay.begin`,
+  `server.session.kill`, `client.session.attach`, `agent.attach`,
+  `client.session.kill`, and `agent.session.kill` refuse decoded scoped ids with
+  typed error kind/code `scoped_session_capability_required`
+  (`SCOPED_SESSION_CAPABILITY_REQUIRED_CODE`).
+- **Lookalike primary names** (such as `s1_lookalike_primary`) fail
+  `decode_session_id` as scoped and continue to work on legacy primary paths.
+- **Server relay** automatically declares `session.scoped_id.v1` on its
+  internal `client.auth` attach/detach legs when relaying a decoded scoped id.
+- **Declared consumers** (Web, updated CLI, and explicitly opted-in
+  `nession-client` callers) receive canonical `s1_…` rows and may address them
+  through the verified external resolver.
+- **MCP** remains undeclared by default: inventory helpers omit external scoped
+  rows unless explicitly opted in via `*_with_capability(..., true)`, and all
+  MCP Session-addressing tools refuse decoded `s1_…` ids with
+  `ToolErrorKind::Unsupported` and reason
+  `scoped_session_capability_required`.
 
 No code in this slice treats a client-supplied filesystem path as a target.
 The scoped id contains no path field, and unknown fields are refused.

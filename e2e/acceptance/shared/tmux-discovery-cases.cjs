@@ -120,6 +120,7 @@ function discoveryLines(config) {
   }
   if (config.probeTimeoutMs) lines.push(`probe_timeout_ms = ${config.probeTimeoutMs}`);
   if (config.scanBudgetMs) lines.push(`scan_budget_ms = ${config.scanBudgetMs}`);
+  if (config.inventoryBudgetMs) lines.push(`inventory_budget_ms = ${config.inventoryBudgetMs}`);
   lines.push('');
   return lines.join('\n');
 }

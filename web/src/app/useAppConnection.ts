@@ -114,6 +114,7 @@ function serverTransportOptions(
       .request<AuthResponse>(AUTH_WIRE, {
         auth_token: authToken,
         client_id: getOrCreateClientId(),
+        capabilities: ['session.scoped_id.v1'],
       })
       .then((res) => {
         if (res.status !== 'success') {

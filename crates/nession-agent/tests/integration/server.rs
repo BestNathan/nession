@@ -5991,7 +5991,162 @@ async fn integration_scoped_attach_targets_only_the_admitted_external_server() {
     )
     .expect("server");
     let (handle, addr) = server.start().await.expect("start");
-    let (mut sink, mut stream) = connect(&auth, addr).await.expect("connect");
+    let (mut legacy_sink, mut legacy_stream) = connect(&auth, addr).await.expect("legacy connect");
+
+    // Undeclared consumer: sees only primary Sessions on both inventory wires.
+    let legacy_web_list: nession_agent::server::websocket::Message<serde_json::Value> = round_trip(
+        &mut legacy_sink,
+        &mut legacy_stream,
+        &new_message("client.sessions.list", serde_json::json!({})),
+    )
+    .await
+    .expect("legacy client.sessions.list");
+    assert!(
+        legacy_web_list.payload["sessions"]
+            .as_array()
+            .expect("sessions array")
+            .iter()
+            .all(|row| row["server_instance_id"].is_null()),
+        "undeclared client.sessions.list must hide scoped external rows"
+    );
+    let legacy_agent_list: nession_agent::server::websocket::Message<serde_json::Value> =
+        round_trip(
+            &mut legacy_sink,
+            &mut legacy_stream,
+            &new_message("agent.session.list", serde_json::json!({})),
+        )
+        .await
+        .expect("legacy agent.session.list");
+    assert!(
+        legacy_agent_list.payload["sessions"]
+            .as_array()
+            .expect("sessions array")
+            .iter()
+            .all(|row| row["server_instance_id"].is_null()),
+        "undeclared agent.session.list must hide scoped external rows"
+    );
+
+    // Undeclared consumer: refused with typed error code on every scoped path.
+    let refused_client_attach: nession_agent::server::websocket::Message<serde_json::Value> =
+        round_trip(
+            &mut legacy_sink,
+            &mut legacy_stream,
+            &new_message(
+                "client.session.attach",
+                serde_json::json!({ "session_id": scoped_id, "preferred_mode": "p2p" }),
+            ),
+        )
+        .await
+        .expect("legacy client.session.attach");
+    assert_eq!(refused_client_attach.msg_type, msg_types::ERROR);
+    assert_eq!(
+        refused_client_attach.payload["code"],
+        nession_protocol::contracts::session::v1::SCOPED_SESSION_CAPABILITY_REQUIRED_CODE
+    );
+
+    let refused_agent_attach: nession_agent::server::websocket::Message<serde_json::Value> =
+        round_trip(
+            &mut legacy_sink,
+            &mut legacy_stream,
+            &new_message(
+                msg_types::CLIENT_ATTACH,
+                ClientAttachPayload {
+                    session_name: scoped_id.clone(),
+                    width: 100,
+                    height: 30,
+                    size_known: Some(true),
+                    env_snapshots: Vec::new(),
+                    needs_bootstrap: Some(false),
+                    subscription_id: None,
+                },
+            ),
+        )
+        .await
+        .expect("legacy agent.attach");
+    assert_eq!(refused_agent_attach.msg_type, msg_types::ERROR);
+    assert_eq!(
+        refused_agent_attach.payload["code"],
+        nession_protocol::contracts::session::v1::SCOPED_SESSION_CAPABILITY_REQUIRED_CODE
+    );
+
+    let refused_client_kill: nession_agent::server::websocket::Message<serde_json::Value> =
+        round_trip(
+            &mut legacy_sink,
+            &mut legacy_stream,
+            &new_message(
+                "client.session.kill",
+                serde_json::json!({ "session_id": scoped_id }),
+            ),
+        )
+        .await
+        .expect("legacy client.session.kill");
+    assert_eq!(refused_client_kill.payload["success"], false);
+    assert_eq!(
+        refused_client_kill.payload["error_kind"],
+        nession_protocol::contracts::session::v1::SCOPED_SESSION_CAPABILITY_REQUIRED_CODE
+    );
+
+    let refused_agent_kill: nession_agent::server::websocket::Message<serde_json::Value> =
+        round_trip(
+            &mut legacy_sink,
+            &mut legacy_stream,
+            &new_message(
+                "agent.session.kill",
+                serde_json::json!({
+                    "name": scoped_id,
+                    "expected_instance_id": shared.session_instance_id,
+                }),
+            ),
+        )
+        .await
+        .expect("legacy agent.session.kill");
+    assert_eq!(refused_agent_kill.msg_type, msg_types::ERROR);
+    assert_eq!(
+        refused_agent_kill.payload["code"],
+        nession_protocol::contracts::session::v1::SCOPED_SESSION_CAPABILITY_REQUIRED_CODE
+    );
+
+    // Declared consumer: sees the scoped row on both inventory wires and can attach.
+    let (mut sink, mut stream) = crate::connect_with_capabilities(
+        &auth,
+        addr,
+        Some("scoped-client"),
+        vec![nession_protocol::contracts::session::v1::CAPABILITY_SCOPED_SESSION_ID.to_string()],
+    )
+    .await
+    .expect("declared connect");
+    let declared_web_list: nession_agent::server::websocket::Message<serde_json::Value> =
+        round_trip(
+            &mut sink,
+            &mut stream,
+            &new_message("client.sessions.list", serde_json::json!({})),
+        )
+        .await
+        .expect("declared client.sessions.list");
+    assert!(
+        declared_web_list.payload["sessions"]
+            .as_array()
+            .expect("sessions array")
+            .iter()
+            .any(|row| row["session_id"] == scoped_id),
+        "declared client.sessions.list must include scoped external rows"
+    );
+    let declared_agent_list: nession_agent::server::websocket::Message<serde_json::Value> =
+        round_trip(
+            &mut sink,
+            &mut stream,
+            &new_message("agent.session.list", serde_json::json!({})),
+        )
+        .await
+        .expect("declared agent.session.list");
+    assert!(
+        declared_agent_list.payload["sessions"]
+            .as_array()
+            .expect("sessions array")
+            .iter()
+            .any(|row| row["server_instance_id"].as_str() == Some(record.instance_id.as_str())),
+        "declared agent.session.list must include scoped external rows"
+    );
 
     let attach = ClientAttachPayload {
         session_name: scoped_id.clone(),

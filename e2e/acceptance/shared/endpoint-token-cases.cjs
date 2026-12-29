@@ -161,10 +161,14 @@ async function startEndpointStack({
   // A Case-owned primary socket (outside the acceptance run root, so discovery
   // can verify it). Defaults to a socket under this stack's own tmux dir.
   tmuxSocket: providedTmuxSocket = null,
+  // Optional isolated NESSION_RUNTIME_DIR override (relative to stack home).
+  isolateRuntimeDir = false,
 }) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'nession-3440-'));
   const tmuxDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nession-3440-tmux-'));
   const tmuxSocket = providedTmuxSocket || path.join(tmuxDir, 'tmux.sock');
+  const runtimeDir = isolateRuntimeDir ? path.join(home, 'runtime') : null;
+  if (runtimeDir) fs.mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
   let tmuxCleaned = false;
   const cleanupOwnedTmux = () => {
     if (tmuxCleaned || providedTmuxSocket) return;
@@ -179,6 +183,7 @@ async function startEndpointStack({
     NESSION_TMUX_SOCKET: tmuxSocket,
     RUSTC_WRAPPER: '',
     NESSION_LOG_LEVEL: 'info',
+    ...(runtimeDir ? { NESSION_RUNTIME_DIR: runtimeDir } : {}),
   };
   const processes = [];
   const serverConfig = path.join(home, 'server.toml');
@@ -231,6 +236,7 @@ async function startEndpointStack({
 
   const stack = {
     home,
+    runtimeDir,
     serverToken,
     server,
     tmuxSocket,
@@ -408,16 +414,17 @@ async function openFrames(url, timeoutMs = 10_000) {
   };
 }
 
-async function authenticateServer(client, token) {
-  const reply = await client.request('server.auth', { auth_token: token, client_id: 'case' });
+async function authenticateServer(client, token, capabilities = []) {
+  const payload = { auth_token: token, client_id: 'case' };
+  if (capabilities.length) payload.capabilities = capabilities;
+  const reply = await client.request('server.auth', payload);
   return reply.payload;
 }
 
-async function authenticateAgent(client, token, clientId = 'case-client') {
-  const reply = await client.request('client.auth', {
-    auth_token: token,
-    client_id: clientId,
-  });
+async function authenticateAgent(client, token, clientId = 'case-client', capabilities = []) {
+  const payload = { auth_token: token, client_id: clientId };
+  if (capabilities.length) payload.capabilities = capabilities;
+  const reply = await client.request('client.auth', payload);
   return reply;
 }
 

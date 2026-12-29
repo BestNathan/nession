@@ -26,7 +26,7 @@
 use nession_protocol::contracts::session::v1::ClientAttachPayload;
 use nession_protocol::Message;
 
-use crate::connection::{authenticate_agent, open_ws, WsStream};
+use crate::connection::{authenticate_agent_with_capabilities, open_ws, WsStream};
 use crate::error::ClientError;
 use crate::unit::proto_msg;
 use crate::wire;
@@ -36,6 +36,7 @@ use crate::wire;
 /// See the module docs for why this exists at all when it wraps one function.
 pub struct P2pConnection {
     ws: WsStream,
+    negotiated_capabilities: Vec<String>,
 }
 
 impl P2pConnection {
@@ -54,10 +55,41 @@ impl P2pConnection {
     /// must never carry a durable secret. A refused token is
     /// [`ClientError::Auth`], not a transport failure.
     pub async fn connect(url: &str, agent_token: &str) -> Result<Self, ClientError> {
+        Self::connect_with_capabilities(url, agent_token, Vec::new()).await
+    }
+
+    /// Connect to an agent declaring explicit client capabilities (#4832).
+    pub async fn connect_with_capabilities(
+        url: &str,
+        agent_token: &str,
+        capabilities: Vec<String>,
+    ) -> Result<Self, ClientError> {
         let mut ws = open_ws(url).await?;
         let mut seq = 0;
-        authenticate_agent(&mut ws, &mut seq, agent_token, None).await?;
-        Ok(Self { ws })
+        let reply = authenticate_agent_with_capabilities(
+            &mut ws,
+            &mut seq,
+            agent_token,
+            None,
+            capabilities,
+        )
+        .await?;
+        Ok(Self {
+            ws,
+            negotiated_capabilities: reply.capabilities,
+        })
+    }
+
+    /// Capabilities negotiated with the Agent during `client.auth` (#4832).
+    pub fn negotiated_capabilities(&self) -> &[String] {
+        &self.negotiated_capabilities
+    }
+
+    /// Whether the Agent negotiated `session.scoped_id.v1` (#4832).
+    pub fn supports_scoped_session_id(&self) -> bool {
+        nession_protocol::contracts::session::v1::supports_scoped_session_id(
+            &self.negotiated_capabilities,
+        )
     }
 
     /// The socket, once the caller has finished with this type's guarantees.

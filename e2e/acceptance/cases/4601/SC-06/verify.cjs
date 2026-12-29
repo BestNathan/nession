@@ -75,7 +75,7 @@ function enrollment(socketPaths) {
     });
     await waitForAgentOnline(stack, AGENT_ID);
     server = await openFrames(stack.serverUrl);
-    const auth = await authenticateServer(server, SERVER_TOKEN);
+    const auth = await authenticateServer(server, SERVER_TOKEN, ['session.scoped_id.v1']);
     assert.equal(auth.status, 'success');
 
     const sessions = async () => {
@@ -141,7 +141,7 @@ function enrollment(socketPaths) {
     await stack.restartServer();
     server.close();
     server = await openFrames(stack.serverUrl);
-    const reauth = await authenticateServer(server, SERVER_TOKEN);
+    const reauth = await authenticateServer(server, SERVER_TOKEN, ['session.scoped_id.v1']);
     assert.equal(reauth.status, 'success');
     await waitForAgentOnline(stack, AGENT_ID);
     const afterRestart = await waitFor(

@@ -492,7 +492,12 @@ pub async fn run(
             &config.tmux.discovery,
             Some(tmux_socket.clone()),
         )) {
-            Ok(registry) => Some(Arc::new(registry)),
+            Ok(registry) => {
+                if let Ok(dir) = nession_common::paths::ensure_runtime_dir() {
+                    registry.set_snapshot_path(dir.join("tmux-servers.json"));
+                }
+                Some(Arc::new(registry))
+            }
             Err(error) => {
                 warn!("tmux server discovery is disabled: {error}");
                 None

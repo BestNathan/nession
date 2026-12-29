@@ -137,7 +137,13 @@ export type SessionRefusal = {
  * branches on its other values yet, and inventing them would be describing
  * a wire that does not exist.
  */
-status: string, message: string, };
+status: string, message: string, 
+/**
+ * Optional stable machine-readable refusal classification (#4832), such
+ * as `scoped_session_capability_required`. Absent on legacy refusals so
+ * existing wire shapes stay byte-identical.
+ */
+error_kind?: string | null, };
 
 // ── Operations ──
 

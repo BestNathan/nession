@@ -42,6 +42,7 @@ impl Source {
 /// rejected here rather than being sent as a lookup for a Session that cannot
 /// exist.
 pub(crate) fn canonical_session_id(session_id: &str) -> Result<(), ToolError> {
+    crate::tool::reject_undeclared_scoped_session_id(session_id)?;
     let Some((agent_id, session_name)) = session_id.split_once(':') else {
         return Err(ToolError::invalid_argument(
             "`session_id` must be the canonical `agent_id:session_name` form",

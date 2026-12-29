@@ -83,11 +83,20 @@ impl Drop for WebClientSubscription {
     }
 }
 
+/// Internal broadcast envelope so `server.sessions.changed` can project
+/// scoped external rows only to subscribers that negotiated
+/// `session.scoped_id.v1` (#4832).
+#[derive(Clone, Debug)]
+enum BroadcastEvent {
+    Raw(String),
+    SessionsChanged { full: String, legacy_only: String },
+}
+
 /// Shared broadcast channel for agent state pushes. A single sender is held
 /// by the server; every web-client connection spawns a relay task that
 /// forwards each broadcast to its own `WsMessageSender`.
 pub struct WebClientRegistry {
-    tx: broadcast::Sender<String>,
+    tx: broadcast::Sender<BroadcastEvent>,
 }
 
 impl Default for WebClientRegistry {
@@ -119,12 +128,26 @@ impl WebClientRegistry {
     /// leaking one task and one retained queue per disconnected browser
     /// (#4434).
     #[must_use]
-    pub fn subscribe(&self, sender: WsMessageSender) -> WebClientSubscription {
+    pub fn subscribe(
+        &self,
+        sender: WsMessageSender,
+        scoped_session_id_capable: bool,
+    ) -> WebClientSubscription {
         let mut rx = self.tx.subscribe();
         let handle = tokio::spawn(async move {
             loop {
                 match rx.recv().await {
-                    Ok(json) => {
+                    Ok(event) => {
+                        let json = match event {
+                            BroadcastEvent::Raw(json) => json,
+                            BroadcastEvent::SessionsChanged { full, legacy_only } => {
+                                if scoped_session_id_capable {
+                                    full
+                                } else {
+                                    legacy_only
+                                }
+                            }
+                        };
                         // A closed queue is this subscriber's connection being
                         // gone: end the task rather than forwarding into a queue
                         // nobody will ever drain. A full queue is only this
@@ -161,7 +184,11 @@ impl WebClientRegistry {
     /// Push a `server.agents.changed` JSON payload to all connected web clients.
     /// This is a non-blocking send — slow clients may miss messages (lagged).
     pub fn broadcast(&self, json: String) {
-        match self.tx.send(json) {
+        self.send_event(BroadcastEvent::Raw(json));
+    }
+
+    fn send_event(&self, event: BroadcastEvent) {
+        match self.tx.send(event) {
             Ok(n) => debug!("WebClientRegistry: broadcast to {} subscribers", n),
             Err(broadcast::error::SendError(_)) => {
                 // No subscribers — perfectly normal, just skip.
@@ -241,33 +268,52 @@ impl WebClientRegistry {
         >,
     ) {
         let sessions = session_registry.list().await;
-        let payload = serde_json::json!({
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let project_row = |session: &crate::registry::SessionInfo| {
+            let binding = session
+                .instance_id
+                .as_deref()
+                .and_then(|id| coding_agent_bindings.get(id));
+            crate::server::handler::session_to_json_with_binding(
+                session,
+                project_memberships.get(&session.session_id),
+                binding,
+            )
+        };
+        let full_sessions: Vec<_> = sessions.iter().map(project_row).collect();
+        let legacy_sessions: Vec<_> = sessions
+            .iter()
+            .filter(|session| {
+                session.server_instance_id.is_none()
+                    && !nession_protocol::contracts::session::v1::is_scoped_session_id(
+                        &session.session_id,
+                    )
+            })
+            .map(project_row)
+            .collect();
+        let full_payload = serde_json::json!({
             "msg_type": SESSIONS_CHANGED,
             "id": "",
-            "timestamp": std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs(),
-            "payload": {
-                "sessions": sessions
-                    .iter()
-                    .map(|session| {
-                        let binding = session
-                            .instance_id
-                            .as_deref()
-                            .and_then(|id| coding_agent_bindings.get(id));
-                        crate::server::handler::session_to_json_with_binding(
-                            session,
-                            project_memberships.get(&session.session_id),
-                            binding,
-                        )
-                    })
-                    .collect::<Vec<_>>(),
-            }
+            "timestamp": timestamp,
+            "payload": { "sessions": full_sessions },
         });
-        match serde_json::to_string(&payload) {
-            Ok(json) => self.broadcast(json),
-            Err(e) => error!(
+        let legacy_payload = serde_json::json!({
+            "msg_type": SESSIONS_CHANGED,
+            "id": "",
+            "timestamp": timestamp,
+            "payload": { "sessions": legacy_sessions },
+        });
+        match (
+            serde_json::to_string(&full_payload),
+            serde_json::to_string(&legacy_payload),
+        ) {
+            (Ok(full), Ok(legacy_only)) => {
+                self.send_event(BroadcastEvent::SessionsChanged { full, legacy_only });
+            }
+            (Err(e), _) | (_, Err(e)) => error!(
                 "WebClientRegistry: failed to serialize {SESSIONS_CHANGED}: {}",
                 e
             ),
@@ -360,7 +406,7 @@ impl WebClientRegistry {
         });
         match serde_json::to_string(&payload) {
             Ok(json) => {
-                let _ = self.tx.send(json);
+                self.send_event(BroadcastEvent::Raw(json));
             }
             Err(e) => error!("Failed to serialize {TIMERS_CHANGED}: {e}"),
         }
@@ -461,7 +507,7 @@ mod tests {
     async fn broadcast_sessions_changed_reaches_subscriber() {
         let registry = WebClientRegistry::new();
         let (sender, mut rx) = WsMessageSender::new();
-        let _subscription = registry.subscribe(sender);
+        let _subscription = registry.subscribe(sender, true);
 
         let sessions = new_session_registry().await;
         sessions.update_session(make_session("a1", "s1", 1)).await;
@@ -495,7 +541,7 @@ mod tests {
     async fn broadcast_sessions_changed_pushes_empty_list() {
         let registry = WebClientRegistry::new();
         let (sender, mut rx) = WsMessageSender::new();
-        let _subscription = registry.subscribe(sender);
+        let _subscription = registry.subscribe(sender, true);
 
         registry
             .broadcast_sessions_changed(
@@ -522,7 +568,7 @@ mod tests {
     async fn dropping_the_subscription_stops_the_forwarder_without_a_broadcast() {
         let registry = WebClientRegistry::new();
         let (sender, mut rx) = WsMessageSender::new();
-        let subscription = registry.subscribe(sender);
+        let subscription = registry.subscribe(sender, true);
 
         registry.broadcast("first".to_string());
         tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
@@ -556,7 +602,7 @@ mod tests {
     async fn env_changed_carries_only_the_profile_identity() {
         let registry = WebClientRegistry::new();
         let (sender, mut rx) = WsMessageSender::new();
-        let _subscription = registry.subscribe(sender);
+        let _subscription = registry.subscribe(sender, false);
 
         registry.broadcast_env_changed(
             "staging.env",
@@ -580,7 +626,7 @@ mod tests {
     async fn session_env_changed_carries_versions_not_environment_content() {
         let registry = WebClientRegistry::new();
         let (sender, mut rx) = WsMessageSender::new();
-        let _subscription = registry.subscribe(sender);
+        let _subscription = registry.subscribe(sender, false);
 
         registry.broadcast_session_env_changed("a1:s1", Some(12), Some(12), Some("in_sync"));
         let parsed = next_push(&mut rx).await;
@@ -604,5 +650,59 @@ mod tests {
                 &std::collections::HashMap::new(),
             )
             .await;
+    }
+
+    #[tokio::test]
+    async fn broadcast_sessions_changed_hides_scoped_rows_from_undeclared_subscribers() {
+        let registry = WebClientRegistry::new();
+        let (declared_tx, mut declared_rx) = WsMessageSender::new();
+        let (legacy_tx, mut legacy_rx) = WsMessageSender::new();
+        let _declared_sub = registry.subscribe(declared_tx, true);
+        let _legacy_sub = registry.subscribe(legacy_tx, false);
+
+        let sessions = new_session_registry().await;
+        sessions
+            .update_session(make_session("a1", "s1_lookalike_primary", 0))
+            .await;
+        let scoped_id = nession_protocol::contracts::session::v1::encode_session_id(
+            &nession_protocol::contracts::session::v1::SessionRoute::scoped(
+                "a1",
+                "work",
+                "srv_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "$1",
+                Some("11111111-1111-4111-8111-111111111111".to_string()),
+            ),
+        )
+        .expect("scoped id");
+        let mut scoped = make_session("a1", "work", 0);
+        scoped.session_id = scoped_id.clone();
+        scoped.server_instance_id = Some("srv_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string());
+        scoped.native_session_id = Some("$1".to_string());
+        scoped.instance_id = Some("11111111-1111-4111-8111-111111111111".to_string());
+        sessions.update_session(scoped).await;
+
+        registry
+            .broadcast_sessions_changed(Arc::clone(&sessions), &std::collections::HashMap::new())
+            .await;
+
+        let declared = next_push(&mut declared_rx).await;
+        let declared_ids: Vec<&str> = declared["payload"]["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|row| row["session_id"].as_str())
+            .collect();
+        assert!(declared_ids.contains(&scoped_id.as_str()));
+        assert!(declared_ids.contains(&"a1:s1_lookalike_primary"));
+
+        let legacy = next_push(&mut legacy_rx).await;
+        let legacy_ids: Vec<&str> = legacy["payload"]["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|row| row["session_id"].as_str())
+            .collect();
+        assert!(!legacy_ids.contains(&scoped_id.as_str()));
+        assert!(legacy_ids.contains(&"a1:s1_lookalike_primary"));
     }
 }

@@ -68,6 +68,7 @@ impl ToolHandler for NessionAgentUpdateSessionMetadata {
         let arguments: Arguments = parse_arguments(arguments)?;
         non_empty(&arguments.agent_id, "agent_id")?;
         non_empty(&arguments.name, "name")?;
+        crate::tool::reject_undeclared_scoped_session_id(&arguments.name)?;
         non_empty(&arguments.expected_instance_id, "expected_instance_id")?;
         if arguments.patch.is_empty() {
             return Err(ToolError::invalid_argument(

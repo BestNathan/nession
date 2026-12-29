@@ -288,6 +288,26 @@ pub fn non_empty(value: &str, field: &str) -> Result<(), ToolError> {
     Ok(())
 }
 
+/// Refuse an opaque `s1_…` scoped external Session id on undeclared MCP paths (#4832).
+///
+/// Discriminates through the canonical protocol codec (`decode_session_id`), so
+/// a legacy primary tmux Session name that happens to start with `s1_` passes
+/// through unchanged.
+pub fn reject_undeclared_scoped_session_id(value: &str) -> Result<(), ToolError> {
+    use nession_protocol::contracts::session::v1::{
+        decode_session_id, scoped_session_capability_refusal_message, DecodedSessionId,
+        SCOPED_SESSION_CAPABILITY_REQUIRED_CODE,
+    };
+    if matches!(decode_session_id(value), Ok(DecodedSessionId::Scoped(_))) {
+        return Err(ToolError::with_reason(
+            crate::error::ToolErrorKind::Unsupported,
+            SCOPED_SESSION_CAPABILITY_REQUIRED_CODE,
+            scoped_session_capability_refusal_message(value),
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -326,5 +346,27 @@ mod tests {
         let error = parse_arguments::<Fixture>(unknown.as_object().unwrap().clone())
             .expect_err("an unexpected key must be refused");
         assert_eq!(error.kind, crate::error::ToolErrorKind::InvalidArgument);
+    }
+
+    #[test]
+    fn reject_undeclared_scoped_session_id_refuses_scoped_and_allows_lookalike() {
+        let scoped_id = nession_protocol::contracts::session::v1::encode_session_id(
+            &nession_protocol::contracts::session::v1::SessionRoute::scoped(
+                "agent-1",
+                "work",
+                "srv_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "$1",
+                Some("11111111-1111-4111-8111-111111111111".to_string()),
+            ),
+        )
+        .expect("scoped id");
+        let err = reject_undeclared_scoped_session_id(&scoped_id).expect_err("scoped id refused");
+        assert_eq!(err.kind, crate::error::ToolErrorKind::Unsupported);
+        assert_eq!(
+            err.reason.as_deref(),
+            Some(nession_protocol::contracts::session::v1::SCOPED_SESSION_CAPABILITY_REQUIRED_CODE)
+        );
+        assert!(reject_undeclared_scoped_session_id("s1_lookalike_primary").is_ok());
+        assert!(reject_undeclared_scoped_session_id("agent-1:s1_lookalike_primary").is_ok());
     }
 }

@@ -584,3 +584,118 @@ async fn an_unenrolled_external_server_is_never_listable_or_resolvable() {
     .expect_err("an unenrolled server is not routable");
     assert!(error.to_string().contains("not admitted"), "{error}");
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bounded_external_inventory_respects_global_deadline_and_rotates_past_a_hung_server() {
+    use nession_agent::tmux::external;
+
+    struct ResumeGuard(u32);
+    impl Drop for ResumeGuard {
+        fn drop(&mut self) {
+            // SAFETY: resuming a disposable child tmux server started by this test.
+            unsafe {
+                libc::kill(self.0 as i32, libc::SIGCONT);
+            }
+        }
+    }
+
+    let namespace_dir = tempfile::tempdir().expect("namespace");
+    let primary = FixtureServer::start_in(
+        tempfile::Builder::new()
+            .prefix("primary-")
+            .tempdir_in(namespace_dir.path())
+            .expect("primary dir"),
+        "primary-anchor",
+    );
+    let mut externals = Vec::new();
+    for idx in 0..5 {
+        externals.push(FixtureServer::start_in(
+            tempfile::Builder::new()
+                .prefix(&format!("ext-{idx}-"))
+                .tempdir_in(namespace_dir.path())
+                .expect("external dir"),
+            &format!("ext-session-{idx}"),
+        ));
+    }
+    let sockets: Vec<PathBuf> = externals.iter().map(|s| s.socket.clone()).collect();
+    let namespace = namespace_dir.path().canonicalize().expect("canonical");
+    let mut policy = admitted_policy(
+        Some(primary.socket.clone()),
+        sockets.clone(),
+        sockets.clone(),
+        namespace,
+    );
+    policy.bounds.probe_timeout = Duration::from_millis(250);
+    policy.bounds.scan_budget = Duration::from_millis(4_000);
+    policy.inventory_budget = Duration::from_millis(1_200);
+    let registry = TmuxServerRegistry::new(policy).expect("registry");
+    let snapshot_path = namespace_dir.path().join("tmux-servers.json");
+    registry.set_snapshot_path(snapshot_path.clone());
+
+    scan_until(&registry, Duration::from_secs(20), |records, _| {
+        records.admitted_external_servers().len() == externals.len()
+    })
+    .await;
+    assert_eq!(registry.admitted_external_servers().len(), externals.len());
+
+    // Pause one admitted external server with SIGSTOP so queries hang until killed on drop.
+    let hung_pid = externals[0].pid();
+    let _resume = ResumeGuard(hung_pid);
+    // SAFETY: pausing our own disposable fixture server PID.
+    let rc = unsafe { libc::kill(hung_pid as i32, libc::SIGSTOP) };
+    assert_eq!(rc, 0, "failed to pause fixture tmux server");
+
+    let mut cursor = 0usize;
+    let mut saw_healthy_ok = std::collections::HashSet::new();
+    let mut saw_failure = false;
+    let max_allowed = Duration::from_millis(2_500);
+    for pass_idx in 0..externals.len() {
+        let started = std::time::Instant::now();
+        let pass = external::list_all_bounded(&registry, "discovery-agent", &mut cursor).await;
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed <= max_allowed,
+            "pass {pass_idx} exceeded bounded ceiling: elapsed={elapsed:?} max={max_allowed:?}"
+        );
+        assert_eq!(pass.summary.budget_ms, 1_200);
+        assert_eq!(pass.summary.admitted_count, externals.len());
+        assert_eq!(
+            pass.summary.enumerated_ok + pass.summary.failed + pass.summary.skipped,
+            externals.len()
+        );
+        if pass.summary.failed > 0 {
+            saw_failure = true;
+        }
+        for (id, res) in pass.results {
+            if res.is_ok() {
+                saw_healthy_ok.insert(id);
+            }
+        }
+    }
+    assert!(saw_failure, "hung server must be recorded as a failure");
+    assert!(
+        saw_healthy_ok.len() >= externals.len() - 1,
+        "rotation across passes must enumerate all {} healthy servers, saw {}",
+        externals.len() - 1,
+        saw_healthy_ok.len()
+    );
+
+    let snapshot = registry.snapshot();
+    let last_inventory = snapshot
+        .last_inventory
+        .expect("last_inventory recorded in snapshot");
+    assert_eq!(last_inventory.budget_ms, 1_200);
+    assert!(snapshot.metrics.inventory_passes >= externals.len() as u64);
+    assert!(snapshot.metrics.inventory_server_failures >= 1);
+    assert!(
+        snapshot_path.exists(),
+        "snapshot path must be written after inventory pass"
+    );
+
+    // Primary remains completely untouched and responsive.
+    assert_eq!(
+        tmux_output(&primary.socket, &["list-sessions", "-F", "#{session_name}"]),
+        "primary-anchor"
+    );
+}

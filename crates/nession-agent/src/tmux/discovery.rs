@@ -163,8 +163,10 @@ pub struct DiscoveryPolicy {
     pub bounds: DiscoveryBounds,
     /// Interval between discovery passes.
     pub scan_interval: Duration,
-    /// Interval between per-server inventory reads (used by later slices).
+    /// Interval between per-server inventory reads once admitted.
     pub inventory_interval: Duration,
+    /// Global deadline for one admitted-external inventory pass (#4832).
+    pub inventory_budget: Duration,
     /// The configured primary creation target, when one is configured.
     pub primary_socket: Option<PathBuf>,
     /// Additional absolute candidate paths.
@@ -210,6 +212,9 @@ impl DiscoveryPolicy {
             },
             scan_interval: Duration::from_secs(config.scan_interval_secs),
             inventory_interval: Duration::from_secs(config.inventory_interval_secs),
+            inventory_budget: Duration::from_millis(
+                config.inventory_budget_ms.unwrap_or(config.scan_budget_ms),
+            ),
             primary_socket,
             extra_socket_paths: config
                 .extra_socket_paths
@@ -266,6 +271,7 @@ impl DiscoveryPolicy {
             bounds: DiscoveryBounds::default(),
             scan_interval: Duration::from_secs(15),
             inventory_interval: Duration::from_secs(2),
+            inventory_budget: Duration::from_secs(10),
             primary_socket,
             extra_socket_paths,
             exclude_socket_paths: Vec::new(),
@@ -285,6 +291,14 @@ impl DiscoveryPolicy {
         if self.inventory_interval.is_zero() || self.inventory_interval > Duration::from_secs(3600)
         {
             return Err("inventory_interval must be between 1s and 1h".to_string());
+        }
+        if self.inventory_budget < Duration::from_millis(100)
+            || self.inventory_budget > Duration::from_secs(300)
+        {
+            return Err("inventory_budget must be between 100ms and 300s".to_string());
+        }
+        if self.bounds.probe_timeout > self.inventory_budget {
+            return Err("probe_timeout must not exceed inventory_budget".to_string());
         }
         // SAFETY: `geteuid` has no preconditions and touches no memory.
         let uid = unsafe { libc::geteuid() };
@@ -533,6 +547,45 @@ pub struct DiscoveryMetrics {
     pub retired_servers: u64,
     /// Records currently known.
     pub known_servers: usize,
+    /// Completed admitted-external inventory passes (#4832).
+    #[serde(default)]
+    pub inventory_passes: u64,
+    /// Duration of the most recent admitted-external inventory pass.
+    #[serde(default)]
+    pub last_inventory_duration_ms: u64,
+    /// Longest observed admitted-external inventory pass duration.
+    #[serde(default)]
+    pub max_inventory_duration_ms: u64,
+    /// Admitted-external inventory passes that reached their global budget.
+    #[serde(default)]
+    pub inventory_budget_exhausted_passes: u64,
+    /// Failed per-server inventory queries across passes.
+    #[serde(default)]
+    pub inventory_server_failures: u64,
+    /// Admitted servers skipped because the pass budget was exhausted.
+    #[serde(default)]
+    pub inventory_skipped_servers: u64,
+}
+
+/// Summary of the most recent bounded admitted-external inventory pass (#4832).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct InventoryPassSummary {
+    /// Pass start (epoch millis).
+    pub started_at_ms: u64,
+    /// Pass duration.
+    pub duration_ms: u64,
+    /// Configured global ceiling for the pass.
+    pub budget_ms: u64,
+    /// Number of admitted external servers present at pass start.
+    pub admitted_count: usize,
+    /// Admitted servers enumerated successfully within the budget.
+    pub enumerated_ok: usize,
+    /// Admitted servers whose query failed or timed out.
+    pub failed: usize,
+    /// Admitted servers skipped because the global budget was already spent.
+    pub skipped: usize,
+    /// Whether the pass exhausted its global ceiling.
+    pub budget_exhausted: bool,
 }
 
 /// Summary of the most recent pass.
@@ -572,6 +625,9 @@ pub struct DiscoverySnapshot {
     pub admission: TmuxDiscoveryAdmission,
     /// Most recent pass, when one has run.
     pub last_scan: Option<ScanSummary>,
+    /// Most recent admitted-external inventory pass (#4832), when one has run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_inventory: Option<InventoryPassSummary>,
     /// Monotonic metrics.
     pub metrics: DiscoveryMetrics,
     /// Known server records.
@@ -621,9 +677,11 @@ pub struct TmuxServerRegistry {
     backend: Arc<dyn ProbeBackend>,
     records: Mutex<BTreeMap<ServerInstanceId, ServerRecord>>,
     last_scan: Mutex<Option<ScanSummary>>,
+    last_inventory: Mutex<Option<InventoryPassSummary>>,
     metrics: Mutex<DiscoveryMetrics>,
     scan_index: Mutex<u64>,
     consecutive_partial: Mutex<u32>,
+    snapshot_path: Mutex<Option<PathBuf>>,
 }
 
 impl std::fmt::Debug for TmuxServerRegistry {
@@ -650,9 +708,54 @@ impl TmuxServerRegistry {
             backend,
             records: Mutex::new(BTreeMap::new()),
             last_scan: Mutex::new(None),
+            last_inventory: Mutex::new(None),
             metrics: Mutex::new(DiscoveryMetrics::default()),
             scan_index: Mutex::new(0),
             consecutive_partial: Mutex::new(0),
+            snapshot_path: Mutex::new(None),
+        }
+    }
+
+    /// Configure the optional diagnostic snapshot path updated after scan and
+    /// admitted-external inventory passes (#4832).
+    pub fn set_snapshot_path(&self, path: PathBuf) {
+        *self
+            .snapshot_path
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(path);
+    }
+
+    /// Record one bounded admitted-external inventory pass and persist the
+    /// diagnostic snapshot when a snapshot path is configured.
+    pub fn record_inventory_pass(&self, summary: InventoryPassSummary) {
+        {
+            let mut metrics = self
+                .metrics
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            metrics.inventory_passes += 1;
+            metrics.last_inventory_duration_ms = summary.duration_ms;
+            metrics.max_inventory_duration_ms =
+                metrics.max_inventory_duration_ms.max(summary.duration_ms);
+            if summary.budget_exhausted {
+                metrics.inventory_budget_exhausted_passes += 1;
+            }
+            metrics.inventory_server_failures += summary.failed as u64;
+            metrics.inventory_skipped_servers += summary.skipped as u64;
+        }
+        *self
+            .last_inventory
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(summary);
+        let path = self
+            .snapshot_path
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(path) = path {
+            if let Err(error) = self.write_snapshot(&path) {
+                tracing::debug!("could not publish the tmux discovery snapshot: {error}");
+            }
         }
     }
 
@@ -1125,11 +1228,16 @@ impl TmuxServerRegistry {
             .last_scan
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let last_inventory = self
+            .last_inventory
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         DiscoverySnapshot {
             generated_at_ms: now_ms(),
             primary_socket: self.policy.primary_socket.clone(),
             admission: self.policy.admission,
             last_scan: last_scan.clone(),
+            last_inventory: last_inventory.clone(),
             metrics: metrics.clone(),
             servers: records.values().map(ServerRecord::diagnostic).collect(),
         }

@@ -176,6 +176,8 @@ pub struct ConnectionHandler {
     /// that does not carry this id leaves the Agent naming every browser, and
     /// the Server itself, `unknown-client`.
     browser_client_id: Option<String>,
+    /// Whether this authenticated client declared `session.scoped_id.v1` (#4832).
+    scoped_session_id_capable: bool,
     /// Agent ID awaiting its post-registration Timer reconcile push (#3807).
     pending_timer_reconcile: Arc<std::sync::Mutex<Option<String>>>,
     /// Shared Telemetry Capability controller (#4851). Lazily initialized with
@@ -229,6 +231,7 @@ impl Clone for ConnectionHandler {
             attached_session_id: self.attached_session_id.clone(),
             attached_client_id: self.attached_client_id.clone(),
             browser_client_id: self.browser_client_id.clone(),
+            scoped_session_id_capable: self.scoped_session_id_capable,
             pending_timer_reconcile: Arc::new(std::sync::Mutex::new(None)),
             telemetry_controller: self.telemetry_controller.clone(),
             telemetry_fallback: Arc::clone(&self.telemetry_fallback),
@@ -338,6 +341,7 @@ impl ConnectionHandler {
             attached_session_id: None,
             attached_client_id: None,
             browser_client_id: None,
+            scoped_session_id_capable: false,
             pending_timer_reconcile: Arc::new(std::sync::Mutex::new(None)),
             telemetry_controller: None,
             telemetry_fallback: Arc::new(std::sync::OnceLock::new()),

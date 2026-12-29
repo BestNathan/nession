@@ -199,6 +199,7 @@ impl ToolHandler for NessionAgentSessionCapture {
         let arguments: Arguments = parse_arguments(arguments)?;
         non_empty(&arguments.agent_id, "agent_id")?;
         non_empty(&arguments.name, "name")?;
+        crate::tool::reject_undeclared_scoped_session_id(&arguments.name)?;
         non_empty(&arguments.expected_instance_id, "expected_instance_id")?;
         validate_session_capture_request(arguments.mode, arguments.history_lines)
             .map_err(ToolError::invalid_argument)?;

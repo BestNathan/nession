@@ -136,6 +136,7 @@ impl ToolHandler for NessionAgentUnmount {
                             "session_id is required when owner_type='session'",
                         )
                     })?;
+                crate::tool::reject_undeclared_scoped_session_id(session_id)?;
                 let expected_instance_id = args
                     .expected_instance_id
                     .as_deref()

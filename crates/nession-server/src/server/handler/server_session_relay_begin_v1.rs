@@ -23,6 +23,7 @@ impl ConnectionHandler {
                 SessionRefusal {
                     status: "error".to_string(),
                     message: "Not authenticated".to_string(),
+                    error_kind: None,
                 },
             ));
         }
@@ -52,6 +53,20 @@ impl ConnectionHandler {
             });
 
         let session_id = payload.session_id.as_str();
+        let requested_scoped = matches!(
+            nession_protocol::contracts::session::v1::decode_session_id(session_id),
+            Ok(nession_protocol::contracts::session::v1::DecodedSessionId::Scoped(_))
+        );
+        if requested_scoped && !self.scoped_session_id_capable {
+            return Ok(relay_begin_reply(
+                &msg.id,
+                SessionRefusal {
+                    status: "error".to_string(),
+                    message: nession_protocol::contracts::session::v1::scoped_session_capability_refusal_message(session_id),
+                    error_kind: Some(nession_protocol::contracts::session::v1::SCOPED_SESSION_CAPABILITY_REQUIRED_CODE.to_string()),
+                },
+            ));
+        }
         // Resolve the row first (#4601): a scoped id is opaque and its Agent
         // and route identity come from the admitted registry row, not from
         // splitting the string. A legacy id keeps its alias.
@@ -61,9 +76,20 @@ impl ConnectionHandler {
                 SessionRefusal {
                     status: "error".to_string(),
                     message: format!("Session not found: {session_id}"),
+                    error_kind: None,
                 },
             ));
         };
+        if session.server_instance_id.is_some() && !self.scoped_session_id_capable {
+            return Ok(relay_begin_reply(
+                &msg.id,
+                SessionRefusal {
+                    status: "error".to_string(),
+                    message: nession_protocol::contracts::session::v1::scoped_session_capability_refusal_message(session_id),
+                    error_kind: Some(nession_protocol::contracts::session::v1::SCOPED_SESSION_CAPABILITY_REQUIRED_CODE.to_string()),
+                },
+            ));
+        }
         let agent_id = session.agent_id.clone();
         let display_name = session.session_name.clone();
         let session_name = if session.server_instance_id.is_some() {
@@ -81,6 +107,7 @@ impl ConnectionHandler {
                     SessionRefusal {
                         status: "error".to_string(),
                         message: format!("Agent '{agent_id}' is offline"),
+                        error_kind: None,
                     },
                 ));
             }
@@ -114,6 +141,7 @@ impl ConnectionHandler {
                         message: format!(
                             "Relay URL is not an address registered for Agent '{agent_id}'"
                         ),
+                        error_kind: None,
                     },
                 ));
             };
@@ -168,6 +196,7 @@ impl ConnectionHandler {
                     message: format!(
                         "Agent '{agent_id}' has not synchronized its Agent Token; it must reconnect to this Server before relay can authenticate"
                     ),
+                    error_kind: None,
                 },
             ));
         };

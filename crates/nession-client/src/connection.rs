@@ -38,6 +38,8 @@ pub struct ClientConfig {
     pub server_url: String,
     pub auth_token: String,
     pub request_timeout: Duration,
+    /// Optional client capabilities declared during `server.auth` (#4832).
+    pub capabilities: Vec<String>,
 }
 
 impl ClientConfig {
@@ -47,7 +49,17 @@ impl ClientConfig {
             server_url: server_url.into(),
             auth_token: auth_token.into(),
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
+            capabilities: Vec::new(),
         }
+    }
+
+    /// Declare support for opaque `s1_…` scoped Session ids (#4832).
+    pub fn with_scoped_session_id(mut self) -> Self {
+        let cap = nession_protocol::contracts::session::v1::CAPABILITY_SCOPED_SESSION_ID;
+        if !self.capabilities.iter().any(|c| c == cap) {
+            self.capabilities.push(cap.to_string());
+        }
+        self
     }
 }
 
@@ -67,6 +79,8 @@ pub struct ClientConnection {
     /// The next request id. See [`Self::next_id`] for why this is a counter and
     /// not a clock.
     seq: u64,
+    /// Capabilities accepted by the Server during `server.auth` (#4832).
+    negotiated_capabilities: Vec<String>,
 }
 
 impl ClientConnection {
@@ -78,7 +92,12 @@ impl ClientConnection {
     /// copies of the same send-and-read.
     pub async fn connect(config: ClientConfig) -> Result<Self, ClientError> {
         let ws = open_ws(&config.server_url).await?;
-        let mut connection = Self { ws, config, seq: 0 };
+        let mut connection = Self {
+            ws,
+            config,
+            seq: 0,
+            negotiated_capabilities: Vec::new(),
+        };
 
         let client_id = uuid::Uuid::new_v4().to_string();
         let reply: AuthResponsePayload = connection
@@ -87,6 +106,7 @@ impl ClientConnection {
                 ClientAuthPayload {
                     auth_token: connection.config.auth_token.clone().into(),
                     client_id: Some(client_id),
+                    capabilities: connection.config.capabilities.clone(),
                 },
             ))
             .await?;
@@ -99,8 +119,21 @@ impl ClientConnection {
             });
         }
 
+        connection.negotiated_capabilities = reply.capabilities;
         debug!("Authenticated with the server");
         Ok(connection)
+    }
+
+    /// Capabilities negotiated with the Server during `server.auth` (#4832).
+    pub fn negotiated_capabilities(&self) -> &[String] {
+        &self.negotiated_capabilities
+    }
+
+    /// Whether the Server negotiated `session.scoped_id.v1` (#4832).
+    pub fn supports_scoped_session_id(&self) -> bool {
+        nession_protocol::contracts::session::v1::supports_scoped_session_id(
+            &self.negotiated_capabilities,
+        )
     }
 
     /// Send one request and wait for its reply, within
@@ -183,17 +216,19 @@ impl ClientConnection {
 /// The Agent accepts no business frame before this succeeds. A refusal is a
 /// delivered answer (`ClientError::Auth`), not a transport failure, so callers
 /// stop retrying instead of treating a wrong token as an unreachable endpoint.
-pub(crate) async fn authenticate_agent(
+pub(crate) async fn authenticate_agent_with_capabilities(
     ws: &mut WsStream,
     seq: &mut u64,
     agent_token: &str,
     ai_client_id: Option<String>,
+    capabilities: Vec<String>,
 ) -> Result<AuthResponsePayload, ClientError> {
     let request = proto_msg(
         wire::CLIENT_AUTH,
         ClientAuthPayload {
             auth_token: agent_token.into(),
             client_id: ai_client_id,
+            capabilities,
         },
     );
     let (msg_type, payload) = request_envelope(ws, seq, request, DEFAULT_REQUEST_TIMEOUT).await?;

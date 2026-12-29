@@ -99,11 +99,30 @@ fn metadata_unknown() -> SessionMetadataAvailability {
 impl SessionSummary {
     /// Project an Agent-owned `agent.session.list` entry.
     ///
-    /// The Agent wire carries no Project metadata, so `project_id` starts
-    /// unresolved. The Tool may enrich it from the configured Server.
+    /// A scoped external row carries `server_instance_id` and `native_session_id`
+    /// and is encoded via the canonical route codec (#4601/#4832) instead of
+    /// fabricating a colliding `agent_id:name` alias.
     pub fn from_agent_session(agent_id: &str, session: &SessionInfo) -> Self {
+        let session_id = match (
+            session.server_instance_id.as_deref(),
+            session.native_session_id.as_deref(),
+        ) {
+            (Some(server), Some(native)) => {
+                nession_protocol::contracts::session::v1::encode_session_id(
+                    &nession_protocol::contracts::session::v1::SessionRoute::scoped(
+                        agent_id,
+                        session.name.clone(),
+                        server,
+                        native,
+                        session.instance_id.clone(),
+                    ),
+                )
+                .unwrap_or_else(|_| format!("{agent_id}:{}", session.name))
+            }
+            _ => format!("{agent_id}:{}", session.name),
+        };
         Self {
-            session_id: format!("{agent_id}:{}", session.name),
+            session_id,
             name: session.name.clone(),
             window_count: session.window_count,
             attached_clients: session.attached_clients,
@@ -158,32 +177,63 @@ pub struct SessionListOutput {
 }
 
 impl SessionListOutput {
-    /// Project one Agent's `agent.session.list` reply.
+    /// Project one Agent's `agent.session.list` reply for an undeclared MCP consumer.
+    ///
+    /// Scoped external rows are omitted unless the caller declares
+    /// `session.scoped_id.v1` via [`Self::from_agent_reply_with_capability`] (#4832).
     pub fn from_agent_sessions(agent_id: &str, sessions: &[SessionInfo]) -> Self {
         Self::from_agent_reply(agent_id, sessions, Vec::new())
     }
 
     /// Project one Agent's reply together with any stale-Agent names the route
-    /// reports.
+    /// reports, omitting scoped external rows for undeclared consumers (#4832).
     pub fn from_agent_reply(
         agent_id: &str,
         sessions: &[SessionInfo],
         stale_agents: Vec<String>,
     ) -> Self {
+        Self::from_agent_reply_with_capability(agent_id, sessions, stale_agents, false)
+    }
+
+    /// Project one Agent's reply with explicit scoped-id capability gating (#4832).
+    pub fn from_agent_reply_with_capability(
+        agent_id: &str,
+        sessions: &[SessionInfo],
+        stale_agents: Vec<String>,
+        scoped_capable: bool,
+    ) -> Self {
         Self {
             sessions: sessions
                 .iter()
+                .filter(|session| scoped_capable || session.server_instance_id.is_none())
                 .map(|session| SessionSummary::from_agent_session(agent_id, session))
                 .collect(),
             stale_agents,
         }
     }
 
-    /// Project the Server's `server.session.list` reply for one Agent.
+    /// Project the Server's `server.session.list` reply for an undeclared MCP consumer (#4832).
     pub fn from_web_sessions(sessions: &[WebSessionInfo], stale_agents: Vec<String>) -> Self {
+        Self::from_web_sessions_with_capability(sessions, stale_agents, false)
+    }
+
+    /// Project the Server's `server.session.list` reply with explicit scoped-id
+    /// capability gating (#4832).
+    pub fn from_web_sessions_with_capability(
+        sessions: &[WebSessionInfo],
+        stale_agents: Vec<String>,
+        scoped_capable: bool,
+    ) -> Self {
         Self {
             sessions: sessions
                 .iter()
+                .filter(|session| {
+                    scoped_capable
+                        || (session.server_instance_id.is_none()
+                            && !nession_protocol::contracts::session::v1::is_scoped_session_id(
+                                &session.session_id,
+                            ))
+                })
                 .map(SessionSummary::from_web_session)
                 .collect(),
             stale_agents,
@@ -584,5 +634,57 @@ mod tests {
         };
         let from_server = SessionSummary::from_web_session(&web);
         assert_eq!(from_server.parent, Some(parent));
+    }
+
+    #[test]
+    fn undeclared_mcp_inventory_hides_scoped_external_rows_while_declared_encodes_them() {
+        let primary = SessionInfo {
+            name: "s1_lookalike_primary".to_string(),
+            created_at: 1,
+            window_count: 1,
+            attached_clients: 0,
+            width: 80,
+            height: 24,
+            foreground_command: None,
+            working_dir: None,
+            instance_id: Some("11111111-1111-4111-8111-111111111111".to_string()),
+            metadata: None,
+            server_instance_id: None,
+            native_session_id: None,
+            parent: None,
+        };
+        let external = SessionInfo {
+            name: "work".to_string(),
+            created_at: 2,
+            window_count: 1,
+            attached_clients: 0,
+            width: 80,
+            height: 24,
+            foreground_command: None,
+            working_dir: None,
+            instance_id: Some("22222222-2222-4222-8222-222222222222".to_string()),
+            metadata: None,
+            server_instance_id: Some("srv_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string()),
+            native_session_id: Some("$1".to_string()),
+            parent: None,
+        };
+
+        let undeclared = SessionListOutput::from_agent_reply(
+            "a1",
+            &[primary.clone(), external.clone()],
+            Vec::new(),
+        );
+        assert_eq!(undeclared.sessions.len(), 1);
+        assert_eq!(undeclared.sessions[0].session_id, "a1:s1_lookalike_primary");
+
+        let declared = SessionListOutput::from_agent_reply_with_capability(
+            "a1",
+            &[primary, external],
+            Vec::new(),
+            true,
+        );
+        assert_eq!(declared.sessions.len(), 2);
+        assert_eq!(declared.sessions[0].session_id, "a1:s1_lookalike_primary");
+        assert!(declared.sessions[1].session_id.starts_with("s1_"));
     }
 }

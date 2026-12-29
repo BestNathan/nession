@@ -236,6 +236,7 @@ impl ToolHandler for NessionAgentMounts {
                             "session_id is required when owner_type='session'",
                         )
                     })?;
+                crate::tool::reject_undeclared_scoped_session_id(session_id)?;
                 let reply = context
                     .node
                     .session_image_mounts(
