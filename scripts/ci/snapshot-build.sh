@@ -18,7 +18,7 @@ isolate=(--rm --user "$(id -u):$(id -g)" --cap-drop=ALL --security-opt=no-new-pr
 docker run "${isolate[@]}" \
   -v "$source_dir:/source:ro" -v "$work/web-dist:/out" -v "$work/mcp-apps:/mcp-apps" \
   -e VITE_NESSION_TERMINAL_COLS="$TERMINAL_COLS" -e VITE_NESSION_TERMINAL_WEB_FONT_SIZE="$TERMINAL_FONT" \
-  node:24.16.0-bookworm@sha256:40ad9f3064e67d6860b4bc3fe1880b2953934fd6320ada990e45fe0efa6badd7 bash -eo pipefail -uc 'cp -R /source /tmp/build; corepack enable pnpm; cd /tmp/build/web; pnpm --dir .. --filter nession-web --fail-if-no-match install --frozen-lockfile; pnpm run build; pnpm run build:mcp; cp -a dist/. /out/; cp -a dist-mcp/. /mcp-apps/'
+  node:24.16.0-bookworm@sha256:40ad9f3064e67d6860b4bc3fe1880b2953934fd6320ada990e45fe0efa6badd7 bash -eo pipefail -uc 'cp -R /source /tmp/build; mkdir -p /tmp/pnpm-bin; corepack enable pnpm --install-directory /tmp/pnpm-bin; export PATH="/tmp/pnpm-bin:$PATH"; cd /tmp/build/web; pnpm --dir .. --filter nession-web --fail-if-no-match install --frozen-lockfile; pnpm run build; pnpm run build:mcp; cp -a dist/. /out/; cp -a dist-mcp/. /mcp-apps/'
 
 docker run "${isolate[@]}" \
   -v "$source_dir:/source:ro" -v "$work/mcp-apps:/mcp-apps:ro" -v "$work/server-bin:/out/server-bin" \
