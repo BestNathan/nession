@@ -15,7 +15,7 @@
         "reason": "exact_sha"
       },
       "age": {
-        "hours": 0.6,
+        "hours": 4.6,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -67,7 +67,7 @@
         "reason": "exact_sha"
       },
       "age": {
-        "hours": 0.6,
+        "hours": 4.6,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -119,7 +119,7 @@
         "reason": "exact_sha"
       },
       "age": {
-        "hours": 0.5,
+        "hours": 4.5,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -246,7 +246,7 @@
         "reason": "exact_sha"
       },
       "age": {
-        "hours": 0.6,
+        "hours": 4.6,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -298,7 +298,7 @@
         "reason": "exact_sha"
       },
       "age": {
-        "hours": 0.6,
+        "hours": 4.6,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -350,7 +350,7 @@
         "reason": "exact_sha"
       },
       "age": {
-        "hours": 0.6,
+        "hours": 4.6,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -403,7 +403,7 @@
         "reason": "contract_changed"
       },
       "age": {
-        "hours": 314.8,
+        "hours": 318.8,
         "expected_cadence_hours": 24,
         "overdue": true
       },
@@ -444,7 +444,7 @@
   "repository_name": "BestNathan/nession",
   "branch": "main",
   "commit_sha": "f8f552dc3b5f715d09ce9f5191bee50ebe201581",
-  "generated_at": "2026-12-28T20:18:36.112Z",
+  "generated_at": "2026-12-29T00:18:37.423Z",
   "repository": {
     "source": {
       "loc": 1288142,
@@ -820,13 +820,13 @@
       "provenance": "reconstructed",
       "source_sha": "8c1ba37a67f8b34a1447344109daaefa23285749",
       "source_digest": "e6f3e29202b5df24d7d60a8fffc9a5eace877aa70124e295714e6a21cddb15c1",
-      "published_at": "2026-12-28T20:18:36.112Z",
+      "published_at": "2026-12-29T00:18:37.423Z",
       "freshness": {
         "state": "fresh",
         "expected_latest_date": "2026-12-28",
         "lag_days": 0,
         "stale_after_hours": 36,
-        "age_hours": 4.3
+        "age_hours": 8.3
       },
       "quality": {
         "status": "partial",
@@ -1284,28 +1284,28 @@
   },
   "efficiency": {
     "window": "7d",
-    "window_start": "2026-12-21T20:18:36.112Z",
-    "window_30d_start": "2026-11-28T20:18:36.112Z",
+    "window_start": "2026-12-22T00:18:37.423Z",
+    "window_30d_start": "2026-11-29T00:18:37.423Z",
     "source_churn": {
-      "additions": 186947,
-      "deletions": 6076,
-      "baseline": "9db88e58fe422762a44c49acbe1bd7e511f646ac"
+      "additions": 183431,
+      "deletions": 6028,
+      "baseline": "d508ecbba1cac5f7ac50e08d982803c5a7bcc817"
     },
     "source_churn_30d": {
-      "additions": 473954,
-      "deletions": 21677,
-      "baseline": "a5b7dd8075c26e864b96c163e0af0737d865c3c9"
+      "additions": 473923,
+      "deletions": 21673,
+      "baseline": "39b458f50183f44f6477cae2f4f39b8ab2168b53"
     },
     "commits": {
       "total": 15036,
-      "last_7d": 106,
-      "last_30d": 1807
+      "last_7d": 105,
+      "last_30d": 1801
     },
     "issues": {
       "total": 1400,
       "open": 10,
-      "created_7d": 54,
-      "closed_7d": 79,
+      "created_7d": 53,
+      "closed_7d": 78,
       "created_30d": 239,
       "closed_30d": 300
     },
@@ -1313,14 +1313,14 @@
       "total": 4358,
       "open": 1,
       "created_7d": 106,
-      "merged_7d": 105,
-      "created_30d": 783,
-      "merged_30d": 751
+      "merged_7d": 104,
+      "created_30d": 780,
+      "merged_30d": 747
     },
     "workflow_runs": {
-      "total": 278045,
-      "last_7d": 19433,
-      "last_30d": 93562
+      "total": 278270,
+      "last_7d": 19377,
+      "last_30d": 93611
     }
   }
 }
