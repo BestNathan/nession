@@ -1,0 +1,14 @@
+version: 1
+name: ci-full-sweep
+description: Daily full-workspace Rust, Web, and coverage sweep refreshing full Repository Health baselines (#5777)
+enabled: true
+schedule:
+  cron: "0 3 * * *"
+  timezone: UTC
+target:
+  type: workflow_dispatch
+  workflow: ci-full-sweep.yml
+  ref: main
+delivery:
+  max_event_age_seconds: 600
+  max_retry_attempts: 2
