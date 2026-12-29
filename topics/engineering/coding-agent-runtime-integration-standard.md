@@ -5,8 +5,8 @@ topic: engineering
 categories: ["architecture", "protocol", "agent", "session", "ownership", "integration", "web"]
 status: verified
 created_at: 2026-12-04T02:39:34Z
-updated_at: 2026-12-28T00:20:42Z
-sources: ["https://github.com/BestNathan/nession/issues/5093", "https://github.com/BestNathan/nession/issues/5094", "https://github.com/BestNathan/nession/issues/5416", "https://github.com/BestNathan/nession/issues/5689", "https://github.com/BestNathan/nession/issues/5692", "https://github.com/BestNathan/nession/issues/5695", "https://github.com/BestNathan/nession/issues/5707", "https://github.com/BestNathan/nession/issues/5709", "https://github.com/BestNathan/nession/issues/5711", "https://github.com/BestNathan/nession/pull/5697", "https://github.com/BestNathan/nession/pull/5698", "https://github.com/BestNathan/nession/pull/5699", "https://github.com/BestNathan/nession/pull/5708", "https://github.com/BestNathan/nession/pull/5714", "https://github.com/BestNathan/nession/pull/5715", "https://github.com/BestNathan/nession/pull/5729", "https://github.com/BestNathan/nession/pull/5739", "https://github.com/BestNathan/nession/blob/aa9fcbe71f2efa067714ad5892264a831b178627/docs/architecture/coding-agent.md", "https://github.com/BestNathan/nession/blob/28503be1581519f0c45a6b281f9931ce48362b83/crates/nession-coding-agent/src/read_model.rs", "https://github.com/BestNathan/nession/blob/0d83085de1a77179dc217fc4683eee3d4cf07cfe/crates/nession-agent/src/coding_agent_observer.rs", "https://github.com/BestNathan/nession/blob/2283f7dfe214235df8daa5da4ed018737bfdb1ea/docs/architecture/ai-conversation.md", "https://github.com/BestNathan/nession/blob/2283f7dfe214235df8daa5da4ed018737bfdb1ea/web/src/capabilities/coding-agent/hooks/useNativeCodingAgentWorkspace.ts"]
+updated_at: 2026-12-29T04:44:08Z
+sources: ["https://github.com/BestNathan/nession/issues/5093", "https://github.com/BestNathan/nession/issues/5094", "https://github.com/BestNathan/nession/issues/5416", "https://github.com/BestNathan/nession/issues/5689", "https://github.com/BestNathan/nession/issues/5692", "https://github.com/BestNathan/nession/issues/5695", "https://github.com/BestNathan/nession/issues/5707", "https://github.com/BestNathan/nession/issues/5709", "https://github.com/BestNathan/nession/issues/5711", "https://github.com/BestNathan/nession/issues/5755", "https://github.com/BestNathan/nession/pull/5697", "https://github.com/BestNathan/nession/pull/5698", "https://github.com/BestNathan/nession/pull/5699", "https://github.com/BestNathan/nession/pull/5708", "https://github.com/BestNathan/nession/pull/5714", "https://github.com/BestNathan/nession/pull/5715", "https://github.com/BestNathan/nession/pull/5729", "https://github.com/BestNathan/nession/pull/5739", "https://github.com/BestNathan/nession/pull/5757", "https://github.com/BestNathan/nession/blob/aa9fcbe71f2efa067714ad5892264a831b178627/docs/architecture/coding-agent.md", "https://github.com/BestNathan/nession/blob/28503be1581519f0c45a6b281f9931ce48362b83/crates/nession-coding-agent/src/read_model.rs", "https://github.com/BestNathan/nession/blob/0d83085de1a77179dc217fc4683eee3d4cf07cfe/crates/nession-agent/src/coding_agent_observer.rs", "https://github.com/BestNathan/nession/blob/2283f7dfe214235df8daa5da4ed018737bfdb1ea/docs/architecture/ai-conversation.md", "https://github.com/BestNathan/nession/blob/2283f7dfe214235df8daa5da4ed018737bfdb1ea/web/src/capabilities/coding-agent/hooks/useNativeCodingAgentWorkspace.ts", "https://github.com/BestNathan/nession/blob/eb1e82123c7f960c84669d1d9607218aa7d76a87/docs/architecture/coding-agent.md", "https://github.com/BestNathan/nession/blob/eb1e82123c7f960c84669d1d9607218aa7d76a87/crates/nession-agy/src/provider.rs", "https://github.com/BestNathan/nession/blob/eb1e82123c7f960c84669d1d9607218aa7d76a87/crates/nession-coding-agent/src/service_unified.rs", "https://github.com/BestNathan/nession/blob/eb1e82123c7f960c84669d1d9607218aa7d76a87/web/src/capabilities/coding-agent/components/NativePermissionCard.tsx"]
 ---
 
 # Coding Agent Runtime integration standard
@@ -285,6 +285,46 @@ unified P0 contracts (`#5709`/`#5710`/`#5720`/`#5707`) and the shared `#1363`
   reset with notice when expired, and reconciles uncertain receipts via
   `receiptV1` without automatic re-submit.
 
+## Unified Coding Agent permission approval workflow (#5755)
+
+With [PR #5757](https://github.com/BestNathan/nession/pull/5757)
+(`eb1e82123c7f960c84669d1d9607218aa7d76a87`, built on `#5754` / PR `#5758`
+`f8f552dc3b5f715d09ce9f5191bee50ebe201581`), native provider permission
+requests flow end-to-end through the canonical `permissions` v1 /
+`permission.respond` v1 / `PermissionArbiter` / `ReceiptStore` / `#5581`
+Attention owners with zero parallel permission registries and zero
+auto-approval:
+
+- **Canonical provider wiring (ACP, Managed PTY, Claude, Codex):**
+  `AgyProvider::{pending_permissions, respond_permission}` handles both
+  structured ACP `session/request_permission` (`acp:<rpc_id_json>`, honest
+  `headless_permission_unavailable` fallback when empty-option) and `#5754`
+  Managed PTY prompts (`pty:<pane_id>:<prompt_fingerprint>` via
+  `AgyScreenClassifier::classify_permission_prompt` and
+  `AgyPtyDriver::{observe_permission_snapshot, respond_permission_under_lease}`).
+  Managed PTY writes re-verify scope authorization, live owned PTY identity,
+  conversation binding, prompt fingerprint, and `ControlLease` before sending
+  an exact key sequence with bounded readback; startup auth/trust prompts stay
+  distinct from tool permissions, ambiguous prompts expose read-only Terminal
+  handoff with zero writes, and manual Terminal resolution reconciles the
+  canonical request. Claude Code (`stream-json`) and Codex (`App Server`)
+  translate real provider evidence or stay honestly unsupported/fallback.
+- **Single-winner CAS, Attention dedupe & exact-card routing:**
+  `CodingAgentObserver::sync_and_emit_permissions` correlates each active
+  request under `perm:<permission_ref>`, clears paired generic
+  `permission_required` runtime-wait markers, and omits secrets/raw commands
+  from event notifications. Needs attention acknowledges without resolving,
+  routes directly to the targeted `NativePermissionCard` without auto-entering
+  or replacing the runtime, separates `native_terminal_prompt` (real Terminal
+  handoff) from `headless_permission_unavailable` (no fake Terminal button;
+  cancel/refresh recovery), and preserves offline read-only retention and
+  explicit lost-ACK reconciliation without blind replay.
+- **Scoped MCP surface:** exposes provider-neutral
+  `nession_coding_agent_permissions` (read-only query) and
+  `nession_coding_agent_permission_respond` (explicit authorized mutation
+  through the same scoped Agent endpoint, exact `permission_ref` / revision /
+  choice / `operation_request_id` and receipt replay).
+
 ## Evidence and limits
 
 The provider contract and initial transport evidence are tracked in
@@ -324,4 +364,15 @@ limits). The Session-first Native Coding Agent Workspace UI
 Chromium/Linux E2E run `52158848444` (`native-coding-agent-workspace` 5/5 plus
 4 regressions), with opt-in `?codingAgent=native` fixture coverage; full
 real-provider end-to-end UI validation remains tracked outside fixture-backed
-browser proofs.
+browser proofs. The Unified Coding Agent Permission Approval Workflow
+([#5755](https://github.com/BestNathan/nession/issues/5755),
+[PR #5757](https://github.com/BestNathan/nession/pull/5757), merged
+`eb1e82123c7f960c84669d1d9607218aa7d76a87`, exact PR HEAD
+`6d3ca6634d475bc29f846d9fcf0a80eafed258f9`) is verified by `CI / Quality Gate`
+run `52446935416`, `E2E / Tests` run `52446935683`
+(`native-coding-agent-workspace` 8/8 Pass), `Acceptance / Case Smoke` run
+`52446935624`, and `Acceptance / Orchestrator` run `52446931479`, plus local
+isolated `nession-agy` (78/78 including Managed PTY permission fences),
+`nession-claude-code` MCP (91/91), `nession-codex` (15/15), and `nession-mcp`
+standalone integration suites; live staging/production real-provider approval
+click-through remains separate from PR CI and fixture-backed browser proof.

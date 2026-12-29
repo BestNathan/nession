@@ -2102,3 +2102,10 @@
 - Categories: acceptance, ci, e2e, release
 - Reason: Record #4841 (PR #5761, main 9791b4185ae21e32d7d9bf06f8d90a5279727ba0): single canonical affected-area taxonomy for scoped visual Gate selection, e2e-visual-scoped Gate, fail-closed E2E_VISUAL_SCOPED_RECEIPT_V1 receipts, #4809 audit context, and measured runtimes vs Full 46599119412
 - Source: https://github.com/BestNathan/nession/issues/4841
+
+## 2026-12-29T04:44:08Z | update | Coding Agent Runtime integration standard
+- Path: topics/engineering/coding-agent-runtime-integration-standard.md
+- Topic: engineering
+- Categories: architecture, protocol, agent, session, ownership, integration, web
+- Reason: Record #5755 (PR #5757, main eb1e82123c7f960c84669d1d9607218aa7d76a87): unified native permission approval workflow across AGY ACP and Managed PTY, PermissionArbiter single-winner CAS, Attention dedupe and exact-card routing, interactive vs headless fallback separation, and scoped MCP permission query/respond tools
+- Source: https://github.com/BestNathan/nession/issues/5755
