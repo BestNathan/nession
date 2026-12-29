@@ -30,17 +30,28 @@ export function chromeArguments(kind: ChromeEntry, args: ToolArguments): ToolArg
   return { ...instance, tab_id: args.tab_id, full_page: args.full_page === true }
 }
 
+function decodeChromeAuth(agent: string, value: Record<string, unknown>, args: ToolArguments): ChromeData {
+  const status = value as unknown as ChromeAuthStatusResponseV1
+  const rc = status.remote_control
+  const validRc = rc === null || rc === undefined || (
+    typeof rc.readiness === 'string' &&
+    typeof rc.owned_tab_count === 'number' &&
+    typeof rc.domain_allowlist_enabled === 'boolean' &&
+    Array.isArray(rc.allowed_domains)
+  )
+  if (status.chrome_id === args.chrome_id && typeof status.outcome === 'string' && validRc) {
+    return { kind: 'chrome-auth', agent, status }
+  }
+  throw new Error('Chrome authorization status is unavailable.')
+}
+
 export function decodeChrome(kind: ChromeEntry, value: Record<string, unknown>, result: ToolResult, args: ToolArguments): ChromeData {
   const agent = args.agent_id
   if (typeof agent !== 'string' || !agent || value.agent_id !== agent) {
     throw new Error('Chrome scope is unavailable.')
   }
   if (kind === 'chrome-auth') {
-    const status = value as unknown as ChromeAuthStatusResponseV1
-    if (status.chrome_id === args.chrome_id && Array.isArray(status.policies) && Array.isArray(status.requests) && Array.isArray(status.audit)) {
-      return { kind, agent, status }
-    }
-    throw new Error('Chrome authorization status is unavailable.')
+    return decodeChromeAuth(agent, value, args)
   }
   if (value.outcome !== 'ok') {
     throw new Error('Chrome scope is unavailable.')

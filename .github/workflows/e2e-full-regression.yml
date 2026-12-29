@@ -56,6 +56,9 @@ on:
 permissions:
   contents: read
 
+env:
+  NESSION_GATE_SCOPE_MODE: full
+
 concurrency:
   group: e2e-full-regression-${{ github.run_id }}
   cancel-in-progress: false

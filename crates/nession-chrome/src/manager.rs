@@ -11,16 +11,12 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 use uuid::Uuid;
 
 use crate::adapter::ExternalCommandBridge;
-use crate::auth::{
-    AuthDecideParams, AuthRequestOutcome, AuthRequestParams, ChromeAuthStore,
-    ExternalRemoteControlCapabilities,
-};
+use crate::auth::{normalize_allowed_domains, ExternalRemoteControlCapabilities};
 use crate::control::InstanceControlHub;
 use crate::model::{
-    supported_operations_for, validate_display_name, ChromeAuthAuditEntry, ChromeAuthDecision,
-    ChromeAuthRequestView, ChromeAuthScope, ChromeConnectionState as Connection, ChromeDiagnostics,
-    ChromeEventKind, ChromeInstanceView, ChromeLifecycleState as Lifecycle, ChromeMode,
-    ChromeOriginPolicyView, ChromeOutcomeCode as Code, ChromeOwnership, ChromePersistence,
+    supported_operations_for, validate_display_name, ChromeConnectionState as Connection,
+    ChromeDiagnostics, ChromeEventKind, ChromeInstanceView, ChromeLifecycleState as Lifecycle,
+    ChromeMode, ChromeOutcomeCode as Code, ChromeOwnership, ChromePersistence,
     ChromeRemoteControlView, ChromeRemoteReadiness, ChromeRuntimeAvailability, ChromeSharedTab,
     ChromeTabAccess, ChromeTabHandle, ChromeTabOwnership,
 };
@@ -160,7 +156,6 @@ pub struct ChromeManager {
     context: ExtensionContext,
     browser: Browser,
     storage: Storage,
-    pub(crate) auth: Arc<Mutex<ChromeAuthStore>>,
     registry: Mutex<Registry>,
     handshake_timeout: Duration,
     #[cfg(test)]
@@ -286,9 +281,8 @@ impl Entry {
                     chrome_permissions_ready: self.external_caps.chrome_permissions_ready,
                     default_profile: self.external_caps.default_profile,
                     readiness: self.remote_readiness(),
-                    policy_revision: 0,
-                    active_policy_count: 0,
-                    pending_request_count: 0,
+                    domain_allowlist_enabled: self.external_caps.domain_allowlist_enabled,
+                    allowed_domains: self.external_caps.allowed_domains.clone(),
                     owned_tab_count,
                 }
             }),
@@ -303,7 +297,6 @@ impl ChromeManager {
         executable: Option<&Path>,
     ) -> io::Result<Arc<Self>> {
         let storage = Storage::open(&context)?;
-        let auth = Arc::new(Mutex::new(ChromeAuthStore::open(&context, &agent_id)?));
         let mut registry = Registry::default();
         for record in storage.records(&agent_id)? {
             let id = record.id;
@@ -325,7 +318,6 @@ impl ChromeManager {
             context,
             browser: Browser::probe(executable).await,
             storage,
-            auth,
             registry: Mutex::new(registry),
             handshake_timeout: HANDSHAKE,
             #[cfg(test)]
@@ -343,7 +335,6 @@ impl ChromeManager {
         fail_pid_mark: bool,
     ) -> io::Result<Arc<Self>> {
         let storage = Storage::open(&context)?;
-        let auth = Arc::new(Mutex::new(ChromeAuthStore::open(&context, &agent_id)?));
         let mut browser = Browser::probe(executable).await;
         if let Some(supported) = headful_supported {
             browser.availability.headful_supported = supported;
@@ -353,7 +344,6 @@ impl ChromeManager {
             context,
             browser,
             storage,
-            auth,
             registry: Mutex::new(Registry::default()),
             handshake_timeout,
             fail_pid_mark,
@@ -953,9 +943,10 @@ impl ChromeManager {
     pub async fn update_external_capabilities(
         &self,
         attachment: &Attachment,
-        caps: ExternalRemoteControlCapabilities,
+        mut caps: ExternalRemoteControlCapabilities,
     ) -> Result<()> {
         self.check_agent(Some(&attachment.agent_id))?;
+        caps.allowed_domains = normalize_allowed_domains(&caps.allowed_domains)?;
         let mut entry = self
             .lookup(&attachment.chrome_id.to_string())
             .await?
@@ -968,17 +959,25 @@ impl ChromeManager {
             ));
         }
         entry.external_caps = caps;
+        Self::prune_disallowed_owned_tabs(&mut entry, attachment);
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn patch_external_capabilities(
         &self,
         attachment: &Attachment,
         opt_in_enabled: Option<bool>,
         chrome_permissions_ready: Option<bool>,
         default_profile: Option<bool>,
+        domain_allowlist_enabled: Option<bool>,
+        allowed_domains: Option<Vec<String>>,
     ) -> Result<()> {
         self.check_agent(Some(&attachment.agent_id))?;
+        let normalized_domains = match allowed_domains {
+            Some(domains) => Some(normalize_allowed_domains(&domains)?),
+            None => None,
+        };
         let mut entry = self
             .lookup(&attachment.chrome_id.to_string())
             .await?
@@ -999,35 +998,57 @@ impl ChromeManager {
         if let Some(v) = default_profile {
             entry.external_caps.default_profile = v;
         }
-        if !entry.external_caps.opt_in_enabled || !entry.external_caps.chrome_permissions_ready {
-            let owned_local_ids: Vec<Uuid> = entry
-                .tabs
-                .iter()
-                .filter(|(_, t)| t.tab_ownership == ChromeTabOwnership::Owned)
-                .map(|(lid, _)| *lid)
-                .collect();
-            let chrome_id_str = attachment.chrome_id.to_string();
-            let instance_id_str = attachment.instance_id.to_string();
-            for lid in owned_local_ids {
-                if let Some(removed) = entry.tabs.remove(&lid) {
-                    entry.owned_expiries.remove(&lid);
-                    let tid = removed.handle.tab_id;
-                    if let Some(mut state) = entry.control.tabs.remove(&tid) {
-                        state.revoke_lease_and_stream("remote_access_disabled");
-                        entry.control.native_to_opaque.remove(&state.native_id);
-                    }
-                    entry.control.push_event(
-                        &chrome_id_str,
-                        &instance_id_str,
-                        Some(tid),
-                        ChromeEventKind::AccessRevoked,
-                        None,
-                        Some("remote_opt_in_or_permission_revoked".into()),
-                    );
+        if let Some(v) = domain_allowlist_enabled {
+            entry.external_caps.domain_allowlist_enabled = v;
+        }
+        if let Some(domains) = normalized_domains {
+            entry.external_caps.allowed_domains = domains;
+        }
+        Self::prune_disallowed_owned_tabs(&mut entry, attachment);
+        Ok(())
+    }
+
+    fn prune_disallowed_owned_tabs(entry: &mut Entry, attachment: &Attachment) {
+        let remote_ok =
+            entry.external_caps.opt_in_enabled && entry.external_caps.chrome_permissions_ready;
+        let to_remove: Vec<(Uuid, &'static str)> = entry
+            .tabs
+            .iter()
+            .filter_map(|(lid, t)| {
+                if t.tab_ownership != ChromeTabOwnership::Owned {
+                    return None;
                 }
+                if !remote_ok {
+                    return Some((*lid, "remote_opt_in_or_permission_revoked"));
+                }
+                if entry.external_caps.domain_allowlist_enabled
+                    && entry.external_caps.check_url_allowed(&t.origin).is_err()
+                {
+                    return Some((*lid, "chrome_domain_not_allowed"));
+                }
+                None
+            })
+            .collect();
+        let chrome_id_str = attachment.chrome_id.to_string();
+        let instance_id_str = attachment.instance_id.to_string();
+        for (lid, reason) in to_remove {
+            if let Some(removed) = entry.tabs.remove(&lid) {
+                entry.owned_expiries.remove(&lid);
+                let tid = removed.handle.tab_id;
+                if let Some(mut state) = entry.control.tabs.remove(&tid) {
+                    state.revoke_lease_and_stream(reason);
+                    entry.control.native_to_opaque.remove(&state.native_id);
+                }
+                entry.control.push_event(
+                    &chrome_id_str,
+                    &instance_id_str,
+                    Some(tid),
+                    ChromeEventKind::AccessRevoked,
+                    None,
+                    Some(reason.into()),
+                );
             }
         }
-        Ok(())
     }
 
     pub async fn replace_inventory(
@@ -1063,13 +1084,28 @@ impl ChromeManager {
         }
         let chrome_id_str = attachment.chrome_id.to_string();
         let instance_id_str = attachment.instance_id.to_string();
+        let remote_ok =
+            entry.external_caps.opt_in_enabled && entry.external_caps.chrome_permissions_ready;
         let mut next = HashMap::with_capacity(tabs.len());
         let mut surviving_opaque = HashSet::new();
         for tab in tabs {
-            let previous = entry
-                .tabs
-                .get(&tab.local_id)
-                .filter(|previous| previous.origin == tab.origin && previous.access == tab.access);
+            if tab.ownership == ChromeTabOwnership::Owned
+                && (!remote_ok || entry.external_caps.check_url_allowed(&tab.origin).is_err())
+            {
+                // Fail closed: drop owned tabs outside the current remote-access/allowlist policy.
+                continue;
+            }
+            let previous = entry.tabs.get(&tab.local_id).filter(|previous| {
+                if tab.ownership == ChromeTabOwnership::Owned {
+                    previous.tab_ownership == ChromeTabOwnership::Owned
+                        && previous.access == tab.access
+                } else {
+                    previous.tab_ownership == ChromeTabOwnership::Manual
+                        && previous.origin == tab.origin
+                        && previous.access == tab.access
+                }
+            });
+            let origin_changed = previous.is_some_and(|prev| prev.origin != tab.origin);
             let shared = ChromeSharedTab {
                 handle: previous
                     .map(|previous| previous.handle.clone())
@@ -1088,14 +1124,21 @@ impl ChromeManager {
                 .control
                 .native_to_opaque
                 .insert(tab.local_id.to_string(), opaque_id.clone());
-            entry.control.tabs.entry(opaque_id).or_insert_with(|| {
-                crate::control::TabState::new(
-                    tab.local_id.to_string(),
-                    shared.origin.clone(),
-                    shared.origin.clone(),
-                    String::new(),
-                )
-            });
+            if let Some(state) = entry.control.tabs.get_mut(&opaque_id) {
+                if origin_changed {
+                    state.bump_document_epoch(shared.origin.clone(), shared.origin.clone());
+                }
+            } else {
+                entry.control.tabs.insert(
+                    opaque_id,
+                    crate::control::TabState::new(
+                        tab.local_id.to_string(),
+                        shared.origin.clone(),
+                        shared.origin.clone(),
+                        String::new(),
+                    ),
+                );
+            }
             next.insert(tab.local_id, shared);
         }
         // Revoke leases and view streams for any tab removed, origin-changed,
@@ -1163,275 +1206,48 @@ impl ChromeManager {
         Ok(entry.view(&self.browser))
     }
 
-    /// Return remote authorization status, persistent policies, pending requests,
-    /// and sanitized audit entries for one external Chrome profile (#5712).
+    /// Return synced remote-control readiness and optional domain allowlist
+    /// status for one external Chrome profile (#5767).
     pub async fn auth_status(
         &self,
         chrome_id: &str,
         expected_instance_id: Option<&str>,
-        audit_limit: usize,
-    ) -> Result<(
-        ChromeRemoteControlView,
-        Option<String>,
-        Vec<ChromeOriginPolicyView>,
-        Vec<ChromeAuthRequestView>,
-        Vec<ChromeAuthAuditEntry>,
-    )> {
+    ) -> Result<(ChromeRemoteControlView, Option<String>)> {
         let entry_ref = self.lookup(chrome_id).await?;
-        let (instance_id, caps, connected, owned_count) = {
-            let entry = entry_ref.lock().await;
-            if entry.deleted {
-                return Err(Fault::new(Code::NotFound, "chrome_instance_not_found"));
-            }
-            if !matches!(entry.record.source, Source::External { .. }) {
-                return Err(Fault::new(
-                    Code::Unsupported,
-                    "chrome_managed_auth_unsupported",
-                ));
-            }
-            if let Some(expected) = expected_instance_id {
-                entry.check(Some(expected))?;
-            }
-            let owned_count = u32::try_from(
-                entry
-                    .tabs
-                    .values()
-                    .filter(|t| t.tab_ownership == ChromeTabOwnership::Owned)
-                    .count(),
-            )
-            .unwrap_or(u32::MAX);
-            (
-                entry.generation().map(|id| id.to_string()),
-                entry.external_caps,
-                entry.attachment.is_some(),
-                owned_count,
-            )
-        };
-        let mut auth = self.auth.lock().await;
-        let policies = auth.policies_for_profile(chrome_id);
-        let pending = auth.recent_requests_for_profile(chrome_id);
-        let pending_count = u32::try_from(
-            pending
-                .iter()
-                .filter(|r| r.status == crate::model::ChromeAuthRequestStatus::Pending)
+        let entry = entry_ref.lock().await;
+        if entry.deleted {
+            return Err(Fault::new(Code::NotFound, "chrome_instance_not_found"));
+        }
+        if !matches!(entry.record.source, Source::External { .. }) {
+            return Err(Fault::new(
+                Code::Unsupported,
+                "chrome_managed_auth_unsupported",
+            ));
+        }
+        if let Some(expected) = expected_instance_id {
+            entry.check(Some(expected))?;
+        }
+        let owned_count = u32::try_from(
+            entry
+                .tabs
+                .values()
+                .filter(|t| t.tab_ownership == ChromeTabOwnership::Owned)
                 .count(),
         )
         .unwrap_or(u32::MAX);
-        let audit = auth.audit_for_profile(chrome_id, audit_limit);
         let view = ChromeRemoteControlView {
-            supported: caps.supported,
-            opt_in_enabled: caps.opt_in_enabled,
-            chrome_permissions_ready: caps.chrome_permissions_ready,
-            default_profile: caps.default_profile,
-            readiness: caps.readiness(connected, true),
-            policy_revision: auth.policy_revision(),
-            active_policy_count: u32::try_from(policies.len()).unwrap_or(u32::MAX),
-            pending_request_count: pending_count,
+            supported: entry.external_caps.supported,
+            opt_in_enabled: entry.external_caps.opt_in_enabled,
+            chrome_permissions_ready: entry.external_caps.chrome_permissions_ready,
+            default_profile: entry.external_caps.default_profile,
+            readiness: entry
+                .external_caps
+                .readiness(entry.attachment.is_some(), true),
+            domain_allowlist_enabled: entry.external_caps.domain_allowlist_enabled,
+            allowed_domains: entry.external_caps.allowed_domains.clone(),
             owned_tab_count: owned_count,
         };
-        Ok((view, instance_id, policies, pending, audit))
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub async fn auth_request(
-        &self,
-        chrome_id: &str,
-        expected_instance_id: &str,
-        principal_id: &str,
-        origin_or_url: &str,
-        purpose: &str,
-        scope: ChromeAuthScope,
-        task_id: &str,
-        ttl_ms: Option<i64>,
-    ) -> Result<(ChromeRemoteReadiness, AuthRequestOutcome)> {
-        let entry_ref = self.lookup(chrome_id).await?;
-        let readiness = {
-            let entry = entry_ref.lock().await;
-            entry.check(Some(expected_instance_id))?;
-            if !matches!(entry.record.source, Source::External { .. }) {
-                return Err(Fault::new(
-                    Code::Unsupported,
-                    "chrome_managed_auth_unsupported",
-                ));
-            }
-            entry.remote_readiness()
-        };
-        match readiness {
-            ChromeRemoteReadiness::Ready => {}
-            ChromeRemoteReadiness::Unsupported => {
-                return Err(Fault::new(
-                    Code::Unsupported,
-                    "chrome_remote_auth_unsupported",
-                ));
-            }
-            ChromeRemoteReadiness::Offline | ChromeRemoteReadiness::Unpaired => {
-                return Err(Fault::new(Code::Offline, "chrome_extension_offline"));
-            }
-            ChromeRemoteReadiness::LocalSetupRequired => {
-                return Err(Fault::new(Code::PermissionDenied, "local_setup_required"));
-            }
-            ChromeRemoteReadiness::ManualOnly => {
-                return Err(Fault::new(
-                    Code::PermissionDenied,
-                    "chrome_remote_opt_in_required",
-                ));
-            }
-        }
-        let mut auth = self.auth.lock().await;
-        let outcome = auth.request(AuthRequestParams {
-            principal_id: principal_id.to_owned(),
-            agent_id: self.agent_id.clone(),
-            chrome_id: chrome_id.to_owned(),
-            instance_id: expected_instance_id.to_owned(),
-            origin_or_url: origin_or_url.to_owned(),
-            purpose: purpose.to_owned(),
-            scope,
-            task_id: task_id.to_owned(),
-            ttl_ms,
-        })?;
-        Ok((readiness, outcome))
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub async fn auth_decide(
-        &self,
-        authenticated_principal: &str,
-        auth_request_id: &str,
-        nonce: &str,
-        chrome_id: &str,
-        expected_instance_id: &str,
-        origin_or_url: &str,
-        scope: ChromeAuthScope,
-        decision: ChromeAuthDecision,
-        idempotency_key: Option<String>,
-        once_ttl_ms: Option<i64>,
-        reason: Option<String>,
-    ) -> Result<ChromeAuthRequestView> {
-        let entry_ref = self.lookup(chrome_id).await?;
-        {
-            let entry = entry_ref.lock().await;
-            entry.check(Some(expected_instance_id))?;
-            if !matches!(entry.record.source, Source::External { .. }) {
-                return Err(Fault::new(
-                    Code::Unsupported,
-                    "chrome_managed_auth_unsupported",
-                ));
-            }
-            if entry.remote_readiness() != ChromeRemoteReadiness::Ready {
-                return Err(Fault::new(Code::PermissionDenied, "local_setup_required"));
-            }
-        }
-        let mut auth = self.auth.lock().await;
-        auth.decide(AuthDecideParams {
-            authenticated_principal: authenticated_principal.to_owned(),
-            auth_request_id: auth_request_id.to_owned(),
-            nonce: nonce.to_owned(),
-            chrome_id: chrome_id.to_owned(),
-            expected_instance_id: expected_instance_id.to_owned(),
-            origin_or_url: origin_or_url.to_owned(),
-            scope,
-            decision,
-            idempotency_key,
-            once_ttl_ms,
-            reason,
-        })
-    }
-
-    pub async fn auth_revoke(
-        &self,
-        authenticated_principal: &str,
-        chrome_id: &str,
-        expected_instance_id: Option<&str>,
-        origin: Option<&str>,
-        reason: Option<&str>,
-    ) -> Result<(u64, u32)> {
-        let entry_ref = self.lookup(chrome_id).await?;
-        let (instance_id_opt, bridge_opt) = {
-            let entry = entry_ref.lock().await;
-            if entry.deleted {
-                return Err(Fault::new(Code::NotFound, "chrome_instance_not_found"));
-            }
-            if !matches!(entry.record.source, Source::External { .. }) {
-                return Err(Fault::new(
-                    Code::Unsupported,
-                    "chrome_managed_auth_unsupported",
-                ));
-            }
-            if let Some(expected) = expected_instance_id {
-                entry.check(Some(expected))?;
-            }
-            (
-                entry.generation().map(|id| id.to_string()),
-                entry.external_bridge.clone(),
-            )
-        };
-        let (new_rev, revoked_origins) = {
-            let mut auth = self.auth.lock().await;
-            auth.revoke(
-                authenticated_principal,
-                chrome_id,
-                instance_id_opt.as_deref(),
-                origin,
-                reason,
-            )?
-        };
-        let mut detached = 0u32;
-        {
-            let mut entry = entry_ref.lock().await;
-            let revoke_all = origin.is_none();
-            let matching_local_ids: Vec<Uuid> = entry
-                .tabs
-                .iter()
-                .filter(|(_, t)| {
-                    t.tab_ownership == ChromeTabOwnership::Owned
-                        && (revoke_all || revoked_origins.iter().any(|o| o == &t.origin))
-                })
-                .map(|(lid, _)| *lid)
-                .collect();
-            let inst_str = entry
-                .generation()
-                .map(|id| id.to_string())
-                .unwrap_or_default();
-            for lid in matching_local_ids {
-                if let Some(removed) = entry.tabs.remove(&lid) {
-                    entry.owned_expiries.remove(&lid);
-                    let tid = removed.handle.tab_id;
-                    if let Some(mut state) = entry.control.tabs.remove(&tid) {
-                        state.revoke_lease_and_stream("origin_policy_revoked");
-                        entry.control.native_to_opaque.remove(&state.native_id);
-                    }
-                    entry.control.push_event(
-                        chrome_id,
-                        &inst_str,
-                        Some(tid),
-                        ChromeEventKind::AccessRevoked,
-                        None,
-                        Some("origin_policy_revoked".into()),
-                    );
-                    detached += 1;
-                }
-            }
-        }
-        if let Some(bridge) = bridge_opt {
-            if let Some(orig) = origin {
-                if let Ok(norm) = crate::auth::normalize_exact_origin(orig) {
-                    let _ = bridge
-                        .execute(crate::adapter::ExternalTabCommand::RevokeOriginTabs {
-                            origin: norm,
-                        })
-                        .await;
-                }
-            } else {
-                for orig in revoked_origins {
-                    let _ = bridge
-                        .execute(crate::adapter::ExternalTabCommand::RevokeOriginTabs {
-                            origin: orig,
-                        })
-                        .await;
-                }
-            }
-        }
-        Ok((new_rev, detached))
+        Ok((view, entry.generation().map(|id| id.to_string())))
     }
 
     /// Reap externally closed managed children even if no caller lists them.

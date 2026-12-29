@@ -13,23 +13,10 @@ interface AuthStatusReply {
     readiness: string;
     chrome_permissions_ready: boolean;
     default_profile: boolean;
-    policy_revision: number;
-    pending_request_count: number;
-    active_policy_count: number;
+    domain_allowlist_enabled: boolean;
+    allowed_domains: string[];
+    owned_tab_count: number;
   };
-  policies: Array<{ origin: string; decision: string }>;
-  requests: Array<{ auth_request_id: string; status: string }>;
-}
-
-interface AuthDecideReply {
-  outcome: string;
-  error?: string;
-  request: { auth_request_id: string; status: string } | null;
-}
-
-interface AuthRevokeReply {
-  outcome: string;
-  policy_revision: number;
 }
 
 interface ListReply {
@@ -55,7 +42,7 @@ interface SubscribeReply {
 
 describe('fixtureChromeScenario & withFixtureChromeAgents', () => {
   it('recognizes all valid scenarios and returns null otherwise', () => {
-    const valid = ['ready', 'external', 'auth-pending', 'auth-setup', 'conflict', 'revoked', 'empty', 'offline'];
+    const valid = ['ready', 'external', 'auth-allowlist', 'auth-setup', 'conflict', 'revoked', 'empty', 'offline'];
     for (const s of valid) {
       expect(fixtureChromeScenario(`?chrome=${s}`)).toBe(s);
     }
@@ -76,8 +63,8 @@ describe('fixtureChromeScenario & withFixtureChromeAgents', () => {
 });
 
 describe('fixtureChromeSurface auth scenarios', () => {
-  it('handles auth-pending lifecycle: status, decide (allow/deny/not_found), and revoke', async () => {
-    const surface = fixtureChromeSurface('?chrome=auth-pending');
+  it('reports allowlist status and owned tab count for auth-allowlist scenario', async () => {
+    const surface = fixtureChromeSurface('?chrome=auth-allowlist');
     const list = await surface.request<ListReply>('chrome.list', {});
     expect(list.instances[0]?.chrome_id).toBe('chr-ext-1');
     expect(list.instances[0]?.shared_tabs).toHaveLength(0);
@@ -85,52 +72,12 @@ describe('fixtureChromeSurface auth scenarios', () => {
     const tabs = await surface.request<TabsReply>('chrome.tabs', {});
     expect(tabs.tabs).toHaveLength(0);
 
-    const initial = await surface.request<AuthStatusReply>('chrome.auth-status', {});
-    expect(initial.remote_control.readiness).toBe('ready');
-    expect(initial.remote_control.pending_request_count).toBe(1);
-
-    const missing = await surface.request<AuthDecideReply>('chrome.auth-decide', {
-      auth_request_id: 'nope',
-      decision: 'deny',
-    });
-    expect(missing.outcome).toBe('not_found');
-
-    const alwaysAllow = await surface.request<AuthDecideReply>('chrome.auth-decide', {
-      auth_request_id: 'req-5712',
-      decision: 'always_allow',
-    });
-    expect(alwaysAllow.outcome).toBe('ok');
-    expect(alwaysAllow.request?.status).toBe('allowed_persistent');
-
-    const afterAllow = await surface.request<AuthStatusReply>('chrome.auth-status', {});
-    expect(afterAllow.policies).toHaveLength(1);
-    expect(afterAllow.remote_control.policy_revision).toBe(2);
-
-    const allowOnce = await surface.request<AuthDecideReply>('chrome.auth-decide', {
-      auth_request_id: 'req-5712',
-      decision: 'allow_once',
-    });
-    expect(allowOnce.request?.status).toBe('allowed_once');
-
-    const denied = await surface.request<AuthDecideReply>('chrome.auth-decide', {
-      auth_request_id: 'req-5712',
-      decision: 'deny',
-    });
-    expect(denied.request?.status).toBe('denied');
-
-    const revokeOne = await surface.request<AuthRevokeReply>('chrome.auth-revoke', {
-      origin: 'https://fixture.example',
-    });
-    expect(revokeOne.outcome).toBe('ok');
-
-    await surface.request<AuthDecideReply>('chrome.auth-decide', {
-      auth_request_id: 'req-5712',
-      decision: 'always_allow',
-    });
-    const revokeAll = await surface.request<AuthRevokeReply>('chrome.auth-revoke', { origin: null });
-    expect(revokeAll.outcome).toBe('ok');
-    const afterRevoke = await surface.request<AuthStatusReply>('chrome.auth-status', {});
-    expect(afterRevoke.policies).toHaveLength(0);
+    const status = await surface.request<AuthStatusReply>('chrome.auth-status', {});
+    expect(status.remote_control.readiness).toBe('ready');
+    expect(status.remote_control.default_profile).toBe(true);
+    expect(status.remote_control.domain_allowlist_enabled).toBe(true);
+    expect(status.remote_control.allowed_domains).toEqual(['github.com', 'docs.example']);
+    expect(status.remote_control.owned_tab_count).toBe(1);
   });
 
   it('reports local_setup_required for auth-setup scenario', async () => {
@@ -139,6 +86,7 @@ describe('fixtureChromeSurface auth scenarios', () => {
     expect(status.remote_control.readiness).toBe('local_setup_required');
     expect(status.remote_control.chrome_permissions_ready).toBe(false);
     expect(status.remote_control.default_profile).toBe(false);
+    expect(status.remote_control.domain_allowlist_enabled).toBe(false);
   });
 });
 

@@ -41,6 +41,7 @@ function fixture() {
     '.githooks/pre-commit', '.gitignore', 'gates/route', 'gates/run',
     'gates/run-staged-index', 'gates/lib/common.sh', 'gates/lib/hook-impact.mjs',
     'gates/lib/impact.mjs', 'gates/lib/catalog.mjs',
+    'gates/lib/scope.mjs', 'gates/lib/scope-rust.mjs', 'gates/lib/scope-web.mjs',
     'gates/checks/dev-workspace-commit.sh',
     'gates/checks/rust-format.sh', 'gates/checks/web-eslint.sh',
     'scripts/check-dev-workspace.sh',

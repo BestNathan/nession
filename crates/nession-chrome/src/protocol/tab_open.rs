@@ -1,4 +1,4 @@
-//! `chrome.tab-open` Protocol Unit (#5309).
+//! `chrome.tab-open` Protocol Unit (#5309, simplified in #5767).
 
 pub mod v1 {
     use schemars::JsonSchema;
@@ -18,12 +18,6 @@ pub mod v1 {
         pub url: String,
         #[serde(default)]
         pub activate: bool,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub auth_request_id: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub task_id: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub authenticated_principal: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub request_id: Option<String>,
     }

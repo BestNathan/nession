@@ -211,6 +211,9 @@ RUST_INC_BIN="$TMP_DIR/rust-incremental/bin"
 RUST_INC_LOG="$TMP_DIR/rust-incremental/calls.log"
 mkdir -p "$RUST_INC_FIXTURE/gates/lib" "$RUST_INC_FIXTURE/gates/checks" "$RUST_INC_FIXTURE/scripts" "$RUST_INC_BIN"
 cp "$GATES_DIR/lib/common.sh" "$RUST_INC_FIXTURE/gates/lib/common.sh"
+for lib_script in catalog.mjs impact.mjs scope.mjs scope-rust.mjs scope-web.mjs; do
+  cp "$GATES_DIR/lib/$lib_script" "$RUST_INC_FIXTURE/gates/lib/$lib_script"
+done
 for gate_script in rust-clippy.sh rust-test-unit.sh rust-test-integration.sh rust-coverage.sh; do
   cp "$GATES_DIR/checks/$gate_script" "$RUST_INC_FIXTURE/gates/checks/$gate_script"
   chmod +x "$RUST_INC_FIXTURE/gates/checks/$gate_script"
@@ -230,6 +233,7 @@ EOF_TMUX
 cat > "$RUST_INC_FIXTURE/scripts/rust-test-route.mjs" <<'EOF_ROUTE'
 const mode = process.argv[2];
 if (mode === '--cargo-args') console.log('--lib');
+else if (mode === '--cargo-invocations') console.log('[["--workspace","--lib"]]');
 else if (mode === '--inventory') console.log('{}');
 EOF_ROUTE
 cat > "$RUST_INC_FIXTURE/scripts/check-coverage.sh" <<'EOF_COV'

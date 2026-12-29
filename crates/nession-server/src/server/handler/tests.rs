@@ -2123,26 +2123,26 @@ fn the_session_resolver_refuses_a_scoped_id_rather_than_splitting_it() {
 }
 
 #[tokio::test]
-async fn chrome_auth_relay_stamps_server_principal_and_blocks_unauthenticated_5712() {
+async fn chrome_remote_relay_requires_auth_and_does_not_stamp_browser_client_principal_5767() {
     let mut h = test_handler("tok").await;
     let manifest = ProtocolManifest::from_descriptors(
         "agent-a",
         &[
             nession_protocol::ProtocolDescriptor::new(
-                "chrome.auth-decide",
+                "chrome.auth-status",
                 "nession-chrome",
                 vec![nession_protocol::ContractDescriptor::new(
                     nession_protocol::ContractVersion::V1,
-                    &["chrome.auth-decide"],
+                    &["chrome.auth-status"],
                 )],
             )
             .unwrap(),
             nession_protocol::ProtocolDescriptor::new(
-                "chrome.auth-revoke",
+                "chrome.tab-open",
                 "nession-chrome",
                 vec![nession_protocol::ContractDescriptor::new(
                     nession_protocol::ContractVersion::V1,
-                    &["chrome.auth-revoke"],
+                    &["chrome.tab-open"],
                 )],
             )
             .unwrap(),
@@ -2150,76 +2150,76 @@ async fn chrome_auth_relay_stamps_server_principal_and_blocks_unauthenticated_57
     );
     register_agent(&h, Some(manifest)).await;
 
-    // Unauthenticated call is rejected before reaching the agent.
-    let unauth = relay_unauthenticated(&mut h, "chrome.auth-decide").await;
-    assert_eq!(unauth["error"], "not_authenticated");
+    // Unauthenticated calls remain rejected before reaching the agent.
+    let unauth_status = relay_unauthenticated(&mut h, "chrome.auth-status").await;
+    assert_eq!(unauth_status["error"], "not_authenticated");
+    let unauth_open = relay_unauthenticated(&mut h, "chrome.tab-open").await;
+    assert_eq!(unauth_open["error"], "not_authenticated");
 
-    // Claim agent connection and capture the exact relayed frames.
     let (sender, mut rx) = crate::server::outbound::WsMessageSender::new();
     let gen = h.command_broker.new_connection_generation();
     let broker = Arc::clone(&h.command_broker);
     broker.claim_agent("agent-a", gen, sender).await;
 
     h.authenticated_client = true;
-    h.browser_client_id = Some("browser-owner-5712".to_string());
+    h.browser_client_id = Some("browser-client-5767".to_string());
 
-    let decide_reply = {
-        let mut decide_task = std::pin::pin!(h.handle_message(proto_msg(
-            "chrome.auth-decide",
-            json!({
-                "agent_id": "agent-a",
-                "authenticated_principal": "spoofed-attacker"
-            }),
+    let status_reply = {
+        let mut task = std::pin::pin!(h.handle_message(proto_msg(
+            "chrome.auth-status",
+            json!({ "agent_id": "agent-a", "chrome_id": "chr-1" }),
         )));
-        let decide_queued = tokio::select! {
-            _ = &mut decide_task => panic!("handler returned before agent reply for chrome.auth-decide"),
+        let queued = tokio::select! {
+            _ = &mut task => panic!("handler returned before agent reply for chrome.auth-status"),
             msg = rx.recv() => msg.expect("relayed frame"),
         };
-        let WsFrame::Text(decide_raw) = decide_queued.message else {
+        let WsFrame::Text(raw) = queued.message else {
             panic!("expected text frame");
         };
-        let decide_parsed: serde_json::Value = serde_json::from_str(&decide_raw).unwrap();
-        assert_eq!(
-            decide_parsed["payload"]["authenticated_principal"], "browser-owner-5712",
-            "chrome.auth-decide must overwrite spoofed authenticated_principal server-side"
+        let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert!(
+            parsed["payload"].get("authenticated_principal").is_none(),
+            "chrome.auth-status must not inject browser_client_id as authenticated_principal"
         );
-        let decide_req_id = decide_parsed["payload"]["request_id"].as_str().unwrap();
+        let req_id = parsed["payload"]["request_id"].as_str().unwrap();
         assert!(
             broker
-                .resolve_command("agent-a", decide_req_id, json!({ "outcome": "ok" }))
+                .resolve_command("agent-a", req_id, json!({ "outcome": "ok" }))
                 .await
         );
-        parse_reply(decide_task.await.unwrap())
+        parse_reply(task.await.unwrap())
     };
-    assert_eq!(decide_reply["payload"]["outcome"], "ok");
+    assert_eq!(status_reply["payload"]["outcome"], "ok");
 
-    let mut revoke_task = std::pin::pin!(h.handle_message(proto_msg(
-        "chrome.auth-revoke",
+    let mut open_task = std::pin::pin!(h.handle_message(proto_msg(
+        "chrome.tab-open",
         json!({
             "agent_id": "agent-a",
-            "authenticated_principal": "spoofed-attacker"
+            "chrome_id": "chr-1",
+            "expected_instance_id": "inst-1",
+            "url": "https://example.com"
         }),
     )));
-    let revoke_queued = tokio::select! {
-        _ = &mut revoke_task => panic!("handler returned before agent reply for chrome.auth-revoke"),
+    let queued = tokio::select! {
+        _ = &mut open_task => panic!("handler returned before agent reply for chrome.tab-open"),
         msg = rx.recv() => msg.expect("relayed frame"),
     };
-    let WsFrame::Text(revoke_raw) = revoke_queued.message else {
+    let WsFrame::Text(raw) = queued.message else {
         panic!("expected text frame");
     };
-    let revoke_parsed: serde_json::Value = serde_json::from_str(&revoke_raw).unwrap();
-    assert_eq!(
-        revoke_parsed["payload"]["authenticated_principal"], "browser-owner-5712",
-        "chrome.auth-revoke must overwrite spoofed authenticated_principal server-side"
+    let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert!(
+        parsed["payload"].get("authenticated_principal").is_none(),
+        "chrome.tab-open must not inject browser_client_id as authenticated_principal"
     );
-    let revoke_req_id = revoke_parsed["payload"]["request_id"].as_str().unwrap();
+    let req_id = parsed["payload"]["request_id"].as_str().unwrap();
     assert!(
         broker
-            .resolve_command("agent-a", revoke_req_id, json!({ "outcome": "ok" }))
+            .resolve_command("agent-a", req_id, json!({ "outcome": "ok" }))
             .await
     );
-    let revoke_reply = parse_reply(revoke_task.await.unwrap());
-    assert_eq!(revoke_reply["payload"]["outcome"], "ok");
+    let open_reply = parse_reply(open_task.await.unwrap());
+    assert_eq!(open_reply["payload"]["outcome"], "ok");
 }
 
 // ---- Telemetry Capability handlers (#4851) ----

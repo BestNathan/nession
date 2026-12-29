@@ -12,6 +12,8 @@ export type PopupState = {
   remote_control_enabled: boolean;
   chrome_permissions_ready: boolean;
   default_profile: boolean;
+  domain_allowlist_enabled: boolean;
+  allowed_domains: string[];
 };
 export type PopupCommand =
   | { type: "status"; tab_id?: number }
@@ -22,6 +24,9 @@ export type PopupCommand =
   | { type: "revoke_all" }
   | { type: "set_remote_control"; enabled: boolean }
   | { type: "set_default_profile"; enabled: boolean }
+  | { type: "set_domain_allowlist_enabled"; enabled: boolean }
+  | { type: "add_allowed_domain"; domain: string }
+  | { type: "remove_allowed_domain"; domain: string }
   | { type: "unpair" };
 
 export type LocalTab = { local_id: string; origin: string; access: Access; ownership?: TabOwnership };
@@ -37,6 +42,8 @@ export type NativeRequest =
       remote_control_enabled?: boolean;
       chrome_permissions_ready?: boolean;
       default_profile?: boolean;
+      domain_allowlist_enabled?: boolean;
+      allowed_domains?: string[];
     }
   | {
       type: "inventory";
@@ -45,6 +52,8 @@ export type NativeRequest =
       remote_control_enabled?: boolean;
       chrome_permissions_ready?: boolean;
       default_profile?: boolean;
+      domain_allowlist_enabled?: boolean;
+      allowed_domains?: string[];
     }
   | { type: "unpair"; generation: string };
 

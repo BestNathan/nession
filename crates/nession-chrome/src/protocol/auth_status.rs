@@ -1,4 +1,4 @@
-//! `chrome.auth-status` Protocol Unit (#5712).
+//! `chrome.auth-status` Protocol Unit (#5712, simplified in #5767).
 
 pub mod v1 {
     use schemars::JsonSchema;
@@ -6,10 +6,7 @@ pub mod v1 {
     #[cfg(feature = "codegen")]
     use ts_rs::TS;
 
-    use crate::model::{
-        ChromeAuthAuditEntry, ChromeAuthRequestView, ChromeOriginPolicyView, ChromeOutcomeCode,
-        ChromeRemoteControlView,
-    };
+    use crate::model::{ChromeOutcomeCode, ChromeRemoteControlView};
 
     #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
     #[cfg_attr(feature = "codegen", derive(TS))]
@@ -19,8 +16,6 @@ pub mod v1 {
         pub chrome_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub expected_instance_id: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub audit_limit: Option<u32>,
     }
 
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -33,12 +28,6 @@ pub mod v1 {
         pub instance_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub remote_control: Option<ChromeRemoteControlView>,
-        #[serde(default)]
-        pub policies: Vec<ChromeOriginPolicyView>,
-        #[serde(default)]
-        pub requests: Vec<ChromeAuthRequestView>,
-        #[serde(default)]
-        pub audit: Vec<ChromeAuthAuditEntry>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub error: Option<String>,
     }

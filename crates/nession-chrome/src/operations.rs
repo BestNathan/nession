@@ -21,11 +21,10 @@ use crate::adapter::{
 };
 use crate::manager::{ChromeManager, Fault};
 use crate::model::{
-    ChromeActionReceipt, ChromeActionTarget, ChromeAuthScope, ChromeEvent, ChromeEventKind,
-    ChromeLeaseHolderKind, ChromeLeaseView, ChromeOutcomeCode as Code, ChromeRemoteReadiness,
-    ChromeScreenshotView, ChromeSharedTab, ChromeSnapshotView, ChromeTabAccess, ChromeTabHandle,
-    ChromeTabOwnership, ChromeTabView, ChromeViewFrame, ChromeViewStreamMode,
-    ChromeViewportMetrics,
+    ChromeActionReceipt, ChromeActionTarget, ChromeEvent, ChromeEventKind, ChromeLeaseHolderKind,
+    ChromeLeaseView, ChromeOutcomeCode as Code, ChromeRemoteReadiness, ChromeScreenshotView,
+    ChromeSharedTab, ChromeSnapshotView, ChromeTabAccess, ChromeTabHandle, ChromeTabOwnership,
+    ChromeTabView, ChromeViewFrame, ChromeViewStreamMode, ChromeViewportMetrics,
 };
 use crate::process::CdpHandle;
 
@@ -45,6 +44,7 @@ enum TabTarget {
         bridge: Arc<dyn ExternalCommandBridge>,
         local_id: Uuid,
         origin: String,
+        ownership: ChromeTabOwnership,
     },
 }
 
@@ -125,21 +125,7 @@ impl ChromeManager {
                         ));
                     }
                 }
-                let required_scope = if require_interactive {
-                    ChromeAuthScope::ReadAndNavigate
-                } else {
-                    ChromeAuthScope::ReadOnly
-                };
-                let allowed = {
-                    let mut auth = self.auth.lock().await;
-                    auth.has_active_grant_for_origin(chrome_id, &shared.1, required_scope)
-                };
-                if !allowed {
-                    return Err(Fault::new(
-                        Code::PermissionDenied,
-                        "chrome_origin_authorization_revoked_or_missing",
-                    ));
-                }
+                entry.external_caps.check_url_allowed(&shared.1)?;
             }
             if require_interactive && shared.2 != ChromeTabAccess::Interactive {
                 return Err(Fault::new(
@@ -162,6 +148,7 @@ impl ChromeManager {
                     bridge,
                     local_id: shared.0,
                     origin: shared.1,
+                    ownership: shared.3,
                 },
                 lock,
             ));
@@ -294,29 +281,6 @@ impl ChromeManager {
         url: &str,
         activate: bool,
     ) -> Result<ChromeTabView> {
-        self.tab_open_authorized(
-            chrome_id,
-            expected_instance_id,
-            url,
-            activate,
-            None,
-            None,
-            None,
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub async fn tab_open_authorized(
-        &self,
-        chrome_id: &str,
-        expected_instance_id: &str,
-        url: &str,
-        activate: bool,
-        auth_request_id: Option<&str>,
-        task_id: Option<&str>,
-        principal_id: Option<&str>,
-    ) -> Result<ChromeTabView> {
         let (normalized, target_origin) = validate_navigable_url(url)?;
         let entry_ref = self.lookup(chrome_id).await?;
         let (cdp_opt, external_opt) = {
@@ -351,6 +315,15 @@ impl ChromeManager {
                         "chrome_forbidden_url_scheme",
                     ));
                 }
+                let owned_count = entry
+                    .tabs
+                    .values()
+                    .filter(|t| t.tab_ownership == ChromeTabOwnership::Owned)
+                    .count();
+                if owned_count >= crate::auth::OWNED_TAB_LIMIT {
+                    return Err(Fault::new(Code::QuotaExceeded, "chrome_tab_limit_reached"));
+                }
+                entry.external_caps.check_url_allowed(&normalized)?;
                 let bridge = entry
                     .external_bridge
                     .clone()
@@ -367,62 +340,64 @@ impl ChromeManager {
         };
 
         if let Some(bridge) = external_opt {
-            let principal = principal_id
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(crate::auth::DEFAULT_PRINCIPAL_ID);
-            let grant = {
-                let mut auth = self.auth.lock().await;
-                auth.check_authorized(
-                    principal,
-                    chrome_id,
-                    &target_origin,
-                    ChromeAuthScope::ReadOnly,
-                    task_id,
-                    auth_request_id,
-                )
-            }
-            .ok_or_else(|| {
-                Fault::new(
-                    Code::PermissionDenied,
-                    "chrome_origin_authorization_required",
-                )
-            })?;
-            let access = grant.scope.tab_access();
+            let access = ChromeTabAccess::Interactive;
             let local_id = Uuid::new_v4();
-            // Always create owned tabs INACTIVE (never steal foreground!).
+            // Always create owned tabs INACTIVE (never steal foreground).
             let reply = bridge
                 .execute(ExternalTabCommand::OpenOwnedTab {
                     local_id,
                     url: normalized.clone(),
-                    allowed_origin: grant.origin.clone(),
                     access,
                 })
                 .await?;
             let (final_url, final_origin, title) = match reply {
                 ExternalTabReply::OwnedTabOpened { url, origin, title } => (url, origin, title),
                 ExternalTabReply::Denied { code, message } => {
-                    let static_msg: &'static str = match message.as_str() {
-                        "local_setup_required" => "local_setup_required",
-                        "chrome_remote_opt_in_required" => "chrome_remote_opt_in_required",
-                        "chrome_cross_origin_redirect_denied" => {
-                            "chrome_cross_origin_redirect_denied"
-                        }
-                        "chrome_forbidden_url_scheme" => "chrome_forbidden_url_scheme",
-                        _ => "chrome_owned_tab_open_denied",
-                    };
-                    return Err(Fault::new(code, static_msg));
+                    return Err(Fault::new(code, map_ext_denied_message(&message)));
                 }
                 _ => return Err(Fault::new(Code::Unavailable, "chrome_extension_bad_reply")),
             };
-            if final_origin != grant.origin {
+            let post_check = {
+                let entry = entry_ref.lock().await;
+                if let Err(err) = entry.check(Some(expected_instance_id)) {
+                    Err(err)
+                } else {
+                    match entry.remote_readiness() {
+                        ChromeRemoteReadiness::Ready => entry
+                            .external_caps
+                            .check_url_allowed(&final_url)
+                            .and_then(|(_, checked_origin)| {
+                                if checked_origin == final_origin {
+                                    Ok(())
+                                } else {
+                                    Err(Fault::new(
+                                        Code::PermissionDenied,
+                                        "chrome_forbidden_url_origin",
+                                    ))
+                                }
+                            }),
+                        ChromeRemoteReadiness::Unsupported => Err(Fault::new(
+                            Code::Unsupported,
+                            "chrome_remote_auth_unsupported",
+                        )),
+                        ChromeRemoteReadiness::Offline | ChromeRemoteReadiness::Unpaired => {
+                            Err(Fault::new(Code::Offline, "chrome_extension_offline"))
+                        }
+                        ChromeRemoteReadiness::LocalSetupRequired => {
+                            Err(Fault::new(Code::PermissionDenied, "local_setup_required"))
+                        }
+                        ChromeRemoteReadiness::ManualOnly => Err(Fault::new(
+                            Code::PermissionDenied,
+                            "chrome_remote_opt_in_required",
+                        )),
+                    }
+                }
+            };
+            if let Err(err) = post_check {
                 let _ = bridge
                     .execute(ExternalTabCommand::CloseOwnedTab { local_id })
                     .await;
-                return Err(Fault::new(
-                    Code::PermissionDenied,
-                    "chrome_cross_origin_redirect_denied",
-                ));
+                return Err(err);
             }
             let mut entry = entry_ref.lock().await;
             entry.check(Some(expected_instance_id))?;
@@ -444,7 +419,7 @@ impl ChromeManager {
             // Bounded owned-tab retention: 15 minutes unless closed or revoked earlier.
             entry.owned_expiries.insert(
                 local_id,
-                Utc::now().timestamp_millis() + crate::auth::DEFAULT_ONCE_GRANT_TTL_MS,
+                Utc::now().timestamp_millis() + crate::auth::OWNED_TAB_TTL_MS,
             );
             entry
                 .control
@@ -732,8 +707,13 @@ impl ChromeManager {
             }
         };
 
-        let expected_ext_origin = match &target {
-            TabTarget::External { origin, .. } => Some(origin.clone()),
+        let expected_ext_target = match &target {
+            TabTarget::External {
+                local_id,
+                origin,
+                ownership,
+                ..
+            } => Some((*local_id, origin.clone(), *ownership)),
             TabTarget::Managed { .. } => None,
         };
 
@@ -741,6 +721,25 @@ impl ChromeManager {
             Ok(outcome) => outcome,
             Err(err) => {
                 let mut entry = entry_ref.lock().await;
+                if err.message == "chrome_domain_not_allowed" {
+                    if let Some((local_id, _, ChromeTabOwnership::Owned)) = &expected_ext_target {
+                        entry.tabs.remove(local_id);
+                        entry.owned_expiries.remove(local_id);
+                    }
+                    if let Some(mut state) = entry.control.tabs.remove(tab_id) {
+                        state.revoke_lease_and_stream("chrome_domain_not_allowed");
+                        entry.control.native_to_opaque.remove(&state.native_id);
+                    }
+                    entry.control.push_event(
+                        chrome_id,
+                        expected_instance_id,
+                        Some(tab_id.to_owned()),
+                        ChromeEventKind::AccessRevoked,
+                        None,
+                        Some("chrome_domain_not_allowed".into()),
+                    );
+                    return Err(err);
+                }
                 if let Some(state) = entry.control.tabs.get_mut(tab_id) {
                     if err.message == "chrome_extension_command_timeout" {
                         // Uncertain side-effect: never replay under the same request_id.
@@ -755,16 +754,37 @@ impl ChromeManager {
 
         let mut entry = entry_ref.lock().await;
         entry.check(Some(expected_instance_id))?;
-        let state = entry
-            .control
-            .tabs
-            .get_mut(tab_id)
-            .ok_or_else(|| Fault::new(Code::NotFound, "chrome_tab_not_found"))?;
-        if outcome.navigated || state.url != outcome.url || state.origin != outcome.origin {
-            state.bump_document_epoch(outcome.url.clone(), outcome.origin.clone());
-        }
-        if let Some(allowed) = expected_ext_origin {
-            if outcome.origin != allowed {
+        if let Some((local_id, allowed, ownership)) = expected_ext_target {
+            if ownership == ChromeTabOwnership::Owned {
+                if let Err(err) = entry.external_caps.check_url_allowed(&outcome.url) {
+                    entry.tabs.remove(&local_id);
+                    entry.owned_expiries.remove(&local_id);
+                    if let Some(mut state) = entry.control.tabs.remove(tab_id) {
+                        state.revoke_lease_and_stream(err.message);
+                        entry.control.native_to_opaque.remove(&state.native_id);
+                    }
+                    entry.control.push_event(
+                        chrome_id,
+                        expected_instance_id,
+                        Some(tab_id.to_owned()),
+                        ChromeEventKind::AccessRevoked,
+                        None,
+                        Some(err.message.into()),
+                    );
+                    return Err(err);
+                }
+                if let Some(shared) = entry.tabs.get_mut(&local_id) {
+                    shared.origin = outcome.origin.clone();
+                }
+            } else if outcome.origin != allowed {
+                let state = entry
+                    .control
+                    .tabs
+                    .get_mut(tab_id)
+                    .ok_or_else(|| Fault::new(Code::NotFound, "chrome_tab_not_found"))?;
+                if outcome.navigated || state.url != outcome.url || state.origin != outcome.origin {
+                    state.bump_document_epoch(outcome.url.clone(), outcome.origin.clone());
+                }
                 state.revoke_lease_and_stream("origin_changed_outside_scope");
                 state.finish_request_failed(request_id);
                 let epoch = state.document_epoch;
@@ -781,6 +801,14 @@ impl ChromeManager {
                     "chrome_origin_changed_outside_scope",
                 ));
             }
+        }
+        let state = entry
+            .control
+            .tabs
+            .get_mut(tab_id)
+            .ok_or_else(|| Fault::new(Code::NotFound, "chrome_tab_not_found"))?;
+        if outcome.navigated || state.url != outcome.url || state.origin != outcome.origin {
+            state.bump_document_epoch(outcome.url.clone(), outcome.origin.clone());
         }
         let epoch = state.document_epoch;
         let receipt = ChromeActionReceipt {
@@ -819,6 +847,27 @@ impl ChromeManager {
         request_id: Option<&str>,
     ) -> Result<ChromeActionReceipt> {
         let (normalized, target_origin) = validate_navigable_url(url)?;
+        // Pre-flight allowlist / scheme check for external tabs before touching the bridge.
+        {
+            let entry_ref = self.lookup(chrome_id).await?;
+            let entry = entry_ref.lock().await;
+            if entry.attachment.is_some() {
+                if let Some((_, shared)) = entry
+                    .tabs
+                    .iter()
+                    .find(|(_, tab)| tab.handle.tab_id == tab_id)
+                {
+                    if shared.tab_ownership == ChromeTabOwnership::Owned {
+                        entry.external_caps.check_url_allowed(&normalized)?;
+                    } else if target_origin != shared.origin {
+                        return Err(Fault::new(
+                            Code::PermissionDenied,
+                            "chrome_navigation_outside_authorized_origin",
+                        ));
+                    }
+                }
+            }
+        }
         self.execute_tab_mutation(
             chrome_id,
             expected_instance_id,
@@ -837,9 +886,9 @@ impl ChromeManager {
                         bridge,
                         local_id,
                         origin,
-                        ..
+                        ownership,
                     } => {
-                        if target_origin != origin {
+                        if ownership == ChromeTabOwnership::Manual && target_origin != origin {
                             return Err(Fault::new(
                                 Code::PermissionDenied,
                                 "chrome_navigation_outside_authorized_origin",
@@ -1648,6 +1697,13 @@ fn map_ext_denied_message(message: &str) -> &'static str {
         "chrome_tab_not_found" => "chrome_tab_not_found",
         "chrome_tab_origin_changed" => "chrome_tab_origin_changed",
         "chrome_forbidden_url_scheme" => "chrome_forbidden_url_scheme",
+        "chrome_url_userinfo_forbidden" => "chrome_url_userinfo_forbidden",
+        "chrome_domain_not_allowed" => "chrome_domain_not_allowed",
+        "chrome_remote_control_disabled" => "chrome_remote_control_disabled",
+        "chrome_remote_opt_in_required" => "chrome_remote_opt_in_required",
+        "local_setup_required" => "local_setup_required",
+        "chrome_owned_tab_background_only" => "chrome_owned_tab_background_only",
+        "chrome_tab_limit_reached" => "chrome_tab_limit_reached",
         "chrome_tab_read_only" => "chrome_tab_read_only",
         "chrome_history_boundary" => "chrome_history_boundary",
         "chrome_screenshot_too_large" => "chrome_screenshot_too_large",

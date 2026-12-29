@@ -1886,3 +1886,125 @@ async fn unified_native_permission_lifecycle_cas_replay_unknown_and_supersession
     );
     assert_eq!(stub.respond_calls.load(Ordering::SeqCst), 2);
 }
+
+#[test]
+fn to_wire_message_record_expands_json_object_tool_parameters_with_redaction_and_bounds() {
+    use crate::read_model::{
+        build_bounded_payload, IdentityProvenance, MessageActor, MessageBlock, MessageRecord,
+        MessageRole, PayloadFormat, ToolCorrelation, ToolOutcome,
+    };
+    use nession_protocol::contracts::coding_agent::{MessageBlockV3, SafeValueKind};
+
+    let long_cmd = format!("echo {}", "a".repeat(700));
+    let json_input = serde_json::json!({
+        "CommandLine": long_cmd,
+        "Path": "/repo/src/lib.rs",
+        "WaitMsBeforeAsync": 5000,
+        "BypassSandbox": false,
+        "Tags": ["a", "b"],
+        "Meta": { "nested": true },
+        "api_token": "super-secret-value",
+        "Note": "Bearer inline_secret_123456"
+    })
+    .to_string();
+
+    let record = MessageRecord {
+        message_id: "conv:step:4".into(),
+        identity_provenance: IdentityProvenance::NativeUid,
+        revision: 1,
+        source_order: 4,
+        source_offset: None,
+        created_at: None,
+        role: MessageRole::Assistant,
+        actor: MessageActor::Agent,
+        parent_ref: None,
+        subagent_ref: None,
+        is_sidechain: false,
+        turn_ref: None,
+        native_item_ref: Some("step:4".into()),
+        blocks: vec![MessageBlock::ToolCall {
+            block_id: "b0".into(),
+            name: "run_command".into(),
+            call_ref: Some("agy:step:4:tc:0".into()),
+            summary: None,
+            input: Some(build_bounded_payload(
+                &json_input,
+                PayloadFormat::Json,
+                16 * 1024,
+                false,
+            )),
+            correlation: ToolCorrelation::Paired,
+            outcome: ToolOutcome::Unknown,
+        }],
+    };
+
+    let wire = crate::unified::to_wire_message_record(&record);
+    let MessageBlockV3::ToolCall { parameters, .. } = &wire.blocks[0] else {
+        panic!("expected ToolCall");
+    };
+
+    let cmd = parameters.iter().find(|p| p.key == "CommandLine").unwrap();
+    assert_eq!(cmd.value_kind, SafeValueKind::Command);
+    assert!(cmd.truncated);
+    assert!(cmd.value_preview.len() <= 512);
+
+    let path = parameters.iter().find(|p| p.key == "Path").unwrap();
+    assert_eq!(path.value_kind, SafeValueKind::Path);
+    assert_eq!(path.value_preview, "/repo/src/lib.rs");
+
+    let num = parameters
+        .iter()
+        .find(|p| p.key == "WaitMsBeforeAsync")
+        .unwrap();
+    assert_eq!(num.value_kind, SafeValueKind::Number);
+    assert_eq!(num.value_preview, "5000");
+
+    let flag = parameters
+        .iter()
+        .find(|p| p.key == "BypassSandbox")
+        .unwrap();
+    assert_eq!(flag.value_kind, SafeValueKind::Boolean);
+    assert_eq!(flag.value_preview, "false");
+
+    let list = parameters.iter().find(|p| p.key == "Tags").unwrap();
+    assert_eq!(list.value_kind, SafeValueKind::List);
+
+    let obj = parameters.iter().find(|p| p.key == "Meta").unwrap();
+    assert_eq!(obj.value_kind, SafeValueKind::ObjectSummary);
+
+    let tok = parameters.iter().find(|p| p.key == "api_token").unwrap();
+    assert!(tok.redacted);
+    assert_eq!(tok.value_kind, SafeValueKind::Redacted);
+    assert_eq!(tok.value_preview, "[REDACTED]");
+
+    let note = parameters.iter().find(|p| p.key == "Note").unwrap();
+    assert!(note.redacted);
+    assert_eq!(note.value_kind, SafeValueKind::Redacted);
+    assert!(!note.value_preview.contains("inline_secret_123456"));
+
+    // Fallback: plain non-JSON input stays single `key: "input"`.
+    let plain_record = MessageRecord {
+        blocks: vec![MessageBlock::ToolCall {
+            block_id: "b0".into(),
+            name: "custom".into(),
+            call_ref: None,
+            summary: None,
+            input: Some(build_bounded_payload(
+                "raw plain input",
+                PayloadFormat::Text,
+                16 * 1024,
+                false,
+            )),
+            correlation: ToolCorrelation::Unknown,
+            outcome: ToolOutcome::Unknown,
+        }],
+        ..record
+    };
+    let plain_wire = crate::unified::to_wire_message_record(&plain_record);
+    let MessageBlockV3::ToolCall { parameters, .. } = &plain_wire.blocks[0] else {
+        panic!("expected ToolCall");
+    };
+    assert_eq!(parameters.len(), 1);
+    assert_eq!(parameters[0].key, "input");
+    assert_eq!(parameters[0].value_kind, SafeValueKind::String);
+}
