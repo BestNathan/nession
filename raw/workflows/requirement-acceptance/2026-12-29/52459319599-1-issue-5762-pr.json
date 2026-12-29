@@ -1,0 +1,112 @@
+{
+  "schema_version": 1,
+  "kind": "agent_workflow_run",
+  "identity": {
+    "workflow_id": "requirement-acceptance",
+    "github_workflow": "Agent / SC Acceptance",
+    "github_run_id": 52459319599,
+    "github_run_attempt": 1,
+    "job": "execute",
+    "repository": "BestNathan/nession",
+    "event": "workflow_dispatch",
+    "unique_run_name": "52459319599-1-issue-5762-pr"
+  },
+  "task": {
+    "id": "issue-5762-pr",
+    "type": "acceptance",
+    "issue": 5762,
+    "stage": "pr",
+    "target_ref": "614a81bf2858b7eb5bde6924320a99e081df66c5",
+    "deployment": null
+  },
+  "agent": {
+    "provider": "claude-code",
+    "id": "legacy-acceptance-claude-code",
+    "role": "acceptor",
+    "harness_sha256": null,
+    "checkpoint_id": null,
+    "model": {
+      "id": "qwen3.7-plus",
+      "request_model": "qwen3.7-plus",
+      "backend_mapping": "qwen-configured-gateway"
+    },
+    "run_id": "9d1538f1-f1d5-4896-a714-2bc94855e775",
+    "request_id": null,
+    "status": "finished",
+    "prompt": {
+      "id": "acceptance",
+      "version": "v5",
+      "sha256": "f1d900f94c8a76cfacb398f99c8b938b290de554e8ea539d5cf50b525d8fdb74"
+    }
+  },
+  "execution": {
+    "turns": 1,
+    "model_requests": null,
+    "tools": {
+      "observed": false,
+      "total": null,
+      "unique": null,
+      "by_name": null
+    }
+  },
+  "tokens": {
+    "input": 12,
+    "output": 5611,
+    "cache_read": 107035,
+    "cache_write": 7234,
+    "reasoning": null,
+    "total": 119892
+  },
+  "cost": {
+    "raw_usd": null,
+    "charged_usd": null,
+    "estimated_usd": null
+  },
+  "timing": {
+    "started_at": "2026-12-29T05:53:09.329Z",
+    "finished_at": "2026-12-29T05:54:21.993Z",
+    "agent_duration_ms": 71066,
+    "workflow_duration_ms": null
+  },
+  "result": {
+    "status": "completed",
+    "pass": 4,
+    "pending": 0,
+    "fail": 0,
+    "na": 0
+  },
+  "attempts": [
+    {
+      "attempt": 1,
+      "status": "invalid-result",
+      "error": "acceptance result is missing criteria: SC-03, SC-04",
+      "started_at": "2026-12-29T05:49:40.646Z",
+      "finished_at": "2026-12-29T05:53:09.329Z",
+      "turns": 1,
+      "tokens": {
+        "input": 6,
+        "output": 808,
+        "cache_read": 73071,
+        "cache_write": 7234,
+        "reasoning": null,
+        "total": null
+      }
+    },
+    {
+      "attempt": 2,
+      "status": "valid",
+      "error": null,
+      "started_at": "2026-12-29T05:53:09.329Z",
+      "finished_at": "2026-12-29T05:54:21.993Z",
+      "turns": 1,
+      "tokens": {
+        "input": 6,
+        "output": 4803,
+        "cache_read": 33964,
+        "cache_write": 0,
+        "reasoning": null,
+        "total": null
+      }
+    }
+  ]
+}
