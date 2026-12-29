@@ -14,3 +14,11 @@ spec:
           env:
             - name: SERVER_ALLOWED_ORIGINS
               value: "http://nession.nhome.local,http://ui.nession.nhome.local,http://nession.bestnathan.top,https://nession.bestnathan.top,http://ui.nession.bestnathan.top,https://ui.nession.bestnathan.top,https://ui-nession.bestnathan.top"
+            - name: NESSION_IMAGE_PULL_ORIGINS
+              value: "ghcr.io/bestnathan/nession-toolchain"
+            - name: NESSION_IMAGE_PULL_REDIRECT_HOSTS
+              value: "pkg-containers.githubusercontent.com"
+            - name: HTTPS_PROXY
+              value: "http://192.168.2.98:7891"
+            - name: NO_PROXY
+              value: "localhost,127.0.0.1,.svc,.cluster.local,.nhome.local,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
