@@ -1,0 +1,325 @@
+name: CI / Quality Full Sweep
+
+# Daily full-workspace safety net (#5777 M4 / SC-07).
+# Triggered exclusively via `workflow_dispatch` on `main` (external AWS
+# EventBridge Scheduler on the `scheduler` orphan branch owns cadence; #5378).
+# Forces `NESSION_GATE_SCOPE_MODE=full` across Rust, Web, and coverage Gates
+# and uploads `execution_scope: "full"` Repository Health baseline artifacts.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUSTC_WRAPPER: ""
+  NESSION_GATE_SCOPE_MODE: full
+  CARGO_INCREMENTAL: "0"
+
+concurrency:
+  group: ci-full-sweep-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  rust-clippy:
+    name: rust-clippy
+    if: github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with: { cache-workspaces: ".", cache-all-crates: "true" }
+      - run: rustup component add clippy
+      - name: Execute Gate rust-clippy
+        run: ./gates/run rust-clippy
+
+  rust-test-unit:
+    name: rust-test-unit
+    if: github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with: { cache-workspaces: ".", cache-all-crates: "true" }
+      - name: Install tmux
+        run: sudo apt-get update && sudo apt-get install -y tmux
+      - name: Execute Gate rust-test-unit
+        env:
+          NSESSION_REPOSITORY_HEALTH_DIR: ${{ runner.temp }}/repository-health
+        run: ./gates/run rust-test-unit
+      - name: Preserve repository health measurement
+        continue-on-error: true
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: repository-health-rust-test-unit-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/repository-health/rust-test-unit.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  rust-test-integration:
+    name: rust-test-integration
+    if: github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with: { cache-workspaces: ".", cache-all-crates: "true" }
+      - name: Install tmux
+        run: sudo apt-get update && sudo apt-get install -y tmux
+      - name: Install pinned Prometheus
+        run: |
+          set -euo pipefail
+          version=3.2.1
+          archive="prometheus-${version}.linux-amd64.tar.gz"
+          tools="$RUNNER_TEMP/quality-prometheus"
+          mkdir -p "$tools"
+          curl --fail --silent --show-error --location --retry 3 \
+            --output "$RUNNER_TEMP/$archive" \
+            "https://github.com/prometheus/prometheus/releases/download/v${version}/$archive"
+          echo "a622e3007c9109a7f470e1433cbd29bf392596715cf7eea8b81b37fa9d26b7be  $RUNNER_TEMP/$archive" | sha256sum --check --status
+          tar -xzf "$RUNNER_TEMP/$archive" --strip-components=1 -C "$tools" "prometheus-${version}.linux-amd64/prometheus"
+          chmod 755 "$tools/prometheus"
+          echo "NESSION_PROMETHEUS_BIN=$tools/prometheus" >> "$GITHUB_ENV"
+      - name: Execute Gate rust-test-integration
+        env:
+          NSESSION_REPOSITORY_HEALTH_DIR: ${{ runner.temp }}/repository-health
+        run: ./gates/run rust-test-integration
+      - name: Preserve repository health measurement
+        continue-on-error: true
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: repository-health-rust-test-integration-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/repository-health/rust-test-integration.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  rust-coverage:
+    name: rust-coverage
+    if: github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with: { cache-workspaces: ".", cache-all-crates: "true" }
+      - run: rustup component add llvm-tools-preview
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+          fallback: none
+      - name: Install tmux
+        run: sudo apt-get update && sudo apt-get install -y tmux
+      - name: Install pinned Prometheus
+        run: |
+          set -euo pipefail
+          version=3.2.1
+          archive="prometheus-${version}.linux-amd64.tar.gz"
+          tools="$RUNNER_TEMP/quality-prometheus"
+          mkdir -p "$tools"
+          curl --fail --silent --show-error --location --retry 3 \
+            --output "$RUNNER_TEMP/$archive" \
+            "https://github.com/prometheus/prometheus/releases/download/v${version}/$archive"
+          echo "a622e3007c9109a7f470e1433cbd29bf392596715cf7eea8b81b37fa9d26b7be  $RUNNER_TEMP/$archive" | sha256sum --check --status
+          tar -xzf "$RUNNER_TEMP/$archive" --strip-components=1 -C "$tools" "prometheus-${version}.linux-amd64/prometheus"
+          chmod 755 "$tools/prometheus"
+          echo "NESSION_PROMETHEUS_BIN=$tools/prometheus" >> "$GITHUB_ENV"
+      - name: Execute Gate rust-coverage
+        env:
+          NSESSION_REPOSITORY_HEALTH_DIR: ${{ runner.temp }}/repository-health
+        run: ./gates/run rust-coverage
+      - name: Preserve repository health measurement
+        continue-on-error: true
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: repository-health-rust-coverage-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/repository-health/rust-coverage.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  web-eslint:
+    name: web-eslint
+    if: github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Enable pinned pnpm
+        run: |
+          mkdir -p "$RUNNER_TEMP/pnpm-bin"
+          corepack enable pnpm --install-directory "$RUNNER_TEMP/pnpm-bin"
+          echo "$RUNNER_TEMP/pnpm-bin" >> "$GITHUB_PATH"
+          echo "npm_config_store_dir=$RUNNER_TEMP/pnpm-store" >> "$GITHUB_ENV"
+      - name: Install Web dependencies
+        working-directory: web
+        run: pnpm --dir .. --filter nession-web --fail-if-no-match install --frozen-lockfile
+      - name: Execute Gate web-eslint
+        run: ./gates/run web-eslint
+
+  web-typecheck:
+    name: web-typecheck
+    if: github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Enable pinned pnpm
+        run: |
+          mkdir -p "$RUNNER_TEMP/pnpm-bin"
+          corepack enable pnpm --install-directory "$RUNNER_TEMP/pnpm-bin"
+          echo "$RUNNER_TEMP/pnpm-bin" >> "$GITHUB_PATH"
+          echo "npm_config_store_dir=$RUNNER_TEMP/pnpm-store" >> "$GITHUB_ENV"
+      - name: Install Web dependencies
+        working-directory: web
+        run: pnpm --dir .. --filter nession-web --fail-if-no-match install --frozen-lockfile
+      - name: Execute Gate web-typecheck
+        run: ./gates/run web-typecheck
+
+  web-test-unit:
+    name: web-test-unit
+    if: github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Enable pinned pnpm
+        run: |
+          mkdir -p "$RUNNER_TEMP/pnpm-bin"
+          corepack enable pnpm --install-directory "$RUNNER_TEMP/pnpm-bin"
+          echo "$RUNNER_TEMP/pnpm-bin" >> "$GITHUB_PATH"
+          echo "npm_config_store_dir=$RUNNER_TEMP/pnpm-store" >> "$GITHUB_ENV"
+      - name: Install Web dependencies
+        working-directory: web
+        run: pnpm --dir .. --filter nession-web --fail-if-no-match install --frozen-lockfile
+      - name: Execute Gate web-test-unit
+        env:
+          NSESSION_REPOSITORY_HEALTH_DIR: ${{ runner.temp }}/repository-health
+        run: ./gates/run web-test-unit
+      - name: Preserve repository health measurement
+        continue-on-error: true
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: repository-health-web-test-unit-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/repository-health/web-test-unit.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  web-test-integration:
+    name: web-test-integration
+    if: github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Enable pinned pnpm
+        run: |
+          mkdir -p "$RUNNER_TEMP/pnpm-bin"
+          corepack enable pnpm --install-directory "$RUNNER_TEMP/pnpm-bin"
+          echo "$RUNNER_TEMP/pnpm-bin" >> "$GITHUB_PATH"
+          echo "npm_config_store_dir=$RUNNER_TEMP/pnpm-store" >> "$GITHUB_ENV"
+      - name: Install Web dependencies
+        working-directory: web
+        run: pnpm --dir .. --filter nession-web --fail-if-no-match install --frozen-lockfile
+      - name: Execute Gate web-test-integration
+        env:
+          NSESSION_REPOSITORY_HEALTH_DIR: ${{ runner.temp }}/repository-health
+        run: ./gates/run web-test-integration
+      - name: Preserve repository health measurement
+        continue-on-error: true
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: repository-health-web-test-integration-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/repository-health/web-test-integration.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  web-coverage:
+    name: web-coverage
+    if: github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Enable pinned pnpm
+        run: |
+          mkdir -p "$RUNNER_TEMP/pnpm-bin"
+          corepack enable pnpm --install-directory "$RUNNER_TEMP/pnpm-bin"
+          echo "$RUNNER_TEMP/pnpm-bin" >> "$GITHUB_PATH"
+          echo "npm_config_store_dir=$RUNNER_TEMP/pnpm-store" >> "$GITHUB_ENV"
+      - name: Install Web dependencies
+        working-directory: web
+        run: pnpm --dir .. --filter nession-web --fail-if-no-match install --frozen-lockfile
+      - name: Execute Gate web-coverage
+        env:
+          NSESSION_REPOSITORY_HEALTH_DIR: ${{ runner.temp }}/repository-health
+        run: ./gates/run web-coverage
+      - name: Preserve repository health measurement
+        continue-on-error: true
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: repository-health-web-coverage-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/repository-health/web-coverage.json
+          if-no-files-found: warn
+          retention-days: 14

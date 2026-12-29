@@ -23509,7 +23509,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 74,
+      "line": 75,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -23518,7 +23518,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 77,
+      "line": 78,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -23527,7 +23527,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 89,
+      "line": 90,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -23536,7 +23536,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 94,
+      "line": 97,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -23545,7 +23545,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 238,
+      "line": 242,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -23554,7 +23554,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 242,
+      "line": 246,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -23563,7 +23563,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 342,
+      "line": 373,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -23572,7 +23572,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 345,
+      "line": 376,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -23590,7 +23590,7 @@
     },
     {
       "file": "scripts/gate-staged-snapshot-selftest.mjs",
-      "line": 97,
+      "line": 98,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -23599,7 +23599,7 @@
     },
     {
       "file": "scripts/gate-staged-snapshot-selftest.mjs",
-      "line": 128,
+      "line": 129,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -23608,7 +23608,7 @@
     },
     {
       "file": "scripts/gate-staged-snapshot-selftest.mjs",
-      "line": 233,
+      "line": 234,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",

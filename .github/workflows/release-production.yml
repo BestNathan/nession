@@ -281,6 +281,8 @@ jobs:
     needs: version-check
     if: needs.version-check.outputs.version_changed == 'true'
     runs-on: ubuntu-24.04
+    env:
+      NESSION_GATE_SCOPE_MODE: full
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -304,6 +306,8 @@ jobs:
     needs: version-check
     if: needs.version-check.outputs.version_changed == 'true'
     runs-on: ubuntu-24.04
+    env:
+      NESSION_GATE_SCOPE_MODE: full
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

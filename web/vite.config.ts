@@ -3,12 +3,42 @@ import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import path from 'path'
+import fs from 'fs'
 import { viteSingleFile } from 'vite-plugin-singlefile'
 import {
   TERMINAL_COLS_ENV,
   TERMINAL_WEB_FONT_SIZE_ENV,
   parseTerminalBuildConfig,
 } from './src/platform/terminal-runtime/terminalConfig'
+
+const DEFAULT_COVERAGE_INCLUDE = ['src/**/*.{ts,tsx}']
+
+function resolveCoverageInclude(): string[] {
+  const includeFile = process.env.NESSION_WEB_COVERAGE_INCLUDE_FILE
+  if (!includeFile) { return DEFAULT_COVERAGE_INCLUDE }
+  const raw = fs.readFileSync(includeFile, 'utf8')
+  const parsed: unknown = JSON.parse(raw)
+  if (!Array.isArray(parsed) || parsed.length === 0) {
+    throw new Error('NESSION_WEB_COVERAGE_INCLUDE_FILE must be a non-empty JSON array of src/ paths')
+  }
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const item of parsed) {
+    if (
+      typeof item !== 'string' ||
+      !item.startsWith('src/') ||
+      item.includes('\0') ||
+      item.split('/').some((seg) => seg === '' || seg === '.' || seg === '..')
+    ) {
+      throw new Error(`Invalid coverage.include entry: ${String(item)}`)
+    }
+    if (!seen.has(item)) {
+      seen.add(item)
+      result.push(item)
+    }
+  }
+  return result
+}
 
 /** Override in web/.env.development.local, e.g. http://staging.nession.nhome.local */
 function devWsProxyTarget(mode: string): string {
@@ -134,7 +164,7 @@ export default defineConfig(({ mode }) => {
         branches: 65,
         statements: 78,
       },
-      include: ['src/**/*.{ts,tsx}'],
+      include: resolveCoverageInclude(),
       exclude: [
         'src/main.tsx',
         'src/vite-env.d.ts',

@@ -30,6 +30,7 @@ const pairs = [
   ['e2e-visual-scoped', ['e2e-selected-report-selftest'], 'tooling'],
   ['acceptance-runtime-contract', ['e2e-cli-selftest'], 'tooling'],
   ['gate-runtime-contract', ['gate-runtime-contract'], 'tooling'],
+  ['gate-scope-contract', ['gate-scope-contract'], 'tooling'],
   ['instruction-contract', ['instruction-contract'], 'tooling'],
   ['knowledge-ledger-contract', ['knowledge-ledger-contract'], 'tooling'],
   ['gate-router-contract', ['gate-router-contract'], 'tooling'],

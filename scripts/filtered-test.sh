@@ -20,34 +20,46 @@ trap 'rm -f "$tmp"; nession_tmux_run_cleanup' EXIT INT TERM
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
 
 if [ "${1:-}" = "--route" ]; then
-    # Canonical workspace-wide selection (#4064). `scripts/rust-test-route.mjs`
-    # owns which targets run; this script executes exactly that selection and
-    # keeps the existing failure-reporting contract.
+    # Canonical workspace-wide or impact-scoped selection (#4064 / #5777).
+    # `scripts/rust-test-route.mjs` owns which targets run; this script
+    # executes exactly that selection and keeps the failure-reporting contract.
     if [ "$#" -lt 2 ]; then
-        echo "usage: $0 --route <unit|integration> [--manifest-path <path>]" >&2
+        echo "usage: $0 --route <unit|integration> [--manifest-path <path>] [--packages <csv>|--targets <pkg:target,...>]" >&2
         exit 2
     fi
     route_mode="$2"
     shift 2
     case "$route_mode" in
         unit|integration) ;;
-        *) echo "usage: $0 --route <unit|integration> [--manifest-path <path>]" >&2; exit 2 ;;
+        *) echo "usage: $0 --route <unit|integration> [--manifest-path <path>] [--packages <csv>|--targets <pkg:target,...>]" >&2; exit 2 ;;
     esac
     if ! command -v node >/dev/null 2>&1; then
         echo "[ERROR] node is required to select the Rust test route" >&2
         exit 2
     fi
-    args_file=$(mktemp)
-    if ! node "$SCRIPT_DIR/rust-test-route.mjs" --cargo-args "$route_mode" "$@" >"$args_file"; then
-        rm -f "$args_file"
-        exit 2
-    fi
-    route_args=()
-    while IFS= read -r route_arg; do
-        [ -n "$route_arg" ] && route_args[${#route_args[@]}]="$route_arg"
-    done <"$args_file"
-    rm -f "$args_file"
-    if ! inventory=$(node "$SCRIPT_DIR/rust-test-route.mjs" --inventory "$route_mode" "$@"); then
+    route_selector_args=()
+    cargo_manifest_args=()
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --manifest-path)
+                [ "$#" -ge 2 ] || { echo "missing value for --manifest-path" >&2; exit 2; }
+                route_selector_args+=(--manifest-path "$2")
+                cargo_manifest_args+=(--manifest-path "$2")
+                shift 2
+                ;;
+            --packages|--targets)
+                [ "$#" -ge 2 ] || { echo "missing value for $1" >&2; exit 2; }
+                route_selector_args+=("$1" "$2")
+                shift 2
+                ;;
+            *)
+                echo "unknown --route argument: $1" >&2
+                exit 2
+                ;;
+        esac
+    done
+    invocations_json=$(node "$SCRIPT_DIR/rust-test-route.mjs" --cargo-invocations "$route_mode" "${route_selector_args[@]}") || exit 2
+    if ! inventory=$(node "$SCRIPT_DIR/rust-test-route.mjs" --inventory "$route_mode" "${route_selector_args[@]}"); then
         exit 2
     fi
     # Machine-readable selection: the CI step log carries the exact target set.
@@ -61,8 +73,25 @@ if [ "${1:-}" = "--route" ]; then
         mkdir -p "${NSESSION_RUST_TEST_REPORT_DIR}/targets"
         cargo_runner_args=(--config "target.'cfg(all())'.runner=\"${SCRIPT_DIR}/rust-test-target-runner.sh\"")
     fi
-    cargo test --workspace --color=always "${cargo_runner_args[@]}" "$@" "${route_args[@]}" >"$tmp" 2>&1
-    rc=$?
+    : >"$tmp"
+    rc=0
+    inv_count=$(node -e 'const arr = JSON.parse(process.argv[1]); console.log(arr.length);' "$invocations_json") || exit 2
+    idx=0
+    while [ "$idx" -lt "$inv_count" ]; do
+        args_file=$(mktemp)
+        node -e 'const arr = JSON.parse(process.argv[1])[Number(process.argv[2])]; for (const a of arr) process.stdout.write(a + "\n");' "$invocations_json" "$idx" >"$args_file" || { rm -f "$args_file"; exit 2; }
+        inv_args=()
+        while IFS= read -r inv_arg; do
+            [ -n "$inv_arg" ] && inv_args[${#inv_args[@]}]="$inv_arg"
+        done <"$args_file"
+        rm -f "$args_file"
+        cargo test --color=always "${cargo_runner_args[@]}" "${cargo_manifest_args[@]}" "${inv_args[@]}" >>"$tmp" 2>&1
+        step_rc=$?
+        if [ "$step_rc" -ne 0 ] && [ "$rc" -eq 0 ]; then
+            rc=$step_rc
+        fi
+        idx=$((idx + 1))
+    done
     if [ -n "${NSESSION_RUST_TEST_REPORT_DIR:-}" ]; then
         grep -E 'Running.*\(.*\)' "$tmp" >"${NSESSION_RUST_TEST_REPORT_DIR}/cargo-running.txt" || : >"${NSESSION_RUST_TEST_REPORT_DIR}/cargo-running.txt"
     fi

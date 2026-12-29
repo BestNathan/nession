@@ -238,7 +238,7 @@ function policyFixture(t) {
   for (const dir of ['scripts/ci','scripts/evidence','gates/lib']) {
     fs.mkdirSync(path.join(source,dir),{recursive:true});
     for (const filename of fs.readdirSync(path.join(root,dir))) {
-      if (/^(quality-.*\.(mjs|sh)|reader\.mjs|common\.sh|catalog\.mjs|impact\.mjs)$/.test(filename)) {
+      if (/^(quality-.*\.(mjs|sh)|reader\.mjs|common\.sh|catalog\.mjs|impact\.mjs|scope(-rust|-web)?\.mjs)$/.test(filename)) {
         fs.copyFileSync(path.join(root,dir,filename),path.join(source,dir,filename));
       }
     }
@@ -1656,4 +1656,32 @@ test('Quality governance stays registry-free and admits producer changes only th
   assert.match(convergence,/uses: \.\/\.github\/workflows\/ci-quality-policy-preflight\.yml/);
   assert.match(convergence,/finish-quality-preflight/);
   assert.match(preflight,/^  workflow_call:/m);
+});
+
+test('planFromRevisions attaches sealed executionScopes and forces full on workflow change (#5777 SC-01)', t => {
+  const { source, write, commit } = policyFixture(t);
+  const base = commit();
+  write('docs/targeted.md', '# targeted\n');
+  const targetedHead = commit();
+  const targeted = planFromRevisions({
+    policyRoot: source, sourceRoot: source, policySha: base, base, head: targetedHead,
+    repo: 'BestNathan/nession', event: 'pull_request', runId: '1', attempt: '1',
+  });
+  assert.equal(targeted.executionScopes?.kind, 'nession.gate-scope.v1');
+  assert.equal(targeted.executionScopes?.head, targetedHead);
+  assert.equal(targeted.executionScopes?.mode, 'scoped');
+  assert.equal(targeted.scopeDigest, targeted.executionScopes?.scopeDigest);
+  assert.match(targeted.scopeDigest, /^[a-f0-9]{64}$/);
+  const { reportDigest: tDigest, ...tPayload } = targeted;
+  assert.equal(tDigest, digest(tPayload));
+
+  write('.github/workflows/ci-quality.yml', fs.readFileSync(path.join(source, '.github/workflows/ci-quality.yml'), 'utf8') + '\n# dispatch touch\n');
+  const wfHead = commit();
+  const wfPlan = planFromRevisions({
+    policyRoot: source, sourceRoot: source, policySha: base, base, head: wfHead,
+    repo: 'BestNathan/nession', event: 'pull_request', runId: '2', attempt: '1',
+  });
+  assert.equal(wfPlan.executionScopes?.mode, 'full');
+  assert.equal(wfPlan.executionScopes?.reason, 'quality-dispatch-change');
+  assert.equal(wfPlan.scopeDigest, wfPlan.executionScopes?.scopeDigest);
 });

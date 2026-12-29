@@ -19,6 +19,7 @@ tmux-socket-isolation-selftest
 dev-workspace-selftest
 instruction-contract
 gate-runtime-contract
+gate-scope-contract
 gate-architecture
 gate-router-contract
 pre-push-diff-base-selftest

@@ -3,6 +3,7 @@ instruction-contract
 knowledge-ledger-contract
 websocket-route-inventory
 gate-runtime-contract
+gate-scope-contract
 agent-workflow-telemetry
 workflow-conventions
 requirement-acceptance-selftest

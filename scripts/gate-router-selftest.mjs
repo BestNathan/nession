@@ -56,7 +56,8 @@ function commit(subject) {
 try {
   fs.mkdirSync(repo);
   for (const file of ['.githooks', '.gitignore', 'gates/checks', 'gates/suites', 'gates/route', 'gates/lib/catalog.mjs',
-    'gates/lib/impact.mjs', 'gates/lib/hook-impact.mjs', 'scripts/lib/git-diff-base.sh', 'scripts/check-dev-workspace.sh']) {
+    'gates/lib/impact.mjs', 'gates/lib/hook-impact.mjs', 'gates/lib/scope.mjs', 'gates/lib/scope-rust.mjs',
+    'gates/lib/scope-web.mjs', 'scripts/lib/git-diff-base.sh', 'scripts/check-dev-workspace.sh']) {
     fs.cpSync(path.join(root, file), path.join(repo, file), {recursive: true});
   }
   // Capture actual selection, execution cwd/SHA, and reused target marker
@@ -90,11 +91,14 @@ if (!isWorkspace) {
   }
 }
 const targetMarker = existsSync('target/reuse-marker') ? readFileSync('target/reuse-marker', 'utf8') : null;
+const scopeFile = process.env.NESSION_GATE_SCOPE_FILE ?? null;
+const scopeContent = scopeFile && existsSync(scopeFile) ? JSON.parse(readFileSync(scopeFile, 'utf8')) : null;
 appendFileSync(process.env.GATE_ROUTER_CAPTURE, JSON.stringify({ ids: process.argv.slice(2),
   cwd: process.cwd(), head: execFileSync('git', ['rev-parse', 'HEAD'], {encoding:'utf8'}).trim(),
   marker: readFileSync('fixture-marker','utf8'), targetMarker,
   cargoIncremental: process.env.CARGO_INCREMENTAL ?? null,
-  rustcWrapper: process.env.RUSTC_WRAPPER ?? null }) + '\\n');
+  rustcWrapper: process.env.RUSTC_WRAPPER ?? null,
+  scopeFile, scopeContent, scopeModeEnv: process.env.NESSION_GATE_SCOPE_MODE ?? null }) + '\\n');
 if (!isWorkspace && process.env.FIXTURE_FAIL_CONTENT) {
   process.exit(Number(process.env.FIXTURE_FAIL_CONTENT));
 }
@@ -337,7 +341,34 @@ if (!isWorkspace && process.env.FIXTURE_FAIL_CONTENT) {
     assert.equal(selectImpact([{...instruction, inputs: []}], [file])[0].reason, 'loose-fallback');
   }
 
-  console.log('Hook routing passed for clean-worktree direct execution, target reuse, non-HEAD/multi-source/deletion rejection, concurrent mutations, stacked branch, NUL paths and suite mutations');
+  // #5777 SC-01: pre-push passes a sealed NESSION_GATE_SCOPE_FILE bound to HEAD,
+  // honors NESSION_GATE_SCOPE_MODE=full, and fails closed on unverified base.
+  git('reset', '--hard', base);
+  write('docs/scope-check.md', '# scope check\n');
+  const scopeHead = commit('scope check');
+  const scopedPush = hook('pre-push', pushLine(base, scopeHead));
+  assert.equal(scopedPush.status, 0, scopedPush.log);
+  const contentRun = scopedPush.runs.find(r => !r.ids.includes('dev-workspace-push'));
+  assert.ok(contentRun?.scopeFile, 'pre-push must pass NESSION_GATE_SCOPE_FILE');
+  assert.equal(contentRun.scopeContent?.kind, 'nession.gate-scope.v1');
+  assert.equal(contentRun.scopeContent?.head, scopeHead);
+  assert.equal(contentRun.scopeContent?.mode, 'scoped');
+  assert.match(contentRun.scopeContent?.scopeDigest ?? '', /^[a-f0-9]{64}$/);
+  assert.equal(fs.existsSync(contentRun.scopeFile), false, 'temp scope file must be cleaned up after pre-push');
+
+  const forcedFull = hook('pre-push', pushLine(base, scopeHead), { NESSION_GATE_SCOPE_MODE: 'full' });
+  assert.equal(forcedFull.status, 0, forcedFull.log);
+  const fullRun = forcedFull.runs.find(r => !r.ids.includes('dev-workspace-push'));
+  assert.equal(fullRun?.scopeContent?.mode, 'full');
+  assert.equal(fullRun?.scopeContent?.reason, 'env-override-full');
+
+  const unverifiedPush = hook('pre-push', pushLine('f'.repeat(40), scopeHead));
+  assert.equal(unverifiedPush.status, 0, unverifiedPush.log);
+  const unverifiedRun = unverifiedPush.runs.find(r => !r.ids.includes('dev-workspace-push'));
+  assert.equal(unverifiedRun?.scopeContent?.mode, 'full');
+  assert.equal(unverifiedRun?.scopeContent?.reason, 'unverified-diff');
+
+  console.log('Hook routing passed for clean-worktree direct execution, target reuse, non-HEAD/multi-source/deletion rejection, concurrent mutations, stacked branch, NUL paths, scope binding and suite mutations');
 } finally {
   fs.rmSync(temp, {recursive:true, force:true});
 }
