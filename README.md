@@ -20,6 +20,8 @@
 
 ## Catalog
 
+| Timer Run Detail · Agent-local 8-stage Execution Timeline & on-demand Execution Logs (`0600`, bounded, dual-redacted), 3-line Server failure summary for offline diagnosis, honest `agent_offline` / `pruned_locally` states, `Open Session` / `View Conversation` drill-down · Web / App | [#5773](https://github.com/BestNathan/nession/issues/5773) | [Interactive HTML](timer-run-observability-5773/index.html) · [Scenario & fidelity](timer-run-observability-5773/README.md) |
+
 | Timer Multi-Execution & End-to-End Lifecycle · pluggable `worker_execution` (materialized snapshot, `follow_latest` vs `pinned`, offline lease) and `session_submit_execution` (SessionAffinity, never reclaimed), `#5581` event lifecycle, `Keep Session` fence, queue dequeue · Web / App | [#5771](https://github.com/BestNathan/nession/issues/5771) | [Interactive HTML](timer-multi-execution-5771/index.html) · [Scenario & fidelity](timer-multi-execution-5771/README.md) |
 
 | Worker V1 · reusable execution configuration templates, optional `Project` vs `Direct`, `#170` ENV ownership (no model/account fields), live `PromptComposer` `{{work}}` augmentation, `#2541` Work dispatch binding · Web / App | [#5770](https://github.com/BestNathan/nession/issues/5770) | [Interactive HTML](worker-templates-5770/index.html) · [Scenario & fidelity](worker-templates-5770/README.md) |

@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Nession · Timer Run Timeline &amp; On-Demand Logs (#5773)</title>
+<link rel="stylesheet" href="../prototype-frame-2758/frame.css">
+<link rel="stylesheet" href="./styles.css">
+</head>
+<body data-nession-prototype-frame="v1">
+<div class="np-page" data-np-root>
+  <header class="np-overview">
+    <nav class="np-breadcrumb" aria-label="Prototype navigation">
+      <a data-nession-gallery-link href="../../#/prototypes">← Nession / Prototypes</a><span>·</span><span>Timer Run Observability</span>
+    </nav>
+    <span class="np-eyebrow">TIMER / TIMELINE &amp; ON-DEMAND LOGS</span>
+    <div class="np-header-main">
+      <div>
+        <h1 class="np-title">Timer Run Detail · Agent-Local Timeline &amp; Execution Logs</h1>
+        <p class="np-subtitle">执行时间线（8 阶段结构化事件）与执行诊断日志统一仅保存在执行侧 Agent（<code>0600</code>，有界保留，不落盘 Server SQLite），前端通过按需中继查询；失败/阻断时 <code>TimerRunRecord</code> 携带脱敏后的 3 行摘要，确保 Agent 离线时仍可定位原因。</p>
+      </div>
+      <div class="np-links">
+        <a href="https://github.com/BestNathan/nession/issues/5773" target="_blank" rel="noopener noreferrer">Issue #5773</a>
+        <a href="https://github.com/BestNathan/nession/issues/5771" target="_blank" rel="noopener noreferrer">Timer #5771</a>
+        <a href="https://github.com/BestNathan/nession/issues/5770" target="_blank" rel="noopener noreferrer">Worker #5770</a>
+        <a data-nession-source-link href="https://github.com/BestNathan/nession/tree/prototype" target="_blank" rel="noopener noreferrer">View source</a>
+      </div>
+    </div>
+    <div class="np-meta">
+      <span>Surface: <strong>WorkspaceShell → Timers → Runs → Run Detail</strong></span>
+      <span>Storage: <strong>Agent-local only (0600 · bounded)</strong></span>
+      <span>Offline fallback: <strong>Sanitized 3-line summary on Server</strong></span>
+      <span>Fidelity: <strong>Interactive mock, no API</strong></span>
+    </div>
+  </header>
+
+  <main>
+    <section class="np-preview" aria-label="Interactive Timer Run observability prototype">
+      <div class="np-section-heading">
+        <div>
+          <h2>1:1 CSS px · Run Timeline &amp; On-Demand Log viewer</h2>
+          <p>仅框内区域属于产品 UI。调整宽度不会缩放像素；外部模拟场景控制位于下方独立区域。</p>
+        </div>
+        <div class="np-preview-toolbar" aria-label="Viewport controls">
+          <button type="button" data-np-size="1180" aria-pressed="true">Web 1180</button>
+          <button type="button" data-np-size="1024">Web 1024</button>
+          <button type="button" data-np-size="430">App 430</button>
+          <button type="button" data-np-size="390">App 390</button>
+          <button type="button" data-np-size="375">App 375</button>
+          <button type="button" data-np-reset>Reset</button>
+        </div>
+      </div>
+
+      <div class="np-stage">
+        <div class="np-device" data-np-device style="--np-device-width:1180px;--np-device-height:760px">
+          <div id="obs-product" class="ob-product" aria-label="Nession Timer Run Timeline and Logs"></div>
+        </div>
+      </div>
+      <p class="np-stage-label" data-np-current-size>1180 CSS px · 1:1</p>
+
+      <div class="np-fixtures" aria-label="External simulation controls">
+        <span class="np-fixtures-title">Scenarios (mock only)</span>
+        <button type="button" data-scenario="online" aria-pressed="true">Agent online</button>
+        <button type="button" data-scenario="offline">Agent offline (3-line summary only)</button>
+        <button type="button" data-sim="append-log">Append live log line (run-410)</button>
+      </div>
+    </section>
+
+    <section class="np-details" aria-label="Functional design and verification">
+      <h2>Functional design &amp; verification</h2>
+      <p class="np-details-lede">采用渐进披露：Runs 列表保持克制，点击任一 Run 进入详情查看 8 阶段执行时间线，切到 <strong>Execution Log</strong> 标签才按需向 Agent 拉取脱敏日志。</p>
+      <div class="np-detail-grid">
+        <article class="np-detail">
+          <h3>关键体验路径</h3>
+          <ol class="np-steps">
+            <li>打开 <code>run-408</code>（已完成 + 已安全回收）：查看 8 阶段时间线与每步 <code>+duration</code>、折叠的 <code>quiet_terminal</code> 计数徽标、9/9 回收明细与 <strong>View Conversation</strong> 入口；点击 <strong>Execution Log</strong> 验证按需加载、<code>[REDACTED]</code> 脱敏、级别筛选与搜索。</li>
+            <li>打开 <code>run-410</code>（运行中）：确认 <strong>Open Session</strong> / <strong>Keep Session</strong> / <strong>Cancel</strong> 可用；点击外部 <strong>Append live log line</strong> 并在 Log 面板点击 <strong>Refresh tail</strong>。</li>
+            <li>切换为 <strong>Agent offline</strong> 后查看 <code>run-409</code>（Failed）：时间线与日志诚实显示 <code>agent_offline</code> 不可用，而顶部 Server 侧 3 行脱敏失败摘要仍然清晰可读。</li>
+            <li>打开 <code>run-301</code>（本地已过期清理）：确认诚实展示 <code>pruned_locally</code> 状态，绝不伪造历史事件或日志。</li>
+          </ol>
+        </article>
+        <article class="np-detail">
+          <h3>隐私与存储边界</h3>
+          <p><strong>仅执行侧存储：</strong>时间线（单 Run 最多 64 条，超限保留首尾并标 <code>truncated: true</code>）与诊断日志（单 Run <code>256 KB</code> 环截断）均仅落盘 Agent <code>0600</code>。</p>
+          <p><strong>双层脱敏 + 仅键名：</strong>写入与读取均经 <code>sanitize_text</code> 脱敏，ENV 仅记录键名（绝不记录值），且不重复存储完整对话或 PTY 历史。</p>
+        </article>
+        <article class="np-detail">
+          <h3>IA 归属与响应切换</h3>
+          <p><strong>Web：</strong><code>WebLayout → Sidebar + ShellMain → WorkspaceShell → Timers → Runs / Run Detail</code>。</p>
+          <p><strong>App：</strong><code>AppLayout → single AppPageHeader (Back + title) → WorkspaceShell → Runs / Run Detail</code>。</p>
+          <p>响应式严格监听 <code>[data-np-device]</code> 的 <code>np:resize</code> 事件，绝不读取外层 <code>window.innerWidth</code>。</p>
+        </article>
+        <article class="np-detail">
+          <h3>Fidelity 与验证说明</h3>
+          <p>纯前端内存 mock，未连接真实 Server/Agent RPC，不等同于生产 Acceptance 证据。</p>
+          <p>本地校验命令：<code>node --test timer-run-observability-5773/smoke.test.mjs</code>；浏览器验证结果与实测尺寸见 <a href="./README.md">README.md</a>。</p>
+        </article>
+      </div>
+    </section>
+  </main>
+</div>
+<script type="module" src="./app.js"></script>
+<script defer src="../prototype-frame-2758/frame.js"></script>
+</body>
+</html>
