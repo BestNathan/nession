@@ -45,9 +45,27 @@ function freePort() {
   });
 }
 
-async function waitForTcp(port, timeoutMs = 30_000) {
+function readLogTail(logPath, maxChars = 2000) {
+  if (!logPath) return '';
+  try {
+    const content = fs.readFileSync(logPath, 'utf8').trim();
+    if (!content) return '';
+    return content.length > maxChars ? content.slice(-maxChars) : content;
+  } catch {
+    return '';
+  }
+}
+
+async function waitForTcp(port, timeoutMs = 30_000, { child = null, logPath = null, label = null } = {}) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
+    if (child && child.exitCode !== null) {
+      const tail = readLogTail(logPath);
+      throw new Error(
+        `${label || 'process'} exited with code ${child.exitCode} before opening port ${port}` +
+          (tail ? `\n${tail}` : ''),
+      );
+    }
     const ready = await new Promise((resolve) => {
       const socket = net.createConnection({ host: '127.0.0.1', port });
       socket.once('connect', () => {
@@ -66,7 +84,10 @@ async function waitForTcp(port, timeoutMs = 30_000) {
     if (ready) return;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  throw new Error('port ' + port + ' did not open within ' + timeoutMs + 'ms');
+  const tail = readLogTail(logPath);
+  throw new Error(
+    `port ${port} did not open within ${timeoutMs}ms` + (tail ? `\n${tail}` : ''),
+  );
 }
 
 function renderServerConfig({ port, authToken, home, mcp = false }) {
@@ -177,9 +198,10 @@ async function startEndpointStack({
   };
   process.once('exit', cleanupOwnedTmux);
   const serverPort = await freePort();
-  const env = {
+  const baseEnv = {
     ...process.env,
     HOME: home,
+    NESSION_HOME: path.join(home, '.nession'),
     NESSION_TMUX_SOCKET: tmuxSocket,
     RUSTC_WRAPPER: '',
     NESSION_LOG_LEVEL: 'info',
@@ -191,12 +213,17 @@ async function startEndpointStack({
     serverConfig,
     renderServerConfig({ port: serverPort, authToken: serverToken, home, mcp: serverMcp }),
   );
+  const serverLogPath = path.join(home, 'server.log');
   const server = spawnManaged(binary('nession-server'), [serverConfig], {
-    env,
-    logPath: path.join(home, 'server.log'),
+    env: baseEnv,
+    logPath: serverLogPath,
   });
   processes.push(server);
-  await waitForTcp(serverPort);
+  await waitForTcp(serverPort, 30_000, {
+    child: server,
+    logPath: serverLogPath,
+    label: 'nession-server',
+  });
 
   const started = [];
   for (const spec of agents) {
@@ -216,12 +243,22 @@ async function startEndpointStack({
         mcp: spec.mcp === true,
       }) + agentConfigExtra,
     );
+    const agentEnv = {
+      ...baseEnv,
+      HOME: agentHome,
+      NESSION_HOME: path.join(agentHome, '.nession'),
+    };
+    const agentLogPath = path.join(home, spec.agentId + '.log');
     const child = spawnManaged(binary('nession-agent'), [configPath], {
-      env,
-      logPath: path.join(home, spec.agentId + '.log'),
+      env: agentEnv,
+      logPath: agentLogPath,
     });
     processes.push(child);
-    await waitForTcp(listenPort);
+    await waitForTcp(listenPort, 30_000, {
+      child,
+      logPath: agentLogPath,
+      label: `nession-agent(${spec.agentId})`,
+    });
     started.push({
       agentId: spec.agentId,
       agentToken: spec.agentToken,
@@ -261,12 +298,22 @@ async function startEndpointStack({
           mcp: agent.mcp === true,
         }) + extra,
       );
+      const agentEnv = {
+        ...baseEnv,
+        HOME: agent.home,
+        NESSION_HOME: path.join(agent.home, '.nession'),
+      };
+      const agentLogPath = path.join(home, agent.agentId + '.log');
       const child = spawnManaged(binary('nession-agent'), [agent.configPath], {
-        env,
-        logPath: path.join(home, agent.agentId + '.log'),
+        env: agentEnv,
+        logPath: agentLogPath,
       });
       processes.push(child);
-      await waitForTcp(listenPort);
+      await waitForTcp(listenPort, 30_000, {
+        child,
+        logPath: agentLogPath,
+        label: `nession-agent(${agent.agentId})`,
+      });
       Object.assign(agent, {
         child,
         port: listenPort,
@@ -281,12 +328,16 @@ async function startEndpointStack({
     async restartServer() {
       await stopProcess(server);
       const child = spawnManaged(binary('nession-server'), [serverConfig], {
-        env,
-        logPath: path.join(home, 'server.log'),
+        env: baseEnv,
+        logPath: serverLogPath,
       });
       processes.push(child);
       Object.assign(stack, { server: child });
-      await waitForTcp(serverPort);
+      await waitForTcp(serverPort, 30_000, {
+        child,
+        logPath: serverLogPath,
+        label: 'nession-server',
+      });
     },
     async stop() {
       for (const child of processes.reverse()) {
