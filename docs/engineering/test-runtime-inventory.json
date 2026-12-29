@@ -739,13 +739,13 @@
       "file": "crates/nession-agy/src/conversations.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 370
+      "line": 672
     },
     {
       "file": "crates/nession-agy/src/history.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1492
+      "line": 2362
     },
     {
       "file": "crates/nession-agy/src/plugin.rs",
@@ -763,7 +763,7 @@
       "file": "crates/nession-agy/src/projection.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 299
+      "line": 304
     },
     {
       "file": "crates/nession-agy/src/protocol/mod.rs",
@@ -805,7 +805,7 @@
       "file": "crates/nession-agy/src/transcript.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 767
+      "line": 962
     },
     {
       "file": "crates/nession-agy/tests/account_manager_5624.rs",

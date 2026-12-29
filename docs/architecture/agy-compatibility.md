@@ -1,6 +1,6 @@
 # Antigravity CLI (`agy`) Native Extension Architecture & Compatibility Matrix
 
-> Tracking Requirements: `#4873` (P0/P1/P2), `#5238` (Extension Context & Session ENV), `#5239` (Local OAuth Credential Persistence & ENV Account Selection)
+> Tracking Requirements: `#4873` (P0/P1/P2), `#5238` (Extension Context & Session ENV), `#5239` (Local OAuth Credential Persistence & ENV Account Selection), `#5769` (Canonical Conversation & Message Protocol Alignment)
 > Crate Owner: `crates/nession-agy`
 > Scope: P0 (Runtime Discovery & Compatibility), P1 (Read-Only Observation, Binding, Conversation Index, Raw Transcript Reader, Semantic Projection, Artifacts, Protocol Units), and `#5239` (Local User-Owned OAuth Credential Persistence & Fail-Closed ENV Account Selection).
 
@@ -18,21 +18,41 @@
 | `1.5.21` | Pinned local binary (`darwin/arm64`, 2026-12-02) | Available (`1.5.21`) | Not probed for bare-CLI dir ENV override | `~/.gemini/antigravity-cli/` | **Unsupported (fail-closed)** unless empirically proven | Available (full 36-char UUID, `--limit 0`) | Available (help confirms `--stdio`) | `.gemini/antigravity-cli/brain/<conversationId>/.system_generated/logs/{transcript.jsonl,transcript_full.jsonl}` | Unobservable until captured from live `SessionStart` event |
 | `1.5.28` | Signed-out disposable-HOME probe (`darwin/arm64`, 2026-12-10/11, zero real credentials) | Available (`1.5.28`) | **Interactive (`agy` / `agy -p`)**: ignores `ANTIGRAVITY_APP_DATA_DIR` and `ANTIGRAVITY_GEMINI_DIR`, writes strictly under `$HOME/.gemini/antigravity-cli/`. **ACP (`agy acp --help`)**: exposes `--app-data-dir` (default `antigravity-cli`) and `--gemini-dir` (default `.gemini`), ACP-only. | `$HOME/.gemini/antigravity-cli/` (`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` supported for file-backed storage; `agy login --status` exits 1 `not signed in; run 'agy login' to sign in` when signed out) | **Unsupported (fail-closed)**: `probe_native_dir_isolation` returns `Unsupported`; pre-start `NESSION_AGY_ACCOUNT` selection fails explicitly instead of overwriting shared `$HOME/.gemini/antigravity-cli/` or rewriting `HOME` | Available | Available (`--stdio`, `--app-data-dir`, `--gemini-dir`) | `.gemini/antigravity-cli/brain/<conversationId>/.system_generated/logs/{transcript.jsonl,transcript_full.jsonl}` | Unobservable until captured from live `SessionStart` event |
 | `1.6.4` | Isolated disposable-HOME & private-tmux probes (`darwin/arm64`, 2026-12-25, `#5695`, zero real credentials) | Available (`1.6.4`) | **Interactive / bare CLI**: still ignores `ANTIGRAVITY_APP_DATA_DIR` and `ANTIGRAVITY_GEMINI_DIR`. **ACP (`--gemini-dir` / `--app-data-dir` / `--process-per-session`)**: isolates all state cleanly (empty `$HOME`). | `$HOME/.gemini/antigravity-cli/` (`daemon/cli_<port>.json` standalone, `daemon/cli-server.json` shared server; `agy server start` fails fast when signed out; `agy --input-format stream-json` hangs 60s on interactive OAuth when signed out) | **Unsupported (fail-closed)** for bare CLI; **Supported** for isolated ACP `--gemini-dir`/`--app-data-dir` after qualification | Available (`STATUS`: `active` / `idle`) | Available (`protocolVersion: 1`, `audio: true`, `sessionCapabilities.fork`, `mcpCapabilities.http`, `--process-per-session`, `-32000 Authentication required` when signed out) | `.gemini/antigravity-cli/brain/<conversationId>/.system_generated/logs/{transcript.jsonl,transcript_full.jsonl}` | Flat arrays for `SessionStart`, `PreInvocation`, `PostInvocation`, `Stop`; matcher-wrapped arrays for `PreToolUse`, `PostToolUse` (verified via `agy plugin validate --strict --json`, 0 errors). `SessionStart` fires before the first model invocation, not on bare TUI startup. |
+| `1.6.5` | Empirical audit of 40 local conversations (22,207 JSONL lines), `agy conversations list`, and `cache/conversation_metadata.json` (`#5769`, 2026-12-29) | Available (`1.6.5`) | Same as `1.6.4` | Same as `1.6.4` | Same as `1.6.4` | Available (naive local `MODIFIED` `YYYY-MM-DD HH:MM`, converted from `chrono::Local` to `Utc`) | Same as `1.6.4` | Same layout plus `cache/conversation_metadata.json` (`UpdatedAt`, `last_modified_time`, `summary.{Title,Preview,WorkspaceURIs}`, `is_internal`). Exactly 6 `(source, type)` pairs and 5 `status` values observed (`DONE`, `RUNNING`, `ERROR`, `CANCELED`, `INVALID`). | Same as `1.6.4` |
 
 > **Fail-closed rule (`#5239` SC-03 / SC-05)**: Unsupported or unverified CLI versions cannot advertise managed per-Session account selection. `AgyAgentExtension::prepare_session_env` runs an empirical bounded signed-out probe (`probe_native_dir_isolation`) in a disposable temporary root before emitting `ANTIGRAVITY_APP_DATA_DIR`; versions that write under `$HOME/.gemini` or do not prove isolation fail closed with `agy_account_isolation_unsupported`. Default unselected Sessions continue to inherit `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` via `#5238`.
 
-### Observed `1.5.21` Transcript Record Schema
+### Observed `1.5.21` / `1.6.5` Transcript Record Schema & Canonical Mapping (`#5769`)
 
-Observed physical JSONL records in `transcript.jsonl` carry:
+Observed physical JSONL records in `transcript.jsonl` / `transcript_full.jsonl` carry:
 - `step_index` (`u64`)
-- `source` (`USER_EXPLICIT`, `MODEL`, ...)
-- `type` (`USER_INPUT`, `PLANNER_RESPONSE`, `GENERIC`, ...)
-- `status` (`DONE`, ...)
+- `source` (`USER_EXPLICIT`, `MODEL`, `SYSTEM`, ...)
+- `type` (`USER_INPUT`, `PLANNER_RESPONSE`, `GENERIC`, `SYSTEM_MESSAGE`, `CHECKPOINT`, `ERROR_MESSAGE`, ...)
+- `status` (`DONE`, `RUNNING`, `ERROR`, `CANCELED`, `INVALID`)
 - `created_at` (ISO-8601 timestamp)
 - `content`, `thinking`, `tool_calls`, `model`, `input_tokens`, `output_tokens`, `cache_read_tokens`
+- `exit_code`, `error`, `error_code`, `response_id`, `media` (included in `KNOWN_TRAJECTORY_KEYS`)
 - `truncated_fields` (list of truncated field names in compact `transcript.jsonl`)
 
 Unrecognized fields and types are preserved verbatim in Raw Inspector (`agy.transcript-records`) and surfaced via `unknown_fields` in semantic projection (`agy.messages`).
+
+Canonical Coding Agent adapter mapping (`crates/nession-agy/src/history.rs`, `#5769`):
+- **`USER_EXPLICIT | USER_INPUT` → `User / Human`**: extracts `<USER_REQUEST>...</USER_REQUEST>` body as `Text(Markdown)` and absorbs `<ADDITIONAL_METADATA>` / `<USER_SETTINGS_CHANGE>` (`ProjectionFilter::MetadataRecordsAbsorbed`). Unwrapped inputs are preserved verbatim.
+- **`MODEL | PLANNER_RESPONSE` → `Assistant / Agent`**:
+  - `content` → `Text(Markdown)`.
+  - `thinking` → bounded (4 KiB), redacted `ReasoningSummary` (`authorization_source: "agy_thinking"`, `provider_authorized_visible: true` in V3; owner decision `3=B`).
+  - `tool_calls[i]` → `ToolCall` with deterministic `call_ref = agy:step:<S>:tc:<i>` (unless a native ID is present). Compact double-JSON-encoded `args` strings are unwrapped into structured JSON input (up to 3 layers), falling back to plain `Text` when non-JSON or truncated.
+- **`MODEL | GENERIC` → `Tool / Agent`**:
+  - Mapped to `ToolResult` with explicit `ToolOutcome` (`Error` on `ERROR`/`INVALID`/`CANCELED` or non-empty `error` or `exit_code != 0`; `Success` on `DONE` with no `error` and `exit_code ∈ {None, Some(0)}`; `Unknown` on `RUNNING`/other).
+  - Strips redundant standalone `Created At:` / `Completed At:` lines from `content` and appends `error` when distinct.
+  - Paired positionally with the immediately preceding `PLANNER_RESPONSE.tool_calls[i]`; excess/orphan `GENERIC` records retain `call_ref: None`.
+  - `media[]` entries map to `Attachment(Image | File)`; raw host paths (`file://`, `/...`, `~/...`, Windows drives) and `data:` URIs never leak into `safe_ref`.
+- **`SYSTEM | SYSTEM_MESSAGE` → `System / System`**: strips outer `<SYSTEM_MESSAGE>...</SYSTEM_MESSAGE>` wrapper and emits full bounded, redacted `Text(Markdown)` (owner decision `1=B`).
+- **`SYSTEM | CHECKPOINT` → `System / System`**: emits `RuntimeStatus(Checkpoint)` (`native_name: "CHECKPOINT"`) and records `ProjectionFilter::MetadataRecordsAbsorbed`.
+- **`SYSTEM | ERROR_MESSAGE` → `System / System`**: emits `RuntimeStatus(Runtime)` (`native_name: "ERROR_MESSAGE"`) preserving `error_code` and redacted `error`.
+- **Metadata & Timezone Fusion**: fuses `cli_list`, `cache/conversation_metadata.json` (retaining `is_internal: true` entries; owner decision `2=B`), `history.jsonl`, and `brain/` transcripts. Naive CLI `MODIFIED` timestamps (`YYYY-MM-DD HH:MM`) are interpreted in `chrono::Local` before converting to `Utc`. Both list and detail populate `title`, `cwd` (decoded from `file://` URIs), `created_at`, and non-tool `last_message_preview` (never polluted by tool outputs).
+- **Large-Record Ceilings**: raw `agy.transcript-records` keeps the `64 KiB` inline ceiling (`RECORD_INLINE_CEILING`) unchanged, while semantic history reads (`read_transcript_record_bounded`) parse records up to `512 KiB` (`RECORD_SEMANTIC_PARSE_CEILING`) to preserve metadata, positional pairing, and truncated payloads (`truncated: true`, `original_bytes`). Lines above `512 KiB` still degrade safely to `oversized_record`.
+- **V3 Parameter Expansion**: `crates/nession-coding-agent/src/unified.rs` expands JSON object `ToolCall.input` top-level keys into bounded (512 B, max 32), redacted `SafeParameterEntry[]` so Web `projection.ts` surfaces concise `CommandLine` / `Path` / `url` / `toolSummary` previews.
 
 ## 3. Transcript Continuity & Completeness Limitations
 

@@ -15,10 +15,11 @@
 //! 3. **Forbidden**: private/encrypted SQLite DB reverse-engineering, private
 //!    daemon endpoints, TUI scraping, or launching ACP for history listing.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::compat::{run_bounded_probe, SessionExecutionContext};
 use crate::security::{is_full_conversation_id, redact_secrets, resolve_contained_path};
@@ -28,6 +29,15 @@ pub const CONVERSATION_LIST_CEILING: u32 = 200;
 
 /// Default conversation limit when caller omits `limit`.
 pub const DEFAULT_CONVERSATION_LIMIT: u32 = 50;
+
+/// Hard upper bound for `cache/conversation_metadata.json` reads (8 MiB).
+pub const MAX_CONVERSATION_METADATA_CACHE_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Maximum bytes retained for decoded cached `cwd`.
+const MAX_CACHED_CWD_BYTES: usize = 4096;
+
+/// Maximum characters retained for cached `preview`.
+const MAX_CACHED_PREVIEW_CHARS: usize = 160;
 
 /// Provenance of a conversation index entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -367,6 +377,298 @@ pub fn read_auxiliary_history_jsonl(
     out
 }
 
+/// Non-wire metadata extracted from `cache/conversation_metadata.json` (#5769).
+///
+/// Entries with `is_internal: true` are intentionally **retained** (owner
+/// decision `2=B`). All values are redacted and bounded before returning.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CachedConversationMetadata {
+    pub conversation_id: String,
+    pub title: Option<String>,
+    pub preview: Option<String>,
+    pub cwd: Option<String>,
+    pub created_at: Option<String>,
+    pub updated_at: Option<String>,
+    pub is_internal: bool,
+}
+
+/// Read auxiliary `cache/conversation_metadata.json` strictly within
+/// `authorized_agy_root`.
+///
+/// Returns an empty map if the file is missing, escapes root containment,
+/// exceeds [`MAX_CONVERSATION_METADATA_CACHE_BYTES`], or fails JSON parsing.
+pub fn read_conversation_metadata_cache(
+    authorized_agy_root: &Path,
+) -> BTreeMap<String, CachedConversationMetadata> {
+    let mut out = BTreeMap::new();
+    let Ok(path) = resolve_contained_path(
+        authorized_agy_root,
+        Path::new("cache/conversation_metadata.json"),
+    ) else {
+        return out;
+    };
+    let Ok(meta) = std::fs::metadata(&path) else {
+        return out;
+    };
+    if !meta.is_file() || meta.len() > MAX_CONVERSATION_METADATA_CACHE_BYTES {
+        return out;
+    }
+    let Ok(content) = std::fs::read_to_string(&path) else {
+        return out;
+    };
+    let Ok(root_val) = serde_json::from_str::<Value>(&content) else {
+        return out;
+    };
+
+    match root_val {
+        Value::Object(map) => {
+            // Check if this is a wrapper object (`conversations` / `entries` / `metadata`).
+            let mut matched_wrapper = false;
+            for wrapper_key in ["conversations", "entries", "metadata"] {
+                if let Some(inner) = map.get(wrapper_key) {
+                    if let Some(inner_map) = inner.as_object() {
+                        matched_wrapper = true;
+                        ingest_metadata_object_map(inner_map, &mut out);
+                    } else if let Some(inner_arr) = inner.as_array() {
+                        matched_wrapper = true;
+                        ingest_metadata_array(inner_arr, &mut out);
+                    }
+                }
+            }
+            if !matched_wrapper {
+                ingest_metadata_object_map(&map, &mut out);
+            }
+        }
+        Value::Array(arr) => {
+            ingest_metadata_array(&arr, &mut out);
+        }
+        _ => {}
+    }
+
+    out
+}
+
+fn ingest_metadata_object_map(
+    map: &Map<String, Value>,
+    out: &mut BTreeMap<String, CachedConversationMetadata>,
+) {
+    for (id, val) in map {
+        if !is_full_conversation_id(id) {
+            continue;
+        }
+        let Some(entry_obj) = val.as_object() else {
+            continue;
+        };
+        if let Some(parsed) = parse_cached_metadata_entry(id, entry_obj) {
+            out.insert(id.clone(), parsed);
+        }
+    }
+}
+
+fn ingest_metadata_array(arr: &[Value], out: &mut BTreeMap<String, CachedConversationMetadata>) {
+    for val in arr {
+        let Some(entry_obj) = val.as_object() else {
+            continue;
+        };
+        let Some(id) = entry_obj
+            .get("conversation_id")
+            .or_else(|| entry_obj.get("conversationId"))
+            .or_else(|| entry_obj.get("id"))
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        if !is_full_conversation_id(id) {
+            continue;
+        }
+        if let Some(parsed) = parse_cached_metadata_entry(id, entry_obj) {
+            out.insert(id.to_string(), parsed);
+        }
+    }
+}
+
+fn parse_cached_metadata_entry(
+    conversation_id: &str,
+    obj: &Map<String, Value>,
+) -> Option<CachedConversationMetadata> {
+    let summary = obj.get("summary").and_then(Value::as_object);
+
+    let title = lookup_non_empty_str(summary, &["Title", "title"])
+        .or_else(|| lookup_non_empty_str(Some(obj), &["Title", "title"]))
+        .map(redact_secrets);
+
+    let preview = lookup_non_empty_str(summary, &["Preview", "preview"])
+        .or_else(|| lookup_non_empty_str(Some(obj), &["Preview", "preview"]))
+        .filter(|s| !s.trim_start().starts_with("Created At:"))
+        .map(|s| {
+            let redacted = redact_secrets(s);
+            let bounded: String = redacted
+                .trim()
+                .chars()
+                .take(MAX_CACHED_PREVIEW_CHARS)
+                .collect();
+            bounded
+        })
+        .filter(|s| !s.is_empty());
+
+    let cwd = extract_cached_cwd(summary, obj);
+
+    let updated_at = lookup_timestamp_string(
+        Some(obj),
+        &[
+            "UpdatedAt",
+            "updated_at",
+            "updatedAt",
+            "last_modified_time",
+            "lastModifiedTime",
+        ],
+    )
+    .or_else(|| {
+        lookup_timestamp_string(
+            summary,
+            &[
+                "UpdatedAt",
+                "updated_at",
+                "updatedAt",
+                "last_modified_time",
+                "lastModifiedTime",
+            ],
+        )
+    });
+
+    let created_at = lookup_timestamp_string(Some(obj), &["CreatedAt", "created_at", "createdAt"])
+        .or_else(|| {
+            lookup_timestamp_string(
+                summary,
+                &["CreatedAt", "created_at", "createdAt", "created_time"],
+            )
+        });
+
+    let is_internal = obj
+        .get("is_internal")
+        .or_else(|| obj.get("isInternal"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    Some(CachedConversationMetadata {
+        conversation_id: conversation_id.to_string(),
+        title,
+        preview,
+        cwd,
+        created_at,
+        updated_at,
+        is_internal,
+    })
+}
+
+fn lookup_non_empty_str<'a>(map: Option<&'a Map<String, Value>>, keys: &[&str]) -> Option<&'a str> {
+    let m = map?;
+    for key in keys {
+        if let Some(s) = m.get(*key).and_then(Value::as_str) {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed);
+            }
+        }
+    }
+    None
+}
+
+fn lookup_timestamp_string(map: Option<&Map<String, Value>>, keys: &[&str]) -> Option<String> {
+    let m = map?;
+    for key in keys {
+        let Some(val) = m.get(*key) else {
+            continue;
+        };
+        if let Some(s) = val.as_str() {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        } else if let Some(n) = val.as_i64() {
+            return Some(n.to_string());
+        } else if let Some(n) = val.as_u64() {
+            return Some(n.to_string());
+        }
+    }
+    None
+}
+
+fn extract_cached_cwd(
+    summary: Option<&Map<String, Value>>,
+    obj: &Map<String, Value>,
+) -> Option<String> {
+    for candidate_map in [summary, Some(obj)] {
+        let Some(m) = candidate_map else {
+            continue;
+        };
+        for key in ["WorkspaceURIs", "workspace_uris", "workspaceUris"] {
+            if let Some(arr) = m.get(key).and_then(Value::as_array) {
+                if let Some(first) = arr
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .find(|s| !s.is_empty())
+                {
+                    return normalize_workspace_uri(first);
+                }
+            }
+        }
+    }
+    lookup_non_empty_str(summary, &["workspace", "cwd"])
+        .or_else(|| lookup_non_empty_str(Some(obj), &["workspace", "cwd"]))
+        .and_then(normalize_workspace_uri)
+}
+
+fn normalize_workspace_uri(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let decoded = if let Some(rest) = trimmed
+        .strip_prefix("file://localhost")
+        .or_else(|| trimmed.strip_prefix("file://"))
+    {
+        percent_decode_utf8(rest)
+    } else {
+        trimmed.to_string()
+    };
+    let redacted = redact_secrets(&decoded);
+    if redacted.is_empty() || redacted.len() > MAX_CACHED_CWD_BYTES {
+        return None;
+    }
+    Some(redacted)
+}
+
+fn percent_decode_utf8(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while let Some(&b) = bytes.get(i) {
+        if b == b'%' {
+            if let (Some(&hi), Some(&lo)) = (bytes.get(i + 1), bytes.get(i + 2)) {
+                if let (Some(h), Some(l)) = (hex_val(hi), hex_val(lo)) {
+                    out.push((h << 4) | l);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(b);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| input.to_string())
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -419,5 +721,86 @@ ID           SIZE  MODIFIED          STATUS  TITLE
     fn unrecognized_table_format_reports_unsupported() {
         let parsed = parse_conversations_list_output("some unknown format output\n", 50, false);
         assert_eq!(parsed.completeness, IndexCompleteness::Unsupported);
+    }
+
+    #[test]
+    fn reads_conversation_metadata_cache_retaining_internal_entries_and_decoding_uris() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache_dir = dir.path().join("cache");
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        let id_normal = "11111111-2222-3333-4444-555555555555";
+        let id_internal = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        let json = format!(
+            r#"{{
+                "{id_normal}": {{
+                    "UpdatedAt": "2026-12-29T06:00:00Z",
+                    "CreatedAt": "2026-12-29T05:00:00Z",
+                    "is_internal": false,
+                    "summary": {{
+                        "Title": "Align AGY mapping",
+                        "Preview": "User asked to align mapping",
+                        "WorkspaceURIs": ["file:///Users/dev/my%20repo"]
+                    }}
+                }},
+                "{id_internal}": {{
+                    "last_modified_time": "2026-12-29T05:30:00Z",
+                    "is_internal": true,
+                    "summary": {{
+                        "Title": "Internal check",
+                        "Preview": "Created At: 2026-12-29T05:30:00Z\nShould be ignored",
+                        "WorkspaceURIs": ["file://localhost/tmp/work"]
+                    }}
+                }},
+                "short-id": {{
+                    "summary": {{ "Title": "Ignored truncated ID" }}
+                }}
+            }}"#
+        );
+        std::fs::write(cache_dir.join("conversation_metadata.json"), json).unwrap();
+
+        let map = read_conversation_metadata_cache(dir.path());
+        assert_eq!(map.len(), 2);
+
+        let normal = map.get(id_normal).unwrap();
+        assert_eq!(normal.title.as_deref(), Some("Align AGY mapping"));
+        assert_eq!(
+            normal.preview.as_deref(),
+            Some("User asked to align mapping")
+        );
+        assert_eq!(normal.cwd.as_deref(), Some("/Users/dev/my repo"));
+        assert_eq!(normal.created_at.as_deref(), Some("2026-12-29T05:00:00Z"));
+        assert_eq!(normal.updated_at.as_deref(), Some("2026-12-29T06:00:00Z"));
+        assert!(!normal.is_internal);
+
+        // Owner decision 2=B: is_internal:true entries are retained.
+        let internal = map.get(id_internal).unwrap();
+        assert!(internal.is_internal);
+        assert_eq!(internal.title.as_deref(), Some("Internal check"));
+        assert_eq!(internal.preview, None);
+        assert_eq!(internal.cwd.as_deref(), Some("/tmp/work"));
+        assert_eq!(internal.updated_at.as_deref(), Some("2026-12-29T05:30:00Z"));
+    }
+
+    #[test]
+    fn conversation_metadata_cache_handles_missing_corrupt_and_wrapper_shapes() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(read_conversation_metadata_cache(dir.path()).is_empty());
+
+        let cache_dir = dir.path().join("cache");
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        std::fs::write(cache_dir.join("conversation_metadata.json"), "{bad json").unwrap();
+        assert!(read_conversation_metadata_cache(dir.path()).is_empty());
+
+        let id = "22222222-3333-4444-5555-666666666666";
+        std::fs::write(
+            cache_dir.join("conversation_metadata.json"),
+            format!(
+                r#"{{"conversations": {{"{id}": {{"title": "Wrapped", "cwd": "/repo", "updated_at": "2026-12-29T06:10:00Z"}}}}}}"#
+            ),
+        )
+        .unwrap();
+        let map = read_conversation_metadata_cache(dir.path());
+        assert_eq!(map.get(id).unwrap().title.as_deref(), Some("Wrapped"));
+        assert_eq!(map.get(id).unwrap().cwd.as_deref(), Some("/repo"));
     }
 }

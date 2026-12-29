@@ -322,7 +322,7 @@ fn skip_token_chars(s: &str) -> &str {
         .bytes()
         .take_while(|b| {
             !b.is_ascii_whitespace()
-                && !matches!(b, b'"' | b'\'' | b',' | b';' | b')' | b']' | b'}')
+                && !matches!(b, b'"' | b'\'' | b',' | b';' | b')' | b']' | b'}' | b'\\')
         })
         .count();
     &s[len..]
@@ -380,6 +380,14 @@ mod tests {
         assert!(!redacted.contains("signature12345"));
         assert!(redacted.contains("[REDACTED]"));
         assert!(redacted.contains("[REDACTED_JWT]"));
+
+        // JSON escape sequences (e.g. \n) must not be swallowed into the redacted token.
+        let json_escaped = r#"<SYSTEM_MESSAGE>\nBearer tok123\n</SYSTEM_MESSAGE>"#;
+        let escaped_redacted = redact_secrets(json_escaped);
+        assert_eq!(
+            escaped_redacted,
+            r#"<SYSTEM_MESSAGE>\nBearer [REDACTED]\n</SYSTEM_MESSAGE>"#
+        );
     }
 
     #[test]
