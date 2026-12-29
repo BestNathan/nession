@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "65f78a8c8d81a87ae9e120458ccd03950d5c9f7dff1309fd644bdb1a4062baf4",
+  "run_id": 52584061764,
+  "run_attempt": 1,
+  "issue": 5777,
+  "criterion": "SC-07",
+  "criterion_text": "Authenticated `CI / Quality Gate` runs on `main` (and PRs) execute and record exact `executionScopes` (`scoped` for targeted changes, `full` on fallback triggers), while pre-release `release.gates` and the scheduled daily Full Sweep enforce `NESSION_GATE_SCOPE_MODE=full` and refresh Repository Health full baselines.",
+  "stage": "post-merge",
+  "target_sha": "2f26411f252aa14f5a82639fc138bef3be65efac",
+  "contract_sha256": "055de089fe81e16b1ac8979830e8df5efa8e1ce111701b81882e548f10ab8cf6",
+  "case_revision": "2f26411f252aa14f5a82639fc138bef3be65efac",
+  "case_tree_sha": "34b5a7c6ebede25502d110ed1cc72d0d87db20a7",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-29T18:22:09.327Z",
+  "finished_at": "2026-12-29T18:22:23.028Z",
+  "duration_ms": 13701,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "SC-07 verified 9 static main invariants (forced-full workflows, release.gates web-coverage, scope-selftest, acyclic rust-test-route, Repository Health isolation) and 3 live GitHub receipts (scheduler, fullSweep 52496925138, qualityGate 52578633496/1).",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "static(9): forced-full:.github/workflows/release-production.yml=ok; forced-full:.github/workflows/release-staging.yml=ok; forced-full:.github/workflows/e2e-full-regression.yml=ok; forced-full:.github/workflows/ci-full-sweep.yml=ok; release-suite:web-coverage=ok; scope-selftest=ℹ todo 0 | ℹ duration_ms 791.044474; rust-test-route-validate=✓ rust test route contract: 23 packages, 34 unit target(s), 62 integration target(s), 1 declared coverage test skip(s), acyclic workspace graph; collect-repo-health-selftest=Repository health report and latest snapshot self-tests passed; repository-health-latest-selftest=Latest repository health source verification fixtures passed"
+        },
+        {
+          "type": "runtime",
+          "value": "scheduler: schedules/ci-full-sweep.yaml@scheduler sha=4705cad1e050898cc9879670eb80fb6fee78396e"
+        },
+        {
+          "type": "runtime",
+          "value": "fullSweep: run 52496925138 sha=a8b5d4403aeff30d4157b6fd37880e100af3a432 artifacts=repository-health-rust-coverage-1,repository-health-rust-test-integration-1,repository-health-rust-test-integration-2,repository-health-rust-test-unit-1,repository-health-web-coverage-1,repository-health-web-test-integration-1,repository-health-web-test-unit-1"
+        },
+        {
+          "type": "runtime",
+          "value": "qualityGate: run 52578633496/1 sha=e2024ec8f1485d18bbe838b4c54d3a2386ae2583 scope_job=162689383265 artifact=quality-impact-52578633496-1"
+        }
+      ],
+      "duration_ms": 6420,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 52584061764,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "2f26411f252aa14f5a82639fc138bef3be65efac",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/52584061764",
+    "record_path": "runs/2026-12-29/52584061764-1/5777/SC-07.json",
+    "source_result_sha256": "349c62b8c53d9e583640bec0d4edf5bf2f36b948444bdac30c9edeaeadb67aa9"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-52584061764-1",
+    "sha256": "349c62b8c53d9e583640bec0d4edf5bf2f36b948444bdac30c9edeaeadb67aa9",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/52584061764",
+    "durability": "time-limited; object archival not configured"
+  }
+}
