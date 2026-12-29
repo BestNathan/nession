@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 23,
-    "entries": 2415,
-    "references": 1517,
+    "entries": 2416,
+    "references": 1519,
     "unresolved": 0
   },
   "crates": [
@@ -9360,6 +9360,11 @@
     },
     {
       "file": "e2e/acceptance/cases/5719/SC-01/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/5777/SC-07/verify.cjs",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
     },
@@ -20538,7 +20543,7 @@
     },
     {
       "file": "crates/nession-workspace-tests/tests/integration/standalone.rs",
-      "line": 465,
+      "line": 469,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -20547,7 +20552,7 @@
     },
     {
       "file": "crates/nession-workspace-tests/tests/integration/standalone.rs",
-      "line": 493,
+      "line": 497,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -20556,7 +20561,7 @@
     },
     {
       "file": "crates/nession-workspace-tests/tests/integration/standalone.rs",
-      "line": 499,
+      "line": 503,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -20565,7 +20570,7 @@
     },
     {
       "file": "crates/nession-workspace-tests/tests/integration/standalone.rs",
-      "line": 508,
+      "line": 512,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -20574,7 +20579,7 @@
     },
     {
       "file": "crates/nession-workspace-tests/tests/integration/standalone.rs",
-      "line": 708,
+      "line": 712,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -20583,7 +20588,7 @@
     },
     {
       "file": "crates/nession-workspace-tests/tests/integration/standalone.rs",
-      "line": 904,
+      "line": 908,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -20592,7 +20597,7 @@
     },
     {
       "file": "crates/nession-workspace-tests/tests/integration/standalone.rs",
-      "line": 3917,
+      "line": 3921,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -20601,7 +20606,7 @@
     },
     {
       "file": "crates/nession-workspace-tests/tests/integration/standalone.rs",
-      "line": 4738,
+      "line": 4742,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -20610,7 +20615,7 @@
     },
     {
       "file": "crates/nession-workspace-tests/tests/integration/standalone.rs",
-      "line": 5927,
+      "line": 5931,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -20619,7 +20624,7 @@
     },
     {
       "file": "crates/nession-workspace-tests/tests/integration/standalone.rs",
-      "line": 6878,
+      "line": 6882,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -22994,6 +22999,15 @@
       "replacement": "serialized path string, not a resolved host resource"
     },
     {
+      "file": "e2e/acceptance/cases/5777/SC-07/verify.cjs",
+      "line": 29,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "read-only-tooling",
+      "reference": "const output = execFileSync(process.execPath, args, {",
+      "replacement": "read-only repository/tooling command"
+    },
+    {
       "file": "e2e/acceptance/cases/845/SC-16/verify.js",
       "line": 13,
       "kind": "process-spawn",
@@ -23049,16 +23063,25 @@
     },
     {
       "file": "e2e/tests/browser/mcp-apps-readonly-workspace.spec.ts",
-      "line": 20,
+      "line": 21,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "runtime-constant",
-      "reference": "const log = execFileSync('cargo', [",
+      "reference": "const protocolLog = execFileSync('cargo', [",
       "replacement": "E2E_* run-scoped constant from e2e/runtime.ts"
     },
     {
       "file": "e2e/tests/browser/mcp-apps-readonly-workspace.spec.ts",
-      "line": 36,
+      "line": 32,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "runtime-constant",
+      "reference": "const standaloneLog = execFileSync('cargo', [",
+      "replacement": "E2E_* run-scoped constant from e2e/runtime.ts"
+    },
+    {
+      "file": "e2e/tests/browser/mcp-apps-readonly-workspace.spec.ts",
+      "line": 49,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "runtime-constant",
@@ -23067,7 +23090,7 @@
     },
     {
       "file": "e2e/tests/browser/mcp-apps-readonly-workspace.spec.ts",
-      "line": 38,
+      "line": 51,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "runtime-constant",
@@ -23076,7 +23099,7 @@
     },
     {
       "file": "e2e/tests/browser/mcp-apps-readonly-workspace.spec.ts",
-      "line": 39,
+      "line": 52,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "runtime-constant",
@@ -23085,7 +23108,7 @@
     },
     {
       "file": "e2e/tests/browser/mcp-apps-readonly-workspace.spec.ts",
-      "line": 42,
+      "line": 55,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "runtime-constant",
@@ -23094,7 +23117,7 @@
     },
     {
       "file": "e2e/tests/browser/mcp-apps-readonly-workspace.spec.ts",
-      "line": 47,
+      "line": 60,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "runtime-constant",
@@ -23103,7 +23126,7 @@
     },
     {
       "file": "e2e/tests/browser/mcp-apps-readonly-workspace.spec.ts",
-      "line": 51,
+      "line": 64,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "runtime-constant",
@@ -23112,7 +23135,7 @@
     },
     {
       "file": "e2e/tests/browser/mcp-apps-readonly-workspace.spec.ts",
-      "line": 52,
+      "line": 65,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "runtime-constant",
@@ -23121,7 +23144,7 @@
     },
     {
       "file": "e2e/tests/browser/mcp-apps-readonly-workspace.spec.ts",
-      "line": 58,
+      "line": 71,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "runtime-constant",
@@ -23130,7 +23153,7 @@
     },
     {
       "file": "e2e/tests/browser/mcp-apps-readonly-workspace.spec.ts",
-      "line": 60,
+      "line": 73,
       "kind": "delete",
       "effect": "delete",
       "disposition": "runtime-constant",
@@ -23877,7 +23900,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 75,
+      "line": 76,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -23886,7 +23909,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 78,
+      "line": 79,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -23895,7 +23918,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 90,
+      "line": 91,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -23904,7 +23927,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 97,
+      "line": 98,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -23913,7 +23936,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 242,
+      "line": 243,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -23922,7 +23945,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 246,
+      "line": 247,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -23931,7 +23954,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 373,
+      "line": 374,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -23940,7 +23963,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 376,
+      "line": 377,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -23958,7 +23981,7 @@
     },
     {
       "file": "scripts/gate-staged-snapshot-selftest.mjs",
-      "line": 98,
+      "line": 99,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -23967,7 +23990,7 @@
     },
     {
       "file": "scripts/gate-staged-snapshot-selftest.mjs",
-      "line": 129,
+      "line": 130,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -23976,7 +23999,7 @@
     },
     {
       "file": "scripts/gate-staged-snapshot-selftest.mjs",
-      "line": 234,
+      "line": 235,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",

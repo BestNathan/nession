@@ -17,17 +17,30 @@ test('the source-bound packaged resource bytes match the wire descriptor', async
   test.setTimeout(300_000)
   const repo = path.dirname(web)
   const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim()
-  const log = execFileSync('cargo', [
+  const env = { ...process.env, NESSION_MCP_APPS_DIR: path.join(web, 'dist-mcp'), NESSION_MCP_APPS_SOURCE_SHA: sha }
+  const protocolLog = execFileSync('cargo', [
     'test', '-p', 'nession-mcp', '--test', 'integration',
     'mcp_apps_packaged',
   ], {
     cwd: repo,
     encoding: 'utf8',
-    env: { ...process.env, NESSION_MCP_APPS_DIR: path.join(web, 'dist-mcp'), NESSION_MCP_APPS_SOURCE_SHA: sha },
+    env,
     timeout: 280_000,
   })
-  expect(log).toContain('2 passed')
-  await testInfo.attach('packaged-resource-wire-receipt', { body: `source_sha=${sha}\n${log}`, contentType: 'text/plain' })
+  expect(protocolLog).toContain('mcp_apps_packaged_descriptors_and_resources_preserve_original_tools ... ok')
+  expect(protocolLog).toContain('1 passed')
+  const standaloneLog = execFileSync('cargo', [
+    'test', '-p', 'nession-workspace-tests', '--test', 'integration',
+    'mcp_apps_packaged',
+  ], {
+    cwd: repo,
+    encoding: 'utf8',
+    env,
+    timeout: 280_000,
+  })
+  expect(standaloneLog).toContain('mcp_apps_packaged_standalone_binary_serves_manifest_bytes ... ok')
+  expect(standaloneLog).toContain('1 passed')
+  await testInfo.attach('packaged-resource-wire-receipt', { body: `source_sha=${sha}\n${protocolLog}\n${standaloneLog}`, contentType: 'text/plain' })
 })
 
 test('Linux standalone OCI image contains the exact verified MCP app binary', async ({}, testInfo) => {

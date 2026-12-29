@@ -174,7 +174,8 @@ function policyFixture(t) {
     'scripts/ci/quality-plan-outputs.mjs','scripts/evidence/quality-attempt.mjs',
     'scripts/evidence/reader.mjs','scripts/evidence/bindings.mjs',
     'gates/run','gates/lib/common.sh','gates/lib/catalog.mjs','gates/lib/impact.mjs',
-    'gates/lib/scope.mjs','gates/lib/scope-rust.mjs','gates/lib/scope-web.mjs',workflow]) copy(file);
+    'gates/lib/scope.mjs','gates/lib/scope-rust.mjs','gates/lib/scope-web.mjs','gates/lib/scope-e2e.mjs',
+    'scripts/e2e-full-applicability.mjs',workflow]) copy(file);
   fs.cpSync(path.join(repository,'gates/checks'),path.join(dir,'gates/checks'),{recursive:true});
   fs.cpSync(path.join(repository,'gates/suites'),path.join(dir,'gates/suites'),{recursive:true});
   git(dir,'init','-q');

@@ -396,3 +396,49 @@ the exact registry pin, ordinary Quality execution and required main
 check contexts. The Issue close guard uses the same readback. This is a
 read-only historical audit of the retired registry: the locator file and its
 readers grant no live authorization and never write the branch.
+
+## Two-level impact scoping (#5777)
+
+Nession uses one canonical planner owner for both local hooks and remote CI:
+
+- **Level 1 (Gate selection)** — `gates/lib/impact.mjs` chooses `selectedIds`
+  for a verified `(base, head)` diff.
+- **Level 2 (in-Gate execution scope)** — `gates/lib/scope.mjs` seals a
+  digest-verified `executionScopes` (`nession.gate-scope.v1`) payload across:
+  - `gates/lib/scope-rust.mjs`: transitive `normal`/`build` reverse deps plus
+    1-hop `dev` reverse deps from `cargo metadata`, target-only routing for
+    `crates/<P>/tests/<target>.rs`, and workspace acyclicity enforcement via
+    `scripts/rust-test-route.mjs --validate`.
+  - `gates/lib/scope-web.mjs`: static TS/ESM/JSON/CSS reverse-import graph
+    (plus protocol contracts -> `web/src/generated/**`) and dynamic Vitest
+    `coverage.include` narrowing (W-A) with unchanged thresholds.
+  - `gates/lib/scope-e2e.mjs`: declarative domain-to-spec mapping validated
+    against `e2e/runner/test-catalog.cjs` plus core smoke
+    (`login`, `session-lifecycle`), failing closed to full on shared shell,
+    protocol, backend, runner, or unknown paths.
+
+### Fail-closed and override contract
+
+- `NESSION_GATE_SCOPE_FILE` points Gate checks at a sealed `nession.gate-scope.v1`
+  file (or CI `quality-impact.json` envelope). Missing, corrupt,
+  digest-mismatched, or `HEAD`-mismatched files always fail closed to
+  `mode: "full"` with an explicit reason.
+- Direct `./gates/run <gate-id>` without `NESSION_GATE_SCOPE_FILE` always
+  defaults to `mode: "full"`.
+- `NESSION_GATE_SCOPE_MODE=full` unconditionally overrides scoping and forces
+  full execution. Release workflows (`release-production.yml`,
+  `release-staging.yml`), `e2e-full-regression.yml`, and `ci-full-sweep.yml`
+  enforce `NESSION_GATE_SCOPE_MODE: full`, and `gates/suites/release.gates`
+  includes `web-coverage`.
+
+### Daily full sweep and Repository Health isolation
+
+- `CI / Quality Full Sweep` (`.github/workflows/ci-full-sweep.yml`, dispatched
+  daily by `schedules/ci-full-sweep.yaml` on the `scheduler` orphan branch)
+  runs forced-full Rust, Web, coverage, and health checks on `main` and emits
+  `execution_scope: "full"` Repository Health baseline artifacts.
+- Repository Health snapshots record `execution_scope` (`full` vs `scoped`);
+  `scoped` samples are isolated and never overwrite `full` totals or coverage
+  baselines (`scripts/collect-repo-health.mjs`,
+  `scripts/repository-health-latest.mjs`,
+  `scripts/repository-health-applicability.mjs`).
