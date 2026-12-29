@@ -356,11 +356,22 @@ impl WorkerWorkRef {
     }
 }
 
-/// Parse a canonical GitHub Issue reference key (`<owner>/<repo>#<positive_u64>`).
+/// Parse a canonical GitHub Issue reference key: either Worker V1 shorthand
+/// (`<owner>/<repo>#<positive_u64>`) or `#2541`'s canonical form
+/// (`<host>/<owner>/<repo>#<positive_u64>`).
 pub fn parse_github_issue_ref(ref_key: &str) -> Option<(String, String, u64)> {
     let trimmed = ref_key.trim();
     if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return None;
+    }
+    if let Ok(canonical) = crate::contracts::work::v1::canonicalize_github_issue_key(trimmed) {
+        let (repo_path, num_str) = canonical.split_once('#')?;
+        let mut parts = repo_path.split('/');
+        let _host = parts.next()?;
+        let owner = parts.next()?;
+        let repo = parts.next()?;
+        let number: u64 = num_str.parse().ok()?;
+        return Some((owner.to_string(), repo.to_string(), number));
     }
     let (repo_path, num_str) = trimmed.split_once('#')?;
     if num_str.is_empty() || !num_str.bytes().all(|b| b.is_ascii_digit()) {

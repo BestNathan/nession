@@ -19,7 +19,9 @@ import { envApi } from '@/capabilities/env';
 import { gitApi, githubApi } from '@/capabilities/git';
 import { sandboxApi } from '@/capabilities/sandbox';
 import { timersApi } from '@/capabilities/timers';
+import { workApi } from '@/capabilities/work';
 import { workersApi } from '@/capabilities/workers';
+import { createFixtureWorkEnvironment } from '@/app/fixture/fixtureWork';
 import { imagesApi } from '@/capabilities/images';
 import { fixtureAgyScenario, fixtureAgySurface, useFixtureAgySessionControl } from './fixtureAgy';
 import {
@@ -257,7 +259,25 @@ export function FixtureWorkspace() {
       })
     : null;
   const codingAgentReady = useFixtureCodingAgentInstall(codingAgent, agents);
-  const surfacesReady = capabilitySurfacesReady && agentProcessReady && codingAgentReady;
+  const [workEnv, setWorkEnv] = useState<ReturnType<typeof createFixtureWorkEnvironment> | null>(null);
+  useEffect(() => {
+    if (capability !== 'work') {
+      setWorkEnv(null);
+      return undefined;
+    }
+    const env = createFixtureWorkEnvironment(search, agents, sessions);
+    const uninstall = workApi.install(env.surface);
+    setWorkEnv(env);
+    return () => {
+      uninstall();
+      setWorkEnv(null);
+    };
+  }, [agents, capability, search, sessions]);
+  const surfacesReady =
+    capabilitySurfacesReady
+    && agentProcessReady
+    && codingAgentReady
+    && (capability !== 'work' || workEnv !== null);
   if (!surfacesReady) {
     // One frame, and only while the asked-for route's stub is being bound.
     return null;
@@ -272,6 +292,7 @@ export function FixtureWorkspace() {
     experience: 'web',
     facts,
     ...(aiScenario ? { activeCapabilityId: capability } : {}),
+    ...(workEnv ? { workRuntime: workEnv.runtime } : {}),
     onToolChange: () => {},
   };
   return (
@@ -332,6 +353,9 @@ function openedCapability(search: string): CapabilityId {
   }
   if (requested === 'timers') {
     return 'timers';
+  }
+  if (requested === 'work') {
+    return 'work';
   }
   if (requested === 'workers') {
     return 'workers';

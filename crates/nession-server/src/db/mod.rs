@@ -16,6 +16,7 @@ pub mod entities;
 mod images;
 pub mod migration;
 pub mod schema;
+mod work;
 pub mod worker;
 
 use anyhow::{Context, Result};
@@ -37,6 +38,7 @@ use sea_orm::{
 };
 use sea_orm_migration::MigratorTrait;
 use serde::{Deserialize, Serialize};
+pub use work::{InsertWorkBindingOutcome, NativeWorkRow, WorkBindingFilter, WorkSessionBindingRow};
 
 pub struct Database {
     conn: DatabaseConnection,

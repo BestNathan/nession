@@ -1,4 +1,4 @@
-import { Bot, Clock, FileCog, FileText, FolderKanban, Settings2, Shield, Sparkles, UserRound, type LucideIcon } from 'lucide-react';
+import { Bot, Briefcase, Clock, FileCog, FileText, FolderKanban, Settings2, Shield, Sparkles, UserRound, type LucideIcon } from 'lucide-react';
 import { agyView } from '@/capabilities/agy';
 import { chromeView } from '@/capabilities/chrome';
 import { claudeCodeView } from '@/capabilities/claude-code';
@@ -39,6 +39,7 @@ const WORKSPACE_VIEWS: readonly {
   { id: 'timers', icon: Clock },
   { id: 'workers', icon: Bot },
   { id: 'ai', icon: Sparkles, appScroll: 'bounded' },
+  { id: 'work', icon: Briefcase },
 ];
 
 /**

@@ -216,6 +216,10 @@ pub enum ResourceKey {
     Project(String),
     /// A Server-owned Timer definition and assignment, by `timer_id` (#3807).
     Timer(String),
+    /// A Native Work declaration, by `work_id` (#2541).
+    Work(String),
+    /// A Work–Session binding or WorkRef key lane (#2541).
+    WorkBinding(String),
     /// A Server-owned Worker template, by `worker_id` (#5770).
     Worker(String),
 }
@@ -227,6 +231,8 @@ impl std::fmt::Display for ResourceKey {
             Self::Env(id) => write!(f, "env:{id}"),
             Self::Project(id) => write!(f, "project:{id}"),
             Self::Timer(id) => write!(f, "timer:{id}"),
+            Self::Work(id) => write!(f, "work:{id}"),
+            Self::WorkBinding(id) => write!(f, "work-binding:{id}"),
             Self::Worker(id) => write!(f, "worker:{id}"),
         }
     }
@@ -412,6 +418,14 @@ mod tests {
         assert_eq!(
             ResourceKey::Project("project-1".to_string()).to_string(),
             "project:project-1"
+        );
+        assert_eq!(
+            ResourceKey::Work("work-1".to_string()).to_string(),
+            "work:work-1"
+        );
+        assert_eq!(
+            ResourceKey::WorkBinding("wb-1".to_string()).to_string(),
+            "work-binding:wb-1"
         );
     }
 }

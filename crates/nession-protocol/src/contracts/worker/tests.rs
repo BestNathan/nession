@@ -170,8 +170,13 @@ fn validates_work_refs_and_github_issue_parser() {
         parse_github_issue_ref("BestNathan/nession#5770"),
         Some(("BestNathan".to_string(), "nession".to_string(), 5770))
     );
+    assert_eq!(
+        parse_github_issue_ref("github.com/BestNathan/nession#5770"),
+        Some(("bestnathan".to_string(), "nession".to_string(), 5770))
+    );
     assert!(parse_github_issue_ref("BestNathan/nession#0").is_none());
     assert!(parse_github_issue_ref("BestNathan/nession/extra#1").is_none());
+    assert!(parse_github_issue_ref("github.com/a/b/c#1").is_none());
     assert!(parse_github_issue_ref("not-a-ref").is_none());
 }
 

@@ -1023,6 +1023,93 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn issue_and_detail_responses_canonicalize_to_pure_work_refs() {
+        use nession_protocol::contracts::work::v1::{canonicalize_work_ref, WorkRefKind};
+
+        let server = fake_github(vec![
+            FakeResponse::json(
+                200,
+                json!([{
+                    "number": 2541,
+                    "title": "Work V1",
+                    "state": "open",
+                    "user": { "login": "nathan" },
+                    "labels": [{ "name": "requirement", "color": "0e8a16" }],
+                    "assignees": [],
+                    "created_at": "2026-12-29T09:00:00Z",
+                    "updated_at": "2026-12-29T10:00:00Z",
+                    "html_url": "https://github.com/acme/repo/issues/2541"
+                }]),
+            ),
+            FakeResponse::json(
+                200,
+                json!({
+                    "number": 2541,
+                    "title": "Work V1",
+                    "state": "open",
+                    "user": { "login": "nathan" },
+                    "labels": [{ "name": "requirement", "color": "0e8a16" }],
+                    "assignees": [],
+                    "created_at": "2026-12-29T09:00:00Z",
+                    "updated_at": "2026-12-29T10:00:00Z",
+                    "html_url": "https://github.com/acme/repo/issues/2541",
+                    "body": "Pure reference body."
+                }),
+            ),
+            FakeResponse::json(404, json!({ "message": "Not Found" })),
+        ])
+        .await;
+        let dir = repository(Some("https://github.com/acme/repo.git"));
+        let environment = Arc::new(FakeSessionEnvironment::with_session_token(
+            "a1:dev",
+            "GITHUB_TOKEN",
+            "session-token",
+        ));
+        let ext = extension_with(&dir, server.base.clone(), environment);
+
+        let list = ext
+            .handle_command(
+                "github.issues",
+                json!({"session": "a1:dev", "owner": "evil", "repo": "spoofed"}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(list["state"], "ok", "{list}");
+        let raw_key = format!(
+            "{}/{}/{}#{}",
+            list["repository"]["host"].as_str().unwrap(),
+            list["repository"]["owner"].as_str().unwrap(),
+            list["repository"]["repo"].as_str().unwrap(),
+            list["issues"][0]["number"].as_u64().unwrap(),
+        );
+        let work_ref = canonicalize_work_ref(WorkRefKind::GithubIssue, &raw_key).unwrap();
+        assert_eq!(
+            work_ref.canonical_string(),
+            "github_issue:github.com/acme/repo#2541"
+        );
+
+        let detail = ext
+            .handle_command(
+                "github.issue-detail",
+                json!({"session": "a1:dev", "number": 2541}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(detail["state"], "ok", "{detail}");
+        assert_eq!(detail["issue"]["body"], "Pure reference body.");
+
+        let missing = ext
+            .handle_command(
+                "github.issue-detail",
+                json!({"session": "a1:dev", "number": 9999}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing["state"], "error");
+        assert_eq!(missing["code"], "not_found");
+    }
+
+    #[tokio::test]
     async fn a_malformed_request_is_a_typed_error_not_a_panic() {
         let dir = repository(None);
         let response = extension(&dir, None)

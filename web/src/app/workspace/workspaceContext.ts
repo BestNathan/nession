@@ -7,6 +7,7 @@ import type { FileOps } from '@/capabilities/files';
 import type { Agent, Session } from '@/types';
 import type { GitWorktree } from '@/capabilities/git';
 import type { FocusedProject, SessionProjectContext } from '@/product/project/types';
+import type { WorkRuntimeBridge } from '@/capabilities/work';
 
 export type Experience = CapsuleExperience;
 
@@ -19,7 +20,7 @@ export type Experience = CapsuleExperience;
  * absent: it draws the same view in both experiences, so its binding is
  * contributed whole by the capability instead.
  */
-export type WorkspaceViewId = 'files' | 'session' | 'agent' | 'env' | 'sandbox' | 'timers' | 'workers' | 'ai';
+export type WorkspaceViewId = 'files' | 'session' | 'agent' | 'env' | 'sandbox' | 'timers' | 'workers' | 'ai' | 'work';
 
 /**
  * What caused the Workspace to open, when something did.
@@ -67,6 +68,8 @@ export interface WorkspaceContext {
   sessionProject?: SessionProjectContext;
   /** Explicit navigation back to the active Session's Terminal surface (#5711). */
   onReturnToTerminal?: () => void;
+  /** Layer-safe cross-capability runtime bridge injected by app/ for Work V1 (#2541). */
+  workRuntime?: WorkRuntimeBridge;
 }
 
 

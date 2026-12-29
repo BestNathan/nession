@@ -6,6 +6,7 @@ import { FilesWebLayout } from './FilesWebLayout';
 import { EnvWebLayout } from './EnvWebLayout';
 import { SandboxWebLayout } from '@/capabilities/sandbox';
 import { TimersWebLayout } from '@/capabilities/timers';
+import { WorkWebLayout } from '@/capabilities/work';
 import { WorkersWebLayout } from '@/capabilities/workers';
 import { AiResourcesWebLayout } from '@/capabilities/ai-resources';
 import type { WorkspaceContext, WorkspaceViewId } from '@/app/workspace/workspaceContext';
@@ -66,5 +67,10 @@ export const WEB_WORKSPACE_VIEWS: Record<WorkspaceViewId, ComponentType<{ ctx: W
         <WorkspaceMasterDetail navigation={navigation}>{detail}</WorkspaceMasterDetail>
       )}
     />
+  ),
+  work: ({ ctx }) => (
+    <WorkspaceScrollRegion data-testid="work-web-scroll">
+      <WorkWebLayout ctx={ctx} />
+    </WorkspaceScrollRegion>
   ),
 };

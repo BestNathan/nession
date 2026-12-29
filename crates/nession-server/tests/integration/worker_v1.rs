@@ -12,7 +12,7 @@ use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
 use std::sync::Arc;
 
 #[tokio::test]
-async fn m022_workers_schema_has_no_external_body_columns_or_fk_cascades() {
+async fn m023_workers_schema_has_no_external_body_columns_or_fk_cascades() {
     let db = Database::new(":memory:").await.expect("open in-memory db");
 
     let binding_cols = db

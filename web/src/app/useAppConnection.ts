@@ -14,6 +14,7 @@ import { claudeCodeApi } from '@/capabilities/claude-code';
 import { commandsApi } from '@/capabilities/commands';
 import { sandboxApi, workspaceApi } from '@/capabilities/sandbox';
 import { timersApi } from '@/capabilities/timers';
+import { workApi } from '@/capabilities/work';
 import { workersApi } from '@/capabilities/workers';
 import { telemetryApi } from '@/capabilities/telemetry';
 import { mcpConfigApi, skillsApi } from '@/capabilities/ai-resources';
@@ -60,6 +61,7 @@ const SERVER_PLUGINS = [
   sandboxApi,
   workspaceApi,
   timersApi,
+  workApi,
   workersApi,
   telemetryApi,
   skillsApi,

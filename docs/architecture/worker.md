@@ -91,7 +91,7 @@ Defined in `crates/nession-protocol/src/contracts/worker/v1.rs`:
 Notification wire: `server.workers.changed` (identity, revision, and deleted
 flag only).
 
-## SQLite Persistence (`m022_workers`)
+## SQLite Persistence (`m023_workers`)
 
 - `workers` — reusable template definitions.
 - `worker_session_provenance` — composite PK `(session_id, instance_id)`, zero

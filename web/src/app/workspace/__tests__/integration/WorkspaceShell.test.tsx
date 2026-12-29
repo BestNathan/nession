@@ -79,6 +79,7 @@ describe('WorkspaceShell contextual capability presentation', () => {
       'workspace-tool-env',
       'workspace-tool-sandbox',
       'workspace-tool-timers',
+      'workspace-tool-work',
       'workspace-tool-workers',
       'workspace-tool-agy',
       'workspace-tool-claude-code',

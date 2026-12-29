@@ -175,7 +175,7 @@ macro_rules! server_routes {
             // message by value.
             let version = $crate::protocol::named_contract_version(&$msg.payload);
             match (msg_type.as_str(), version) {
-                $( ($wire, $version) => $body, )*
+                $( ($wire, $version) => Box::pin(async { $body }).await, )*
                 // Reachable for a message naming a `contract_version` no arm
                 // declares (#5581 SC-01). Refuse explicitly with the canonical
                 // `contract_not_supported` unit-scoped error rather than silently

@@ -29,6 +29,8 @@ import { AppAgentDetail } from '@/app/patterns/AppAgentDetail';
 import { AgentLifecycleDetail } from '@/product/agent/components/AgentLifecycleDetail';
 import { emptyAgentShell, type AgentShellProps } from '@/product/agent/types';
 import { useSessionProjectBinding } from '@/app/useSessionProjectBinding';
+import { buildWorkRuntimeBridge } from '@/app/workspace/workRuntime';
+import { useMemo } from 'react';
 
 export interface WorkspaceRegionProps {
   connectionStatus: ConnectionState;
@@ -188,6 +190,33 @@ function buildProjectDetailNodes(
   };
 }
 
+function buildSessionProjectContext({
+  selectedSession,
+  sessions,
+  projectShell,
+  onAssociate,
+  onOpenSession,
+}: {
+  selectedSession: Session | null;
+  sessions: Session[];
+  projectShell: ProjectShellProps;
+  onAssociate: (session: Session) => void;
+  onOpenSession: (session: Session) => void;
+}): { focusedProject: ReturnType<typeof resolveFocusedProject>; sessionProject: SessionProjectContext | undefined } {
+  const focusedProject = resolveFocusedProject(selectedSession, projectShell.projects, projectShell.loading);
+  const sessionProject = selectedSession
+    ? {
+        focusedProject,
+        relatedSessions: relatedSessionsFor(selectedSession, sessions),
+        onAssociate: () => onAssociate(selectedSession),
+        onOpenSession,
+        onProjectSettings: projectShell.onSettings,
+        onCreateProjectSession: projectShell.onCreateSession,
+      }
+    : undefined;
+  return { focusedProject, sessionProject };
+}
+
 export function WorkspaceRegion(props: WorkspaceRegionProps) {
   const {
     connectionStatus, agents, filteredSessions, sessions = filteredSessions, totalSessionCount, staleAgents, selectedId, clientSessionId,
@@ -208,21 +237,17 @@ export function WorkspaceRegion(props: WorkspaceRegionProps) {
   // narrow Web remains a drawer rather than a squeezed column.
   const isApp = resolveExperienceMode(isWide, experienceOverride) === 'app';
   const projectBinding = useSessionProjectBinding();
-  const focusedProject = resolveFocusedProject(
+  const { sessionProject } = buildSessionProjectContext({
     selectedSession,
-    projectShell.projects,
-    projectShell.loading,
+    sessions,
+    projectShell,
+    onAssociate: projectBinding.open,
+    onOpenSession: onSelect,
+  });
+  const workRuntime = useMemo(
+    () => buildWorkRuntimeBridge({ sessions, onOpenSession: onSelect, onRefreshSessions: onRefresh }),
+    [onRefresh, onSelect, sessions],
   );
-  const sessionProject: SessionProjectContext | undefined = selectedSession
-    ? {
-        focusedProject,
-        relatedSessions: relatedSessionsFor(selectedSession, sessions),
-        onAssociate: () => projectBinding.open(selectedSession),
-        onOpenSession: onSelect,
-        onProjectSettings: projectShell.onSettings,
-        onCreateProjectSession: projectShell.onCreateSession,
-      }
-    : undefined;
   const sessionProjectDialog = (
     <SessionProjectDialog
       session={projectBinding.target}
@@ -275,6 +300,7 @@ export function WorkspaceRegion(props: WorkspaceRegionProps) {
     onCreate,
     onOpenWorktreeSession,
     sessionProject,
+    workRuntime,
   };
 
   // The two experiences, named. Which one renders is the whole of this

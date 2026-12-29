@@ -4204,6 +4204,215 @@ wires: &["server.commands.update"],
                 >,
             )),
         },
+        // Work V1 (#2541): pure-reference Native Works and M:N Session bindings.
+        Unit {
+            owner: "core",
+            id: "server.work.list",
+            version: 1,
+            wires: &["server.work.list"],
+            decls: vec![
+                decl_of::<nession_protocol::contracts::work::v1::WorkListPayload>(cfg),
+                decl_of::<nession_protocol::contracts::work::v1::WorkListResponsePayload>(cfg),
+                decl_of::<nession_protocol::contracts::work::v1::NativeWork>(cfg),
+                decl_of::<nession_protocol::contracts::work::v1::NativeWorkStatus>(cfg),
+            ],
+            request: Some((
+                "WorkListCall",
+                nession_protocol::contracts::work::v1::WorkListPayload::inline,
+                schema_of::<nession_protocol::contracts::work::v1::WorkListPayload>,
+            )),
+            response: Some((
+                "WorkListReply",
+                nession_protocol::contracts::work::v1::WorkListResponsePayload::inline,
+                schema_of::<nession_protocol::contracts::work::v1::WorkListResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.work.get",
+            version: 1,
+            wires: &["server.work.get"],
+            decls: vec![
+                decl_of::<nession_protocol::contracts::work::v1::WorkGetPayload>(cfg),
+                decl_of::<nession_protocol::contracts::work::v1::WorkGetResponsePayload>(cfg),
+                decl_of::<nession_protocol::contracts::work::v1::NativeWork>(cfg),
+                decl_of::<nession_protocol::contracts::work::v1::NativeWorkStatus>(cfg),
+            ],
+            request: Some((
+                "WorkGetCall",
+                nession_protocol::contracts::work::v1::WorkGetPayload::inline,
+                schema_of::<nession_protocol::contracts::work::v1::WorkGetPayload>,
+            )),
+            response: Some((
+                "WorkGetReply",
+                nession_protocol::contracts::work::v1::WorkGetResponsePayload::inline,
+                schema_of::<nession_protocol::contracts::work::v1::WorkGetResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.work.create",
+            version: 1,
+            wires: &["server.work.create"],
+            decls: vec![
+                decl_of::<nession_protocol::contracts::work::v1::WorkCreatePayload>(cfg),
+                decl_of::<nession_protocol::contracts::work::v1::WorkCreateResponsePayload>(cfg),
+                decl_of::<nession_protocol::contracts::work::v1::NativeWork>(cfg),
+                decl_of::<nession_protocol::contracts::work::v1::NativeWorkStatus>(cfg),
+            ],
+            request: Some((
+                "WorkCreateCall",
+                nession_protocol::contracts::work::v1::WorkCreatePayload::inline,
+                schema_of::<nession_protocol::contracts::work::v1::WorkCreatePayload>,
+            )),
+            response: Some((
+                "WorkCreateReply",
+                nession_protocol::contracts::work::v1::WorkCreateResponsePayload::inline,
+                schema_of::<nession_protocol::contracts::work::v1::WorkCreateResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.work.update",
+            version: 1,
+            wires: &["server.work.update"],
+            decls: vec![
+                decl_of::<nession_protocol::contracts::work::v1::WorkUpdatePayload>(cfg),
+                decl_of::<nession_protocol::contracts::work::v1::WorkUpdateResponsePayload>(cfg),
+                decl_of::<nession_protocol::contracts::work::v1::NativeWork>(cfg),
+                decl_of::<nession_protocol::contracts::work::v1::NativeWorkStatus>(cfg),
+            ],
+            request: Some((
+                "WorkUpdateCall",
+                nession_protocol::contracts::work::v1::WorkUpdatePayload::inline,
+                schema_of::<nession_protocol::contracts::work::v1::WorkUpdatePayload>,
+            )),
+            response: Some((
+                "WorkUpdateReply",
+                nession_protocol::contracts::work::v1::WorkUpdateResponsePayload::inline,
+                schema_of::<nession_protocol::contracts::work::v1::WorkUpdateResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.work.delete",
+            version: 1,
+            wires: &["server.work.delete"],
+            decls: vec![
+                decl_of::<nession_protocol::contracts::work::v1::WorkDeletePayload>(cfg),
+                decl_of::<nession_protocol::contracts::work::v1::WorkDeleteResponsePayload>(cfg),
+            ],
+            request: Some((
+                "WorkDeleteCall",
+                nession_protocol::contracts::work::v1::WorkDeletePayload::inline,
+                schema_of::<nession_protocol::contracts::work::v1::WorkDeletePayload>,
+            )),
+            response: Some((
+                "WorkDeleteReply",
+                nession_protocol::contracts::work::v1::WorkDeleteResponsePayload::inline,
+                schema_of::<nession_protocol::contracts::work::v1::WorkDeleteResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.work.binding.list",
+            version: 1,
+            wires: &["server.work.binding.list"],
+            decls: vec![
+                decl_of::<nession_protocol::contracts::work::v1::WorkBindingListPayload>(cfg),
+                decl_of::<nession_protocol::contracts::work::v1::WorkBindingListResponsePayload>(
+                    cfg,
+                ),
+                decl_of::<nession_protocol::contracts::work::v1::WorkSessionBinding>(cfg),
+                decl_of::<nession_protocol::contracts::work::v1::WorkRefKind>(cfg),
+                decl_of::<nession_protocol::contracts::work::v1::WorkRelationState>(cfg),
+                decl_of::<nession_protocol::contracts::work::v1::WorkDispatchMeta>(cfg),
+            ],
+            request: Some((
+                "WorkBindingListCall",
+                nession_protocol::contracts::work::v1::WorkBindingListPayload::inline,
+                schema_of::<nession_protocol::contracts::work::v1::WorkBindingListPayload>,
+            )),
+            response: Some((
+                "WorkBindingListReply",
+                nession_protocol::contracts::work::v1::WorkBindingListResponsePayload::inline,
+                schema_of::<nession_protocol::contracts::work::v1::WorkBindingListResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.work.binding.create",
+            version: 1,
+            wires: &["server.work.binding.create"],
+            decls: vec![
+                decl_of::<nession_protocol::contracts::work::v1::WorkBindingCreatePayload>(cfg),
+                decl_of::<nession_protocol::contracts::work::v1::WorkBindingCreateResponsePayload>(
+                    cfg,
+                ),
+                decl_of::<nession_protocol::contracts::work::v1::WorkSessionBinding>(cfg),
+                decl_of::<nession_protocol::contracts::work::v1::WorkRefKind>(cfg),
+                decl_of::<nession_protocol::contracts::work::v1::WorkRelationState>(cfg),
+                decl_of::<nession_protocol::contracts::work::v1::WorkDispatchMeta>(cfg),
+            ],
+            request: Some((
+                "WorkBindingCreateCall",
+                nession_protocol::contracts::work::v1::WorkBindingCreatePayload::inline,
+                schema_of::<nession_protocol::contracts::work::v1::WorkBindingCreatePayload>,
+            )),
+            response: Some((
+                "WorkBindingCreateReply",
+                nession_protocol::contracts::work::v1::WorkBindingCreateResponsePayload::inline,
+                schema_of::<nession_protocol::contracts::work::v1::WorkBindingCreateResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.work.binding.update",
+            version: 1,
+            wires: &["server.work.binding.update"],
+            decls: vec![
+                decl_of::<nession_protocol::contracts::work::v1::WorkBindingUpdatePayload>(cfg),
+                decl_of::<nession_protocol::contracts::work::v1::WorkBindingUpdateResponsePayload>(
+                    cfg,
+                ),
+                decl_of::<nession_protocol::contracts::work::v1::WorkSessionBinding>(cfg),
+                decl_of::<nession_protocol::contracts::work::v1::WorkRefKind>(cfg),
+                decl_of::<nession_protocol::contracts::work::v1::WorkRelationState>(cfg),
+                decl_of::<nession_protocol::contracts::work::v1::WorkDispatchMeta>(cfg),
+            ],
+            request: Some((
+                "WorkBindingUpdateCall",
+                nession_protocol::contracts::work::v1::WorkBindingUpdatePayload::inline,
+                schema_of::<nession_protocol::contracts::work::v1::WorkBindingUpdatePayload>,
+            )),
+            response: Some((
+                "WorkBindingUpdateReply",
+                nession_protocol::contracts::work::v1::WorkBindingUpdateResponsePayload::inline,
+                schema_of::<nession_protocol::contracts::work::v1::WorkBindingUpdateResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.work.binding.delete",
+            version: 1,
+            wires: &["server.work.binding.delete"],
+            decls: vec![
+                decl_of::<nession_protocol::contracts::work::v1::WorkBindingDeletePayload>(cfg),
+                decl_of::<nession_protocol::contracts::work::v1::WorkBindingDeleteResponsePayload>(
+                    cfg,
+                ),
+            ],
+            request: Some((
+                "WorkBindingDeleteCall",
+                nession_protocol::contracts::work::v1::WorkBindingDeletePayload::inline,
+                schema_of::<nession_protocol::contracts::work::v1::WorkBindingDeletePayload>,
+            )),
+            response: Some((
+                "WorkBindingDeleteReply",
+                nession_protocol::contracts::work::v1::WorkBindingDeleteResponsePayload::inline,
+                schema_of::<nession_protocol::contracts::work::v1::WorkBindingDeleteResponsePayload>,
+            )),
+        },
         // Global EROFS Image Manager (#3022). The descriptor is self-contained:
         // its source, packaging and status travel with every reply.
         Unit {

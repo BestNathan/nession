@@ -271,8 +271,11 @@ export function validateWorkRefInput(kind: WorkerWorkRefKind, refKey: string): s
   if (kind === 'native' && (!key.startsWith('work-') || key.length <= 5)) {
     return 'Native Work reference must start with "work-".';
   }
-  if (kind === 'github_issue' && !/^[^/\s]+\/[^/\s]+#[1-9]\d*$/.test(key)) {
-    return 'GitHub Issue reference must match "<owner>/<repo>#<number>".';
+  if (
+    kind === 'github_issue' &&
+    !/^(?:[^/\s]+\/)?[^/\s]+\/[^/\s]+#[1-9]\d*$/.test(key)
+  ) {
+    return 'GitHub Issue reference must match "<owner>/<repo>#<number>" or "<host>/<owner>/<repo>#<number>".';
   }
   return null;
 }

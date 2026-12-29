@@ -11,6 +11,8 @@ import { WIRE as RUN_WIRE } from '@/generated/protocol/core/server-worker-run/v1
 import { WIRE as UPDATE_WIRE } from '@/generated/protocol/core/server-worker-update/v1';
 import { workersApi, type WorkerDefinition } from '../../WorkerPlugin';
 import { WorkersWorkspace } from '../../components/WorkersWorkspace';
+import { WorkersWebLayout } from '../../components/WorkersWebLayout';
+import { WorkersAppLayout } from '../../components/WorkersAppLayout';
 import { WorkerDispatchTrigger } from '../../components/WorkerDispatchTrigger';
 
 function sampleWorker(): WorkerDefinition {
@@ -256,5 +258,43 @@ describe('WorkersWorkspace', () => {
     await screen.findByTestId('worker-run-binding-receipt');
     expect(lastRequest?.type).toBe(RUN_WIRE);
     expect(onLaunched).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByTestId('worker-run-locked-work')).toBeNull());
+  });
+
+  it('covers WorkersWebLayout, WorkersAppLayout, list search/filter, and WorkerForm fields', async () => {
+    const { unmount } = render(
+      <RefreshProvider>
+        <WorkersWebLayout ctx={makeCtx('web')} />
+      </RefreshProvider>,
+    );
+    await screen.findByText('PR Reviewer');
+
+    const search = screen.getByTestId('worker-search-input');
+    fireEvent.change(search, { target: { value: 'no-match' } });
+    await screen.findByTestId('worker-list-empty');
+    fireEvent.change(search, { target: { value: '' } });
+    await screen.findByText('PR Reviewer');
+
+    fireEvent.click(screen.getByTestId('worker-create-button'));
+    fireEvent.click(screen.getByTestId('worker-target-project'));
+    fireEvent.click(screen.getByTestId('worker-env-replace'));
+    fireEvent.change(screen.getByTestId('worker-draft-name'), { target: { value: 'Proj Bot' } });
+    fireEvent.change(screen.getByTestId('worker-draft-project-id'), {
+      target: { value: 'project-123e4567-e89b-42d3-a456-426614174000' },
+    });
+    fireEvent.change(screen.getByTestId('worker-draft-env-files'), {
+      target: { value: 'claude.env' },
+    });
+    fireEvent.click(screen.getByTestId('worker-form-submit'));
+    await waitFor(() => expect(screen.getByTestId('worker-detail-title')).toHaveTextContent('Proj Bot'));
+    unmount();
+
+    render(
+      <RefreshProvider>
+        <WorkersAppLayout ctx={makeCtx('app')} depth={{ setPush: vi.fn() }} />
+      </RefreshProvider>,
+    );
+    await screen.findByText('PR Reviewer');
   });
 });

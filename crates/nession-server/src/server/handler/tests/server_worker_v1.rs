@@ -695,29 +695,16 @@ async fn worker_run_direct_mode_with_native_work_and_interactive_tui() {
         .connection()
         .execute_raw(Statement::from_sql_and_values(
             DatabaseBackend::Sqlite,
-            "CREATE TABLE IF NOT EXISTS native_works (
-                work_id TEXT PRIMARY KEY,
-                title TEXT NOT NULL,
-                description TEXT NOT NULL,
-                status TEXT NOT NULL,
-                project_id TEXT NULL
-            )",
-            vec![],
-        ))
-        .await
-        .unwrap();
-    deps.db
-        .connection()
-        .execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Sqlite,
-            "INSERT INTO native_works (work_id, title, description, status, project_id)
-             VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO native_works (work_id, title, description, status, project_id, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
             vec![
                 "work-native-1".into(),
                 "Triage Alerts".into(),
                 "Inspect error spikes".into(),
                 "open".into(),
                 sea_orm::Value::String(None),
+                1_i64.into(),
+                1_i64.into(),
             ],
         ))
         .await

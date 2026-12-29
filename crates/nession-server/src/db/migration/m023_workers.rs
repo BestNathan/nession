@@ -1,6 +1,6 @@
-//! Worker V1 SQLite schema (#5770): reusable `workers` definitions,
-//! durable `worker_session_provenance`, and `#2541`-compatible pure-reference
-//! `work_session_bindings` (no FK cascades, zero external Work body caching).
+//! Worker V1 SQLite schema (#5770): reusable `workers` definitions and
+//! durable `worker_session_provenance` (no FK cascades; `work_session_bindings`
+//! and `native_works` are owned by `m022_work_v1` from `#2541`).
 
 use sea_orm_migration::prelude::*;
 
@@ -148,128 +148,10 @@ impl MigrationTrait for Migration {
             )
             .await?;
 
-        // Pure-reference M:N Work <-> Session bindings matching #2541's exact
-        // schema (`if_not_exists` so merging #2541 causes zero conflict).
-        // Zero external Work titles, bodies, states, labels, or URLs stored.
-        manager
-            .create_table(
-                Table::create()
-                    .table(WorkSessionBindings::Table)
-                    .if_not_exists()
-                    .col(
-                        ColumnDef::new(WorkSessionBindings::BindingId)
-                            .string()
-                            .not_null()
-                            .primary_key(),
-                    )
-                    .col(
-                        ColumnDef::new(WorkSessionBindings::WorkRefKind)
-                            .string()
-                            .not_null(),
-                    )
-                    .col(
-                        ColumnDef::new(WorkSessionBindings::WorkRefKey)
-                            .string()
-                            .not_null(),
-                    )
-                    .col(
-                        ColumnDef::new(WorkSessionBindings::AgentId)
-                            .string()
-                            .not_null(),
-                    )
-                    .col(
-                        ColumnDef::new(WorkSessionBindings::SessionId)
-                            .string()
-                            .not_null(),
-                    )
-                    .col(
-                        ColumnDef::new(WorkSessionBindings::InstanceId)
-                            .string()
-                            .not_null(),
-                    )
-                    .col(
-                        ColumnDef::new(WorkSessionBindings::RelationState)
-                            .string()
-                            .not_null()
-                            .default("active"),
-                    )
-                    .col(
-                        ColumnDef::new(WorkSessionBindings::SortOrder)
-                            .integer()
-                            .null(),
-                    )
-                    .col(
-                        ColumnDef::new(WorkSessionBindings::DispatchMetaJson)
-                            .text()
-                            .null(),
-                    )
-                    .col(
-                        ColumnDef::new(WorkSessionBindings::BoundAt)
-                            .big_integer()
-                            .not_null(),
-                    )
-                    .col(
-                        ColumnDef::new(WorkSessionBindings::UpdatedAt)
-                            .big_integer()
-                            .not_null(),
-                    )
-                    .to_owned(),
-            )
-            .await?;
-
-        manager
-            .create_index(
-                Index::create()
-                    .if_not_exists()
-                    .name("idx_work_session_bindings_unique_incarnation")
-                    .table(WorkSessionBindings::Table)
-                    .unique()
-                    .col(WorkSessionBindings::WorkRefKind)
-                    .col(WorkSessionBindings::WorkRefKey)
-                    .col(WorkSessionBindings::AgentId)
-                    .col(WorkSessionBindings::SessionId)
-                    .col(WorkSessionBindings::InstanceId)
-                    .to_owned(),
-            )
-            .await?;
-
-        manager
-            .create_index(
-                Index::create()
-                    .if_not_exists()
-                    .name("idx_work_session_bindings_work_ref")
-                    .table(WorkSessionBindings::Table)
-                    .col(WorkSessionBindings::WorkRefKind)
-                    .col(WorkSessionBindings::WorkRefKey)
-                    .to_owned(),
-            )
-            .await?;
-
-        manager
-            .create_index(
-                Index::create()
-                    .if_not_exists()
-                    .name("idx_work_session_bindings_session_incarnation")
-                    .table(WorkSessionBindings::Table)
-                    .col(WorkSessionBindings::AgentId)
-                    .col(WorkSessionBindings::SessionId)
-                    .col(WorkSessionBindings::InstanceId)
-                    .to_owned(),
-            )
-            .await?;
-
         Ok(())
     }
 
     async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        manager
-            .drop_table(
-                Table::drop()
-                    .table(WorkSessionBindings::Table)
-                    .if_exists()
-                    .to_owned(),
-            )
-            .await?;
         manager
             .drop_table(
                 Table::drop()
@@ -319,20 +201,4 @@ enum WorkerSessionProvenance {
     WorkRefKind,
     WorkRefKey,
     CreatedAtMs,
-}
-
-#[derive(DeriveIden)]
-enum WorkSessionBindings {
-    Table,
-    BindingId,
-    WorkRefKind,
-    WorkRefKey,
-    AgentId,
-    SessionId,
-    InstanceId,
-    RelationState,
-    SortOrder,
-    DispatchMetaJson,
-    BoundAt,
-    UpdatedAt,
 }
