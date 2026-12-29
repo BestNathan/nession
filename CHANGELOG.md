@@ -2116,3 +2116,10 @@
 - Categories: architecture, build-cache, gates, rust, worktree
 - Reason: Record #5762 (PR #5765, main b8f4ecf172d9bca2b11c6683a0915739df691031): controlled 3-repeat cross-worktree sccache benchmark receipts (9791b4185a), durable short $socket_dir/tmp daemon TMPDIR fix, 25G default cache budget, check-coverage.sh CARGO_INCREMENTAL=0 default, read-only status utilization/stale-socket/hit-rate observability, and linked-worktree SessionStart opt-in (M1–M5; M6 deferred)
 - Source: https://github.com/BestNathan/nession/issues/5762
+
+## 2026-12-29T08:32:39Z | update | Native Antigravity CLI extension and transcript contract
+- Path: topics/engineering/native-antigravity-cli-extension-and-transcript-contract.md
+- Topic: engineering
+- Categories: agent, architecture, protocol, session, identity, ownership, security, web
+- Reason: Record #5769 (PR #5775, main aed140c235a185da742ca453e36e85799bd0426c): align AGY 1.6.x transcript and conversation metadata mapping with canonical Coding Agent read model (positional MODEL|GENERIC ToolResult pairing, double-JSON args unwrapping, USER_INPUT/SYSTEM_MESSAGE/CHECKPOINT/ERROR_MESSAGE/thinking 1=B/2=B/3=B decisions, cache/conversation_metadata.json + local-to-UTC CLI MODIFIED fusion, 512 KiB bounded semantic parse ceiling, KNOWN_TRAJECTORY_KEYS parity, and V3 ToolCall SafeParameterEntry expansion)
+- Source: https://github.com/BestNathan/nession/issues/5769
