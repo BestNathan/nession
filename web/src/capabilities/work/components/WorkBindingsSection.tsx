@@ -15,6 +15,7 @@ import type { WorkDispatchMeta, WorkRelationState, WorkSessionBinding } from '..
 import type { WorkRef } from '../model/workRef';
 import type { WorkRuntimeBridge } from '../model/types';
 import { WorkDispatchPanel, type WorkDispatchPanelMode } from './WorkDispatchPanel';
+import { WorkerDispatchTrigger } from '@/capabilities/workers';
 import {
   WORK_CARD_CLASS,
   WORK_EMPTY_CLASS,
@@ -50,6 +51,7 @@ export interface WorkBindingsSectionProps {
   onUpdateRelationState: (binding: WorkSessionBinding, next: WorkRelationState) => Promise<void>;
   onUnbind: (bindingId: string) => Promise<void>;
   onOpenSession?: (session: Session) => void;
+  onWorkerLaunched?: () => void;
 }
 
 function AssociatedSessionRow({
@@ -64,6 +66,7 @@ function AssociatedSessionRow({
   onUpdateRelationState: (binding: WorkSessionBinding, next: WorkRelationState) => Promise<void>;
   onUnbind: (bindingId: string) => Promise<void>;
   onOpenSession?: (session: Session) => void;
+  onWorkerLaunched?: () => void;
 }) {
   return (
     <div
@@ -136,7 +139,7 @@ export function WorkBindingsSection(props: WorkBindingsSectionProps) {
   const {
     workRef, workTitle, workDescription, bindings, sessions, agents, activeSession,
     runtime, panelMode, onPanelModeChange, onBindExisting, onCreateAndBindSession,
-    onDispatchComplete, onUpdateRelationState, onUnbind, onOpenSession,
+    onDispatchComplete, onUpdateRelationState, onUnbind, onOpenSession, onWorkerLaunched,
   } = props;
   return (
     <section className="flex flex-col gap-[var(--nession-shell-space-3)]" aria-label="Associated Sessions">
@@ -153,6 +156,20 @@ export function WorkBindingsSection(props: WorkBindingsSectionProps) {
             <Plus className={WORK_ICON_SM} aria-hidden />
             New Session
           </Button>
+          <WorkerDispatchTrigger
+            work={{
+              workRef: {
+                kind: workRef.work_ref_kind,
+                ref_key: workRef.work_ref_key,
+              },
+              title: workTitle,
+              summary: workDescription ? workDescription.slice(0, 240) : undefined,
+            }}
+            sourceSessionId={activeSession?.session_id}
+            onLaunched={() => {
+              onWorkerLaunched?.();
+            }}
+          />
           <Button type="button" variant="default" size="sm" data-testid="work-action-dispatch" onClick={() => onPanelModeChange(panelMode === 'dispatch' ? null : 'dispatch')}>
             <Sparkles className={WORK_ICON_SM} aria-hidden />
             Dispatch Agent

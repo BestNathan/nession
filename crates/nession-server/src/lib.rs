@@ -13,6 +13,7 @@ pub mod sandbox_policy;
 pub mod server;
 pub mod telemetry;
 pub mod timer;
+pub mod worker;
 
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};

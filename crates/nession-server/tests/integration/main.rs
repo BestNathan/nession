@@ -28,6 +28,7 @@ mod timer_execution;
 mod timer_session_executor;
 mod websocket;
 mod work_v1;
+mod worker_v1;
 
 // ── Shared helpers ───────────────────────────────────────────────────────────
 

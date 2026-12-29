@@ -20,6 +20,7 @@ import { gitApi, githubApi } from '@/capabilities/git';
 import { sandboxApi } from '@/capabilities/sandbox';
 import { timersApi } from '@/capabilities/timers';
 import { workApi } from '@/capabilities/work';
+import { workersApi } from '@/capabilities/workers';
 import { createFixtureWorkEnvironment } from '@/app/fixture/fixtureWork';
 import { imagesApi } from '@/capabilities/images';
 import { fixtureAgyScenario, fixtureAgySurface, useFixtureAgySessionControl } from './fixtureAgy';
@@ -42,6 +43,7 @@ import { fixtureTranscriptsSurface } from './fixtureTranscripts';
 import { fixtureEnvSurface } from './fixtureEnv';
 import { fixtureSandboxSurface } from './fixtureSandbox';
 import { fixtureTimersSurface } from './fixtureTimers';
+import { fixtureWorkersSurface } from './fixtureWorkers';
 import { installWorkspaceSurface } from './fixtureWorkspaces';
 import { fixtureFileOps } from './fixtureFileOps';
 import { fixtureGitSurface } from './fixtureGit';
@@ -355,6 +357,9 @@ function openedCapability(search: string): CapabilityId {
   if (requested === 'work') {
     return 'work';
   }
+  if (requested === 'workers') {
+    return 'workers';
+  }
   if (requested === 'images') {
     return 'images';
   }
@@ -394,6 +399,10 @@ function installSandboxSurface(search: string): () => void {
 /** Bind the Timer Workspace Server stub (#3810). */
 function installTimersSurface(search: string): () => void {
   return timersApi.install(fixtureTimersSurface(search));
+}
+
+function installWorkersSurface(search: string): () => void {
+  return workersApi.install(fixtureWorkersSurface(search));
 }
 
 /** Bind the Agent Workspace registry stub (#3407, #3408). */
@@ -488,6 +497,11 @@ function useFixtureCapabilitySurfaces(search: string, capability: CapabilityId):
   const envReady = useFixtureSurface(capability === 'env', search, installEnvSurface);
   const sandboxReady = useFixtureSurface(capability === 'sandbox', search, installSandboxSurface);
   const timersReady = useFixtureSurface(capability === 'timers', search, installTimersSurface);
+  const workersReady = useFixtureSurface(
+    capability === 'workers' || capability === 'git',
+    search,
+    installWorkersSurface,
+  );
   const imagesReady = useFixtureSurface(
     capability === 'images' || capability === 'sandbox',
     search,
@@ -519,6 +533,7 @@ function useFixtureCapabilitySurfaces(search: string, capability: CapabilityId):
     envReady,
     sandboxReady,
     timersReady,
+    workersReady,
     imagesReady,
     workspacesReady,
   ].every(Boolean);

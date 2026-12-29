@@ -3703,6 +3703,7 @@ p2p_routes! { ctx, msg_type, payload_value;
                                 // Agent's dedicated level wire (#3804); this
                                 // direct view has no coordinator snapshot.
                                 activity: None,
+                                worker_provenance: None,
                                 last_activity: chrono::Utc::now().to_rfc3339(),
                             }
                         })
@@ -3742,6 +3743,7 @@ p2p_routes! { ctx, msg_type, payload_value;
                                             project_id: None,
                                             project_revision: None,
                                             activity: None,
+                                            worker_provenance: None,
                                             last_activity: chrono::Utc::now().to_rfc3339(),
                                         });
                                     }

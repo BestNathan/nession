@@ -119,6 +119,12 @@ The tmux Session environment is shared by the Session and is the initial
 environment for processes created later. It is never presented as evidence
 that an already-running process changed.
 
+Reusable **Worker** templates (#5770) intentionally exclude `model` and
+`account_ref` fields and delegate model selection, account selection, and
+credentials exclusively to Session Environment Bindings via `env_selection`
+(`inherit_project` on Project targets or `replace`). See
+[worker.md](worker.md).
+
 ## Effective environment observation (#4711)
 
 The binding wire is deliberately value-free. A user who needs to know what the

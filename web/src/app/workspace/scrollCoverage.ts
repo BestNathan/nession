@@ -334,6 +334,15 @@ export const APP_WORKSPACE_SCROLL_COVERAGE: readonly WorkspaceScrollCoverageEntr
     ],
   },
   {
+    capability: 'workers',
+    routes: [
+      { route: 'list', mode: 'document', scrollers: PAGE, scenario: 'fixture-app/workers' },
+      { route: 'detail', mode: 'document', scrollers: PAGE, scenario: 'fixture-app/workers-detail' },
+      { route: 'form', mode: 'document', scrollers: PAGE, scenario: 'fixture-app/workers-form' },
+      { route: 'run', mode: 'document', scrollers: PAGE, scenario: 'fixture-app/workers-run' },
+    ],
+  },
+  {
     capability: 'coding-agent',
     routes: [
       {

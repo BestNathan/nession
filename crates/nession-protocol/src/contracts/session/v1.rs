@@ -1882,6 +1882,10 @@ pub struct WebSessionInfo {
     /// provider scans.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coding_agent_binding: Option<SessionCodingAgentBindingProjection>,
+    /// Optional durable Worker provenance recorded when this Session was
+    /// launched by a Worker (#5770).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_provenance: Option<crate::contracts::worker::v1::SessionWorkerProvenance>,
     pub last_activity: String,
 }
 

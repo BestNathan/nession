@@ -268,6 +268,7 @@ export function WorkDetailView(props: WorkDetailViewProps) {
         onUpdateRelationState={props.onUpdateRelationState}
         onUnbind={props.onUnbind}
         onOpenSession={props.onOpenSession}
+        onWorkerLaunched={props.onRefresh}
       />
     </div>
   );

@@ -17,6 +17,7 @@ mod images;
 pub mod migration;
 pub mod schema;
 mod work;
+pub mod worker;
 
 use anyhow::{Context, Result};
 use entities::{

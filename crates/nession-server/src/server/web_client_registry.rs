@@ -47,6 +47,9 @@ pub const SESSION_ENV_CHANGED: &str = "server.session.env.changed";
 /// Carries identity, epoch, revision and coarse status only — never secrets or
 /// executor config payloads.
 pub const TIMERS_CHANGED: &str = "server.timers.changed";
+/// A Server-owned Worker template changed (#5770). Carries identity,
+/// revision, and deletion flag only — never prompts or secrets.
+pub const WORKERS_CHANGED: &str = "server.workers.changed";
 
 /// The connection's ownership of one broadcast forwarder task.
 ///
@@ -267,6 +270,34 @@ impl WebClientRegistry {
             nession_protocol::contracts::session::v1::SessionCodingAgentBindingProjection,
         >,
     ) {
+        let empty_provenance = std::collections::HashMap::new();
+        self.broadcast_sessions_changed_with_projections(
+            session_registry,
+            project_memberships,
+            coding_agent_bindings,
+            &empty_provenance,
+        )
+        .await;
+    }
+
+    /// Same as [`Self::broadcast_sessions_changed_with_bindings`], also
+    /// attaching batch-queried durable Worker provenance (#5770).
+    pub async fn broadcast_sessions_changed_with_projections(
+        &self,
+        session_registry: Arc<crate::registry::SessionRegistry>,
+        project_memberships: &std::collections::HashMap<
+            String,
+            crate::registry::SessionProjectMembership,
+        >,
+        coding_agent_bindings: &std::collections::HashMap<
+            String,
+            nession_protocol::contracts::session::v1::SessionCodingAgentBindingProjection,
+        >,
+        worker_provenances: &std::collections::HashMap<
+            (String, String),
+            nession_protocol::contracts::worker::v1::SessionWorkerProvenance,
+        >,
+    ) {
         let sessions = session_registry.list().await;
         let timestamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -277,10 +308,14 @@ impl WebClientRegistry {
                 .instance_id
                 .as_deref()
                 .and_then(|id| coding_agent_bindings.get(id));
-            crate::server::handler::session_to_json_with_binding(
+            let provenance = session.instance_id.as_deref().and_then(|iid| {
+                worker_provenances.get(&(session.session_id.clone(), iid.to_string()))
+            });
+            crate::server::handler::session_to_json_with_projections(
                 session,
                 project_memberships.get(&session.session_id),
                 binding,
+                provenance,
             )
         };
         let full_sessions: Vec<_> = sessions.iter().map(project_row).collect();
@@ -409,6 +444,26 @@ impl WebClientRegistry {
                 self.send_event(BroadcastEvent::Raw(json));
             }
             Err(e) => error!("Failed to serialize {TIMERS_CHANGED}: {e}"),
+        }
+    }
+
+    pub fn broadcast_workers_changed(&self, worker_id: &str, revision: Option<u64>, deleted: bool) {
+        let payload = serde_json::json!({
+            "msg_type": WORKERS_CHANGED,
+            "id": "",
+            "timestamp": std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs(),
+            "payload": {
+                "worker_id": worker_id,
+                "revision": revision,
+                "deleted": deleted,
+            },
+        });
+        match serde_json::to_string(&payload) {
+            Ok(json) => self.broadcast(json),
+            Err(e) => error!("Failed to serialize {WORKERS_CHANGED}: {e}"),
         }
     }
 

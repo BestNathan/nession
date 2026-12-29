@@ -119,6 +119,17 @@ pub(super) fn work_by_id(payload: &Value) -> ResourceKey {
     )
 }
 
+/// The Server-owned Worker a payload names by its `worker_id` (#5770).
+pub(super) fn worker_by_id(payload: &Value) -> ResourceKey {
+    ResourceKey::Worker(
+        payload
+            .get("worker_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+    )
+}
+
 /// The Work–Session binding a payload names by `binding_id` (#2541).
 pub(super) fn work_binding_by_id(payload: &Value) -> ResourceKey {
     ResourceKey::WorkBinding(
@@ -142,7 +153,6 @@ pub(super) fn work_binding_ref_key(payload: &Value) -> ResourceKey {
         .unwrap_or_default();
     ResourceKey::WorkBinding(format!("{kind}:{key}"))
 }
-
 server_routes!(handler, msg, payload;
     "server.agent.register" => "server.agent.register" => 1 => Ordered => handler.handle_agent_register(msg).await,
     // `control.heartbeat` is deliberately **not** an arm here. It is a control
@@ -306,6 +316,13 @@ server_routes!(handler, msg, payload;
     "server.timer.keep-session" => "server.timer.keep-session" => 1 => Key(timer_by_id(payload)) => handler.handle_client_timer_keep_session(msg).await,
     "server.agent.timer-observed" => "server.agent.timer-observed" => 1 => Inline => handler.handle_agent_timer_observed(msg).await,
     "server.agent.timer-runs" => "server.agent.timer-runs" => 1 => Inline => handler.handle_agent_timer_runs(msg).await,
+    // Server-owned reusable Worker V1 templates (#5770).
+    "server.worker.create" => "server.worker.create" => 1 => Inline => handler.handle_client_worker_create(msg).await,
+    "server.worker.get" => "server.worker.get" => 1 => Query => handler.handle_client_worker_get(msg).await,
+    "server.worker.list" => "server.worker.list" => 1 => Query => handler.handle_client_worker_list(msg).await,
+    "server.worker.update" => "server.worker.update" => 1 => Key(worker_by_id(payload)) => handler.handle_client_worker_update(msg).await,
+    "server.worker.delete" => "server.worker.delete" => 1 => Key(worker_by_id(payload)) => handler.handle_client_worker_delete(msg).await,
+    "server.worker.run" => "server.worker.run" => 1 => Key(worker_by_id(payload)) => handler.handle_client_worker_run(msg).await,
     // Global image manager (#3022). Build is a bounded worker on the
     // connection's inline lane; reads are queries; a grant is a small write.
     "server.image.build" => "server.image.build" => 1 => Inline => handler.handle_client_image_build(msg).await,
