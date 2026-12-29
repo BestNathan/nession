@@ -618,6 +618,132 @@ fn full_payload_bounds(bytes: usize) -> PayloadBounds {
     }
 }
 
+const MAX_EXPANDED_TOOL_PARAMETERS: usize = 32;
+const MAX_TOOL_PARAMETER_PREVIEW_BYTES: usize = 512;
+
+fn is_sensitive_parameter_key(key_lower: &str) -> bool {
+    const SENSITIVE_KEYS: &[&str] = &[
+        "password",
+        "secret",
+        "token",
+        "api_key",
+        "apikey",
+        "authorization",
+        "credential",
+        "private_key",
+    ];
+    SENSITIVE_KEYS
+        .iter()
+        .any(|s| key_lower == *s || key_lower.ends_with(&format!("_{s}")))
+}
+
+fn classify_string_parameter_kind(key_lower: &str) -> SafeValueKind {
+    if matches!(
+        key_lower,
+        "command" | "commandline" | "command_line" | "cmd"
+    ) {
+        SafeValueKind::Command
+    } else if matches!(
+        key_lower,
+        "path"
+            | "file"
+            | "filepath"
+            | "file_path"
+            | "targetfile"
+            | "target_file"
+            | "absolutepath"
+            | "absolute_path"
+            | "cwd"
+            | "directory"
+            | "dir"
+    ) {
+        SafeValueKind::Path
+    } else {
+        SafeValueKind::String
+    }
+}
+
+fn expand_tool_call_parameters(payload: &read_model::BoundedPayload) -> Vec<SafeParameterEntry> {
+    if payload.metadata.format == read_model::PayloadFormat::Json {
+        if let Ok(serde_json::Value::Object(map)) =
+            serde_json::from_str::<serde_json::Value>(&payload.content)
+        {
+            if !map.is_empty() {
+                let mut entries = Vec::with_capacity(map.len().min(MAX_EXPANDED_TOOL_PARAMETERS));
+                for (key, value) in map.iter().take(MAX_EXPANDED_TOOL_PARAMETERS) {
+                    let key_lower = key.trim().to_ascii_lowercase();
+                    let (raw_val, base_kind) = match value {
+                        serde_json::Value::String(s) => {
+                            (s.clone(), classify_string_parameter_kind(&key_lower))
+                        }
+                        serde_json::Value::Number(n) => (n.to_string(), SafeValueKind::Number),
+                        serde_json::Value::Bool(b) => (b.to_string(), SafeValueKind::Boolean),
+                        serde_json::Value::Array(_) => (
+                            serde_json::to_string(value).unwrap_or_default(),
+                            SafeValueKind::List,
+                        ),
+                        serde_json::Value::Object(_) => (
+                            serde_json::to_string(value).unwrap_or_default(),
+                            SafeValueKind::ObjectSummary,
+                        ),
+                        serde_json::Value::Null => ("null".to_string(), SafeValueKind::String),
+                    };
+
+                    let sensitive_non_empty =
+                        is_sensitive_parameter_key(&key_lower) && !raw_val.is_empty();
+                    let (value_preview, value_kind, truncated, redacted) = if sensitive_non_empty {
+                        (
+                            "[REDACTED]".to_string(),
+                            SafeValueKind::Redacted,
+                            false,
+                            true,
+                        )
+                    } else {
+                        let (sanitized, did_redact) = read_model::redact_secrets(&raw_val);
+                        let upstream_redacted = sanitized.contains("[REDACTED");
+                        let (sliced, cut) = read_model::truncate_utf8_bytes(
+                            &sanitized,
+                            MAX_TOOL_PARAMETER_PREVIEW_BYTES,
+                        );
+                        let redacted = did_redact || upstream_redacted;
+                        let kind = if redacted {
+                            SafeValueKind::Redacted
+                        } else {
+                            base_kind
+                        };
+                        (
+                            sliced.to_string(),
+                            kind,
+                            cut || payload.metadata.truncated,
+                            redacted,
+                        )
+                    };
+
+                    entries.push(SafeParameterEntry {
+                        key: key.clone(),
+                        value_preview,
+                        value_kind,
+                        truncated,
+                        redacted,
+                    });
+                }
+                return entries;
+            }
+        }
+    }
+
+    vec![SafeParameterEntry {
+        key: "input".to_string(),
+        value_preview: payload.content.clone(),
+        value_kind: match payload.metadata.format {
+            read_model::PayloadFormat::Json => SafeValueKind::ObjectSummary,
+            _ => SafeValueKind::String,
+        },
+        truncated: payload.metadata.truncated,
+        redacted: payload.metadata.redacted,
+    }]
+}
+
 pub fn to_wire_message_record(record: &MessageRecord) -> MessageRecordV3 {
     let id_provenance = match record.identity_provenance {
         read_model::IdentityProvenance::NativeUid => IdProvenance::NativeStableUid,
@@ -674,16 +800,7 @@ pub fn to_wire_message_record(record: &MessageRecord) -> MessageRecordV3 {
             } => {
                 let mut parameters = Vec::new();
                 let bounds = if let Some(payload) = input {
-                    parameters.push(SafeParameterEntry {
-                        key: "input".to_string(),
-                        value_preview: payload.content.clone(),
-                        value_kind: match payload.metadata.format {
-                            read_model::PayloadFormat::Json => SafeValueKind::ObjectSummary,
-                            _ => SafeValueKind::String,
-                        },
-                        truncated: payload.metadata.truncated,
-                        redacted: payload.metadata.redacted,
-                    });
+                    parameters = expand_tool_call_parameters(payload);
                     to_wire_payload_bounds(&payload.metadata)
                 } else if let Some(text) = summary {
                     parameters.push(SafeParameterEntry {

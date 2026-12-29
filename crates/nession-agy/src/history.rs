@@ -21,7 +21,7 @@ use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use chrono::{DateTime, NaiveDateTime, Utc};
+use chrono::{DateTime, Local, LocalResult, NaiveDateTime, TimeZone, Utc};
 use nession_coding_agent::read_model::{
     build_bounded_payload, build_safe_summary, build_text_block, correlate_tool_blocks,
     preview_of_record as canonical_preview_of_record, sanitize_safe_ref, scoped_block_id,
@@ -30,8 +30,8 @@ use nession_coding_agent::read_model::{
     IdentityProvenance, MessageActor, MessageBlock as CanonicalMessageBlock,
     MessageRecord as CanonicalMessageRecord, MessageRole, ObservedBinding, PayloadFormat,
     ProjectionFilter, ReadLimits, RuntimeStatusCategory, TextFormat, ToolCorrelation, ToolOutcome,
-    TurnRef, TurnRefProvenance, MAX_REASONING_SUMMARY_BYTES, MAX_TEXT_BLOCK_BYTES,
-    MAX_TOOL_INPUT_BYTES, MAX_TOOL_OUTPUT_BYTES,
+    TurnRef, TurnRefProvenance, MAX_PREVIEW_CHARS, MAX_REASONING_SUMMARY_BYTES,
+    MAX_TEXT_BLOCK_BYTES, MAX_TOOL_INPUT_BYTES, MAX_TOOL_OUTPUT_BYTES,
 };
 use nession_coding_agent::read_pagination::{
     build_watermark, empty_live_canonical_snapshot, CanonicalHistorySnapshot,
@@ -45,7 +45,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::conversations::{
-    read_auxiliary_history_jsonl, IndexCompleteness, ParsedConversationList,
+    read_auxiliary_history_jsonl, read_conversation_metadata_cache, IndexCompleteness,
+    ParsedConversationList,
 };
 use crate::projection::select_preferred_transcript;
 use crate::security::{
@@ -53,7 +54,9 @@ use crate::security::{
     validate_app_data_root,
 };
 use crate::transcript::{
-    discover_transcripts_in_root, read_transcript_page, TranscriptPageRead, RECORD_PAGE_CEILING,
+    discover_transcripts_in_root, peek_transcript_summary_hints, read_transcript_page,
+    read_transcript_record_bounded, TranscriptPageRead, TranscriptRecordBoundedRead,
+    RECORD_PAGE_CEILING, RECORD_SEMANTIC_PARSE_CEILING,
 };
 
 /// Maximum conversations returned in one `HistorySnapshot` (matches common
@@ -76,9 +79,25 @@ struct InventoryEntry {
     cwd: Option<String>,
     created_at: Option<DateTime<Utc>>,
     last_activity_at: Option<DateTime<Utc>>,
+    last_message_preview: Option<String>,
     fingerprint: String,
     from_cli: bool,
     from_brain: bool,
+    has_exact_updated_at: bool,
+}
+
+#[derive(Debug, Default)]
+struct PositionalPairingState {
+    pending_call_refs: VecDeque<String>,
+}
+
+#[derive(Debug, Default)]
+struct ConversationMetadataBundle {
+    title: Option<String>,
+    cwd: Option<String>,
+    created_at: Option<DateTime<Utc>>,
+    updated_at: Option<DateTime<Utc>>,
+    preview: Option<String>,
 }
 
 /// Build a bounded, deterministic `HistorySnapshot` from an authorized native
@@ -106,17 +125,19 @@ pub fn list_conversations_in_root(
             }
             let entry = entries.entry(item.conversation_id.clone()).or_default();
             entry.from_cli = true;
-            if entry.title.is_none() {
-                entry.title = item.title.clone();
-            }
+            merge_title(&mut entry.title, item.title.clone());
             if entry.cwd.is_none() {
                 entry.cwd = item.workspace.clone();
             }
-            if entry.last_activity_at.is_none() {
-                entry.last_activity_at = item
-                    .modified_display
-                    .as_deref()
-                    .and_then(parse_modified_timestamp);
+            if let Some(raw_mod) = item.modified_display.as_deref() {
+                if let Some(dt) = parse_modified_timestamp(raw_mod) {
+                    if entry.last_activity_at.is_none() {
+                        entry.last_activity_at = Some(dt);
+                    }
+                    if parse_rfc3339(raw_mod).is_some() {
+                        entry.has_exact_updated_at = true;
+                    }
+                }
             }
             entry
                 .fingerprint
@@ -136,7 +157,75 @@ pub fn list_conversations_in_root(
         }
     }
 
-    // 2. Scan authorized `<app_data_root>/brain/<full_id>/.system_generated/logs/`
+    // 2. Auxiliary `cache/conversation_metadata.json` (#5769).
+    //    Owner decision 2=B: retain `is_internal: true` conversations.
+    if validated_root.is_dir() {
+        let metadata_cache = read_conversation_metadata_cache(&validated_root);
+        for (conv_id, meta) in metadata_cache {
+            if !is_full_conversation_id(&conv_id) {
+                continue;
+            }
+            if !entries.contains_key(&conv_id) && entries.len() >= MAX_HISTORY_CONVERSATIONS {
+                truncated = true;
+                continue;
+            }
+            let was_new = !entries.contains_key(&conv_id);
+            if was_new {
+                used_auxiliary_or_brain = true;
+            }
+            let entry = entries.entry(conv_id).or_default();
+            merge_title(&mut entry.title, meta.title.clone());
+            if entry.cwd.is_none() {
+                entry.cwd = meta.cwd.clone();
+            }
+            if let Some(created_raw) = meta.created_at.as_deref() {
+                if let Some(dt) = parse_modified_timestamp(created_raw) {
+                    if entry.created_at.is_none_or(|prev| dt < prev) {
+                        entry.created_at = Some(dt);
+                    }
+                }
+            }
+            if let Some(updated_raw) = meta.updated_at.as_deref() {
+                if let Some(dt) = parse_modified_timestamp(updated_raw) {
+                    let is_exact = parse_rfc3339(updated_raw).is_some();
+                    if is_exact && !entry.has_exact_updated_at {
+                        entry.last_activity_at = Some(dt);
+                        entry.has_exact_updated_at = true;
+                    } else if entry.last_activity_at.is_none_or(|prev| dt > prev) {
+                        entry.last_activity_at = Some(dt);
+                        if is_exact {
+                            entry.has_exact_updated_at = true;
+                        }
+                    }
+                }
+            }
+            if entry.last_message_preview.is_none() {
+                entry.last_message_preview = meta.preview.clone();
+            }
+            entry.fingerprint.push_str("|meta:");
+            entry
+                .fingerprint
+                .push_str(meta.updated_at.as_deref().unwrap_or_default());
+            entry.fingerprint.push(':');
+            entry
+                .fingerprint
+                .push_str(meta.title.as_deref().unwrap_or_default());
+            entry.fingerprint.push(':');
+            entry
+                .fingerprint
+                .push_str(meta.preview.as_deref().unwrap_or_default());
+            entry.fingerprint.push(':');
+            entry
+                .fingerprint
+                .push_str(meta.cwd.as_deref().unwrap_or_default());
+            entry.fingerprint.push(':');
+            entry
+                .fingerprint
+                .push_str(if meta.is_internal { "1" } else { "0" });
+        }
+    }
+
+    // 3. Scan authorized `<app_data_root>/brain/<full_id>/.system_generated/logs/`
     //    so readable persisted transcripts remain accessible even when the `agy`
     //    binary is absent or native `.pb` index is unavailable.
     let brain_dir = validated_root.join("brain");
@@ -211,6 +300,22 @@ pub fn list_conversations_in_root(
                     }
                     if let Some(pref) = preferred {
                         fp.push_str(&pref.meta.generation);
+                        if entry.created_at.is_none() || entry.last_message_preview.is_none() {
+                            let hints = peek_transcript_summary_hints(pref);
+                            if entry.created_at.is_none() {
+                                entry.created_at = hints
+                                    .first_line
+                                    .as_deref()
+                                    .and_then(parse_created_at_from_line);
+                            }
+                            if entry.last_message_preview.is_none() {
+                                entry.last_message_preview = hints
+                                    .tail_lines
+                                    .iter()
+                                    .rev()
+                                    .find_map(|line| parse_non_tool_preview_from_line(line));
+                            }
+                        }
                     }
                     entry.fingerprint.push_str(&fp);
                 }
@@ -218,7 +323,7 @@ pub fn list_conversations_in_root(
         }
     }
 
-    // 3. Optional auxiliary `history.jsonl` (metadata enrichment only; never
+    // 4. Optional auxiliary `history.jsonl` (metadata enrichment only; never
     //    proves completeness or live binding).
     if validated_root.is_dir() {
         let aux = read_auxiliary_history_jsonl(&validated_root, MAX_HISTORY_CONVERSATIONS);
@@ -230,17 +335,19 @@ pub fn list_conversations_in_root(
                 continue;
             }
             if let Some(entry) = entries.get_mut(&item.conversation_id) {
-                if entry.title.is_none() {
-                    entry.title = item.title;
-                }
+                merge_title(&mut entry.title, item.title);
                 if entry.cwd.is_none() {
                     entry.cwd = item.workspace;
                 }
-                if entry.last_activity_at.is_none() {
-                    entry.last_activity_at = item
-                        .modified_display
-                        .as_deref()
-                        .and_then(parse_modified_timestamp);
+                if let Some(raw_ts) = item.modified_display.as_deref() {
+                    if let Some(dt) = parse_modified_timestamp(raw_ts) {
+                        if entry.created_at.is_none_or(|prev| dt < prev) {
+                            entry.created_at = Some(dt);
+                        }
+                        if entry.last_activity_at.is_none() {
+                            entry.last_activity_at = Some(dt);
+                        }
+                    }
                 }
             }
         }
@@ -269,7 +376,7 @@ pub fn list_conversations_in_root(
             cwd: entry.cwd,
             created_at: entry.created_at,
             last_activity_at: entry.last_activity_at,
-            last_message_preview: None,
+            last_message_preview: entry.last_message_preview,
             // Native conversation files / CLI list never prove live runtime activity.
             activity: Activity::Unknown,
         })
@@ -325,6 +432,7 @@ pub fn read_messages_in_root(
     };
 
     let mut items: Vec<MessageRecord> = Vec::new();
+    let mut pairing = PositionalPairingState::default();
     let mut cursor: Option<String> = None;
     let mut total_bytes_scanned: usize = 0;
     let mut partial = false;
@@ -354,7 +462,13 @@ pub fn read_messages_in_root(
                 for rec in records {
                     total_bytes_scanned = total_bytes_scanned
                         .saturating_add(usize::try_from(rec.size_bytes).unwrap_or(usize::MAX));
-                    let (record, rec_partial) = normalize_raw_record(&transcript.generation, &rec);
+                    let bounded_raw = resolve_record_raw(preferred, &rec)?;
+                    let (record, rec_partial) = normalize_raw_record(
+                        &transcript.generation,
+                        &rec,
+                        bounded_raw.as_deref(),
+                        &mut pairing,
+                    );
                     if rec_partial {
                         partial = true;
                     }
@@ -386,12 +500,20 @@ pub fn read_messages_in_root(
         }
     }
 
-    let last_activity_at = last_created_at.or_else(|| {
-        fs::metadata(&preferred.canonical_path)
-            .ok()
-            .and_then(|m| m.modified().ok())
-            .map(DateTime::<Utc>::from)
-    });
+    let meta = extract_conversation_metadata_for_id(&validated_root, conv_id);
+    let created_at = match (first_created_at, meta.created_at) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
+    let file_mtime = fs::metadata(&preferred.canonical_path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .map(DateTime::<Utc>::from);
+    let base_last = last_created_at.or(file_mtime);
+    let last_activity_at = match (base_last, meta.updated_at) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    };
 
     // Generation binds resource_id, file generation, size_bytes, and item count.
     let mut gen_hasher = Sha256::new();
@@ -403,13 +525,20 @@ pub fn read_messages_in_root(
     gen_hasher.update(items.len().to_le_bytes());
     let generation = format!("{:x}", gen_hasher.finalize());
 
+    let last_message_preview = items
+        .iter()
+        .rev()
+        .filter(|r| matches!(r.kind, MessageKind::User | MessageKind::Assistant))
+        .find_map(preview_of_record)
+        .or(meta.preview);
+
     let summary = ConversationSummary {
         conversation_ref: conversation.clone(),
-        title: None,
-        cwd: None,
-        created_at: first_created_at,
+        title: meta.title,
+        cwd: meta.cwd,
+        created_at,
         last_activity_at,
-        last_message_preview: items.last().and_then(preview_of_record),
+        last_message_preview,
         activity: Activity::Unknown,
     };
 
@@ -454,10 +583,13 @@ pub fn conversation_exists_in_root(
 fn normalize_raw_record(
     generation: &str,
     rec: &crate::transcript::AgyRawTranscriptRecord,
+    raw_override: Option<&str>,
+    pairing: &mut PositionalPairingState,
 ) -> (MessageRecord, bool) {
     let item_id = format!("{generation}:{}", rec.offset);
 
-    let Some(raw_text) = rec.raw.as_deref() else {
+    let Some(raw_text) = raw_override else {
+        pairing.pending_call_refs.clear();
         return (
             MessageRecord {
                 message_id: item_id.clone(),
@@ -474,6 +606,7 @@ fn normalize_raw_record(
     };
 
     let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(raw_text) else {
+        pairing.pending_call_refs.clear();
         return (
             MessageRecord {
                 message_id: item_id.clone(),
@@ -495,6 +628,9 @@ fn normalize_raw_record(
         .and_then(Value::as_str)
         .unwrap_or("UNKNOWN");
     let record_type = obj.get("type").and_then(Value::as_str).unwrap_or("UNKNOWN");
+    let s_upper = source.trim().to_ascii_uppercase();
+    let t_upper = record_type.trim().to_ascii_uppercase();
+    let is_generic_tool = s_upper == "MODEL" && t_upper == "GENERIC";
 
     let kind = map_message_kind(source, record_type);
     let created_at = obj
@@ -510,14 +646,16 @@ fn normalize_raw_record(
         .and_then(Value::as_str)
         .map(str::to_string);
 
-    let native_item_ref = obj
+    let step_index = obj
         .get("step_index")
         .or_else(|| obj.get("stepIndex"))
-        .and_then(Value::as_u64)
+        .and_then(Value::as_u64);
+
+    let native_item_ref = step_index
         .map(|idx| format!("step:{idx}"))
         .or_else(|| Some(item_id.clone()));
 
-    let mut partial = rec.oversized || rec.parse_diagnostic.is_some();
+    let mut partial = rec.parse_diagnostic.is_some();
     if obj
         .get("truncated_fields")
         .or_else(|| obj.get("truncatedFields"))
@@ -529,78 +667,141 @@ fn normalize_raw_record(
 
     let mut blocks = Vec::new();
 
-    if let Some(text) = extract_text_field(&obj, &["content", "text", "message"]) {
-        blocks.push(MessageBlock::Text {
-            text: redact_secrets(&text),
-        });
-    }
-
-    // Emit ToolCall blocks ONLY when actual tool call entries with real names
-    // exist in the JSON record (never infer from a numeric count).
-    if let Some(calls) = obj
-        .get("tool_calls")
-        .or_else(|| obj.get("toolCalls"))
-        .and_then(Value::as_array)
-    {
-        for call in calls {
-            if let Some(call_obj) = call.as_object() {
-                let name = call_obj
-                    .get("name")
-                    .or_else(|| {
-                        call_obj
-                            .get("function")
-                            .and_then(Value::as_object)
-                            .and_then(|f| f.get("name"))
-                    })
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
-                if let Some(name) = name {
-                    let native_reference = call_obj
-                        .get("id")
-                        .or_else(|| call_obj.get("call_id"))
-                        .or_else(|| call_obj.get("tool_call_id"))
-                        .and_then(Value::as_str)
-                        .map(str::to_string);
-                    blocks.push(MessageBlock::ToolCall {
-                        name: name.to_string(),
-                        native_reference,
-                    });
-                } else {
-                    blocks.push(MessageBlock::Unknown {
-                        native_kind: "tool_call_without_name".to_string(),
-                    });
-                }
+    if t_upper == "USER_INPUT" {
+        pairing.pending_call_refs.clear();
+        if let Some(text) = extract_text_field(&obj, &["content", "text", "message"]) {
+            let (cleaned, _absorbed) = extract_agy_user_input(&text);
+            if !cleaned.is_empty() {
+                blocks.push(MessageBlock::Text {
+                    text: redact_secrets(&cleaned),
+                });
             }
         }
-    }
-
-    // Emit ToolResult block when actual tool result evidence exists.
-    if let Some(result_val) = obj
-        .get("tool_result")
-        .or_else(|| obj.get("toolResult"))
-        .or_else(|| obj.get("result"))
-    {
-        let text = match result_val {
-            Value::String(s) if !s.is_empty() => Some(redact_secrets(s)),
-            Value::Object(m) => m
-                .get("output")
-                .or_else(|| m.get("content"))
-                .or_else(|| m.get("text"))
-                .and_then(Value::as_str)
-                .map(redact_secrets),
-            _ => None,
-        };
-        let native_reference = obj
+    } else if t_upper == "SYSTEM_MESSAGE" {
+        pairing.pending_call_refs.clear();
+        if let Some(text) = extract_text_field(&obj, &["content", "text", "message"]) {
+            let cleaned = strip_outer_system_message_wrapper(&text);
+            if !cleaned.is_empty() {
+                blocks.push(MessageBlock::Text {
+                    text: redact_secrets(&cleaned),
+                });
+            }
+        }
+    } else if t_upper == "CHECKPOINT" {
+        pairing.pending_call_refs.clear();
+        blocks.push(MessageBlock::Unknown {
+            native_kind: "CHECKPOINT".to_string(),
+        });
+    } else if t_upper == "ERROR_MESSAGE" {
+        pairing.pending_call_refs.clear();
+        let summary = format_error_message_summary(&obj);
+        blocks.push(MessageBlock::Unknown {
+            native_kind: format!("ERROR_MESSAGE:{summary}"),
+        });
+    } else if is_generic_tool {
+        let call_ref = obj
             .get("tool_call_id")
             .or_else(|| obj.get("call_id"))
             .and_then(Value::as_str)
-            .map(str::to_string);
-        if text.is_some() || native_reference.is_some() {
-            blocks.push(MessageBlock::ToolResult {
-                text,
-                native_reference,
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| pairing.pending_call_refs.pop_front());
+        let output = combine_generic_tool_output(&obj).map(|s| redact_secrets(&s));
+        blocks.push(MessageBlock::ToolResult {
+            text: output,
+            native_reference: call_ref,
+        });
+    } else {
+        if t_upper == "PLANNER_RESPONSE" {
+            pairing.pending_call_refs.clear();
+        }
+        if let Some(text) = extract_text_field(&obj, &["content", "text", "message"]) {
+            blocks.push(MessageBlock::Text {
+                text: redact_secrets(&text),
             });
+        }
+
+        // Emit ToolCall blocks ONLY when actual tool call entries with real names
+        // exist in the JSON record (never infer from a numeric count).
+        if let Some(calls) = obj
+            .get("tool_calls")
+            .or_else(|| obj.get("toolCalls"))
+            .and_then(Value::as_array)
+        {
+            for (idx, call) in calls.iter().enumerate() {
+                if let Some(call_obj) = call.as_object() {
+                    let name = call_obj
+                        .get("name")
+                        .or_else(|| {
+                            call_obj
+                                .get("function")
+                                .and_then(Value::as_object)
+                                .and_then(|f| f.get("name"))
+                        })
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    if let Some(name) = name {
+                        let native_reference = call_obj
+                            .get("id")
+                            .or_else(|| call_obj.get("call_id"))
+                            .or_else(|| call_obj.get("tool_call_id"))
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                            .or_else(|| {
+                                (t_upper == "PLANNER_RESPONSE")
+                                    .then(|| positional_call_ref(step_index, rec.offset, idx))
+                            });
+                        if t_upper == "PLANNER_RESPONSE" {
+                            if let Some(ref cref) = native_reference {
+                                pairing.pending_call_refs.push_back(cref.clone());
+                            }
+                        }
+                        blocks.push(MessageBlock::ToolCall {
+                            name: name.to_string(),
+                            native_reference,
+                        });
+                    } else {
+                        blocks.push(MessageBlock::Unknown {
+                            native_kind: "tool_call_without_name".to_string(),
+                        });
+                    }
+                }
+            }
+        }
+
+        // Emit ToolResult block when actual tool result evidence exists.
+        if let Some(result_val) = obj
+            .get("tool_result")
+            .or_else(|| obj.get("toolResult"))
+            .or_else(|| obj.get("result"))
+        {
+            let text = match result_val {
+                Value::String(s) if !s.is_empty() => Some(redact_secrets(s)),
+                Value::Object(m) => m
+                    .get("output")
+                    .or_else(|| m.get("content"))
+                    .or_else(|| m.get("text"))
+                    .and_then(Value::as_str)
+                    .map(redact_secrets),
+                _ => None,
+            };
+            let native_reference = obj
+                .get("tool_call_id")
+                .or_else(|| obj.get("call_id"))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            if text.is_some() || native_reference.is_some() {
+                blocks.push(MessageBlock::ToolResult {
+                    text,
+                    native_reference,
+                });
+            }
+        }
+
+        if t_upper != "PLANNER_RESPONSE" && t_upper != "ASSISTANT_RESPONSE" {
+            pairing.pending_call_refs.clear();
         }
     }
 
@@ -626,18 +827,17 @@ fn normalize_raw_record(
 fn map_message_kind(source: &str, record_type: &str) -> MessageKind {
     let s = source.trim().to_ascii_uppercase();
     let t = record_type.trim().to_ascii_uppercase();
-    match s.as_str() {
-        "USER" | "USER_EXPLICIT" | "HUMAN" => MessageKind::User,
-        "MODEL" | "ASSISTANT" | "AGENT" => MessageKind::Assistant,
-        "SYSTEM" => MessageKind::System,
-        "TOOL" => MessageKind::Tool,
-        _ => match t.as_str() {
-            "USER_INPUT" => MessageKind::User,
-            "PLANNER_RESPONSE" | "ASSISTANT_RESPONSE" => MessageKind::Assistant,
-            "TOOL_RESULT" | "TOOL_RESPONSE" => MessageKind::Tool,
-            "SYSTEM_MESSAGE" => MessageKind::System,
-            _ => MessageKind::Unknown,
-        },
+    match (s.as_str(), t.as_str()) {
+        ("MODEL", "GENERIC") | (_, "TOOL_RESULT" | "TOOL_RESPONSE") => MessageKind::Tool,
+        ("USER" | "USER_EXPLICIT" | "HUMAN", _) | (_, "USER_INPUT") => MessageKind::User,
+        ("MODEL" | "ASSISTANT" | "AGENT", _) | (_, "PLANNER_RESPONSE" | "ASSISTANT_RESPONSE") => {
+            MessageKind::Assistant
+        }
+        ("SYSTEM", _) | (_, "SYSTEM_MESSAGE" | "CHECKPOINT" | "ERROR_MESSAGE") => {
+            MessageKind::System
+        }
+        ("TOOL", _) => MessageKind::Tool,
+        _ => MessageKind::Unknown,
     }
 }
 
@@ -674,12 +874,18 @@ fn parse_rfc3339(raw: &str) -> Option<DateTime<Utc>> {
 }
 
 fn parse_modified_timestamp(raw: &str) -> Option<DateTime<Utc>> {
+    parse_modified_timestamp_with_tz(raw, &Local)
+}
+
+fn parse_modified_timestamp_with_tz<Tz: TimeZone>(raw: &str, tz: &Tz) -> Option<DateTime<Utc>> {
     let trimmed = raw.trim();
     if let Some(dt) = parse_rfc3339(trimmed) {
         return Some(dt);
     }
-    if let Ok(naive) = NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M") {
-        return Some(DateTime::from_naive_utc_and_offset(naive, Utc));
+    for fmt in ["%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S"] {
+        if let Ok(naive) = NaiveDateTime::parse_from_str(trimmed, fmt) {
+            return parse_naive_local_to_utc(naive, tz);
+        }
     }
     if let Ok(secs) = trimmed.parse::<i64>() {
         // Handle epoch ms or epoch seconds.
@@ -689,6 +895,444 @@ fn parse_modified_timestamp(raw: &str) -> Option<DateTime<Utc>> {
         return DateTime::from_timestamp(secs, 0);
     }
     None
+}
+
+fn parse_naive_local_to_utc<Tz: TimeZone>(naive: NaiveDateTime, tz: &Tz) -> Option<DateTime<Utc>> {
+    match tz.from_local_datetime(&naive) {
+        LocalResult::Single(dt) => Some(dt.with_timezone(&Utc)),
+        LocalResult::Ambiguous(earliest, _) => Some(earliest.with_timezone(&Utc)),
+        LocalResult::None => tz
+            .from_local_datetime(&(naive + chrono::Duration::hours(1)))
+            .earliest()
+            .map(|dt| dt.with_timezone(&Utc))
+            .or_else(|| Some(DateTime::from_naive_utc_and_offset(naive, Utc))),
+    }
+}
+
+fn is_placeholder_title(s: &str) -> bool {
+    let trimmed = s.trim();
+    trimmed.is_empty() || trimmed.eq_ignore_ascii_case("(untitled)")
+}
+
+fn merge_title(current: &mut Option<String>, candidate: Option<String>) {
+    let Some(cand) = candidate else {
+        return;
+    };
+    if !is_placeholder_title(&cand) {
+        if current.as_deref().is_none_or(is_placeholder_title) {
+            *current = Some(cand);
+        }
+    } else if current.is_none() {
+        *current = Some(cand);
+    }
+}
+
+fn extract_conversation_metadata_for_id(
+    validated_root: &Path,
+    conv_id: &str,
+) -> ConversationMetadataBundle {
+    let mut bundle = ConversationMetadataBundle::default();
+    if !validated_root.is_dir() {
+        return bundle;
+    }
+    let cache = read_conversation_metadata_cache(validated_root);
+    if let Some(meta) = cache.get(conv_id) {
+        merge_title(&mut bundle.title, meta.title.clone());
+        if bundle.cwd.is_none() {
+            bundle.cwd = meta.cwd.clone();
+        }
+        bundle.created_at = meta
+            .created_at
+            .as_deref()
+            .and_then(parse_modified_timestamp);
+        bundle.updated_at = meta
+            .updated_at
+            .as_deref()
+            .and_then(parse_modified_timestamp);
+        bundle.preview = meta.preview.clone();
+    }
+
+    let aux = read_auxiliary_history_jsonl(validated_root, MAX_HISTORY_CONVERSATIONS);
+    for item in aux {
+        if item.conversation_id != conv_id || !item.id_complete {
+            continue;
+        }
+        merge_title(&mut bundle.title, item.title);
+        if bundle.cwd.is_none() {
+            bundle.cwd = item.workspace;
+        }
+        if let Some(raw_ts) = item.modified_display.as_deref() {
+            if let Some(dt) = parse_modified_timestamp(raw_ts) {
+                if bundle.created_at.is_none_or(|prev| dt < prev) {
+                    bundle.created_at = Some(dt);
+                }
+                if bundle.updated_at.is_none() {
+                    bundle.updated_at = Some(dt);
+                }
+            }
+        }
+    }
+
+    bundle
+}
+
+fn parse_created_at_from_line(raw_line: &str) -> Option<DateTime<Utc>> {
+    let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(raw_line) else {
+        return None;
+    };
+    obj.get("created_at")
+        .or_else(|| obj.get("createdAt"))
+        .or_else(|| obj.get("timestamp"))
+        .and_then(Value::as_str)
+        .and_then(parse_rfc3339)
+}
+
+fn parse_non_tool_preview_from_line(raw_line: &str) -> Option<String> {
+    let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(raw_line) else {
+        return None;
+    };
+    let source = obj
+        .get("source")
+        .or_else(|| obj.get("role"))
+        .and_then(Value::as_str)
+        .unwrap_or("UNKNOWN");
+    let record_type = obj.get("type").and_then(Value::as_str).unwrap_or("UNKNOWN");
+    let (role, _) = map_agy_role_actor(source, record_type, false);
+    if !matches!(role, MessageRole::User | MessageRole::Assistant) {
+        return None;
+    }
+    let raw_text = extract_text_field(&obj, &["content", "text", "message"])?;
+    let cleaned = if record_type.trim().eq_ignore_ascii_case("USER_INPUT") {
+        extract_agy_user_input(&raw_text).0
+    } else {
+        raw_text
+    };
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let redacted = redact_secrets(trimmed);
+    let preview: String = redacted.chars().take(MAX_PREVIEW_CHARS).collect();
+    (!preview.is_empty()).then_some(preview)
+}
+
+fn resolve_record_raw(
+    preferred: &crate::transcript::ResolvedTranscript,
+    rec: &crate::transcript::AgyRawTranscriptRecord,
+) -> Result<Option<String>, Refusal> {
+    if let Some(inline) = rec.raw.clone() {
+        return Ok(Some(inline));
+    }
+    let ceiling_u64 = u64::try_from(RECORD_SEMANTIC_PARSE_CEILING).unwrap_or(u64::MAX);
+    if rec.size_bytes > ceiling_u64 {
+        return Ok(None);
+    }
+    match read_transcript_record_bounded(preferred, &rec.record_ref, RECORD_SEMANTIC_PARSE_CEILING)
+    {
+        TranscriptRecordBoundedRead::Ready { raw, .. } => Ok(Some(raw)),
+        TranscriptRecordBoundedRead::ExceedsLimit { .. } => Ok(None),
+        TranscriptRecordBoundedRead::StaleRecordRef { .. } => Err(Refusal::StaleCursor),
+        TranscriptRecordBoundedRead::Error(_) => Ok(None),
+    }
+}
+
+fn positional_call_ref(step_index: Option<u64>, offset: u64, idx: usize) -> String {
+    match step_index {
+        Some(step) => format!("agy:step:{step}:tc:{idx}"),
+        None => format!("agy:off:{offset}:tc:{idx}"),
+    }
+}
+
+fn canonical_non_tool_preview(record: &CanonicalMessageRecord) -> Option<String> {
+    if !matches!(record.role, MessageRole::User | MessageRole::Assistant) {
+        return None;
+    }
+    canonical_preview_of_record(record)
+}
+
+fn find_tag_range_ci(
+    input: &str,
+    open_tag: &str,
+    close_tag: &str,
+) -> Option<(usize, usize, usize, usize)> {
+    let lower = input.to_ascii_lowercase();
+    let open_lower = open_tag.to_ascii_lowercase();
+    let close_lower = close_tag.to_ascii_lowercase();
+    let start = lower.find(&open_lower)?;
+    let inner_start = start + open_tag.len();
+    let close_rel = lower.get(inner_start..)?.find(&close_lower)?;
+    let inner_end = inner_start + close_rel;
+    let end = inner_end + close_tag.len();
+    Some((start, inner_start, inner_end, end))
+}
+
+fn strip_all_tag_blocks_ci(input: &str, open_tag: &str, close_tag: &str) -> (String, bool) {
+    let mut current = input.to_string();
+    let mut removed = false;
+    while let Some((start, _, _, end)) = find_tag_range_ci(&current, open_tag, close_tag) {
+        current.replace_range(start..end, "");
+        removed = true;
+    }
+    (current, removed)
+}
+
+/// Extract `<USER_REQUEST>...</USER_REQUEST>` bodies and absorb
+/// `<ADDITIONAL_METADATA>` / `<USER_SETTINGS_CHANGE>` wrappers (#5769 SC-03).
+/// Returns `(extracted_text, absorbed_metadata)`.
+fn extract_agy_user_input(raw: &str) -> (String, bool) {
+    let mut segments = Vec::new();
+    let mut remainder = String::new();
+    let mut rest = raw;
+    let mut found_request = false;
+
+    while let Some((start, inner_start, inner_end, end)) =
+        find_tag_range_ci(rest, "<USER_REQUEST>", "</USER_REQUEST>")
+    {
+        found_request = true;
+        if let Some(before) = rest.get(..start) {
+            remainder.push_str(before);
+        }
+        if let Some(inner) = rest.get(inner_start..inner_end) {
+            let trimmed = inner.trim();
+            if !trimmed.is_empty() {
+                segments.push(trimmed.to_string());
+            }
+        }
+        rest = rest.get(end..).unwrap_or_default();
+    }
+
+    if found_request {
+        remainder.push_str(rest);
+        let lower_rem = remainder.to_ascii_lowercase();
+        let absorbed = !remainder.trim().is_empty()
+            || lower_rem.contains("<additional_metadata>")
+            || lower_rem.contains("<user_settings_change>");
+        return (segments.join("\n\n"), absorbed);
+    }
+
+    // No complete <USER_REQUEST> wrapper: strip known metadata tags if present,
+    // otherwise return raw input verbatim.
+    let (after_meta, removed_meta) =
+        strip_all_tag_blocks_ci(raw, "<ADDITIONAL_METADATA>", "</ADDITIONAL_METADATA>");
+    let (after_settings, removed_settings) = strip_all_tag_blocks_ci(
+        &after_meta,
+        "<USER_SETTINGS_CHANGE>",
+        "</USER_SETTINGS_CHANGE>",
+    );
+    if removed_meta || removed_settings {
+        (after_settings.trim().to_string(), true)
+    } else {
+        (raw.to_string(), false)
+    }
+}
+
+/// Strip outer `<SYSTEM_MESSAGE>...</SYSTEM_MESSAGE>` wrapper tags while
+/// keeping full inner text (owner decision `1=B`, #5769 SC-04).
+fn strip_outer_system_message_wrapper(raw: &str) -> String {
+    let trimmed = raw.trim();
+    const OPEN: &str = "<SYSTEM_MESSAGE>";
+    const CLOSE: &str = "</SYSTEM_MESSAGE>";
+    if trimmed.len() >= OPEN.len() + CLOSE.len() {
+        let head_ok = trimmed
+            .get(..OPEN.len())
+            .is_some_and(|h| h.eq_ignore_ascii_case(OPEN));
+        let tail_start = trimmed.len().saturating_sub(CLOSE.len());
+        let tail_ok = trimmed
+            .get(tail_start..)
+            .is_some_and(|t| t.eq_ignore_ascii_case(CLOSE));
+        if head_ok && tail_ok {
+            if let Some(inner) = trimmed.get(OPEN.len()..tail_start) {
+                return inner.trim().to_string();
+            }
+        }
+    }
+    raw.to_string()
+}
+
+fn strip_agy_generic_timestamp_lines(raw: &str) -> String {
+    let mut kept = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("created at:") || lower.starts_with("completed at:") {
+            continue;
+        }
+        kept.push(line);
+    }
+    kept.join("\n").trim().to_string()
+}
+
+fn extract_error_string(obj: &serde_json::Map<String, Value>) -> Option<String> {
+    let val = obj.get("error")?;
+    match val {
+        Value::String(s) => {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        }
+        Value::Null => None,
+        other => serde_json::to_string(other).ok().filter(|s| !s.is_empty()),
+    }
+}
+
+fn format_error_message_summary(obj: &serde_json::Map<String, Value>) -> String {
+    let error_code = obj
+        .get("error_code")
+        .or_else(|| obj.get("errorCode"))
+        .and_then(|v| match v {
+            Value::String(s) => {
+                let t = s.trim();
+                (!t.is_empty()).then(|| t.to_string())
+            }
+            Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        });
+    let error_text = extract_error_string(obj).or_else(|| {
+        extract_text_field(obj, &["content", "message"])
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    });
+
+    match (error_code, error_text) {
+        (Some(code), Some(err)) => format!("[{code}] {err}"),
+        (Some(code), None) => format!("[{code}]"),
+        (None, Some(err)) => err,
+        (None, None) => "Error".to_string(),
+    }
+}
+
+fn combine_generic_tool_output(obj: &serde_json::Map<String, Value>) -> Option<String> {
+    let content_clean = extract_text_field(obj, &["content", "text", "message"])
+        .map(|s| strip_agy_generic_timestamp_lines(&s))
+        .filter(|s| !s.is_empty());
+    let error_text = extract_error_string(obj);
+
+    match (content_clean, error_text) {
+        (Some(content), Some(err)) => {
+            if content.contains(&err) {
+                Some(content)
+            } else {
+                Some(format!("{content}\nError: {err}"))
+            }
+        }
+        (Some(content), None) => Some(content),
+        (None, Some(err)) => Some(err),
+        (None, None) => None,
+    }
+}
+
+fn agy_generic_tool_outcome(obj: &serde_json::Map<String, Value>) -> ToolOutcome {
+    if let Some(is_error) = obj.get("is_error").and_then(Value::as_bool) {
+        return if is_error {
+            ToolOutcome::Error
+        } else {
+            ToolOutcome::Success
+        };
+    }
+    let status = obj
+        .get("status")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_uppercase());
+    let exit_code = obj
+        .get("exit_code")
+        .or_else(|| obj.get("exitCode"))
+        .and_then(Value::as_i64);
+    let has_error = extract_error_string(obj).is_some();
+
+    if matches!(
+        status.as_deref(),
+        Some("ERROR" | "INVALID" | "CANCELED" | "CANCELLED" | "FAILED" | "FAILURE")
+    ) || has_error
+        || exit_code.is_some_and(|c| c != 0)
+    {
+        ToolOutcome::Error
+    } else if matches!(
+        status.as_deref(),
+        Some("DONE" | "OK" | "SUCCESS" | "SUCCEEDED" | "COMPLETED")
+    ) {
+        ToolOutcome::Success
+    } else {
+        ToolOutcome::Unknown
+    }
+}
+
+/// Unwrap compact AGY `tool_calls[].args` strings that may be single- or
+/// double-JSON-encoded (up to 3 layers) without failing on plain/truncated text.
+fn unwrap_tool_call_input(val: &Value) -> Option<(String, PayloadFormat)> {
+    let mut owned;
+    let mut current = val;
+    for _ in 0..3 {
+        let Value::String(s) = current else {
+            break;
+        };
+        if s.is_empty() {
+            return None;
+        }
+        match serde_json::from_str::<Value>(s) {
+            Ok(parsed @ (Value::Object(_) | Value::Array(_) | Value::String(_))) => {
+                owned = parsed;
+                current = &owned;
+            }
+            _ => {
+                return Some((s.clone(), PayloadFormat::Text));
+            }
+        }
+    }
+
+    match current {
+        Value::Object(_) | Value::Array(_) => serde_json::to_string_pretty(current)
+            .ok()
+            .map(|s| (s, PayloadFormat::Json)),
+        Value::String(s) if !s.is_empty() => Some((s.clone(), PayloadFormat::Text)),
+        _ => None,
+    }
+}
+
+fn is_raw_host_path(raw: &str) -> bool {
+    let lower = raw.to_ascii_lowercase();
+    if lower.starts_with("file://")
+        || raw.starts_with('/')
+        || raw.starts_with("~/")
+        || raw.starts_with("\\\\")
+    {
+        return true;
+    }
+    let bytes = raw.as_bytes();
+    bytes.first().is_some_and(u8::is_ascii_alphabetic)
+        && bytes.get(1) == Some(&b':')
+        && matches!(bytes.get(2), Some(b'/' | b'\\'))
+}
+
+fn safe_basename_from_path(raw: &str) -> Option<String> {
+    let without_scheme = raw
+        .strip_prefix("file://localhost")
+        .or_else(|| raw.strip_prefix("file://"))
+        .unwrap_or(raw);
+    let trimmed = without_scheme.trim_end_matches(['/', '\\']);
+    let last = trimmed.rsplit(['/', '\\']).next()?.trim();
+    if last.is_empty() || last == "." || last == ".." || last.contains("..") {
+        return None;
+    }
+    let (summary, _) = build_safe_summary(last);
+    (!summary.is_empty()).then_some(summary)
+}
+
+/// Sanitize a media URI/path: never expose raw host filesystem paths or inline
+/// `data:` URIs in `safe_ref`, returning `(safe_ref, fallback_display_name)`.
+fn sanitize_media_uri(raw: &str) -> (Option<String>, Option<String>) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return (None, None);
+    }
+    if trimmed
+        .get(..5)
+        .is_some_and(|p| p.eq_ignore_ascii_case("data:"))
+    {
+        return (None, None);
+    }
+    if is_raw_host_path(trimmed) {
+        return (None, safe_basename_from_path(trimmed));
+    }
+    (sanitize_safe_ref(trimmed), None)
 }
 
 fn map_security_refusal(err: String) -> Refusal {
@@ -811,6 +1455,7 @@ pub fn read_canonical_messages_in_root_with_limits(
     let source_generation = preferred.meta.generation.clone();
     let max_items = limits.max_snapshot_items.max(1);
     let mut retained: VecDeque<CanonicalMessageRecord> = VecDeque::new();
+    let mut pairing = PositionalPairingState::default();
     let mut cursor: Option<String> = None;
     let mut total_bytes_scanned = 0usize;
     let mut older_history_truncated = false;
@@ -861,11 +1506,14 @@ pub fn read_canonical_messages_in_root_with_limits(
                         coverage.add_filter(ProjectionFilter::HistoryWindowCapped);
                         break;
                     }
+                    let bounded_raw = resolve_record_raw(preferred, &rec)?;
                     let (record, rec_partial) = normalize_canonical_agy_record(
                         conv_id,
                         &transcript.generation,
                         next_order,
                         &rec,
+                        bounded_raw.as_deref(),
+                        &mut pairing,
                         &mut coverage,
                     );
                     if rec_partial {
@@ -909,12 +1557,20 @@ pub fn read_canonical_messages_in_root_with_limits(
         coverage.source_completeness = Completeness::Partial;
     }
 
-    let last_activity_at = last_created_at.or_else(|| {
-        fs::metadata(&preferred.canonical_path)
-            .ok()
-            .and_then(|m| m.modified().ok())
-            .map(DateTime::<Utc>::from)
-    });
+    let meta = extract_conversation_metadata_for_id(&validated_root, conv_id);
+    let created_at = match (first_created_at, meta.created_at) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
+    let file_mtime = fs::metadata(&preferred.canonical_path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .map(DateTime::<Utc>::from);
+    let base_last = last_created_at.or(file_mtime);
+    let last_activity_at = match (base_last, meta.updated_at) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    };
     let watermark = build_watermark(&items, preferred.meta.size_bytes);
     let boundary = RetentionBoundary {
         older_history_truncated,
@@ -922,6 +1578,12 @@ pub fn read_canonical_messages_in_root_with_limits(
         omitted_older_records: older_history_truncated.then_some(omitted_older_records),
         limit_reason,
     };
+
+    let last_message_preview = items
+        .iter()
+        .rev()
+        .find_map(canonical_non_tool_preview)
+        .or(meta.preview);
 
     let summary = CanonicalConversationSummary {
         conversation_ref: conversation.clone(),
@@ -931,11 +1593,11 @@ pub fn read_canonical_messages_in_root_with_limits(
             resource_id: Some(preferred.meta.resource_id.clone()),
             source_generation: source_generation.clone(),
         },
-        title: None,
-        cwd: None,
-        created_at: first_created_at,
+        title: meta.title,
+        cwd: meta.cwd,
+        created_at,
         last_activity_at,
-        last_message_preview: items.iter().rev().find_map(canonical_preview_of_record),
+        last_message_preview,
         activity: Activity::Unknown,
         coverage: coverage.clone(),
         binding: ObservedBinding::Unbound,
@@ -956,13 +1618,22 @@ fn normalize_canonical_agy_record(
     generation: &str,
     source_order: u64,
     rec: &crate::transcript::AgyRawTranscriptRecord,
+    raw_override: Option<&str>,
+    pairing: &mut PositionalPairingState,
     coverage: &mut Coverage,
 ) -> (CanonicalMessageRecord, bool) {
     let synthetic_id = scoped_message_id_synthetic(conv_id, generation, rec.offset);
 
-    let Some(raw_text) = rec.raw.as_deref() else {
+    let Some(raw_text) = raw_override else {
+        pairing.pending_call_refs.clear();
         coverage.unreadable_records = coverage.unreadable_records.saturating_add(1);
         let block_id = scoped_block_id(&synthetic_id, 0);
+        let summary_msg =
+            if rec.size_bytes > u64::try_from(RECORD_SEMANTIC_PARSE_CEILING).unwrap_or(u64::MAX) {
+                "record_exceeds_parse_ceiling"
+            } else {
+                "record_exceeds_inline_ceiling"
+            };
         return (
             CanonicalMessageRecord {
                 message_id: synthetic_id,
@@ -981,7 +1652,7 @@ fn normalize_canonical_agy_record(
                 blocks: vec![CanonicalMessageBlock::Unknown {
                     block_id,
                     native_kind: "oversized_record".to_string(),
-                    safe_summary: Some("record_exceeds_inline_ceiling".to_string()),
+                    safe_summary: Some(summary_msg.to_string()),
                     source_ref: Some(rec.record_ref.clone()),
                 }],
             },
@@ -990,6 +1661,7 @@ fn normalize_canonical_agy_record(
     };
 
     let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(raw_text) else {
+        pairing.pending_call_refs.clear();
         coverage.malformed_records = coverage.malformed_records.saturating_add(1);
         let block_id = scoped_block_id(&synthetic_id, 0);
         return (
@@ -1018,11 +1690,12 @@ fn normalize_canonical_agy_record(
         );
     };
 
-    let (message_id, identity_provenance, native_item_ref) = if let Some(step) = obj
+    let step_index = obj
         .get("step_index")
         .or_else(|| obj.get("stepIndex"))
-        .and_then(Value::as_u64)
-    {
+        .and_then(Value::as_u64);
+
+    let (message_id, identity_provenance, native_item_ref) = if let Some(step) = step_index {
         (
             scoped_message_id_step(conv_id, step),
             IdentityProvenance::NativeUid,
@@ -1049,6 +1722,10 @@ fn normalize_canonical_agy_record(
         .and_then(Value::as_str)
         .unwrap_or("UNKNOWN");
     let record_type = obj.get("type").and_then(Value::as_str).unwrap_or("UNKNOWN");
+    let s_upper = source.trim().to_ascii_uppercase();
+    let t_upper = record_type.trim().to_ascii_uppercase();
+    let is_generic_tool = s_upper == "MODEL" && t_upper == "GENERIC";
+
     let parent_ref = obj
         .get("parent_id")
         .or_else(|| obj.get("parentId"))
@@ -1094,207 +1771,149 @@ fn normalize_canonical_agy_record(
         .and_then(Value::as_array)
         .map(|arr| arr.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
-    let mut partial =
-        rec.oversized || rec.parse_diagnostic.is_some() || !truncated_fields.is_empty();
+    let mut partial = rec.parse_diagnostic.is_some() || !truncated_fields.is_empty();
     let content_truncated = truncated_fields
         .iter()
         .any(|f| matches!(*f, "content" | "text" | "message"));
+    let thinking_truncated = truncated_fields.contains(&"thinking");
+    let args_truncated = truncated_fields
+        .iter()
+        .any(|f| matches!(*f, "tool_calls" | "toolCalls" | "args" | "arguments"));
 
     let mut blocks = Vec::new();
 
-    if let Some(text) = extract_text_field(&obj, &["content", "text", "message"]) {
-        let block_id = scoped_block_id(&message_id, blocks.len());
-        let mut built = build_text_block(
-            block_id,
-            &text,
-            TextFormat::Markdown,
-            MAX_TEXT_BLOCK_BYTES,
-            content_truncated,
-        );
-        if has_upstream_redaction(&text) {
-            if let CanonicalMessageBlock::Text { payload, .. } = &mut built {
-                payload.redacted = true;
-            }
-        }
-        if built.has_redaction() {
-            coverage.add_filter(ProjectionFilter::SecretsRedacted);
-        }
-        if built.has_truncation() {
-            coverage.add_filter(ProjectionFilter::PayloadBounded);
-            partial = true;
-        }
-        blocks.push(built);
-    }
-
-    // Never expose raw private `thinking`. Emit ReasoningSummary only when an
-    // explicitly authorized `reasoning_summary` field is present.
-    if let Some(summary_raw) = obj
-        .get("reasoning_summary")
-        .or_else(|| obj.get("reasoningSummary"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-    {
-        let mut bounded = build_bounded_payload(
-            summary_raw,
-            PayloadFormat::Text,
-            MAX_REASONING_SUMMARY_BYTES,
-            false,
-        );
-        if has_upstream_redaction(summary_raw) {
-            bounded.metadata.redacted = true;
-        }
-        if bounded.metadata.redacted {
-            coverage.add_filter(ProjectionFilter::SecretsRedacted);
-        }
-        if bounded.metadata.truncated {
-            coverage.add_filter(ProjectionFilter::PayloadBounded);
-        }
-        let block_id = scoped_block_id(&message_id, blocks.len());
-        blocks.push(CanonicalMessageBlock::ReasoningSummary {
-            block_id,
-            summary: bounded,
-            authorization_source: "agy_reasoning_summary".to_string(),
-        });
-    } else if obj.get("thinking").is_some() {
-        coverage.filtered_records = coverage.filtered_records.saturating_add(1);
-        coverage.add_filter(ProjectionFilter::HiddenReasoningFiltered);
-    }
-
-    // Tool calls with real names and bounded redacted typed inputs.
-    if let Some(calls) = obj
-        .get("tool_calls")
-        .or_else(|| obj.get("toolCalls"))
-        .and_then(Value::as_array)
-    {
-        for call in calls {
-            let block_id = scoped_block_id(&message_id, blocks.len());
-            if let Some(call_obj) = call.as_object() {
-                let name = call_obj
-                    .get("name")
-                    .or_else(|| {
-                        call_obj
-                            .get("function")
-                            .and_then(Value::as_object)
-                            .and_then(|f| f.get("name"))
-                    })
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
-                if let Some(name) = name {
-                    let call_ref = call_obj
-                        .get("id")
-                        .or_else(|| call_obj.get("call_id"))
-                        .or_else(|| call_obj.get("tool_call_id"))
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string);
-                    let raw_input = call_obj
-                        .get("arguments")
-                        .or_else(|| call_obj.get("input"))
-                        .or_else(|| call_obj.get("args"))
-                        .or_else(|| {
-                            call_obj
-                                .get("function")
-                                .and_then(Value::as_object)
-                                .and_then(|f| f.get("arguments"))
-                        });
-                    let input = raw_input.and_then(|val| match val {
-                        Value::String(s) if !s.is_empty() => {
-                            let fmt = if serde_json::from_str::<Value>(s).is_ok() {
-                                PayloadFormat::Json
-                            } else {
-                                PayloadFormat::Text
-                            };
-                            let mut bounded =
-                                build_bounded_payload(s, fmt, MAX_TOOL_INPUT_BYTES, false);
-                            if has_upstream_redaction(s) {
-                                bounded.metadata.redacted = true;
-                            }
-                            Some(bounded)
+    match t_upper.as_str() {
+        "USER_INPUT" => {
+            pairing.pending_call_refs.clear();
+            if let Some(text) = extract_text_field(&obj, &["content", "text", "message"]) {
+                let (extracted, absorbed) = extract_agy_user_input(&text);
+                if absorbed {
+                    coverage.add_filter(ProjectionFilter::MetadataRecordsAbsorbed);
+                }
+                if !extracted.is_empty() {
+                    let block_id = scoped_block_id(&message_id, blocks.len());
+                    let mut built = build_text_block(
+                        block_id,
+                        &extracted,
+                        TextFormat::Markdown,
+                        MAX_TEXT_BLOCK_BYTES,
+                        content_truncated,
+                    );
+                    if has_upstream_redaction(&extracted) {
+                        if let CanonicalMessageBlock::Text { payload, .. } = &mut built {
+                            payload.redacted = true;
                         }
-                        Value::Object(_) | Value::Array(_) => {
-                            serde_json::to_string_pretty(val).ok().map(|s| {
-                                let mut bounded = build_bounded_payload(
-                                    &s,
-                                    PayloadFormat::Json,
-                                    MAX_TOOL_INPUT_BYTES,
-                                    false,
-                                );
-                                if has_upstream_redaction(&s) {
-                                    bounded.metadata.redacted = true;
-                                }
-                                bounded
-                            })
-                        }
-                        _ => None,
-                    });
-                    if input.as_ref().is_some_and(|p| p.metadata.redacted) {
+                    }
+                    if built.has_redaction() {
                         coverage.add_filter(ProjectionFilter::SecretsRedacted);
                     }
-                    if input.as_ref().is_some_and(|p| p.metadata.truncated) {
+                    if built.has_truncation() {
                         coverage.add_filter(ProjectionFilter::PayloadBounded);
+                        partial = true;
                     }
-                    let summary = input.as_ref().map(|p| build_safe_summary(&p.content).0);
-                    blocks.push(CanonicalMessageBlock::ToolCall {
+                    blocks.push(built);
+                }
+            }
+            push_attachment_blocks(&obj, &message_id, &mut blocks);
+        }
+        "SYSTEM_MESSAGE" => {
+            pairing.pending_call_refs.clear();
+            if let Some(text) = extract_text_field(&obj, &["content", "text", "message"]) {
+                // Owner decision 1=B: strip outer <SYSTEM_MESSAGE> wrapper and emit
+                // full bounded, redacted System Text(Markdown).
+                let stripped = strip_outer_system_message_wrapper(&text);
+                if !stripped.is_empty() {
+                    let block_id = scoped_block_id(&message_id, blocks.len());
+                    let mut built = build_text_block(
                         block_id,
-                        name: name.to_string(),
-                        call_ref,
-                        summary,
-                        input,
-                        correlation: ToolCorrelation::Unknown,
-                        outcome: ToolOutcome::Unknown,
-                    });
-                } else {
-                    coverage.unknown_records = coverage.unknown_records.saturating_add(1);
-                    blocks.push(CanonicalMessageBlock::Unknown {
-                        block_id,
-                        native_kind: "tool_call_without_name".to_string(),
-                        safe_summary: None,
-                        source_ref: Some(rec.record_ref.clone()),
-                    });
+                        &stripped,
+                        TextFormat::Markdown,
+                        MAX_TEXT_BLOCK_BYTES,
+                        content_truncated,
+                    );
+                    if has_upstream_redaction(&stripped) {
+                        if let CanonicalMessageBlock::Text { payload, .. } = &mut built {
+                            payload.redacted = true;
+                        }
+                    }
+                    if built.has_redaction() {
+                        coverage.add_filter(ProjectionFilter::SecretsRedacted);
+                    }
+                    if built.has_truncation() {
+                        coverage.add_filter(ProjectionFilter::PayloadBounded);
+                        partial = true;
+                    }
+                    blocks.push(built);
                 }
             }
         }
-    }
-
-    // Tool result block with explicit native outcome only (never inferred).
-    if let Some(result_val) = obj
-        .get("tool_result")
-        .or_else(|| obj.get("toolResult"))
-        .or_else(|| obj.get("result"))
-    {
-        let raw_text = match result_val {
-            Value::String(s) if !s.is_empty() => Some(s.clone()),
-            Value::Object(m) => m
-                .get("output")
-                .or_else(|| m.get("content"))
-                .or_else(|| m.get("text"))
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            _ => None,
-        };
-        let output = raw_text.map(|raw| {
-            let mut bounded =
-                build_bounded_payload(&raw, PayloadFormat::Text, MAX_TOOL_OUTPUT_BYTES, false);
-            if has_upstream_redaction(&raw) {
-                bounded.metadata.redacted = true;
-            }
-            if bounded.metadata.redacted {
+        "CHECKPOINT" => {
+            pairing.pending_call_refs.clear();
+            coverage.add_filter(ProjectionFilter::MetadataRecordsAbsorbed);
+            let raw_summary = extract_text_field(&obj, &["content", "text", "message"])
+                .or_else(|| {
+                    obj.get("status")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
+                .unwrap_or_else(|| "Checkpoint".to_string());
+            let (safe_summary, redacted) = build_safe_summary(&raw_summary);
+            if redacted || has_upstream_redaction(&raw_summary) {
                 coverage.add_filter(ProjectionFilter::SecretsRedacted);
             }
-            if bounded.metadata.truncated {
-                coverage.add_filter(ProjectionFilter::PayloadBounded);
+            let block_id = scoped_block_id(&message_id, blocks.len());
+            blocks.push(CanonicalMessageBlock::RuntimeStatus {
+                block_id,
+                category: RuntimeStatusCategory::Checkpoint,
+                native_name: "CHECKPOINT".to_string(),
+                summary: Some(safe_summary),
+            });
+        }
+        "ERROR_MESSAGE" => {
+            pairing.pending_call_refs.clear();
+            let raw_summary = format_error_message_summary(&obj);
+            let (safe_summary, redacted) = build_safe_summary(&raw_summary);
+            if redacted || has_upstream_redaction(&raw_summary) {
+                coverage.add_filter(ProjectionFilter::SecretsRedacted);
             }
-            bounded
-        });
-        let call_ref = obj
-            .get("tool_call_id")
-            .or_else(|| obj.get("call_id"))
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        let outcome = agy_tool_outcome(&obj, result_val);
-        if output.is_some() || call_ref.is_some() {
+            let block_id = scoped_block_id(&message_id, blocks.len());
+            blocks.push(CanonicalMessageBlock::RuntimeStatus {
+                block_id,
+                category: RuntimeStatusCategory::Runtime,
+                native_name: "ERROR_MESSAGE".to_string(),
+                summary: Some(safe_summary),
+            });
+        }
+        _ if is_generic_tool => {
+            // Pair positionally with the immediately preceding PLANNER_RESPONSE.tool_calls[i].
+            // Excess/orphan GENERIC records remain with call_ref: None.
+            let call_ref = obj
+                .get("tool_call_id")
+                .or_else(|| obj.get("call_id"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| pairing.pending_call_refs.pop_front());
+            let outcome = agy_generic_tool_outcome(&obj);
+            let output = combine_generic_tool_output(&obj).map(|raw| {
+                let mut bounded = build_bounded_payload(
+                    &raw,
+                    PayloadFormat::Text,
+                    MAX_TOOL_OUTPUT_BYTES,
+                    content_truncated,
+                );
+                if has_upstream_redaction(&raw) {
+                    bounded.metadata.redacted = true;
+                }
+                if bounded.metadata.redacted {
+                    coverage.add_filter(ProjectionFilter::SecretsRedacted);
+                }
+                if bounded.metadata.truncated {
+                    coverage.add_filter(ProjectionFilter::PayloadBounded);
+                    partial = true;
+                }
+                bounded
+            });
             let block_id = scoped_block_id(&message_id, blocks.len());
             blocks.push(CanonicalMessageBlock::ToolResult {
                 block_id,
@@ -1304,51 +1923,245 @@ fn normalize_canonical_agy_record(
                 outcome,
                 correlation: ToolCorrelation::Unknown,
             });
+            push_attachment_blocks(&obj, &message_id, &mut blocks);
         }
-    }
+        _ => {
+            if t_upper == "PLANNER_RESPONSE" {
+                pairing.pending_call_refs.clear();
+            }
 
-    // Safe attachment/file/image metadata (never raw base64 or credentials).
-    for key in ["attachments", "files", "images"] {
-        if let Some(items) = obj.get(key).and_then(Value::as_array) {
-            for att in items {
-                let Some(att_obj) = att.as_object() else {
-                    continue;
-                };
+            if let Some(text) = extract_text_field(&obj, &["content", "text", "message"]) {
                 let block_id = scoped_block_id(&message_id, blocks.len());
-                let native_kind = att_obj
-                    .get("type")
-                    .or_else(|| att_obj.get("kind"))
-                    .and_then(Value::as_str)
-                    .unwrap_or(key)
-                    .to_string();
-                let attachment_kind = if key == "images" || native_kind.contains("image") {
-                    AttachmentKind::Image
-                } else {
-                    AttachmentKind::File
-                };
-                let raw_ref = att_obj
-                    .get("url")
-                    .or_else(|| att_obj.get("path"))
-                    .or_else(|| att_obj.get("ref"))
-                    .and_then(Value::as_str);
-                blocks.push(CanonicalMessageBlock::Attachment {
+                let mut built = build_text_block(
                     block_id,
-                    attachment_kind,
-                    native_kind,
-                    name: att_obj
-                        .get("name")
-                        .or_else(|| att_obj.get("filename"))
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
-                    media_type: att_obj
-                        .get("media_type")
-                        .or_else(|| att_obj.get("mime_type"))
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
-                    safe_ref: raw_ref.and_then(sanitize_safe_ref),
-                    byte_size: att_obj.get("byte_size").and_then(Value::as_u64),
-                    summary: None,
+                    &text,
+                    TextFormat::Markdown,
+                    MAX_TEXT_BLOCK_BYTES,
+                    content_truncated,
+                );
+                if has_upstream_redaction(&text) {
+                    if let CanonicalMessageBlock::Text { payload, .. } = &mut built {
+                        payload.redacted = true;
+                    }
+                }
+                if built.has_redaction() {
+                    coverage.add_filter(ProjectionFilter::SecretsRedacted);
+                }
+                if built.has_truncation() {
+                    coverage.add_filter(ProjectionFilter::PayloadBounded);
+                    partial = true;
+                }
+                blocks.push(built);
+            }
+
+            // Explicit authorized `reasoning_summary` takes precedence; otherwise
+            // owner decision 3=B maps `thinking` to bounded, redacted
+            // ReasoningSummary (`authorization_source: "agy_thinking"`).
+            if let Some(summary_raw) = obj
+                .get("reasoning_summary")
+                .or_else(|| obj.get("reasoningSummary"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            {
+                let mut bounded = build_bounded_payload(
+                    summary_raw,
+                    PayloadFormat::Text,
+                    MAX_REASONING_SUMMARY_BYTES,
+                    false,
+                );
+                if has_upstream_redaction(summary_raw) {
+                    bounded.metadata.redacted = true;
+                }
+                if bounded.metadata.redacted {
+                    coverage.add_filter(ProjectionFilter::SecretsRedacted);
+                }
+                if bounded.metadata.truncated {
+                    coverage.add_filter(ProjectionFilter::PayloadBounded);
+                }
+                let block_id = scoped_block_id(&message_id, blocks.len());
+                blocks.push(CanonicalMessageBlock::ReasoningSummary {
+                    block_id,
+                    summary: bounded,
+                    authorization_source: "agy_reasoning_summary".to_string(),
                 });
+            } else if let Some(thinking_raw) = obj
+                .get("thinking")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            {
+                let mut bounded = build_bounded_payload(
+                    thinking_raw,
+                    PayloadFormat::Text,
+                    MAX_REASONING_SUMMARY_BYTES,
+                    thinking_truncated,
+                );
+                if has_upstream_redaction(thinking_raw) {
+                    bounded.metadata.redacted = true;
+                }
+                if bounded.metadata.redacted {
+                    coverage.add_filter(ProjectionFilter::SecretsRedacted);
+                }
+                if bounded.metadata.truncated {
+                    coverage.add_filter(ProjectionFilter::PayloadBounded);
+                    partial = true;
+                }
+                let block_id = scoped_block_id(&message_id, blocks.len());
+                blocks.push(CanonicalMessageBlock::ReasoningSummary {
+                    block_id,
+                    summary: bounded,
+                    authorization_source: "agy_thinking".to_string(),
+                });
+            }
+
+            // Tool calls with real names and bounded redacted typed inputs.
+            if let Some(calls) = obj
+                .get("tool_calls")
+                .or_else(|| obj.get("toolCalls"))
+                .and_then(Value::as_array)
+            {
+                for (idx, call) in calls.iter().enumerate() {
+                    let block_id = scoped_block_id(&message_id, blocks.len());
+                    if let Some(call_obj) = call.as_object() {
+                        let name = call_obj
+                            .get("name")
+                            .or_else(|| {
+                                call_obj
+                                    .get("function")
+                                    .and_then(Value::as_object)
+                                    .and_then(|f| f.get("name"))
+                            })
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+                        if let Some(name) = name {
+                            let call_ref = call_obj
+                                .get("id")
+                                .or_else(|| call_obj.get("call_id"))
+                                .or_else(|| call_obj.get("tool_call_id"))
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string)
+                                .or_else(|| {
+                                    (t_upper == "PLANNER_RESPONSE")
+                                        .then(|| positional_call_ref(step_index, rec.offset, idx))
+                                });
+                            if t_upper == "PLANNER_RESPONSE" {
+                                if let Some(ref cref) = call_ref {
+                                    pairing.pending_call_refs.push_back(cref.clone());
+                                }
+                            }
+                            let raw_input = call_obj
+                                .get("arguments")
+                                .or_else(|| call_obj.get("input"))
+                                .or_else(|| call_obj.get("args"))
+                                .or_else(|| {
+                                    call_obj
+                                        .get("function")
+                                        .and_then(Value::as_object)
+                                        .and_then(|f| f.get("arguments"))
+                                });
+                            let input = raw_input.and_then(unwrap_tool_call_input).map(
+                                |(serialized, fmt)| {
+                                    let mut bounded = build_bounded_payload(
+                                        &serialized,
+                                        fmt,
+                                        MAX_TOOL_INPUT_BYTES,
+                                        args_truncated,
+                                    );
+                                    if has_upstream_redaction(&serialized) {
+                                        bounded.metadata.redacted = true;
+                                    }
+                                    bounded
+                                },
+                            );
+                            if input.as_ref().is_some_and(|p| p.metadata.redacted) {
+                                coverage.add_filter(ProjectionFilter::SecretsRedacted);
+                            }
+                            if input.as_ref().is_some_and(|p| p.metadata.truncated) {
+                                coverage.add_filter(ProjectionFilter::PayloadBounded);
+                                partial = true;
+                            }
+                            let summary = input.as_ref().map(|p| build_safe_summary(&p.content).0);
+                            blocks.push(CanonicalMessageBlock::ToolCall {
+                                block_id,
+                                name: name.to_string(),
+                                call_ref,
+                                summary,
+                                input,
+                                correlation: ToolCorrelation::Unknown,
+                                outcome: ToolOutcome::Unknown,
+                            });
+                        } else {
+                            coverage.unknown_records = coverage.unknown_records.saturating_add(1);
+                            blocks.push(CanonicalMessageBlock::Unknown {
+                                block_id,
+                                native_kind: "tool_call_without_name".to_string(),
+                                safe_summary: None,
+                                source_ref: Some(rec.record_ref.clone()),
+                            });
+                        }
+                    }
+                }
+            }
+
+            // Tool result block with explicit native outcome only (never inferred).
+            if let Some(result_val) = obj
+                .get("tool_result")
+                .or_else(|| obj.get("toolResult"))
+                .or_else(|| obj.get("result"))
+            {
+                let raw_text = match result_val {
+                    Value::String(s) if !s.is_empty() => Some(s.clone()),
+                    Value::Object(m) => m
+                        .get("output")
+                        .or_else(|| m.get("content"))
+                        .or_else(|| m.get("text"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    _ => None,
+                };
+                let output = raw_text.map(|raw| {
+                    let mut bounded = build_bounded_payload(
+                        &raw,
+                        PayloadFormat::Text,
+                        MAX_TOOL_OUTPUT_BYTES,
+                        false,
+                    );
+                    if has_upstream_redaction(&raw) {
+                        bounded.metadata.redacted = true;
+                    }
+                    if bounded.metadata.redacted {
+                        coverage.add_filter(ProjectionFilter::SecretsRedacted);
+                    }
+                    if bounded.metadata.truncated {
+                        coverage.add_filter(ProjectionFilter::PayloadBounded);
+                    }
+                    bounded
+                });
+                let call_ref = obj
+                    .get("tool_call_id")
+                    .or_else(|| obj.get("call_id"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let outcome = agy_tool_outcome(&obj, result_val);
+                if output.is_some() || call_ref.is_some() {
+                    let block_id = scoped_block_id(&message_id, blocks.len());
+                    blocks.push(CanonicalMessageBlock::ToolResult {
+                        block_id,
+                        call_ref,
+                        tool_name: None,
+                        output,
+                        outcome,
+                        correlation: ToolCorrelation::Unknown,
+                    });
+                }
+            }
+
+            push_attachment_blocks(&obj, &message_id, &mut blocks);
+
+            if t_upper != "PLANNER_RESPONSE" && t_upper != "ASSISTANT_RESPONSE" {
+                pairing.pending_call_refs.clear();
             }
         }
     }
@@ -1398,6 +2211,76 @@ fn normalize_canonical_agy_record(
     )
 }
 
+fn push_attachment_blocks(
+    obj: &serde_json::Map<String, Value>,
+    message_id: &str,
+    blocks: &mut Vec<CanonicalMessageBlock>,
+) {
+    // Safe attachment/file/image/media metadata (never raw base64, raw host paths, or credentials).
+    for key in ["attachments", "files", "images", "media"] {
+        if let Some(items) = obj.get(key).and_then(Value::as_array) {
+            for att in items {
+                let Some(att_obj) = att.as_object() else {
+                    continue;
+                };
+                let block_id = scoped_block_id(message_id, blocks.len());
+                let media_type = att_obj
+                    .get("media_type")
+                    .or_else(|| att_obj.get("mime_type"))
+                    .or_else(|| att_obj.get("mimeType"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let native_kind = att_obj
+                    .get("type")
+                    .or_else(|| att_obj.get("kind"))
+                    .and_then(Value::as_str)
+                    .unwrap_or(key)
+                    .to_string();
+                let is_image = key == "images"
+                    || native_kind.to_ascii_lowercase().contains("image")
+                    || media_type
+                        .as_deref()
+                        .is_some_and(|m| m.trim().to_ascii_lowercase().starts_with("image/"));
+                let attachment_kind = if is_image {
+                    AttachmentKind::Image
+                } else {
+                    AttachmentKind::File
+                };
+                let raw_ref = att_obj
+                    .get("uri")
+                    .or_else(|| att_obj.get("url"))
+                    .or_else(|| att_obj.get("path"))
+                    .or_else(|| att_obj.get("ref"))
+                    .and_then(Value::as_str);
+                let (safe_ref, fallback_name) = match raw_ref {
+                    Some(r) if key == "media" => sanitize_media_uri(r),
+                    Some(r) => (sanitize_safe_ref(r), None),
+                    None => (None, None),
+                };
+                let name = att_obj
+                    .get("name")
+                    .or_else(|| att_obj.get("filename"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or(fallback_name);
+                blocks.push(CanonicalMessageBlock::Attachment {
+                    block_id,
+                    attachment_kind,
+                    native_kind,
+                    name,
+                    media_type,
+                    safe_ref,
+                    byte_size: att_obj
+                        .get("byte_size")
+                        .or_else(|| att_obj.get("byteSize"))
+                        .and_then(Value::as_u64),
+                    summary: None,
+                });
+            }
+        }
+    }
+}
+
 fn has_upstream_redaction(s: &str) -> bool {
     s.contains("[REDACTED]") || s.contains("[REDACTED_JWT]")
 }
@@ -1409,40 +2292,27 @@ fn map_agy_role_actor(
 ) -> (MessageRole, MessageActor) {
     let s = source.trim().to_ascii_uppercase();
     let t = record_type.trim().to_ascii_uppercase();
-    match s.as_str() {
-        "USER" | "USER_EXPLICIT" | "HUMAN" => (MessageRole::User, MessageActor::Human),
-        "SUBAGENT" => (MessageRole::Assistant, MessageActor::Subagent),
-        "MODEL" | "ASSISTANT" | "AGENT" => (
-            MessageRole::Assistant,
-            if is_sidechain {
-                MessageActor::Subagent
-            } else {
-                MessageActor::Agent
-            },
-        ),
-        "SYSTEM" => (MessageRole::System, MessageActor::System),
-        "TOOL" => (
-            MessageRole::Tool,
-            if is_sidechain {
-                MessageActor::Subagent
-            } else {
-                MessageActor::Agent
-            },
-        ),
-        _ => match t.as_str() {
-            "USER_INPUT" => (MessageRole::User, MessageActor::Human),
-            "PLANNER_RESPONSE" | "ASSISTANT_RESPONSE" => (
-                MessageRole::Assistant,
-                if is_sidechain {
-                    MessageActor::Subagent
-                } else {
-                    MessageActor::Agent
-                },
-            ),
-            "TOOL_RESULT" | "TOOL_RESPONSE" => (MessageRole::Tool, MessageActor::Agent),
-            "SYSTEM_MESSAGE" => (MessageRole::System, MessageActor::System),
-            _ => (MessageRole::Unknown, MessageActor::Unknown),
-        },
+    let agent_or_subagent = if is_sidechain {
+        MessageActor::Subagent
+    } else {
+        MessageActor::Agent
+    };
+    match (s.as_str(), t.as_str()) {
+        ("MODEL", "GENERIC") | (_, "TOOL_RESULT" | "TOOL_RESPONSE") => {
+            (MessageRole::Tool, agent_or_subagent)
+        }
+        ("USER" | "USER_EXPLICIT" | "HUMAN", _) | (_, "USER_INPUT") => {
+            (MessageRole::User, MessageActor::Human)
+        }
+        ("SUBAGENT", _) => (MessageRole::Assistant, MessageActor::Subagent),
+        ("MODEL" | "ASSISTANT" | "AGENT", _) | (_, "PLANNER_RESPONSE" | "ASSISTANT_RESPONSE") => {
+            (MessageRole::Assistant, agent_or_subagent)
+        }
+        ("SYSTEM", _) | (_, "SYSTEM_MESSAGE" | "CHECKPOINT" | "ERROR_MESSAGE") => {
+            (MessageRole::System, MessageActor::System)
+        }
+        ("TOOL", _) => (MessageRole::Tool, agent_or_subagent),
+        _ => (MessageRole::Unknown, MessageActor::Unknown),
     }
 }
 
@@ -1659,5 +2529,56 @@ mod tests {
         )
         .unwrap();
         assert_eq!(snap2.completeness, Completeness::Partial);
+    }
+
+    #[test]
+    fn converts_naive_cli_modified_timestamps_from_local_tz_to_utc() {
+        let plus_8 = chrono::FixedOffset::east_opt(8 * 3600).unwrap();
+        let dt = parse_modified_timestamp_with_tz("2026-12-29 14:00", &plus_8).unwrap();
+        assert_eq!(dt.to_rfc3339(), "2026-12-29T06:00:00+00:00");
+
+        let dt_secs = parse_modified_timestamp_with_tz("2026-12-29 14:05:30", &plus_8).unwrap();
+        assert_eq!(dt_secs.to_rfc3339(), "2026-12-29T06:05:30+00:00");
+
+        // RFC3339 timestamps retain their explicit offset without double shifting.
+        let rfc = parse_modified_timestamp_with_tz("2026-12-29T14:00:00Z", &plus_8).unwrap();
+        assert_eq!(rfc.to_rfc3339(), "2026-12-29T14:00:00+00:00");
+    }
+
+    #[test]
+    fn xml_wrappers_media_paths_and_double_json_args_helpers_behave_safely() {
+        let (user_text, absorbed) = extract_agy_user_input(
+            "<USER_REQUEST>\nFix bug\n</USER_REQUEST>\n<ADDITIONAL_METADATA>time</ADDITIONAL_METADATA>\n<USER_SETTINGS_CHANGE>model</USER_SETTINGS_CHANGE>",
+        );
+        assert_eq!(user_text, "Fix bug");
+        assert!(absorbed);
+
+        let (plain_text, plain_absorbed) = extract_agy_user_input("hello world");
+        assert_eq!(plain_text, "hello world");
+        assert!(!plain_absorbed);
+
+        assert_eq!(
+            strip_outer_system_message_wrapper("<SYSTEM_MESSAGE>\nPolicy note\n</SYSTEM_MESSAGE>"),
+            "Policy note"
+        );
+        assert_eq!(
+            strip_outer_system_message_wrapper("raw system note"),
+            "raw system note"
+        );
+
+        let (safe_ref, fallback_name) = sanitize_media_uri("file:///Users/admin/shot.png");
+        assert_eq!(safe_ref, None);
+        assert_eq!(fallback_name.as_deref(), Some("shot.png"));
+
+        let (safe_https, _) = sanitize_media_uri("https://example.com/report.pdf");
+        assert_eq!(
+            safe_https.as_deref(),
+            Some("https://example.com/report.pdf")
+        );
+
+        let double_encoded = Value::String(r#""{\"CommandLine\":\"git status\"}""#.to_string());
+        let (unwrapped, fmt) = unwrap_tool_call_input(&double_encoded).unwrap();
+        assert_eq!(fmt, PayloadFormat::Json);
+        assert!(unwrapped.contains("\"CommandLine\": \"git status\""));
     }
 }
