@@ -169,4 +169,36 @@ describe('WorkWorkspace integration', () => {
     );
     uninstall();
   });
+
+  it('supports Native edit, Flow A-1 duplicate guard/unbind, and Flow A-2 auto-bind', async () => {
+    const { uninstall } = renderWork();
+    await waitFor(() => expect(screen.getByText('Stabilize Session reconnect scroll buffer')).toBeInTheDocument());
+    fireEvent.click(screen.getByText('Stabilize Session reconnect scroll buffer'));
+    await waitFor(() => expect(screen.getByTestId('work-edit-button')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByTestId('work-edit-button'));
+    fireEvent.change(screen.getByTestId('work-form-title'), {
+      target: { value: 'Stabilize Session scroll buffer (edited)' },
+    });
+    fireEvent.click(screen.getByTestId('work-form-submit'));
+    await waitFor(() =>
+      expect(screen.getByText('Stabilize Session scroll buffer (edited)')).toBeInTheDocument(),
+    );
+    expect(screen.getByText('Associated Sessions (1)')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('work-action-bind'));
+    fireEvent.click(screen.getByTestId('work-bind-submit'));
+    await waitFor(() => expect(screen.getByTestId('dispatch-receipt')).toBeInTheDocument());
+    expect(screen.getByTestId('dispatch-receipt').textContent).toContain('Duplicate binding refused');
+
+    fireEvent.click(screen.getByTestId('work-action-new-session'));
+    fireEvent.change(screen.getByTestId('wns-name'), { target: { value: 'flow-a2-dev' } });
+    fireEvent.click(screen.getByTestId('work-new-session-submit'));
+    await waitFor(() => expect(screen.getByText('Associated Sessions (2)')).toBeInTheDocument());
+
+    const unbindButtons = screen.getAllByText('Unbind');
+    fireEvent.click(unbindButtons[0]);
+    await waitFor(() => expect(screen.getByText('Associated Sessions (1)')).toBeInTheDocument());
+    uninstall();
+  });
 });

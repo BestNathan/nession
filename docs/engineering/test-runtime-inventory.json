@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 22,
-    "entries": 2372,
+    "entries": 2373,
     "references": 1504,
     "unresolved": 0
   },
@@ -10834,6 +10834,11 @@
     },
     {
       "file": "web/src/app/workspace/__tests__/unit/viewBindings.test.ts",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
+      "file": "web/src/app/workspace/__tests__/unit/workRuntime.test.ts",
       "owner": "web vitest",
       "disposition": "web-unit"
     },
