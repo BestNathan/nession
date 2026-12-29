@@ -108,6 +108,41 @@ pub(super) fn timer_by_id(payload: &Value) -> ResourceKey {
     )
 }
 
+/// The Native Work a payload names by its Server-minted `work_id` (#2541).
+pub(super) fn work_by_id(payload: &Value) -> ResourceKey {
+    ResourceKey::Work(
+        payload
+            .get("work_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+    )
+}
+
+/// The Work–Session binding a payload names by `binding_id` (#2541).
+pub(super) fn work_binding_by_id(payload: &Value) -> ResourceKey {
+    ResourceKey::WorkBinding(
+        payload
+            .get("binding_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+    )
+}
+
+/// Serialise concurrent binding creates targeting the same canonical WorkRef (#2541).
+pub(super) fn work_binding_ref_key(payload: &Value) -> ResourceKey {
+    let kind = payload
+        .get("work_ref_kind")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let key = payload
+        .get("work_ref_key")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    ResourceKey::WorkBinding(format!("{kind}:{key}"))
+}
+
 server_routes!(handler, msg, payload;
     "server.agent.register" => "server.agent.register" => 1 => Ordered => handler.handle_agent_register(msg).await,
     // `control.heartbeat` is deliberately **not** an arm here. It is a control
@@ -246,6 +281,16 @@ server_routes!(handler, msg, payload;
     "server.project.create" => "server.project.create" => 1 => Inline => handler.handle_client_project_create(msg).await,
     "server.project.update" => "server.project.update" => 1 => Key(project_by_id(payload)) => handler.handle_client_project_update(msg).await,
     "server.project.delete" => "server.project.delete" => 1 => Key(project_by_id(payload)) => handler.handle_client_project_delete(msg).await,
+    // Work V1 (#2541): pure-reference Native Works and M:N Session bindings.
+    "server.work.list" => "server.work.list" => 1 => Query => handler.handle_client_work_list(msg).await,
+    "server.work.get" => "server.work.get" => 1 => Query => handler.handle_client_work_get(msg).await,
+    "server.work.create" => "server.work.create" => 1 => Inline => handler.handle_client_work_create(msg).await,
+    "server.work.update" => "server.work.update" => 1 => Key(work_by_id(payload)) => handler.handle_client_work_update(msg).await,
+    "server.work.delete" => "server.work.delete" => 1 => Key(work_by_id(payload)) => handler.handle_client_work_delete(msg).await,
+    "server.work.binding.list" => "server.work.binding.list" => 1 => Query => handler.handle_client_work_binding_list(msg).await,
+    "server.work.binding.create" => "server.work.binding.create" => 1 => Key(work_binding_ref_key(payload)) => handler.handle_client_work_binding_create(msg).await,
+    "server.work.binding.update" => "server.work.binding.update" => 1 => Key(work_binding_by_id(payload)) => handler.handle_client_work_binding_update(msg).await,
+    "server.work.binding.delete" => "server.work.binding.delete" => 1 => Key(work_binding_by_id(payload)) => handler.handle_client_work_binding_delete(msg).await,
     // Server-owned Timer definitions, placement, CAS and observed state (#3807).
     "server.timer.create" => "server.timer.create" => 1 => Inline => handler.handle_client_timer_create(msg).await,
     "server.timer.get" => "server.timer.get" => 1 => Query => handler.handle_client_timer_get(msg).await,

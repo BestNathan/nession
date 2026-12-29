@@ -1954,6 +1954,15 @@ mod server_timer_resume_v1;
 mod server_timer_runs_v1;
 mod server_timer_trigger_v1;
 mod server_timer_update_v1;
+mod server_work_binding_create_v1;
+mod server_work_binding_delete_v1;
+mod server_work_binding_list_v1;
+mod server_work_binding_update_v1;
+mod server_work_create_v1;
+mod server_work_delete_v1;
+mod server_work_get_v1;
+mod server_work_list_v1;
+mod server_work_update_v1;
 mod server_workspace_create_v1;
 mod server_workspace_delete_v1;
 mod server_workspace_list_v1;
@@ -1961,6 +1970,7 @@ mod telemetry;
 #[cfg(test)]
 mod tests;
 mod timer;
+mod work;
 
 // ── Session metadata unit adapters (#2789) ─────────────────────────────────
 //

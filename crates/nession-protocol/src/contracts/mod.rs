@@ -53,6 +53,7 @@ pub mod skills;
 pub mod telemetry;
 pub mod terminal;
 pub mod timer;
+pub mod work;
 pub mod workspace;
 
 /// The build tag of whichever binary is answering.
