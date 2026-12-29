@@ -217,9 +217,29 @@ async fn list_sessions_via(
     .await?
     {
         ServerSessionListReply::Listed(listed) => Ok(listed),
-        ServerSessionListReply::Refused(SessionRefusal { status, message }) => {
-            Err(ToolError::backend(format!("{status}: {message}")))
-        }
+        ServerSessionListReply::Refused(SessionRefusal {
+            status,
+            message,
+            error_kind,
+        }) => Err(session_refusal_to_tool_error(status, message, error_kind)),
+    }
+}
+
+fn session_refusal_to_tool_error(
+    status: String,
+    message: String,
+    error_kind: Option<String>,
+) -> ToolError {
+    if error_kind.as_deref()
+        == Some(nession_protocol::contracts::session::v1::SCOPED_SESSION_CAPABILITY_REQUIRED_CODE)
+    {
+        ToolError::with_reason(
+            ToolErrorKind::Unsupported,
+            nession_protocol::contracts::session::v1::SCOPED_SESSION_CAPABILITY_REQUIRED_CODE,
+            message,
+        )
+    } else {
+        ToolError::backend(format!("{status}: {message}"))
     }
 }
 
@@ -601,9 +621,11 @@ impl NodeBackend for ServerNodeBackend {
         .await?
         {
             ServerSessionListReply::Listed(listed) => listed,
-            ServerSessionListReply::Refused(SessionRefusal { status, message }) => {
-                return Err(ToolError::backend(format!("{status}: {message}")))
-            }
+            ServerSessionListReply::Refused(SessionRefusal {
+                status,
+                message,
+                error_kind,
+            }) => return Err(session_refusal_to_tool_error(status, message, error_kind)),
         };
         Ok(SessionListOutput::from_web_sessions(
             &listed.sessions,

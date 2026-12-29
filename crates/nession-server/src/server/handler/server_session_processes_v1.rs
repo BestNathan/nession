@@ -122,6 +122,7 @@ fn refused(id: &str, message: &str) -> HandlerAction {
         serde_json::to_value(ServerSessionProcessesReply::Refused(SessionRefusal {
             status: "error".to_string(),
             message: message.to_string(),
+            error_kind: None,
         }))
         .unwrap_or_else(|_| json!({ "status": "error", "message": "refused" })),
     )

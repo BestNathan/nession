@@ -291,3 +291,101 @@ async fn scoped_observation_does_not_reconcile_registry() {
         1
     );
 }
+
+#[tokio::test]
+async fn server_session_list_filters_scoped_rows_by_consumer_capability() {
+    let mut h = handler_with_online_agent().await;
+    add_session(&mut h, "a1", "s1_lookalike_primary").await;
+    h.handle_message(proto_msg(
+        "server.agent.session-update",
+        json!({
+            "agent_id": "a1",
+            "session_name": "external",
+            "status": "detached",
+            "window_count": 1,
+            "attached_clients": 0,
+            "instance_id": "11111111-1111-4111-8111-111111111111",
+            "server_instance_id": "srv_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "native_session_id": "$1",
+        }),
+    ))
+    .await
+    .unwrap();
+
+    // Undeclared cached list hides the external scoped row while preserving lookalike primary.
+    h.scoped_session_id_capable = false;
+    let undeclared_reply = parse_reply(
+        h.handle_message(proto_msg(
+            "server.session.list",
+            json!({ "agent_id": "a1" }),
+        ))
+        .await
+        .unwrap(),
+    );
+    let undeclared_ids: Vec<&str> = undeclared_reply["payload"]["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| row["session_id"].as_str())
+        .collect();
+    assert_eq!(undeclared_ids, vec!["a1:s1_lookalike_primary"]);
+
+    // Declared cached list returns both.
+    h.scoped_session_id_capable = true;
+    let declared_reply = parse_reply(
+        h.handle_message(proto_msg(
+            "server.session.list",
+            json!({ "agent_id": "a1" }),
+        ))
+        .await
+        .unwrap(),
+    );
+    let declared_sessions = declared_reply["payload"]["sessions"].as_array().unwrap();
+    assert_eq!(declared_sessions.len(), 2);
+    assert!(declared_sessions
+        .iter()
+        .any(|row| row["server_instance_id"] == "srv_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+    assert!(declared_sessions
+        .iter()
+        .any(|row| row["session_id"] == "a1:s1_lookalike_primary"));
+
+    // observe_live enforces the same capability filter.
+    let (sender, mut rx) = WsMessageSender::new();
+    let generation = h.command_broker.new_connection_generation();
+    h.command_broker.claim_agent("a1", generation, sender).await;
+
+    for (capable, expected_scoped) in [(false, false), (true, true)] {
+        h.scoped_session_id_capable = capable;
+        let broker = Arc::clone(&h.command_broker);
+        let list = h.handle_message(proto_msg(
+            "server.session.list",
+            json!({ "agent_id": "a1", "observe_live": true, "force": false }),
+        ));
+        let responder = async {
+            let wire = rx.recv().await.expect("report request");
+            let parsed: serde_json::Value =
+                serde_json::from_str(wire.message.to_text().unwrap()).unwrap();
+            broker
+                .resolve_command(
+                    "a1",
+                    parsed["payload"]["request_id"].as_str().unwrap(),
+                    json!({
+                        "success": true,
+                        "sessions": [{"name": "s1_lookalike_primary", "window_count": 1, "attached_clients": 0}]
+                    }),
+                )
+                .await;
+        };
+        let (action, ()) = tokio::join!(list, responder);
+        let reply = parse_reply(action.unwrap());
+        let rows = reply["payload"]["sessions"].as_array().unwrap();
+        assert_eq!(
+            rows.iter()
+                .any(|row| row["server_instance_id"] == "srv_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            expected_scoped
+        );
+        assert!(rows
+            .iter()
+            .any(|row| row["session_id"] == "a1:s1_lookalike_primary"));
+    }
+}

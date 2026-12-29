@@ -439,6 +439,16 @@ pub async fn connect(server_url: &str, auth_token: &str) -> Result<ClientConnect
         .with_context(|| "Failed to connect to server. Is the server running?")
 }
 
+/// Connect to the Server declaring support for opaque scoped Session ids (#4832).
+pub async fn connect_with_scoped_session_id(
+    server_url: &str,
+    auth_token: &str,
+) -> Result<ClientConnection> {
+    ClientConnection::connect(ClientConfig::new(server_url, auth_token).with_scoped_session_id())
+        .await
+        .with_context(|| "Failed to connect to server. Is the server running?")
+}
+
 /// The sanitized connection-context block attached to a remote failure.
 ///
 /// Names the selected profile (if any), the endpoint without userinfo, the

@@ -64,6 +64,7 @@ impl ToolHandler for NessionAgentKillSession {
         let arguments: Arguments = parse_arguments(arguments)?;
         non_empty(&arguments.agent_id, "agent_id")?;
         non_empty(&arguments.name, "name")?;
+        crate::tool::reject_undeclared_scoped_session_id(&arguments.name)?;
         non_empty(&arguments.expected_instance_id, "expected_instance_id")?;
         let reply = context
             .node
@@ -182,6 +183,38 @@ mod tests {
             .await
             .expect_err("empty expected instance");
         assert_eq!(error.kind, crate::error::ToolErrorKind::InvalidArgument);
+        assert!(recorder.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_scoped_external_session_id_is_refused_with_typed_unsupported() {
+        let scoped_id = nession_protocol::contracts::session::v1::encode_session_id(
+            &nession_protocol::contracts::session::v1::SessionRoute::scoped(
+                "agent-1",
+                "work",
+                "srv_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "$1",
+                Some("11111111-1111-4111-8111-111111111111".to_string()),
+            ),
+        )
+        .expect("scoped id");
+        let recorder = Arc::new(Recording::default());
+        let error = NessionAgentKillSession
+            .call(
+                &context(&recorder),
+                arguments(serde_json::json!({
+                    "agent_id": "agent-1",
+                    "name": scoped_id,
+                    "expected_instance_id": "11111111-1111-4111-8111-111111111111"
+                })),
+            )
+            .await
+            .expect_err("scoped id must be refused");
+        assert_eq!(error.kind, crate::error::ToolErrorKind::Unsupported);
+        assert_eq!(
+            error.reason.as_deref(),
+            Some(nession_protocol::contracts::session::v1::SCOPED_SESSION_CAPABILITY_REQUIRED_CODE)
+        );
         assert!(recorder.calls().is_empty());
     }
 }

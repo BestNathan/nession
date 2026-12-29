@@ -20,6 +20,7 @@
 //! same Session recomputes the same id.
 
 use std::path::PathBuf;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use nession_protocol::contracts::session::v1::{
@@ -29,7 +30,9 @@ use nession_tmux::discover::{self, CandidateOrigin, ProbeState, SocketCandidate}
 use nession_tmux::{SessionIdentitySummary, TmuxCommand, TmuxOps};
 use sha2::{Digest, Sha256};
 
-use super::discovery::{ServerClass, ServerRecord, ServerState, TmuxServerRegistry};
+use super::discovery::{
+    InventoryPassSummary, ServerClass, ServerRecord, ServerState, TmuxServerRegistry,
+};
 
 /// One Session observed on an admitted external server.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -128,10 +131,15 @@ fn scoped_route(
 }
 
 fn ops(socket: &std::path::Path) -> TmuxOps {
+    ops_with_timeout(socket, Duration::from_secs(2))
+}
+
+fn ops_with_timeout(socket: &std::path::Path, query_timeout: Duration) -> TmuxOps {
+    let clamped = query_timeout.max(Duration::from_millis(1));
     TmuxOps::new(TmuxCommand::new("tmux", socket.to_path_buf())).with_timeouts(
-        std::time::Duration::from_secs(2),
-        std::time::Duration::from_secs(5),
-        std::time::Duration::from_secs(10),
+        clamped,
+        clamped.max(Duration::from_secs(5)),
+        clamped.max(Duration::from_secs(10)),
     )
 }
 
@@ -156,6 +164,19 @@ async fn verified_record(
     registry: &TmuxServerRegistry,
     instance_id: &str,
 ) -> Result<(ServerRecord, PathBuf)> {
+    verified_record_with_timeout(
+        registry,
+        instance_id,
+        registry.policy().bounds.probe_timeout,
+    )
+    .await
+}
+
+async fn verified_record_with_timeout(
+    registry: &TmuxServerRegistry,
+    instance_id: &str,
+    timeout: Duration,
+) -> Result<(ServerRecord, PathBuf)> {
     let record = registry
         .record_by_instance_id(instance_id)
         .context("external server is no longer known")?;
@@ -168,7 +189,11 @@ async fn verified_record(
         }
     }
 
-    let bounds = registry.policy().bounds.clone();
+    let mut bounds = registry.policy().bounds.clone();
+    bounds.probe_timeout = bounds
+        .probe_timeout
+        .min(timeout)
+        .max(Duration::from_millis(1));
     let candidate = SocketCandidate::new(
         record.preferred_socket.clone(),
         CandidateOrigin::ConfiguredExtra,
@@ -202,63 +227,186 @@ pub async fn list(
     agent_id: &str,
     instance_id: &str,
 ) -> Result<Vec<ExternalSession>> {
-    let (record, socket) = verified_record(registry, instance_id).await?;
-    let sessions = ops(&socket)
-        .list_sessions_with_ids_observing()
-        .await
-        .context("external server inventory")?;
-    // A replacement bound to the same path between the probe and the listing
-    // would answer with the new server's Sessions under the old instance id.
-    // Require the same verified instance again before publishing anything.
-    let (_, socket_after) = verified_record(registry, instance_id).await?;
-    if socket_after != socket {
-        anyhow::bail!("external server identity changed during inventory");
+    let deadline = Instant::now() + registry.policy().inventory_budget;
+    list_with_deadline(registry, agent_id, instance_id, deadline).await
+}
+
+/// List one admitted external server's Sessions bounded by a shared `deadline`.
+///
+/// Spawns no background tasks: if `deadline` elapses, the active observing
+/// command future is dropped, and `TmuxCommand::output_with_observing` kills
+/// its child process on drop (#4832).
+pub async fn list_with_deadline(
+    registry: &TmuxServerRegistry,
+    agent_id: &str,
+    instance_id: &str,
+    deadline: Instant,
+) -> Result<Vec<ExternalSession>> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        anyhow::bail!("external inventory pass budget exhausted");
     }
-    sessions
-        .iter()
-        .map(|session| {
-            let instance = external_instance_id(
-                record.instance_id.as_str(),
-                &session.native_id,
-                session.created_at,
-            );
-            let route = scoped_route(agent_id, session, record.instance_id.as_str())?;
-            let session_id = encode_session_id(&route)?;
-            Ok(ExternalSession {
-                server_instance_id: record.instance_id.as_str().to_string(),
-                socket: socket.clone(),
-                native_session_id: session.native_id.clone(),
-                session_instance_id: instance,
-                session_id,
-                name: session.name.clone(),
-                created_at: session.created_at,
-                window_count: session.window_count,
-                attached_clients: session.attached_clients,
-                width: session.width,
-                height: session.height,
-                working_dir: session.working_dir.clone(),
-                foreground_command: session.foreground_command.clone(),
+    let step_timeout = registry.policy().bounds.probe_timeout.min(remaining);
+    tokio::time::timeout(remaining, async move {
+        let (record, socket) =
+            verified_record_with_timeout(registry, instance_id, step_timeout).await?;
+        let remaining_list = deadline.saturating_duration_since(Instant::now());
+        if remaining_list.is_zero() {
+            anyhow::bail!("external inventory pass budget exhausted");
+        }
+        let list_timeout = registry.policy().bounds.probe_timeout.min(remaining_list);
+        let sessions = ops_with_timeout(&socket, list_timeout)
+            .list_sessions_with_ids_observing()
+            .await
+            .context("external server inventory")?;
+        // A replacement bound to the same path between the probe and the listing
+        // would answer with the new server's Sessions under the old instance id.
+        // Require the same verified instance again before publishing anything.
+        let remaining_verify = deadline.saturating_duration_since(Instant::now());
+        if remaining_verify.is_zero() {
+            anyhow::bail!("external inventory pass budget exhausted");
+        }
+        let verify_timeout = registry.policy().bounds.probe_timeout.min(remaining_verify);
+        let (_, socket_after) =
+            verified_record_with_timeout(registry, instance_id, verify_timeout).await?;
+        if socket_after != socket {
+            anyhow::bail!("external server identity changed during inventory");
+        }
+        sessions
+            .iter()
+            .map(|session| {
+                let instance = external_instance_id(
+                    record.instance_id.as_str(),
+                    &session.native_id,
+                    session.created_at,
+                );
+                let route = scoped_route(agent_id, session, record.instance_id.as_str())?;
+                let session_id = encode_session_id(&route)?;
+                Ok(ExternalSession {
+                    server_instance_id: record.instance_id.as_str().to_string(),
+                    socket: socket.clone(),
+                    native_session_id: session.native_id.clone(),
+                    session_instance_id: instance,
+                    session_id,
+                    name: session.name.clone(),
+                    created_at: session.created_at,
+                    window_count: session.window_count,
+                    attached_clients: session.attached_clients,
+                    width: session.width,
+                    height: session.height,
+                    working_dir: session.working_dir.clone(),
+                    foreground_command: session.foreground_command.clone(),
+                })
             })
-        })
-        .collect()
+            .collect()
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("external server inventory exceeded pass deadline"))?
+}
+
+/// Outcome of one bounded sequential admitted-external inventory pass (#4832).
+pub struct BoundedInventoryPass {
+    /// Attempted servers and their per-server outcomes.
+    pub results: Vec<(String, Result<Vec<ExternalSession>>)>,
+    /// Admitted server ids skipped because the global pass budget expired.
+    pub skipped: Vec<String>,
+    /// Bounded diagnostic summary recorded into the registry snapshot.
+    pub summary: InventoryPassSummary,
+}
+
+fn now_epoch_ms() -> u64 {
+    u64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis(),
+    )
+    .unwrap_or(u64::MAX)
+}
+
+/// Enumerate admitted external servers sequentially within one global ceiling.
+///
+/// The list is sorted by instance id and rotated by `cursor` across passes so
+/// a hung server cannot starve later servers. Zero per-server tasks are
+/// spawned; timed-out commands are dropped and killed inline.
+pub async fn list_all_bounded(
+    registry: &TmuxServerRegistry,
+    agent_id: &str,
+    cursor: &mut usize,
+) -> BoundedInventoryPass {
+    let started = Instant::now();
+    let started_at_ms = now_epoch_ms();
+    let budget = registry.policy().inventory_budget;
+    let deadline = started + budget;
+
+    let mut admitted = registry.admitted_external_servers();
+    admitted.sort_by(|a, b| a.instance_id.as_str().cmp(b.instance_id.as_str()));
+    let admitted_count = admitted.len();
+    if !admitted.is_empty() {
+        let shift = *cursor % admitted.len();
+        admitted.rotate_left(shift);
+        *cursor = cursor.wrapping_add(1);
+    }
+
+    let mut results = Vec::new();
+    let mut skipped = Vec::new();
+    let mut enumerated_ok = 0usize;
+    let mut failed = 0usize;
+    let mut budget_exhausted = false;
+
+    for (idx, record) in admitted.iter().enumerate() {
+        if Instant::now() >= deadline {
+            budget_exhausted = true;
+            for remaining in admitted.iter().skip(idx) {
+                skipped.push(remaining.instance_id.as_str().to_string());
+            }
+            break;
+        }
+        let instance_id = record.instance_id.as_str().to_string();
+        let listed = list_with_deadline(registry, agent_id, &instance_id, deadline).await;
+        match &listed {
+            Ok(_) => enumerated_ok += 1,
+            Err(_) => {
+                failed += 1;
+                if Instant::now() >= deadline {
+                    budget_exhausted = true;
+                }
+            }
+        }
+        results.push((instance_id, listed));
+    }
+
+    let summary = InventoryPassSummary {
+        started_at_ms,
+        duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        budget_ms: u64::try_from(budget.as_millis()).unwrap_or(u64::MAX),
+        admitted_count,
+        enumerated_ok,
+        failed,
+        skipped: skipped.len(),
+        budget_exhausted,
+    };
+    if admitted_count > 0 {
+        registry.record_inventory_pass(summary.clone());
+    }
+    BoundedInventoryPass {
+        results,
+        skipped,
+        summary,
+    }
 }
 
 /// List every admitted external server, isolating one server's failure.
 ///
-/// The result is `(instance_id, Result)` per server so a caller can report a
-/// per-server `Unavailable` without treating one failure as another server's
-/// absence.
+/// Delegates to [`list_all_bounded`] so there is one canonical inventory owner.
 pub async fn list_all(
     registry: &TmuxServerRegistry,
     agent_id: &str,
 ) -> Vec<(String, Result<Vec<ExternalSession>>)> {
-    let mut results = Vec::new();
-    for record in registry.admitted_external_servers() {
-        let instance_id = record.instance_id.as_str().to_string();
-        let listed = list(registry, agent_id, &instance_id).await;
-        results.push((instance_id, listed));
-    }
-    results
+    let mut cursor = 0usize;
+    list_all_bounded(registry, agent_id, &mut cursor)
+        .await
+        .results
 }
 
 /// Resolve an opaque scoped id to one verified target.

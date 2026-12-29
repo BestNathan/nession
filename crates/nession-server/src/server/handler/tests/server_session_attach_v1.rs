@@ -596,6 +596,7 @@ async fn attach_scoped_session_uses_the_opaque_agent_route() {
     );
     let mut h = test_handler("").await;
     h.authenticated_client = true;
+    h.scoped_session_id_capable = true;
     register_and_report_scoped(&mut h, &id, "work").await;
 
     let action = h
@@ -628,4 +629,71 @@ async fn attach_scoped_session_uses_the_opaque_agent_route() {
         }
         _ => panic!("relay.begin did not return a relay action"),
     }
+}
+
+#[tokio::test]
+async fn undeclared_consumer_cannot_attach_or_relay_a_scoped_session() {
+    let id = scoped_session_id(
+        "work",
+        "srv_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "$1",
+        "11111111-1111-4111-8111-111111111111",
+    );
+    let mut h = test_handler("").await;
+    // Authenticate without declaring session.scoped_id.v1.
+    let auth_action = h
+        .handle_message(proto_msg("server.auth", json!({ "auth_token": "" })))
+        .await
+        .unwrap();
+    let auth_reply = parse_reply(auth_action);
+    assert_eq!(auth_reply["payload"]["status"], "success");
+    assert!(auth_reply["payload"].get("capabilities").is_none());
+    register_and_report_scoped(&mut h, &id, "work").await;
+
+    let attach_reply = parse_reply(
+        h.handle_message(proto_msg(
+            "server.session.attach",
+            json!({ "session_id": id, "preferred_mode": "p2p" }),
+        ))
+        .await
+        .unwrap(),
+    );
+    assert_eq!(attach_reply["payload"]["status"], "error");
+    assert_eq!(
+        attach_reply["payload"]["error_kind"],
+        nession_protocol::contracts::session::v1::SCOPED_SESSION_CAPABILITY_REQUIRED_CODE
+    );
+
+    let relay_reply = parse_reply(
+        h.handle_message(proto_msg(
+            "server.session.relay.begin",
+            json!({ "session_id": id, "cols": 100, "rows": 30 }),
+        ))
+        .await
+        .unwrap(),
+    );
+    assert_eq!(relay_reply["payload"]["status"], "error");
+    assert_eq!(
+        relay_reply["payload"]["error_kind"],
+        nession_protocol::contracts::session::v1::SCOPED_SESSION_CAPABILITY_REQUIRED_CODE
+    );
+
+    // Declared handshake echoes the capability.
+    let mut declared = test_handler("").await;
+    let declared_auth = parse_reply(
+        declared
+            .handle_message(proto_msg(
+                "server.auth",
+                json!({
+                    "auth_token": "",
+                    "capabilities": ["future.cap.v9", "session.scoped_id.v1"]
+                }),
+            ))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        declared_auth["payload"]["capabilities"],
+        json!(["session.scoped_id.v1"])
+    );
 }

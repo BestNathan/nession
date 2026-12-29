@@ -78,6 +78,17 @@ impl ConnectionHandler {
             }
         };
 
+        if scoped_request && !self.scoped_session_id_capable {
+            return Ok(session_kill_reply(
+                &msg.id,
+                WebSessionKillResponse {
+                    success: false,
+                    error: Some(nession_protocol::contracts::session::v1::scoped_session_capability_refusal_message(session_id)),
+                    error_kind: Some(nession_protocol::contracts::session::v1::SCOPED_SESSION_CAPABILITY_REQUIRED_CODE.to_string()),
+                },
+            ));
+        }
+
         // Check session exists in registry
         let session = self.session_registry.get(session_id).await;
         let agent_id = session
@@ -86,6 +97,16 @@ impl ConnectionHandler {
         let scoped = session
             .as_ref()
             .is_some_and(|row| row.server_instance_id.is_some());
+        if scoped && !self.scoped_session_id_capable {
+            return Ok(session_kill_reply(
+                &msg.id,
+                WebSessionKillResponse {
+                    success: false,
+                    error: Some(nession_protocol::contracts::session::v1::scoped_session_capability_refusal_message(session_id)),
+                    error_kind: Some(nession_protocol::contracts::session::v1::SCOPED_SESSION_CAPABILITY_REQUIRED_CODE.to_string()),
+                },
+            ));
+        }
         if session.is_none() {
             let agent = self.agent_registry.get(&agent_id).await;
             match agent {

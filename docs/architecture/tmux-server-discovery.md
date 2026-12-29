@@ -127,11 +127,27 @@ max_candidates = 128
 max_concurrent_probes = 4
 probe_timeout_ms = 2000
 scan_budget_ms = 10000
+# inventory_budget_ms = 10000      # optional; defaults to scan_budget_ms (#4832)
 ```
 
 `enabled = false` affects discovery only: the configured primary
 (`tmux_socket_path`) keeps its existing management path. All bounds are
-validated and finite; `probe_timeout_ms` may not exceed `scan_budget_ms`.
+validated and finite; `probe_timeout_ms` may not exceed `scan_budget_ms` or
+`inventory_budget_ms`.
+
+The admitted-external inventory pass (`tmux::external::list_all_bounded`,
+#4832) runs sequentially with zero spawned per-server worker tasks under one
+global `inventory_budget_ms` ceiling (defaulting to `scan_budget_ms`). It
+sorts admitted server IDs deterministically and rotates across passes so a hung
+server cannot starve later servers. Every per-server pre-verify, observing
+`list-sessions`, and post-verify step is clamped to `min(probe_timeout,
+remaining_budget)` and killed on drop if the deadline expires. Servers skipped
+or failing under the budget keep their previously published rows. Both full
+re-sync and incremental watcher passes publish primary inventory and primary
+Activity before starting the bounded external inventory pass. Pass summaries
+(`last_inventory`) and monotonic counters are recorded in the owner-only
+`tmux-servers.json` diagnostic snapshot when at least one external server is
+admitted.
 
 Candidate sources, in priority order:
 

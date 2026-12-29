@@ -15,6 +15,10 @@ pub struct AuthContext {
     /// The client identity named by `client.auth`. A connection has exactly one
     /// identity for its life; a repeated authentication never replaces it.
     pub client_id: String,
+    /// Capabilities negotiated during `client.auth` (#4832).
+    pub capabilities: Vec<String>,
+    /// Whether this connection declared `session.scoped_id.v1` (#4832).
+    pub scoped_session_id_capable: bool,
 }
 
 /// What a peer-to-peer wire needs from the connection.

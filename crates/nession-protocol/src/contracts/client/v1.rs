@@ -19,6 +19,12 @@ pub struct ClientAuthPayload {
     pub auth_token: RedactedToken,
     #[serde(default)]
     pub client_id: Option<String>,
+    /// Optional client capability declarations negotiated during auth (#4832).
+    ///
+    /// Legacy consumers omit this field and are treated as supporting legacy
+    /// primary `agent_id:session_name` ids only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<String>,
 }
 
 /// The answer to `server.auth` and `client.auth` — one handshake, two ends.
@@ -44,4 +50,7 @@ pub struct AuthResponsePayload {
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_id: Option<String>,
+    /// Capabilities accepted and enforced by this endpoint (#4832).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<String>,
 }

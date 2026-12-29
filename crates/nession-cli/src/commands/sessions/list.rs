@@ -1,12 +1,12 @@
 //! `nession sessions list` — list Sessions from the Server registry.
 
-use crate::connection::connect;
+use crate::connection::connect_with_scoped_session_id;
 use anyhow::Result;
 use nession_protocol::contracts::session::v1::ServerSessionListReply;
 
 pub async fn run(server_url: &str, auth_token: &str, agent_id: Option<&str>) -> Result<()> {
     // Connect to the server
-    let mut client = connect(server_url, auth_token).await?;
+    let mut client = connect_with_scoped_session_id(server_url, auth_token).await?;
 
     // Fetch sessions. Reading the contract's union is also what fixes a refusal
     // here: the consumer this replaces pulled `payload["sessions"]` out and ran

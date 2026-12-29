@@ -31,8 +31,19 @@ export type ClientAuthPayload = {
  * Token never authenticates to an Agent, and an Agent Token never
  * authenticates to the Server.
  */
-auth_token: string, client_id: string | null, };
-export type AuthResponsePayload = { status: string, message: string, client_id?: string | null, };
+auth_token: string, client_id: string | null, 
+/**
+ * Optional client capability declarations negotiated during auth (#4832).
+ *
+ * Legacy consumers omit this field and are treated as supporting legacy
+ * primary `agent_id:session_name` ids only.
+ */
+capabilities?: Array<string>, };
+export type AuthResponsePayload = { status: string, message: string, client_id?: string | null, 
+/**
+ * Capabilities accepted and enforced by this endpoint (#4832).
+ */
+capabilities?: Array<string>, };
 
 // ── Operations ──
 
@@ -47,8 +58,19 @@ export type ServerAuthCall = {
  * Token never authenticates to an Agent, and an Agent Token never
  * authenticates to the Server.
  */
-auth_token: string, client_id: string | null, };
+auth_token: string, client_id: string | null, 
+/**
+ * Optional client capability declarations negotiated during auth (#4832).
+ *
+ * Legacy consumers omit this field and are treated as supporting legacy
+ * primary `agent_id:session_name` ids only.
+ */
+capabilities?: Array<string>, };
 
 /** The payload the provider answers with. */
-export type ServerAuthReply = { status: string, message: string, client_id?: string | null, };
+export type ServerAuthReply = { status: string, message: string, client_id?: string | null, 
+/**
+ * Capabilities accepted and enforced by this endpoint (#4832).
+ */
+capabilities?: Array<string>, };
 

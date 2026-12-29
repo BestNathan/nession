@@ -1893,7 +1893,7 @@ async fn legacy_git_invalidation_is_authenticated_and_discarded_without_fanout()
     let (_sender, _rx) = claim_control_channel(&h).await;
 
     let (client, mut client_rx) = WsMessageSender::new();
-    let _subscription = h.web_client_registry.subscribe(client);
+    let _subscription = h.web_client_registry.subscribe(client, false);
 
     report(
         &mut h,

@@ -153,6 +153,9 @@ pub struct SessionWatcher {
     /// rows are removed even though the fresh registry has no record (#4601).
     #[cfg(unix)]
     external_state: Option<std::path::PathBuf>,
+    /// Rotation cursor for bounded admitted-external inventory passes (#4832).
+    #[cfg(unix)]
+    external_cursor: usize,
     coding_agent_observer: Option<crate::coding_agent_observer::CodingAgentObserverHandle>,
     shutdown_tx: mpsc::Sender<()>,
     shutdown_rx: mpsc::Receiver<()>,
@@ -243,6 +246,8 @@ impl SessionWatcher {
             prev_external: HashMap::new(),
             #[cfg(unix)]
             external_state: None,
+            #[cfg(unix)]
+            external_cursor: 0,
             coding_agent_observer: None,
             shutdown_tx,
             shutdown_rx,
@@ -546,30 +551,10 @@ impl SessionWatcher {
                 return Ok(());
             }
 
-            // External servers are re-stated from their own verified
-            // enumerations. A server that cannot be asked keeps its previous
-            // rows rather than being published as gone; that is not a
-            // completed snapshot, so the reconnect intent stays owed and the
-            // whole pass is retried next poll. The failure is remembered
-            // rather than returned immediately: primary Activity below is a
-            // separate projection and must not be gated by one unresponsive
-            // external server.
-            #[cfg(unix)]
-            let external_failed = match self.sync_external(true).await {
-                Ok(()) => false,
-                Err(e) => {
-                    warn!(
-                        "External inventory was incomplete during full re-sync; keeping the \
-                         reconnect intent and retrying next poll: {:#}",
-                        e
-                    );
-                    true
-                }
-            };
-
             // The Server's Activity projection is ephemeral, so a full re-sync
-            // restates every level even when it is unchanged. A refused publish
-            // keeps the reconnect intent owed just like the inventory above.
+            // restates every level even when it is unchanged. Publish primary
+            // Activity before the bounded external pass so primary state is
+            // never delayed by an unresponsive external server (#4832).
             if let Some(activity) = activity {
                 let now_ms = chrono::Utc::now().timestamp_millis();
                 self.event_producer
@@ -583,6 +568,25 @@ impl SessionWatcher {
                     return Ok(());
                 }
             }
+
+            // External servers are re-stated from their own verified
+            // enumerations within the single configured global budget (#4832).
+            // A server that cannot be asked or is skipped keeps its previous
+            // rows rather than being published as gone; that is not a
+            // completed snapshot, so the reconnect intent stays owed and the
+            // whole pass is retried next poll.
+            #[cfg(unix)]
+            let external_failed = match self.sync_external(true).await {
+                Ok(()) => false,
+                Err(e) => {
+                    warn!(
+                        "External inventory was incomplete during full re-sync; keeping the \
+                         reconnect intent and retrying next poll: {:#}",
+                        e
+                    );
+                    true
+                }
+            };
 
             // An incomplete external inventory still leaves the reconnect
             // intent owed, so the next poll retries the full pass.
@@ -726,22 +730,9 @@ impl SessionWatcher {
             }
         }
 
-        // Per-server external inventory, isolated per server (#4601). A
-        // failure on one server never removes another server's rows; the
-        // next poll retries that server.
-        #[cfg(unix)]
-        if let Err(e) = self.sync_external(false).await {
-            warn!("External inventory was incomplete; retrying next poll: {e:#}");
-        }
-
-        // Activity is published **after** the inventory (#4291): the Server
-        // applies a level only to an admitted Session row, and a level is
-        // remembered as published once enqueued. Enqueuing a new Session's
-        // inventory first means its admission frame precedes its level even
-        // when the writer drains between the two publishes; the outbox keeps
-        // the same order while both frames are pending. A failed inventory
-        // enqueue returned above, so this level is not remembered and the next
-        // poll retries both.
+        // Activity is published **after** primary inventory (#4291) and
+        // **before** the bounded external pass (#4832), so primary state is
+        // never delayed by an unresponsive external server.
         if let Some(activity) = self.reconcile_activity(&current_sessions).await {
             self.event_producer
                 .reconcile_activity_snapshots(&activity, now_ms);
@@ -752,6 +743,14 @@ impl SessionWatcher {
                     e
                 );
             }
+        }
+
+        // Per-server external inventory, bounded globally and isolated per
+        // server (#4601, #4832). A failure or budget skip never removes
+        // another server's rows; the next poll rotates and retries.
+        #[cfg(unix)]
+        if let Err(e) = self.sync_external(false).await {
+            warn!("External inventory was incomplete; retrying next poll: {e:#}");
         }
 
         // Update the previous sessions map.
@@ -863,10 +862,27 @@ impl SessionWatcher {
             }
         }
 
-        for record in admitted {
-            let server_id = record.instance_id.as_str().to_string();
-            let sessions = match crate::tmux::external::list(&registry, &agent_id, &server_id).await
-            {
+        let pass = crate::tmux::external::list_all_bounded(
+            &registry,
+            &agent_id,
+            &mut self.external_cursor,
+        )
+        .await;
+        if !pass.skipped.is_empty() {
+            warn!(
+                skipped = pass.skipped.len(),
+                budget_ms = pass.summary.budget_ms,
+                duration_ms = pass.summary.duration_ms,
+                "external inventory pass reached global budget; keeping previous rows for skipped servers"
+            );
+            failure = Some(anyhow::anyhow!(
+                "external inventory pass budget exhausted with {} skipped server(s)",
+                pass.skipped.len()
+            ));
+        }
+
+        for (server_id, listed) in pass.results {
+            let sessions = match listed {
                 Ok(sessions) => sessions,
                 Err(error) => {
                     // A query that did not answer is never "no Sessions".

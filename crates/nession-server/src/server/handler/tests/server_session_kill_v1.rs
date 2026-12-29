@@ -270,6 +270,7 @@ async fn add_scoped_work_session(h: &mut ConnectionHandler) {
 #[tokio::test]
 async fn scoped_kill_requires_the_incarnation_precondition() {
     let mut h = handler_with_online_agent().await;
+    h.scoped_session_id_capable = true;
     add_scoped_work_session(&mut h).await;
     let id = scoped_work_id();
 
@@ -292,6 +293,7 @@ async fn scoped_kill_requires_the_incarnation_precondition() {
 #[tokio::test]
 async fn scoped_kill_forwards_the_opaque_route_and_guarded_incarnation() {
     let mut h = handler_with_online_agent().await;
+    h.scoped_session_id_capable = true;
     add_scoped_work_session(&mut h).await;
     let id = scoped_work_id();
 
@@ -339,6 +341,7 @@ async fn scoped_kill_forwards_the_opaque_route_and_guarded_incarnation() {
 #[tokio::test]
 async fn a_missing_scoped_row_never_takes_the_offline_gone_shortcut() {
     let mut h = handler_with_online_agent().await;
+    h.scoped_session_id_capable = true;
     let id = scoped_work_id();
     // The Agent is offline and the row is absent: a legacy unguarded kill
     // treats that as "already gone", but a scoped id names an external
@@ -359,4 +362,30 @@ async fn a_missing_scoped_row_never_takes_the_offline_gone_shortcut() {
         .as_str()
         .unwrap()
         .contains("Agent"));
+}
+
+#[tokio::test]
+async fn undeclared_consumer_cannot_kill_a_scoped_session() {
+    let mut h = handler_with_online_agent().await;
+    h.scoped_session_id_capable = false;
+    add_scoped_work_session(&mut h).await;
+    let id = scoped_work_id();
+
+    let action = h
+        .handle_message(proto_msg(
+            "server.session.kill",
+            json!({
+                "session_id": id,
+                "expected_instance_id": "11111111-1111-4111-8111-111111111111",
+            }),
+        ))
+        .await
+        .unwrap();
+    let reply = parse_reply(action);
+    assert_eq!(reply["payload"]["success"], false);
+    assert_eq!(
+        reply["payload"]["error_kind"],
+        nession_protocol::contracts::session::v1::SCOPED_SESSION_CAPABILITY_REQUIRED_CODE
+    );
+    assert!(h.session_registry.get(&id).await.is_some());
 }

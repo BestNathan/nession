@@ -29,6 +29,7 @@ impl ConnectionHandler {
                 ServerSessionListReply::Refused(SessionRefusal {
                     status: "error".to_string(),
                     message: "Not authenticated".to_string(),
+                    error_kind: None,
                 }),
             ));
         }
@@ -45,6 +46,7 @@ impl ConnectionHandler {
                     ServerSessionListReply::Refused(SessionRefusal {
                         status: "invalid_argument".into(),
                         message: "observe_live requires one Agent and force=false".into(),
+                        error_kind: None,
                     }),
                 ));
             };
@@ -83,6 +85,13 @@ impl ConnectionHandler {
             let bindings = self.batch_coding_agent_bindings(&sessions).await;
             let sessions = sessions
                 .iter()
+                .filter(|session| {
+                    self.scoped_session_id_capable
+                        || (session.server_instance_id.is_none()
+                            && !nession_protocol::contracts::session::v1::is_scoped_session_id(
+                                &session.session_id,
+                            ))
+                })
                 .map(|session| {
                     let binding = session
                         .instance_id
@@ -128,6 +137,13 @@ impl ConnectionHandler {
         let bindings = self.batch_coding_agent_bindings(&sessions).await;
         let sessions: Vec<WebSessionInfo> = sessions
             .iter()
+            .filter(|session| {
+                self.scoped_session_id_capable
+                    || (session.server_instance_id.is_none()
+                        && !nession_protocol::contracts::session::v1::is_scoped_session_id(
+                            &session.session_id,
+                        ))
+            })
             .map(|session| {
                 let binding = session
                     .instance_id

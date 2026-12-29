@@ -72,16 +72,18 @@ pub(crate) type WsStream = futures_util::stream::SplitStream<
 /// The upgrade is not authentication (#3440): a peer becomes a peer only when
 /// this frame presents the Agent's durable token, and the Agent settles it on
 /// the reader before any business frame.
-pub(crate) async fn authenticate(
+pub(crate) async fn authenticate_with_capabilities(
     sink: &mut WsSink,
     stream: &mut WsStream,
     client_id: Option<&str>,
+    capabilities: Vec<String>,
 ) -> anyhow::Result<()> {
     let request = new_message(
         msg_types::CLIENT_AUTH,
         ClientAuthPayload {
             auth_token: TEST_AGENT_TOKEN.into(),
             client_id: client_id.map(str::to_string),
+            capabilities,
         },
     );
     let request_id = request.id.clone();
@@ -147,13 +149,22 @@ pub(crate) async fn connect_as(
     addr: std::net::SocketAddr,
     client_id: Option<&str>,
 ) -> anyhow::Result<(WsSink, WsStream)> {
+    connect_with_capabilities(auth, addr, client_id, Vec::new()).await
+}
+
+pub(crate) async fn connect_with_capabilities(
+    auth: &P2pAuth,
+    addr: std::net::SocketAddr,
+    client_id: Option<&str>,
+    capabilities: Vec<String>,
+) -> anyhow::Result<(WsSink, WsStream)> {
     anyhow::ensure!(
         auth.verify(TEST_AGENT_TOKEN),
         "the token a test dial presents must be the one its agent verifies"
     );
     let (ws, _resp) = connect_async(format!("ws://{addr}")).await?;
     let (mut sink, mut stream) = ws.split();
-    authenticate(&mut sink, &mut stream, client_id).await?;
+    authenticate_with_capabilities(&mut sink, &mut stream, client_id, capabilities).await?;
     Ok((sink, stream))
 }
 
