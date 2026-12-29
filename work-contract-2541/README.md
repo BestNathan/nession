@@ -1,62 +1,49 @@
-# WorkContract interaction prototype — #2541
+# Work V1 interaction prototype — #2541
 
 ## Scenario contract
 
 - **Requirement:** https://github.com/BestNathan/nession/issues/2541
-- **Product surface:** **Work is one Workspace capability** using the existing Nession capability-provider/ViewBinding and WorkspaceShell/CapabilityCapsule presentation model. WorkContract is its domain entity. No independent Work page, top-level Work route or mandatory Shell Session tab. Existing Files/Git capabilities and Terminal return remain separate.
-- **Product baseline:** main `VISION.md`, `PRINCIPLE.md`, `docs/design/product-model.md`, `docs/design/visual-language.md`, `docs/design/interaction/web.md`, `docs/design/workspace.md`, `web/src/app/workspace/WorkspaceShell.tsx`, `design/generated/web.css` semantic variables. Presentation uses shared `../prototype-frame-2758/frame.css` and `frame.js`. Native product rendering is approximated by plain HTML/CSS.
-- **Decision:** WorkContract is the **single** work-domain noun replacing WorkItem. Published revisions are immutable definitions; criteria belong to a revision; Thread/Execution/Verification are associated mutable records. GitHub Issue/Feishu/DingTalk are source adapters, not Contract identities.
-- **Design question:** Is it visually obvious that Work is one contextual Workspace capability rather than a new product surface? Can users return from Contract detail to Work list, switch Workspace capabilities without losing Contract context, and distinguish pinned published Contract from source changes, proposals, Thread and verification?
+- **Product surface:** **Work** is one contextual Workspace capability inside the existing `WorkspaceShell` / `CapabilityCapsule` model — not a top-level app or global route. Work V1 drops the earlier heavy `WorkContract` immutable revision/AST model and focuses on a **pure-reference multi-source Work capability with M:N Session bindings and A+B dispatch**.
+- **Product baseline:** main `VISION.md`, `PRINCIPLE.md`, `docs/design/product-model.md`, `docs/design/workspace.md`, `docs/design/interaction/web.md`, `docs/design/interaction/app.md`, `design/generated/web.css` semantic variables, and shared `../prototype-frame-2758/frame.css` / `frame.js`.
+- **Core design decisions (2026-12-29):**
+  1. **Domain name:** `Work` (not `WorkContract`; immutable revisions/criteria/contract digests are deferred).
+  2. **Pure reference (zero external content persistence):** Server DB owns only `native_works` (internal Nession-created Works) and `work_session_bindings` (canonical `WorkRef` + Session incarnation + `relation_state` + optional `dispatch_meta`). External GitHub Issue content is read live through `nession-github` (#1290).
+  3. **Source-isolated lists:** `Nession` and `GitHub` have separate capability-local tabs (no cross-source merged pagination/sorting), plus a `Current Session` reverse-lookup tab showing what the selected Session is working on / has queued.
+  4. **M:N Session bindings:** one Work can bind multiple Sessions; one Session can bind multiple Works (`active` | `queued` | `done`).
+  5. **A+B dispatch:** Flow A-1 (manual bind/unbind existing Session with duplicate guard), Flow A-2 (create new Session → auto-bind as `active`), and Flow B (dispatch to Coding Agent with editable human-confirmed prompt → auto-bind as `active` only after a successful receipt).
 
 ## Entry → full flow
 
-1. Open **Workspace**. Its bottom capability capsule shows contextually available Files / Git / Work; Work is a capability view. Select Work and open its contract **Terminal reconnect content mismatch** (sanitized invented fixture). No new global Work destination.
-2. Read v1 published definition and its goal/constraints. Open **Criteria**; each SC shows its immutable wording and separate author checkbox vs trusted verification outcome.
-3. Open **Thread** and add a mock comment. The comment is appended to activity, but the published definition/revision stays exactly the same.
-4. Review **Source** to see an authorized GitHub Issue binding (real URL pattern but invented content). Switch external fixture to **Source changed**: a pending candidate v2 appears; review its proposed criterion difference. Explicitly choose **Compare revisions** or **Review proposal** and then **Adopt v2 (mock)** via confirmation. The button does **not** write GitHub, publish knowledge or dispatch Agents.
-5. Navigate back to v1 in **Revision history** to confirm old definition remains available. Any execution/evidence shown remains pinned to v1; v2 has no magically inherited Pass.
-6. Switch fixtures to **Access denied**, **Source unavailable**, **Feishu fixture**. Verify explanations, read-only fallback, and no silent migration or privileged behavior.
-7. Switch to Files or Git in the same **Workspace Capsule**, then back to Work: the selected Contract, tab and revision survive. Web uses the separate **Terminal** surface destination; App Back goes **Contract detail → Work capability list → Terminal**. Workspace capability capsule remains at every depth.
-8. Select **No Work binding**. Work disappears from the Capsule when unavailable; if it was already selected, it shows a scoped unavailable explanation without a dead entry. Other capabilities and Terminal still work.
-9. Change preview from Web 1180/1024 to App 430/390/375. True CSS pixel viewport, no zoom/scale; external review controls stay outside product.
-10. **Reset** replays the initial Workspace → Work list state.
+1. **Nession tab (`NativeWorkAdapter`):** filter by status (`All` / `Open` / `In progress` / `Done`), create a new Native Work, edit it, and delete it (with confirmation; deletion clears its bindings and leaves bound Sessions running).
+2. **GitHub tab (`GithubIssueWorkAdapter`):** inspect read-only Issues derived from the current Session's Git remote via `nession-github`, overlaid with Nession Session binding pills, plus `Refresh` and external browser links.
+3. **Current Session tab (reverse overlay):** inspect all Works bound to `state.selectedSession` (default `dev-session` shows `github_issue:...#2541` as `active`, `native:work-101` as `queued`, and `native:work-103` as `done`). Change `relation_state` without touching GitHub.
+4. **Work Detail & A+B dispatch:** open any Work to view bound Sessions (independent runtime state `online`/`exited`), bind another Session (duplicate refused), create a new Session (added to Sidebar and auto-bound `active`), or dispatch to Coding Agent with an editable prefilled prompt.
+5. **Negative scenarios (external fixture bar):**
+   - `No GitHub remote`: `GitHub` tab reports `NoGithubRemote`; `Nession` remains usable; bound GitHub ref in `Current Session` renders a degraded reference placeholder without losing the binding or showing stale local content.
+   - `GitHub offline / denied`: `GitHub` tab reports `AccessDenied / NetworkUnavailable`; same degraded reference placeholder behavior.
+   - `Coding Agent busy`: Flow B dispatch fails closed and does **not** create or modify any binding.
+6. **Navigation & resize:** switch `Work → Files → Git → Work` preserving source tab and detail selection; toggle Web Sidebar collapse (56px rail); switch `Web 1180 ↔ App 390` verifying single `AppPageHeader`, Back unwinding (`detail/create → list → Terminal`), and `Reset`.
 
-## Surface / responsive
+## IA ownership tree
 
-- **Workspace capability root:** `WorkspaceShell` owns the content slot and bounded bottom capability capsule, while the Work capability owns only its internal Contract list/detail and local navigation. A mock Files/Git stub exists solely to prove Workspace capability switching; it is not a copy of those production views.
-- **Web:** Work fills the current capability content region with restrained detail and context. **Open Terminal** sits separately from the Capability Capsule as a surface action, not a Work-owned route/header.
-- **App:** Workspace work content uses pushed detail/back semantics; the capsule remains accessible at all depths. On Contract detail, Back returns to Work list first, then to the Session/Terminal surface. No Work-owned app header or separate global navigator.
-- Shared review frame sets real CSS pixel widths without zoom/scale; product listens to bubbling `np:resize` and toggles mobile composition at <= 600px.
-- Accessible buttons, logical headings, visible focus, scrollable panels and feedback are part of the interactive fixture.
+- **Web (`> 600px`):** `WebLayout (data-testid="web-layout")` → `Sidebar (data-testid="sidebar", collapsible 56px rail)` + `ShellMain (data-testid="shell-main")` → `WorkspaceShell (data-testid="workspace-shell")` → `workspace-tool-content` + bottom dock (`Terminal` return circle + `CapabilityCapsule`: `Files | Git | Work`).
+- **App (`<= 600px`):** no desktop sidebar; `WorkspaceShell` → single `AppPageHeader (data-testid="app-page-header")` owning Back and title + `workspace-tool-content` + full-width bottom `CapabilityCapsule`.
+- **Terminal:** `TerminalCapsule` conversation bar with `+` contextual capability disclosure (`Work`) and reciprocal Workspace circle; no fake top header.
 
-## Fidelity and non-goals
+## Fidelity & non-goals
 
-- **Mock only:** contract revisions, criteria, comments, external source, digest, adoption flow, permissions, source errors, account, API and Agent execution are deterministic in-memory fixtures. There is no actual network request, authentication, persistence or live Agent/Acceptance/GitHub/Feishu call.
-- **Source binding identity:** `github:github.com:example/nession:issue:42` is a fabricated demo identity showing namespacing; `wc_demo_terminal` is a separate Contract identity, not a production allocation algorithm.
-- **Verification authority:** a tick is author-authored text. The prototype never invents a trusted Pass from checkbox or a new contract revision from comments.
-- **Candidate vs published:** review/adopt is simulated to explore workflow. Real write/approval permissions and a canonical Contract store are deferred domain decisions, not implemented by this prototype.
-- **Visual fidelity:** local snapshot of Nession's neutrals and semantic roles rather than exact shadcn/React, live Workspace composition or active Sessions. Neither pixel-perfect matching nor working production route claimed. Compare against current production fixture in Chromium before accepting a UI implementation.
-- **Non-goals:** create/edit external GitHub Issue, real Feishu/DingTalk APIs, Agent dispatch, trusted Acceptance result, a new persistent global Work nav, actual production capability registration, document AST editing.
+- **Mock only:** all Works, GitHub Issues, Sessions, bindings, and Coding Agent dispatch receipts are deterministic in-memory fixtures. Zero network calls, zero local storage, zero GitHub writes, zero Agent execution.
+- **Visual baseline:** local snapshot of `design/generated/web.css` semantic tokens rather than live React/shadcn components. `1:1` refers strictly to CSS pixel viewport width without scaling.
+- **Deferred (not in V1):** `WorkContract` immutable revisions/digests, structured `WorkCriterion`/SC verification, Feishu/DingTalk live adapters and AST parsing, cross-source merged lists, automatic `queued` scheduling, and CI `issue-contract.mjs` / `#1664` orchestration changes.
 
-## Test and publication status
+## Verification status
 
-- **Critical placement regression:** Work is a contextual Workspace capability entry, not an independent destination. The mock Workspace Capsule owns the Files/Git/Work switching UI; Web Terminal return is separate, App Back follows Work detail depth and remains within the current Workspace until leaving the surface. No bound Work source means no Work entry. Preserve Contract and revision when switching capabilities.
-- **Original static/behavior validation** covered domain revision/Thread/source cases, **before** the capability placement correction. Those earlier results do not prove this revision.
-- **Updated smoke:** `node --test work-contract-2541/smoke.test.mjs` should check Workspace Work list → Contract, Files/Git switching, depth/back, no binding, published revisions, Thread, and source errors. Record the actual execution environment and count separately.
-- **Actual Chromium desktop/mobile comparison and Pages HTTPS/manifest SHA:** remain unverified until checked. GitHub `prototype` branch source publication is not a Pages deployment receipt; check `https://bestnathan.github.io/nession/prototypes/manifest.json`.
-- **Source:** `work-contract-2541/index.html`, `styles.css`, `app.js` and tests in the shared `prototype` branch. Do not claim pixel-perfect matching of React WorkspaceShell or CapabilityCapsule based on this HTML mock.
-
-## 2026-11-06 · Product shell information-architecture correction
-
-The original prototype already treated **Work as a Workspace capability**, but that *domain-level assertion* was insufficient for correct **product navigation structure**. Current main `bb48ea565be2` owners `WebLayout`, `Sidebar`, `WorkspacePanel`, `AppPageHeader`, `WorkspaceShell` and `CapabilityCapsule` now determine the example shell.
-
-- **Web full product:** Agents/flat Sessions sidebar with collapse/rail is the WebLayout sibling of ShellMain; Work is presented **inside** WorkspaceShell as a candidate capability, not as a new Nession product route or global tab. The Web Work list may offer a local Contract detail Back.
-- **App:** no desktop sidebar. Exactly **one AppPageHeader Back/title** belongs to WorkspacePanel and responds to Work list vs pushed Contract detail. A second Work-owned Back has been removed from App content. Workspace Capsule continues to own available capability switches throughout.
-- **Candidate distinction:** Work/WorkContract provider registration is not shipped in production, other capability stub content is not a replacement for current Files/Git, Contract versioning and source adoption remain in-memory mock decisions.
-- **Validation:** the actual updated `smoke.test.mjs` passed **10/10 tests** under a V8 DOM-stub harness (full semantic owner check plus Work/Thread/Source/Revision scenarios). This is not a Node/Playwright/real API verification; Chromium screenshot parity with current production fixture remains unverified.
-
-## 2026-11-06 · TerminalCapsule entry correction
-
-The IA review also found that the fallback Terminal mock still used an invented full-width `dev-session / Terminal` header and a standalone `Open Workspace` button. The product `terminalSurface()` now uses a TerminalCapsule-like conversation control with contextual `+` disclosure of the Work entry and the reciprocal circular Workspace destination. The code no longer renders that competing top band. This is an in-memory UI illustration, **not a working xterm/PTY or the production TerminalCapsule implementation**.
-
-The tracked `smoke.test.mjs` now asserts the Terminal surface/Capsule, disclosure and removal of the fake header; the current script passed **10/10 test groups** in the V8 DOM-stub execution environment. Real Chromium/Playwright fixture comparison is still outstanding.
+- **Static / deterministic smoke:** `node --test work-contract-2541/smoke.test.mjs` — **8/8 passed** (0 failed, 0 skipped, ~92ms on Node `v24.16.0`).
+- **Real Chromium verification (Playwright MCP against local `http://127.0.0.1:18541/work-contract-2541/index.html`, 2026-12-29):**
+  - Desktop `1400×900` with `Web 1180`: measured product viewport `1180×720` CSS px; single gallery/source links; `WebLayout → Sidebar (248px, collapses to 56px rail) + ShellMain → WorkspaceShell → CapabilityCapsule`; `stageOverflowAt1400: false`.
+  - Narrow reviewer browser `960×800` with `Web 1180`: measured `productWidth: 1180` (zero scaling/shrinking), `stageClientWidth: 881`, `stageScrollWidth: 1218`, `leftReachable: true` (`scrollLeft = 0`), `rightReachable: true` (`scrollLeft = 337`).
+  - Web `1180` → App `390` → Web `1180` (no reload): `is-mobile` toggled cleanly, `productWidth: 390`, zero Sidebar, single `AppPageHeader`, Back unwound `Back to Work → Back to Terminal → Terminal`, restoring Web `1180` with Sidebar afterwards.
+  - Interactive flows verified in Chromium: Native create (`native:work-104`) + delete (`native:work-101` clears binding, keeps `dev-session`), source-isolated `GitHub` tab, `Current Session` M:N reverse overlay, `github-offline` degraded reference placeholders (`2` placeholders, zero stale cached content), capability switch `Work → Files → Git → Work` preserving `#2541` detail, Flow A-1 duplicate guard + bind `hotfix-session`, Flow A-2 create `fix-2541-browser` + auto-bind, binding `relation_state` switch (`queued`), Flow B `agent-busy` fail-closed refusal (0 bindings) + normal `Accepted (req_mock_001)` (1 binding), and `Reset` reload restoring initial 3 Sessions / `native:work-101`.
+  - Console errors: 0 prototype JS/CSS errors (only local `http.server` `/favicon.ico` 404 on initial load; 0 errors after reload).
+- **Pages publication / manifest SHA:** checked after push to `origin/prototype`; never assumed from a branch push alone.
+- **Production Acceptance:** none (mock prototype only).

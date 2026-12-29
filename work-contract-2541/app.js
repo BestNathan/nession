@@ -1,358 +1,1044 @@
-/* Interactive WorkContract design fixture (#2541). No fetch, storage or privileged side effects. */
+/* Interactive Work V1 design prototype (#2541).
+ * Pure-reference multi-source model + M:N Session bindings + A+B dispatch.
+ * Zero network calls, storage writes, or production side effects. */
 (function () {
   "use strict";
 
-  var product = document.getElementById("contract-product");
+  var product = document.getElementById("work-product");
   var page = document.querySelector("[data-np-root]");
   if (!product || !page) return;
 
+  var agents = [
+    { agent_id: "mac-studio", label: "mac-studio", status: "online" },
+    { agent_id: "dev-box-01", label: "dev-box-01", status: "online" }
+  ];
+
+  var sessions = [
+    { agent_id: "mac-studio", session_id: "dev-session", instance_id: "inst_dev_01", runtime: "online", cwd: "~/workspace/nession" },
+    { agent_id: "dev-box-01", session_id: "review-session", instance_id: "inst_rev_01", runtime: "online", cwd: "~/workspace/nession" },
+    { agent_id: "dev-box-01", session_id: "hotfix-session", instance_id: "inst_hot_01", runtime: "exited", cwd: "~/workspace/nession" }
+  ];
+
+  /* Server table 1: native_works (internal Nession-owned Works only). */
+  var nativeWorks = [
+    {
+      work_id: "work-101",
+      title: "Stabilize Session reconnect scroll buffer",
+      description: "Ensure Terminal viewport scrollback aligns after temporary WebSocket drop without clipping active TUI lines.",
+      status: "in_progress",
+      project_id: "nession-core",
+      updated_at: "2026-12-29 10:15"
+    },
+    {
+      work_id: "work-102",
+      title: "Clean up orphaned tmux worktrees",
+      description: "Surface stale worktrees safely and require explicit confirmation before deleting local directories.",
+      status: "open",
+      project_id: "",
+      updated_at: "2026-12-28 17:40"
+    },
+    {
+      work_id: "work-103",
+      title: "Verify mobile App safe-area padding",
+      description: "Confirm bottom capability capsule clears home indicator across 375px and 390px viewports.",
+      status: "done",
+      project_id: "nession-web",
+      updated_at: "2026-12-27 14:22"
+    }
+  ];
+
+  /* External source fixture (GitHub Issue adapter, read-only via nession-github).
+   * Never persisted into Server DB; only WorkRef keys are referenced by bindings. */
+  var githubRepo = { host: "github.com", owner: "example", repo: "nession" };
+  var githubIssues = [
+    {
+      number: 2541,
+      title: "Work V1: pure-reference multi-source Work capability",
+      description: "Provide a source-isolated Work capability inside WorkspaceShell with pure-reference WorkRef bindings to Sessions and prompt-confirmed Coding Agent dispatch.",
+      state: "open",
+      labels: ["requirement", "web", "backend"],
+      author: "nathan",
+      updated_at: "2026-12-29 11:30",
+      url: "https://github.com/example/nession/issues/2541"
+    },
+    {
+      number: 2548,
+      title: "Clarify Session offline vs exited badge copy",
+      description: "Keep Agent connectivity separate from tmux Session lifecycle so users do not mistake reconnect for lost work.",
+      state: "open",
+      labels: ["ux", "web"],
+      author: "alex",
+      updated_at: "2026-12-28 09:12",
+      url: "https://github.com/example/nession/issues/2548"
+    },
+    {
+      number: 2553,
+      title: "Expose Git remote host mismatch diagnostic in GitHub tab",
+      description: "Report HostNotAllowed clearly without falling back to unverified URLs.",
+      state: "closed",
+      labels: ["bug", "security"],
+      author: "maya",
+      updated_at: "2026-12-26 16:05",
+      url: "https://github.com/example/nession/issues/2553"
+    }
+  ];
+
+  /* Server table 2: work_session_bindings (M:N, pure reference, zero external body copy). */
+  var bindings = [
+    {
+      binding_id: "wb-01",
+      work_ref_kind: "github_issue",
+      work_ref_key: "github.com/example/nession#2541",
+      agent_id: "mac-studio",
+      session_id: "dev-session",
+      instance_id: "inst_dev_01",
+      relation_state: "active",
+      sort_order: 1,
+      dispatch_meta: { provider_id: "Claude Code", operation_request_id: "req_8f21a", dispatched_at: "10:42" }
+    },
+    {
+      binding_id: "wb-02",
+      work_ref_kind: "github_issue",
+      work_ref_key: "github.com/example/nession#2541",
+      agent_id: "dev-box-01",
+      session_id: "review-session",
+      instance_id: "inst_rev_01",
+      relation_state: "queued",
+      sort_order: 1,
+      dispatch_meta: null
+    },
+    {
+      binding_id: "wb-03",
+      work_ref_kind: "native",
+      work_ref_key: "work-101",
+      agent_id: "mac-studio",
+      session_id: "dev-session",
+      instance_id: "inst_dev_01",
+      relation_state: "queued",
+      sort_order: 2,
+      dispatch_meta: null
+    },
+    {
+      binding_id: "wb-04",
+      work_ref_kind: "native",
+      work_ref_key: "work-103",
+      agent_id: "mac-studio",
+      session_id: "dev-session",
+      instance_id: "inst_dev_01",
+      relation_state: "done",
+      sort_order: 3,
+      dispatch_meta: null
+    },
+    {
+      binding_id: "wb-05",
+      work_ref_kind: "native",
+      work_ref_key: "work-102",
+      agent_id: "dev-box-01",
+      session_id: "hotfix-session",
+      instance_id: "inst_hot_01",
+      relation_state: "active",
+      sort_order: 1,
+      dispatch_meta: null
+    }
+  ];
+
+  var nextWorkSeq = 104;
+  var nextBindingSeq = 6;
+  var nextSessionSeq = 2;
+  var nextReqSeq = 1;
+
   var state = {
-    fixture:"normal", tab:"overview", revision:1, published:1,
-    mobile:false, terminalContext:false, sidebarCollapsed:false, selectedSession:"dev-session", list:true, surface:"workspace", capability:"work", expanded:null, compare:false, confirm:false,
-    draft:"", message:"",
-    events:[
-      {id:"evt-01",actor:"Nession",initial:"N",when:"Contract published · v1",body:"Initial work definition and two acceptance criteria were established.",origin:"Contract revision"},
-      {id:"evt-02",actor:"Reviewer",initial:"R",when:"Review note · GitHub comment",body:"Please confirm interactive TUI behavior after reconnect, not only the displayed text.",origin:"External source comment"}
-    ]
+    fixture: "normal",           // normal | no-github | github-offline | agent-busy
+    mobile: false,
+    sidebarCollapsed: false,
+    surface: "workspace",        // workspace | terminal
+    terminalContext: false,
+    capability: "work",          // files | git | work
+    sourceTab: "nession",        // nession | github | session
+    nativeFilter: "all",         // all | open | in_progress | done
+    selectedSession: "dev-session",
+    selectedRef: null,           // { kind, key } | null
+    creatingWork: false,
+    editingWork: false,
+    confirmDelete: false,
+    panelMode: null,             // null | bind | new-session | dispatch
+    lastReceipt: null,           // { ok, text }
+    toast: "",
+    form: {
+      title: "", description: "", status: "open", project_id: "",
+      bindSession: "review-session", bindState: "queued",
+      newSessionName: "", newSessionAgent: "mac-studio",
+      dispatchSession: "dev-session", dispatchProvider: "Claude Code", dispatchPrompt: ""
+    }
   };
 
-  var criteria = [
-    {id:"SC-01",text:"Reconnect restores consistent visible Terminal content.",checked:true,status:"Pending",proof:"No trusted Acceptance receipt has been verified.",origin:"Source body · lines 24–26"},
-    {id:"SC-02",text:"TUI input works correctly after reconnect.",checked:false,status:"Pending",proof:"Waiting for targeted TUI interaction evidence.",origin:"Source body · lines 27–29"}
-  ];
-  var extraCriterion = {id:"SC-03",text:"The viewport remains consistent after switching between desktop and mobile.",checked:false,status:"Pending",proof:"This criterion is new in v2; no v1 result is inherited.",origin:"Proposed source edit · lines 30–32"};
-
   function safe(value) {
-    return String(value == null ? "" : value).replace(/[&<>"']/g,function(c){
-      return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c];
+    return String(value == null ? "" : value).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
     });
   }
-  function sourceName() {
-    return state.fixture === "feishu" ? "Feishu document" : "GitHub Issue";
+
+  function canonicalRef(kind, key) {
+    return kind + ":" + key;
   }
-  function sourceRef() {
-    return state.fixture === "feishu" ? "feishu:example-tenant:doc:demo-42" :
-      "github:github.com:example/nession:issue:42";
-  }
-  function isSourceReadable() {
-    return state.fixture !== "denied" && state.fixture !== "unavailable";
-  }
-  function isCandidate() {
-    return state.fixture === "changed" && state.published === 1;
-  }
-  function activeCriteria() {
-    return state.revision === 2 ? criteria.concat([extraCriterion]) : criteria;
-  }
-  function badge(label, cls) {
-    return '<span class="wc-label'+(cls ? " "+cls : "")+'">'+safe(label)+'</span>';
-  }
-  function action(label, actionName, cls, extra) {
-    return '<button class="wc-btn'+(cls ? " "+cls : "")+'" type="button" data-action="'+safe(actionName)+'"'+(extra||"")+'>'+safe(label)+'</button>';
-  }
-  function smallSource() {
-    return state.fixture === "feishu" ? "Feishu · demo document" : "GitHub · example/nession#42";
-  }
-  /* Nession owns the Workspace shell and capability capsule. The Work view
-     only renders WorkContract content, never app-wide navigation. */
-  function top() {
-    if (!state.mobile || state.surface!=="workspace")return "";
-    var detail=state.capability==="work"&&!state.list&&state.fixture!=="unbound";
-    var title=detail?"Terminal reconnect content mismatch":state.capability==="work"?"Work":state.capability==="files"?"Files":"Git";
-    var back=detail?"Back to Work":"Back to Terminal";
-    return '<header class="wc-top" data-testid="app-page-header" aria-label="Workspace navigation">'+
-      '<button type="button" class="wc-back" data-action="back" aria-label="'+back+'">‹</button>'+
-      '<h1 class="wc-app-title">'+safe(title)+'</h1></header>';
-  }
-  function workList() {
-    return '<div class="wc-body">'+
-      (state.mobile?'':'<h1>Work</h1>')+'<p class="wc-subhead">Work contracts associated with this Workspace. Select one to inspect its immutable definition, criteria, discussion and evidence.</p>'+
-      '<section class="wc-contract-entry"><div><h2>Terminal reconnect content mismatch</h2>'+
-      '<p class="wc-subhead">WorkContract · wc_demo_terminal · Published v'+state.published+'</p>'+
-      '<p class="wc-section-note">Bound via '+safe(smallSource())+' · Execution pinned to v1</p></div>'+
-      action("Open contract","open","dark")+'</section></div>';
-  }
-  function workspaceCapability() {
-    if (state.capability === "work") {
-      if (state.fixture === "unbound")
-        return '<div class="wc-body"><div class="wc-kicker">WORKSPACE / WORK</div>'+
-          '<div class="wc-empty"><h3>Work is not available in this Workspace</h3>'+
-          '<p>No eligible WorkContract or authorized source binding is present. The Work entry is hidden from the Workspace Capsule. Previously opened content stays explanatory until you select another capability.</p>'+
-          action("Open Files","capability","", ' data-value="files"')+'</div></div>';
-      return state.list?workList():
-        '<div class="wc-body">'+(state.mobile?'':'<div class="wc-local-back"><button type="button" data-action="back">← Work contracts</button></div>')+
-        intro()+banner()+nav()+
-        '<div class="wc-layout"><div class="wc-main" role="tabpanel" aria-label="'+safe(state.tab)+'">'+content()+'</div>'+
-        sidePanel()+'</div><p class="wc-footnote">Work is one Workspace capability. External source text is not permission; definition v'+state.revision+' is read-only.</p></div>';
+
+  function shortRefLabel(kind, key) {
+    if (kind === "github_issue") {
+      var hash = key.indexOf("#");
+      return hash >= 0 ? "GitHub · " + key.slice(key.indexOf("/") + 1) : "GitHub · " + key;
     }
-    var isFiles=state.capability==="files";
-    return '<div class="wc-body"><div class="wc-kicker">WORKSPACE / '+(isFiles?'FILES':'GIT')+' CAPABILITY</div>'+
-      '<h1>'+(isFiles?'Files':'Git')+'</h1>'+
-      '<p class="wc-subhead">'+(isFiles?'Files in the current Workspace location.':'Repository context for the current Workspace.')+
-      ' Opened in this Workspace.</p>'+
-      '<div class="wc-definition" style="margin-top:25px"><h3>Current Workspace</h3>'+
-      '<p>Session: dev-session · Location: development host · Repository: example/nession</p>'+
-      '<p>Return to the Work capability using the Workspace Capsule. Its selected Contract and revision are preserved.</p></div></div>';
+    return "Nession · " + key;
   }
-  function terminalSurface() {
-    return '<section class="wc-terminal" data-testid="terminal-surface">'+
-      '<div class="wc-terminal-output"><p>~/workspace/nession $</p><p>Session '+safe(state.selectedSession)+' remains attached.</p><p>~/workspace/nession $ ▌</p></div>'+
-      '<div class="wc-terminal-dock">'+
-        (state.terminalContext?'<div class="wc-terminal-context"><strong>Contextual capabilities</strong>'+
-          (state.fixture!=="unbound"?action("▣ Work","capability","",' data-value="work"'):"")+
-          '</div>':"")+
-        '<div class="wc-terminal-conversation">'+action("＋","terminal-context","",' aria-label="Open capabilities"')+
-          '<span>Ask Nession…</span><span class="wc-terminal-send">↑</span></div>'+
-        action("▣","open-workspace","wc-terminal-destination",' aria-label="Open Workspace"')+
-      '</div></section>';
+
+  function isGithubReadable() {
+    return state.fixture !== "no-github" && state.fixture !== "github-offline";
   }
-  function workspaceDock() {
-    if (state.surface !== "workspace") return "";
-    var entries=[["files","Files","▤"],["git","Git","⑂"],["work","Work","▣"]].filter(function(entry){
-      return entry[0]!=="work"||state.fixture!=="unbound";
+
+  function githubError() {
+    if (state.fixture === "no-github") {
+      return { code: "NoGithubRemote", message: "The current Session working directory has no authorized GitHub remote (via nession-github)." };
+    }
+    if (state.fixture === "github-offline") {
+      return { code: "AccessDenied / NetworkUnavailable", message: "Cannot reach GitHub API or credentials are unavailable. Nession stores zero local copies of external issue content." };
+    }
+    return null;
+  }
+
+  function findNative(key) {
+    return nativeWorks.find(function (w) { return w.work_id === key; }) || null;
+  }
+
+  function findGithubByKey(key) {
+    if (!isGithubReadable()) return null;
+    return githubIssues.find(function (iss) {
+      return githubIssueKey(iss.number) === key;
+    }) || null;
+  }
+
+  function githubIssueKey(num) {
+    return githubRepo.host + "/" + githubRepo.owner + "/" + githubRepo.repo + "#" + num;
+  }
+
+  function findSession(sessionId) {
+    return sessions.find(function (s) { return s.session_id === sessionId; }) || null;
+  }
+
+  function bindingsForWork(kind, key) {
+    return bindings.filter(function (b) {
+      return b.work_ref_kind === kind && b.work_ref_key === key;
     });
-    return '<footer class="wc-dock-zone"><div class="wc-dock-pair">'+
-      (!state.mobile?'<button class="wc-terminal-link" type="button" data-action="terminal" aria-label="Open Terminal">↩ <span>Terminal</span></button>':'')+
-      '<nav class="wc-capability-capsule" aria-label="Workspace capabilities">'+entries.map(function(entry){
-        return '<button type="button" class="wc-capability-entry" data-action="capability" data-value="'+entry[0]+'" data-capability-state="'+(entry[0]==="work"?"relevant":"available")+'" aria-current="'+(state.capability===entry[0]?'page':'false')+'">'+
-          '<span class="wc-capability-symbol" aria-hidden="true">'+entry[2]+'</span><span>'+entry[1]+'</span></button>';
-      }).join("")+'</nav></div></footer>';
   }
-  function intro() {
-    return '<div class="wc-intro"><div>'+
-      '<div class="wc-kicker">WORK CONTRACT · BUG</div>'+
-      '<h1>Terminal reconnect content mismatch</h1>'+
-      '<p class="wc-subhead">Restore a correct Terminal viewport after reconnect without breaking interactive TUI applications.</p>'+
-      '<p class="wc-idline">wc_demo_terminal · Definition v'+state.revision+' · SHA-256: '+(state.revision===1?"a3e71c9…":"b418c5a…")+'</p>'+
-      '</div><div class="wc-actions">'+badge("Published v"+state.published,"green")+
-      (state.revision !== state.published ? badge("Viewing history") : "")+
-      action("Revisions","history","quiet")+'</div></div>'+
-      '<div class="wc-context"><span>Kind <strong>Bug</strong></span><span>Source <strong>'+smallSource()+'</strong></span>'+
-      '<span>Revision <strong>'+state.revision+' / '+state.published+'</strong></span>'+
-      '<span>Execution <strong>Pinned to v1</strong></span></div>';
+
+  function bindingsForSession(sessionId) {
+    return bindings.filter(function (b) { return b.session_id === sessionId; });
   }
-  function banner() {
-    if (state.fixture==="changed" && isCandidate())
-      return '<div class="wc-banner"><div class="copy"><h3>Source changed · proposal available</h3><p>Source revision moved from s17 to s18. Published Contract v1 is unchanged until explicitly adopted.</p></div>'+
-        action("Review changes","proposal","dark")+'</div>';
-    if (state.fixture==="denied")
-      return '<div class="wc-banner negative"><div class="copy"><h3>Source access denied</h3><p>This Contract revision remains viewable from the existing snapshot. No source refresh or write is permitted.</p></div>'+action("Source details","source")+'</div>';
-    if (state.fixture==="unavailable")
-      return '<div class="wc-banner neutral"><div class="copy"><h3>Source temporarily unavailable</h3><p>The published definition remains stable. Source freshness cannot be confirmed.</p></div>'+action("Source details","source")+'</div>';
-    if (state.fixture==="feishu")
-      return '<div class="wc-banner neutral"><div class="copy"><h3>Bound to a Feishu document</h3><p>Native block fixture maps to the same Contract and Criterion model, without GitHub Markdown semantics.</p></div>'+action("Source details","source")+'</div>';
+
+  function resolveWorkRecord(kind, key) {
+    if (kind === "native") {
+      var nw = findNative(key);
+      if (!nw) return null;
+      return {
+        kind: "native",
+        key: nw.work_id,
+        title: nw.title,
+        description: nw.description,
+        status: nw.status,
+        rawStatus: nw.status,
+        project_id: nw.project_id,
+        updated_at: nw.updated_at,
+        url: null,
+        labels: [],
+        author: null,
+        capabilities: { canCreate: true, canEdit: true, canDelete: true, canRefresh: false, isExternal: false }
+      };
+    }
+    if (kind === "github_issue") {
+      var gh = findGithubByKey(key);
+      if (!gh) return null;
+      return {
+        kind: "github_issue",
+        key: key,
+        number: gh.number,
+        title: gh.title,
+        description: gh.description,
+        status: gh.state === "closed" ? "done" : "open",
+        rawStatus: gh.state,
+        project_id: "",
+        updated_at: gh.updated_at,
+        url: gh.url,
+        labels: gh.labels || [],
+        author: gh.author,
+        capabilities: { canCreate: false, canEdit: false, canDelete: false, canRefresh: true, isExternal: true }
+      };
+    }
+    return null;
+  }
+
+  function statusLabel(st) {
+    if (st === "in_progress") return "In progress";
+    if (st === "open") return "Open";
+    if (st === "done") return "Done";
+    if (st === "active") return "Active";
+    if (st === "queued") return "Queued";
+    return st;
+  }
+
+  function badge(text, cls) {
+    return '<span class="wk-badge' + (cls ? " " + safe(cls) : "") + '">' + safe(text) + "</span>";
+  }
+
+  function buildPrefilledPrompt(record) {
+    var lines = [
+      "WorkRef: " + canonicalRef(record.kind, record.key),
+      "Title: " + record.title
+    ];
+    if (record.description) lines.push("", record.description);
+    lines.push("", "Please review this work item and propose the next concrete step.");
+    return lines.join("\n");
+  }
+
+  function addOrUpdateBinding(kind, key, sessionObj, relationState, dispatchMeta) {
+    var existing = bindings.find(function (b) {
+      return b.work_ref_kind === kind &&
+        b.work_ref_key === key &&
+        b.agent_id === sessionObj.agent_id &&
+        b.session_id === sessionObj.session_id &&
+        b.instance_id === sessionObj.instance_id;
+    });
+    if (existing) {
+      if (!dispatchMeta) return { ok: false, duplicate: true, binding: existing };
+      existing.relation_state = relationState;
+      existing.dispatch_meta = dispatchMeta;
+      return { ok: true, updated: true, binding: existing };
+    }
+    var row = {
+      binding_id: "wb-" + String(nextBindingSeq++).padStart(2, "0"),
+      work_ref_kind: kind,
+      work_ref_key: key,
+      agent_id: sessionObj.agent_id,
+      session_id: sessionObj.session_id,
+      instance_id: sessionObj.instance_id,
+      relation_state: relationState,
+      sort_order: bindingsForSession(sessionObj.session_id).length + 1,
+      dispatch_meta: dispatchMeta || null
+    };
+    bindings.push(row);
+    return { ok: true, created: true, binding: row };
+  }
+
+  function renderBindingPills(kind, key) {
+    var list = bindingsForWork(kind, key);
+    if (!list.length) return "";
+    return '<div class="wk-binding-pills">' + list.map(function (b) {
+      var s = findSession(b.session_id);
+      var rt = s ? s.runtime : "exited";
+      return '<span class="wk-pill"><span class="wk-dot ' + safe(rt) + '"></span>' +
+        safe(b.session_id) + " · " + badge(statusLabel(b.relation_state), b.relation_state) + "</span>";
+    }).join("") + "</div>";
+  }
+
+  function renderSidebar() {
+    if (state.mobile) return "";
+    var collapsed = state.sidebarCollapsed;
+    if (collapsed) {
+      return '<aside class="wk-web-sidebar collapsed" data-testid="sidebar" aria-label="Navigation rail">' +
+        '<div class="wk-sidebar-top"><button type="button" class="wk-icon-btn" data-action="sidebar-expand" aria-label="Expand sidebar">»</button></div>' +
+        '<span class="wk-rail-count">' + sessions.length + " sessions</span></aside>";
+    }
+    var agentRows = agents.map(function (a) {
+      return '<div class="wk-agent-row"><span class="wk-dot ' + safe(a.status) + '"></span><span>' + safe(a.label) + "</span><small>" + safe(a.status) + "</small></div>";
+    }).join("");
+    var sessionRows = sessions.map(function (s) {
+      var count = bindingsForSession(s.session_id).length;
+      return '<button type="button" class="wk-session-row' + (state.selectedSession === s.session_id ? " selected" : "") + '" data-action="select-session" data-value="' + safe(s.session_id) + '">' +
+        '<span class="wk-session-row-top"><span class="wk-dot ' + safe(s.runtime) + '"></span><strong>' + safe(s.session_id) + "</strong></span>" +
+        "<small>" + safe(s.agent_id) + " · " + safe(s.runtime) + (count ? " · " + count + " work" : "") + "</small></button>";
+    }).join("");
+    return '<aside class="wk-web-sidebar" data-testid="sidebar" aria-label="Agents and Sessions">' +
+      '<div class="wk-sidebar-top"><span class="wk-brand">Nession</span>' +
+      '<button type="button" class="wk-icon-btn" data-action="sidebar-collapse" aria-label="Collapse sidebar">«</button></div>' +
+      '<div class="wk-sidebar-label">Agents</div>' + agentRows +
+      '<div class="wk-session-divider"><span>Sessions</span><span>' + sessions.length + "</span></div>" +
+      '<div class="wk-session-list">' + sessionRows + "</div>" +
+      '<div class="wk-sidebar-status"><span>Active: ' + safe(state.selectedSession) + "</span><span>Mock</span></div></aside>";
+  }
+
+  function renderAppHeader() {
+    if (!state.mobile || state.surface !== "workspace") return "";
+    var title = "Work";
+    var backLabel = "Back to Terminal";
+    if (state.capability === "files") {
+      title = "Files";
+    } else if (state.capability === "git") {
+      title = "Git";
+    } else if (state.creatingWork) {
+      title = "New Work";
+      backLabel = "Back to Work";
+    } else if (state.selectedRef) {
+      var rec = resolveWorkRecord(state.selectedRef.kind, state.selectedRef.key);
+      title = rec ? rec.title : shortRefLabel(state.selectedRef.kind, state.selectedRef.key);
+      backLabel = "Back to Work";
+    }
+    return '<header class="wk-app-header" data-testid="app-page-header" aria-label="Workspace navigation">' +
+      '<button type="button" class="wk-app-back" data-action="back" aria-label="' + safe(backLabel) + '">‹</button>' +
+      '<h1 class="wk-app-title">' + safe(title) + "</h1></header>";
+  }
+
+  function renderSourceTabs() {
+    var ghCount = isGithubReadable() ? githubIssues.length : "!";
+    var curCount = bindingsForSession(state.selectedSession).length;
+    return '<div class="wk-source-tabs" role="tablist" aria-label="Work sources">' +
+      '<button type="button" role="tab" class="wk-source-tab" data-action="source-tab" data-value="nession" aria-selected="' + (state.sourceTab === "nession") + '">Nession <span class="wk-count">' + nativeWorks.length + "</span></button>" +
+      '<button type="button" role="tab" class="wk-source-tab" data-action="source-tab" data-value="github" aria-selected="' + (state.sourceTab === "github") + '">GitHub <span class="wk-count">' + safe(ghCount) + "</span></button>" +
+      '<button type="button" role="tab" class="wk-source-tab" data-action="source-tab" data-value="session" aria-selected="' + (state.sourceTab === "session") + '">Current Session <span class="wk-count">' + curCount + "</span></button>" +
+      "</div>";
+  }
+
+  function renderNativeTab() {
+    var filters = [["all", "All"], ["open", "Open"], ["in_progress", "In progress"], ["done", "Done"]];
+    var filtered = nativeWorks.filter(function (w) {
+      return state.nativeFilter === "all" || w.status === state.nativeFilter;
+    });
+    var rows = filtered.map(function (w) {
+      return '<article class="wk-row" data-work-ref="native:' + safe(w.work_id) + '">' +
+        '<div class="wk-row-main">' +
+        '<button type="button" class="wk-row-title-btn" data-action="open-work" data-kind="native" data-key="' + safe(w.work_id) + '">' + safe(w.title) + "</button>" +
+        '<div class="wk-row-meta"><span class="wk-mono">native:' + safe(w.work_id) + "</span>" +
+        badge(statusLabel(w.status), w.status) +
+        (w.project_id ? badge(w.project_id) : "") +
+        "</div>" + renderBindingPills("native", w.work_id) + "</div>" +
+        '<div class="wk-row-actions"><button type="button" class="wk-btn sm" data-action="open-work" data-kind="native" data-key="' + safe(w.work_id) + '">Open</button></div></article>';
+    }).join("");
+
+    return '<div class="wk-toolbar">' +
+      '<div class="wk-filter-row" aria-label="Filter Nession works">' + filters.map(function (f) {
+        return '<button type="button" class="wk-chip" data-action="native-filter" data-value="' + f[0] + '" aria-pressed="' + (state.nativeFilter === f[0]) + '">' + f[1] + "</button>";
+      }).join("") + "</div>" +
+      '<button type="button" class="wk-btn primary sm" data-action="open-create">+ New Work</button></div>' +
+      (filtered.length
+        ? '<div class="wk-list" data-testid="nession-work-list">' + rows + "</div>"
+        : '<div class="wk-empty"><h3>No matching Nession Work</h3><p>Create a new internal Work or switch the status filter.</p></div>');
+  }
+
+  function renderGithubTab() {
+    var err = githubError();
+    if (err) {
+      return '<div class="wk-toolbar"><span class="wk-mono">Source adapter: nession-github (#1290)</span>' +
+        '<button type="button" class="wk-btn sm" data-action="refresh-github">Retry</button></div>' +
+        '<div class="wk-empty" data-testid="github-source-error"><h3>' + safe(err.code) + "</h3>" +
+        "<p>" + safe(err.message) + "</p>" +
+        '<button type="button" class="wk-btn sm" data-action="source-tab" data-value="nession">Switch to Nession Works</button></div>';
+    }
+    var rows = githubIssues.map(function (iss) {
+      var key = githubIssueKey(iss.number);
+      var normStatus = iss.state === "closed" ? "done" : "open";
+      return '<article class="wk-row" data-work-ref="github_issue:' + safe(key) + '">' +
+        '<div class="wk-row-main">' +
+        '<button type="button" class="wk-row-title-btn" data-action="open-work" data-kind="github_issue" data-key="' + safe(key) + '">#' + safe(iss.number) + " " + safe(iss.title) + "</button>" +
+        '<div class="wk-row-meta"><span class="wk-mono">' + safe(key) + "</span>" +
+        badge(iss.state, normStatus) +
+        (iss.labels || []).map(function (l) { return badge(l); }).join("") +
+        "</div>" + renderBindingPills("github_issue", key) + "</div>" +
+        '<div class="wk-row-actions">' +
+        '<button type="button" class="wk-btn sm" data-action="open-work" data-kind="github_issue" data-key="' + safe(key) + '">Open</button>' +
+        '<a class="wk-btn sm" href="' + safe(iss.url) + '" target="_blank" rel="noopener noreferrer">GitHub ↗</a>' +
+        "</div></article>";
+    }).join("");
+
+    return '<div class="wk-toolbar">' +
+      '<div class="wk-filter-row"><span class="wk-badge github">Read-only · ' + safe(githubRepo.owner + "/" + githubRepo.repo) + '</span>' +
+      '<span class="wk-mono">derived from ' + safe(state.selectedSession) + " remote</span></div>" +
+      '<button type="button" class="wk-btn sm" data-action="refresh-github">Refresh</button></div>' +
+      '<div class="wk-list" data-testid="github-work-list">' + rows + "</div>" +
+      '<p class="wk-source-note">External issue content is fetched live through <code>nession-github</code> and never persisted into Server DB. Only <code>WorkRef</code> + Session bindings are stored locally.</p>';
+  }
+
+  function renderCurrentSessionTab() {
+    var list = bindingsForSession(state.selectedSession);
+    var cur = findSession(state.selectedSession);
+    var header = '<div class="wk-toolbar">' +
+      '<div class="wk-filter-row"><strong>' + safe(state.selectedSession) + "</strong>" +
+      (cur ? badge(cur.runtime, cur.runtime === "online" ? "active" : "done") : "") +
+      '<span class="wk-mono">' + list.length + " bound work(s)</span></div>" +
+      '<span class="wk-mono">Changing relation state never edits GitHub</span></div>';
+
+    if (!list.length) {
+      return header + '<div class="wk-empty"><h3>No Work bound to this Session</h3>' +
+        "<p>Open any Work from Nession or GitHub to bind or dispatch it to " + safe(state.selectedSession) + ".</p></div>";
+    }
+
+    var err = githubError();
+    var body = list.map(function (b) {
+      var rec = resolveWorkRecord(b.work_ref_kind, b.work_ref_key);
+      if (!rec && b.work_ref_kind === "github_issue") {
+        var reason = err ? err.code + ": " + err.message : "External reference unavailable.";
+        return '<article class="wk-placeholder" data-testid="degraded-ref-placeholder" data-work-ref="' + safe(canonicalRef(b.work_ref_kind, b.work_ref_key)) + '">' +
+          '<div class="wk-placeholder-head">' +
+          '<div><strong>' + safe(shortRefLabel(b.work_ref_kind, b.work_ref_key)) + "</strong> " +
+          badge("Unavailable reference", "queued") + " " + badge(statusLabel(b.relation_state), b.relation_state) + "</div>" +
+          '<div class="wk-binding-controls">' +
+          '<button type="button" class="wk-btn sm" data-action="refresh-github">Retry</button>' +
+          '<a class="wk-btn sm" href="https://' + safe(b.work_ref_key.replace("#", "/issues/")) + '" target="_blank" rel="noopener noreferrer">Open URL ↗</a>' +
+          '<button type="button" class="wk-btn sm danger" data-action="unbind" data-binding-id="' + safe(b.binding_id) + '">Unbind</button>' +
+          "</div></div>" +
+          '<p class="wk-mono">' + safe(canonicalRef(b.work_ref_kind, b.work_ref_key)) + "</p>" +
+          "<p>" + safe(reason) + " Binding is preserved without showing stale cached content.</p></article>";
+      }
+      if (!rec) return "";
+      return '<article class="wk-binding-card" data-binding-id="' + safe(b.binding_id) + '">' +
+        '<div class="wk-binding-info">' +
+        '<div class="wk-binding-title">' +
+        '<button type="button" class="wk-row-title-btn" data-action="open-work" data-kind="' + safe(rec.kind) + '" data-key="' + safe(rec.key) + '">' + safe(rec.title) + "</button>" +
+        badge(rec.kind === "native" ? "Nession" : "GitHub", rec.kind === "github_issue" ? "github" : "") +
+        badge(statusLabel(b.relation_state), b.relation_state) +
+        "</div>" +
+        '<div class="wk-binding-meta"><span class="wk-mono">' + safe(canonicalRef(rec.kind, rec.key)) + "</span>" +
+        (b.dispatch_meta ? '<span>Dispatched via ' + safe(b.dispatch_meta.provider_id) + " (" + safe(b.dispatch_meta.operation_request_id) + ")</span>" : "") +
+        "</div></div>" +
+        '<div class="wk-binding-controls">' +
+        '<select aria-label="Relation state for ' + safe(rec.title) + '" data-action="change-relation" data-binding-id="' + safe(b.binding_id) + '">' +
+        '<option value="active"' + (b.relation_state === "active" ? " selected" : "") + '>active</option>' +
+        '<option value="queued"' + (b.relation_state === "queued" ? " selected" : "") + '>queued</option>' +
+        '<option value="done"' + (b.relation_state === "done" ? " selected" : "") + '>done</option>' +
+        "</select>" +
+        '<button type="button" class="wk-btn sm" data-action="open-work" data-kind="' + safe(rec.kind) + '" data-key="' + safe(rec.key) + '">Open</button>' +
+        '<button type="button" class="wk-btn sm danger" data-action="unbind" data-binding-id="' + safe(b.binding_id) + '">Unbind</button>' +
+        "</div></article>";
+    }).join("");
+
+    return header + '<div class="wk-binding-list" data-testid="current-session-bindings">' + body + "</div>";
+  }
+
+  function renderCreateWorkForm() {
+    return '<div class="wk-body">' +
+      '<div class="wk-local-back"><button type="button" class="wk-btn quiet sm" data-action="back">← Back to Work</button></div>' +
+      (state.mobile ? "" : '<div class="wk-kicker">WORKSPACE / WORK / NESSION</div><h1>New Work</h1>') +
+      '<form class="wk-form" id="work-create-form">' +
+      '<div class="wk-field"><label for="wf-title">Title (required)</label>' +
+      '<input id="wf-title" type="text" value="' + safe(state.form.title) + '" placeholder="Describe the work outcome"></div>' +
+      '<div class="wk-field"><label for="wf-desc">Description</label>' +
+      '<textarea id="wf-desc" placeholder="Plain text or Markdown context...">' + safe(state.form.description) + "</textarea></div>" +
+      '<div class="wk-form-grid">' +
+      '<div class="wk-field"><label for="wf-status">Status</label>' +
+      '<select id="wf-status"><option value="open"' + (state.form.status === "open" ? " selected" : "") + '>Open</option>' +
+      '<option value="in_progress"' + (state.form.status === "in_progress" ? " selected" : "") + '>In progress</option>' +
+      '<option value="done"' + (state.form.status === "done" ? " selected" : "") + ">Done</option></select></div>" +
+      '<div class="wk-field"><label for="wf-project">Project (optional)</label>' +
+      '<input id="wf-project" type="text" value="' + safe(state.form.project_id) + '" placeholder="e.g. nession-core"></div></div>' +
+      '<div class="wk-form-actions">' +
+      '<button type="submit" class="wk-btn primary">Create Native Work</button>' +
+      '<button type="button" class="wk-btn" data-action="back">Cancel</button></div></form></div>';
+  }
+
+  function renderDetailPanelForms(rec) {
+    if (state.panelMode === "bind") {
+      var opts = sessions.map(function (s) {
+        return '<option value="' + safe(s.session_id) + '"' + (state.form.bindSession === s.session_id ? " selected" : "") + ">" + safe(s.session_id) + " (" + safe(s.agent_id) + " · " + safe(s.runtime) + ")</option>";
+      }).join("");
+      return '<form class="wk-form" id="work-bind-form"><h3>Bind existing Session (Flow A-1)</h3>' +
+        '<div class="wk-form-grid">' +
+        '<div class="wk-field"><label for="wb-session">Session</label><select id="wb-session">' + opts + "</select></div>" +
+        '<div class="wk-field"><label for="wb-state">Relation state</label><select id="wb-state">' +
+        '<option value="active"' + (state.form.bindState === "active" ? " selected" : "") + '>active</option>' +
+        '<option value="queued"' + (state.form.bindState === "queued" ? " selected" : "") + ">queued</option></select></div></div>" +
+        '<div class="wk-form-actions"><button type="submit" class="wk-btn primary sm">Bind Session</button>' +
+        '<button type="button" class="wk-btn sm" data-action="close-panel">Cancel</button></div></form>';
+    }
+    if (state.panelMode === "new-session") {
+      var agentOpts = agents.map(function (a) {
+        return '<option value="' + safe(a.agent_id) + '"' + (state.form.newSessionAgent === a.agent_id ? " selected" : "") + ">" + safe(a.label) + " (" + safe(a.status) + ")</option>";
+      }).join("");
+      return '<form class="wk-form" id="work-new-session-form"><h3>New Session &amp; auto-bind (Flow A-2)</h3>' +
+        '<div class="wk-form-grid">' +
+        '<div class="wk-field"><label for="wns-name">Session name</label><input id="wns-name" type="text" value="' + safe(state.form.newSessionName) + '" placeholder="e.g. fix-2541"></div>' +
+        '<div class="wk-field"><label for="wns-agent">Agent</label><select id="wns-agent">' + agentOpts + "</select></div></div>" +
+        '<div class="wk-form-actions"><button type="submit" class="wk-btn primary sm">Create &amp; Bind Active</button>' +
+        '<button type="button" class="wk-btn sm" data-action="close-panel">Cancel</button></div></form>';
+    }
+    if (state.panelMode === "dispatch") {
+      var dOpts = sessions.map(function (s) {
+        return '<option value="' + safe(s.session_id) + '"' + (state.form.dispatchSession === s.session_id ? " selected" : "") + ">" + safe(s.session_id) + " (" + safe(s.runtime) + ")</option>";
+      }).join("");
+      return '<form class="wk-form" id="work-dispatch-form"><h3>Dispatch to Coding Agent (Flow B)</h3>' +
+        '<p class="wk-subhead" style="margin-top:0">Review or edit the prefilled prompt before submitting. Binding updates to <code>active</code> only after a successful receipt.</p>' +
+        '<div class="wk-form-grid">' +
+        '<div class="wk-field"><label for="wd-session">Target Session</label><select id="wd-session">' + dOpts + "</select></div>" +
+        '<div class="wk-field"><label for="wd-provider">Provider</label><select id="wd-provider">' +
+        '<option value="Claude Code"' + (state.form.dispatchProvider === "Claude Code" ? " selected" : "") + '>Claude Code</option>' +
+        '<option value="Codex"' + (state.form.dispatchProvider === "Codex" ? " selected" : "") + '>Codex</option>' +
+        '<option value="AGY"' + (state.form.dispatchProvider === "AGY" ? " selected" : "") + ">AGY</option></select></div></div>" +
+        '<div class="wk-field"><label for="wd-prompt">Prompt (explicit confirmation required)</label>' +
+        '<textarea id="wd-prompt">' + safe(state.form.dispatchPrompt) + "</textarea></div>" +
+        '<div class="wk-form-actions"><button type="submit" class="wk-btn primary sm">Confirm &amp; Dispatch</button>' +
+        '<button type="button" class="wk-btn sm" data-action="close-panel">Cancel</button></div></form>';
+    }
     return "";
   }
-  var tabs=[["overview","Overview"],["criteria","Criteria"],["thread","Thread"],["source","Source"],["history","Revisions"]];
-  function nav() {
-    return '<div class="wc-tabs" role="tablist" aria-label="WorkContract details">'+tabs.map(function(item){
-      return '<button type="button" role="tab" class="wc-tab" data-action="tab" data-value="'+item[0]+'" aria-selected="'+(state.tab===item[0])+'">'+item[1]+'</button>';
-    }).join("")+'</div>';
+
+  function renderWorkDetail() {
+    var ref = state.selectedRef;
+    var rec = resolveWorkRecord(ref.kind, ref.key);
+    var backBtn = '<div class="wk-local-back"><button type="button" class="wk-btn quiet sm" data-action="back">← Back to Work</button></div>';
+
+    if (!rec && ref.kind === "github_issue") {
+      var err = githubError();
+      return '<div class="wk-body">' + backBtn +
+        '<div class="wk-placeholder" data-testid="degraded-ref-placeholder"><h3>' + safe(shortRefLabel(ref.kind, ref.key)) + "</h3>" +
+        '<p class="wk-mono">' + safe(canonicalRef(ref.kind, ref.key)) + "</p>" +
+        "<p>" + safe(err ? err.code + ": " + err.message : "External reference unavailable.") + "</p>" +
+        '<div class="wk-form-actions" style="margin-top:10px"><button type="button" class="wk-btn sm" data-action="refresh-github">Retry</button>' +
+        '<a class="wk-btn sm" href="https://' + safe(ref.key.replace("#", "/issues/")) + '" target="_blank" rel="noopener noreferrer">Open on GitHub ↗</a></div></div></div>';
+    }
+    if (!rec) return '<div class="wk-body">' + backBtn + '<div class="wk-empty"><h3>Work not found</h3></div></div>';
+
+    var editForm = state.editingWork && rec.capabilities.canEdit
+      ? '<form class="wk-form" id="work-edit-form"><h3>Edit Native Work</h3>' +
+        '<div class="wk-field"><label for="we-title">Title</label><input id="we-title" type="text" value="' + safe(state.form.title) + '"></div>' +
+        '<div class="wk-field"><label for="we-desc">Description</label><textarea id="we-desc">' + safe(state.form.description) + "</textarea></div>" +
+        '<div class="wk-form-grid">' +
+        '<div class="wk-field"><label for="we-status">Status</label><select id="we-status">' +
+        '<option value="open"' + (state.form.status === "open" ? " selected" : "") + '>Open</option>' +
+        '<option value="in_progress"' + (state.form.status === "in_progress" ? " selected" : "") + '>In progress</option>' +
+        '<option value="done"' + (state.form.status === "done" ? " selected" : "") + ">Done</option></select></div>" +
+        '<div class="wk-field"><label for="we-project">Project</label><input id="we-project" type="text" value="' + safe(state.form.project_id) + '"></div></div>' +
+        '<div class="wk-form-actions"><button type="submit" class="wk-btn primary sm">Save changes</button>' +
+        '<button type="button" class="wk-btn sm" data-action="cancel-edit">Cancel</button></div></form>'
+      : "";
+
+    var deleteBox = state.confirmDelete && rec.capabilities.canDelete
+      ? '<div class="wk-confirm"><h3>Delete this Native Work?</h3>' +
+        "<p>This removes <code>" + safe(canonicalRef(rec.kind, rec.key)) + "</code> and clears its Session bindings. Bound Sessions themselves will keep running.</p>" +
+        '<div class="wk-form-actions"><button type="button" class="wk-btn danger sm" data-action="confirm-delete">Delete Work</button>' +
+        '<button type="button" class="wk-btn sm" data-action="cancel-delete">Cancel</button></div></div>'
+      : "";
+
+    var receiptBanner = state.lastReceipt
+      ? '<div class="wk-banner ' + (state.lastReceipt.ok ? "success" : "danger") + '" data-testid="dispatch-receipt"><span>' + safe(state.lastReceipt.text) + "</span>" +
+        '<button type="button" class="wk-btn quiet sm" data-action="dismiss-receipt">Dismiss</button></div>'
+      : "";
+
+    var assoc = bindingsForWork(rec.kind, rec.key);
+    var assocHtml = assoc.length
+      ? '<div class="wk-binding-list" data-testid="work-session-list">' + assoc.map(function (b) {
+        var s = findSession(b.session_id);
+        var rt = s ? s.runtime : "exited";
+        return '<article class="wk-binding-card" data-binding-id="' + safe(b.binding_id) + '">' +
+          '<div class="wk-binding-info">' +
+          '<div class="wk-binding-title"><span class="wk-dot ' + safe(rt) + '"></span><strong>' + safe(b.session_id) + "</strong>" +
+          badge(rt, rt === "online" ? "active" : "done") +
+          badge(statusLabel(b.relation_state), b.relation_state) + "</div>" +
+          '<div class="wk-binding-meta"><span>' + safe(b.agent_id) + "</span><span class=\"wk-mono\">" + safe(b.instance_id) + "</span>" +
+          (b.dispatch_meta ? '<span>' + safe(b.dispatch_meta.provider_id) + " · " + safe(b.dispatch_meta.operation_request_id) + "</span>" : "") +
+          "</div></div>" +
+          '<div class="wk-binding-controls">' +
+          '<select aria-label="Relation state for ' + safe(b.session_id) + '" data-action="change-relation" data-binding-id="' + safe(b.binding_id) + '">' +
+          '<option value="active"' + (b.relation_state === "active" ? " selected" : "") + '>active</option>' +
+          '<option value="queued"' + (b.relation_state === "queued" ? " selected" : "") + '>queued</option>' +
+          '<option value="done"' + (b.relation_state === "done" ? " selected" : "") + ">done</option></select>" +
+          '<button type="button" class="wk-btn sm" data-action="open-session" data-value="' + safe(b.session_id) + '">Open Session</button>' +
+          '<button type="button" class="wk-btn sm danger" data-action="unbind" data-binding-id="' + safe(b.binding_id) + '">Unbind</button></div></article>';
+      }).join("") + "</div>"
+      : '<div class="wk-empty" style="margin-top:0"><p style="margin-bottom:0">No Sessions bound yet. Bind an existing Session, create a new one, or dispatch to a Coding Agent below.</p></div>';
+
+    var actionsHtml = rec.capabilities.isExternal
+      ? '<button type="button" class="wk-btn sm" data-action="refresh-github">Refresh</button>' +
+        '<a class="wk-btn sm" href="' + safe(rec.url) + '" target="_blank" rel="noopener noreferrer">Open on GitHub ↗</a>'
+      : '<button type="button" class="wk-btn sm" data-action="start-edit">Edit</button>' +
+        '<button type="button" class="wk-btn sm danger" data-action="ask-delete">Delete</button>';
+
+    return '<div class="wk-body">' + backBtn +
+      '<div class="wk-detail-head"><div>' +
+      '<div class="wk-kicker">' + (rec.kind === "native" ? "NESSION · EDITABLE" : "GITHUB ISSUE · READ-ONLY REFERENCE") + "</div>" +
+      "<h1>" + safe(rec.kind === "github_issue" ? "#" + rec.number + " " + rec.title : rec.title) + "</h1>" +
+      '<div class="wk-row-meta"><span class="wk-mono">' + safe(canonicalRef(rec.kind, rec.key)) + "</span>" +
+      badge(statusLabel(rec.status), rec.status) +
+      (rec.project_id ? badge(rec.project_id) : "") +
+      (rec.labels || []).map(function (l) { return badge(l); }).join("") +
+      "</div></div><div class=\"wk-detail-actions\">" + actionsHtml + "</div></div>" +
+      editForm + deleteBox + receiptBanner +
+      '<section class="wk-section"><div class="wk-section-head"><h2>Description</h2><span class="wk-mono">Updated ' + safe(rec.updated_at) + "</span></div>" +
+      '<p class="wk-prose">' + safe(rec.description || "No description provided.") + "</p>" +
+      (rec.capabilities.isExternal
+        ? '<p class="wk-source-note">Content is owned by GitHub and loaded read-only via <code>nession-github</code>. Nession persists only <code>WorkRef</code> and Session bindings.</p>'
+        : "") +
+      "</section>" +
+      '<section class="wk-section"><div class="wk-section-head"><h2>Associated Sessions (' + assoc.length + ')</h2><span class="wk-mono">M:N · incarnation-pinned</span></div>' +
+      assocHtml +
+      '<div class="wk-dispatch-bar">' +
+      '<button type="button" class="wk-btn sm" data-action="open-panel" data-value="bind">Bind Session</button>' +
+      '<button type="button" class="wk-btn sm" data-action="open-panel" data-value="new-session">New Session</button>' +
+      '<button type="button" class="wk-btn primary sm" data-action="open-panel" data-value="dispatch">Dispatch to Coding Agent</button>' +
+      "</div>" + renderDetailPanelForms(rec) + "</section></div>";
   }
-  function overview() {
-    return '<section><div class="wc-section-title"><h2>Contract definition · v'+state.revision+'</h2>'+
-      badge("Immutable published definition")+'</div>'+
-      '<div class="wc-definition"><h3>Goal</h3><p>Restore the correct Terminal viewport after reconnect and preserve interactive TUI behavior.</p></div></section>'+
-      '<section><div class="wc-section-title"><h2>Scope &amp; constraints</h2></div>'+
-      '<ul class="wc-list"><li>Reconnect and restore the current Terminal content.</li>'+
-      '<li>Keep existing tmux/control-mode and Session identity boundaries.</li>'+
-      '<li>Do not regress Vim, top or coding-agent TUI input.</li>'+
-      (state.revision===2 ? '<li>Check desktop/mobile viewport transitions explicitly.</li>':"")+'</ul></section>'+
-      '<section><div class="wc-section-title"><h2>Acceptance criteria</h2>'+action("View all criteria","criteria")+'</div>'+
-      '<p class="wc-prose">'+activeCriteria().length+' defined criteria · All trusted verification results Pending. Author checkboxes are not proof.</p></section>'+
-      '<section><div class="wc-section-title"><h2>Related work</h2></div>'+
-      '<p class="wc-prose">Execution Task dev-01 and one review are associated with this Contract. Their references pin v1 even when viewing a later revision.</p></section>';
+
+  function renderWorkspaceCapability() {
+    if (state.capability !== "work") {
+      var isFiles = state.capability === "files";
+      return '<div class="wk-body"><div class="wk-kicker">WORKSPACE / ' + (isFiles ? "FILES" : "GIT") + " CAPABILITY</div>" +
+        '<h1 class="wk-list-title">' + (isFiles ? "Files" : "Git") + "</h1>" +
+        '<p class="wk-subhead">' + (isFiles ? "Files in the current Workspace location." : "Repository context for the current Workspace.") +
+        " Switch back to Work via the Workspace Capsule — active source tab and detail selection are preserved.</p>" +
+        '<div class="wk-source-note" style="margin-top:20px">Session: ' + safe(state.selectedSession) + " · Repository: " + safe(githubRepo.owner + "/" + githubRepo.repo) + "</div></div>";
+    }
+    if (state.creatingWork) return renderCreateWorkForm();
+    if (state.selectedRef) return renderWorkDetail();
+
+    var tabContent = state.sourceTab === "github"
+      ? renderGithubTab()
+      : state.sourceTab === "session"
+        ? renderCurrentSessionTab()
+        : renderNativeTab();
+
+    return '<div class="wk-body">' +
+      '<div class="wk-head"><div>' +
+      '<div class="wk-kicker">WORKSPACE / WORK</div>' +
+      '<h1 class="wk-list-title">Work</h1>' +
+      '<p class="wk-subhead">Source-isolated Work lists with pure-reference external links and M:N Session bindings.</p>' +
+      "</div></div>" +
+      renderSourceTabs() + tabContent + "</div>";
   }
-  function criteriaPanel() {
-    var cs=activeCriteria();
-    var rows=cs.map(function(c) {
-      return '<div class="wc-criterion"><button type="button" class="wc-criterion-header" data-action="criterion" data-value="'+c.id+'" aria-expanded="'+(state.expanded===c.id)+'">'+
-        '<span class="wc-criterion-id">'+c.id+'</span><span class="wc-criterion-name">'+safe(c.text)+'</span>'+
-        badge(c.status)+ '<span class="wc-criterion-arrow">'+(state.expanded===c.id?"−":"+")+'</span></button>'+
-        (state.expanded===c.id?'<div class="wc-criterion-detail"><p><strong>Author checklist:</strong> '+(c.checked?"Checked [x]":"Unchecked [ ]")+' (not trusted Pass)</p>'+
-        '<p><strong>Trusted verification:</strong> Pending — '+safe(c.proof)+'</p>'+
-        '<p><strong>Definition source:</strong> '+safe(c.origin)+'</p>'+
-        '<p><strong>Contract revision:</strong> v'+state.revision+'</p></div>':"")+'</div>';
-    }).join("");
-    return '<section><div class="wc-section-title"><h2>Success criteria · definition v'+state.revision+'</h2></div>'+
-      '<p class="wc-section-note">The criteria wording is part of the immutable Contract revision. Verification results are associated separately and may only be published by trusted owners.</p>'+
-      '<div class="wc-criteria">'+rows+'</div></section>';
+
+  function renderTerminalSurface() {
+    var cur = findSession(state.selectedSession);
+    var activeWorks = bindingsForSession(state.selectedSession).filter(function (b) { return b.relation_state === "active"; });
+    return '<section class="wk-terminal" data-testid="terminal-surface">' +
+      '<div class="wk-terminal-output">' +
+      "<p>~/workspace/nession $ # session " + safe(state.selectedSession) + " (" + safe(cur ? cur.runtime : "online") + ")</p>" +
+      (activeWorks.length ? "<p># active work: " + safe(activeWorks.map(function (b) { return canonicalRef(b.work_ref_kind, b.work_ref_key); }).join(", ")) + "</p>" : "<p># no active work bound</p>") +
+      "<p>~/workspace/nession $ ▌</p></div>" +
+      '<div class="wk-terminal-dock">' +
+      (state.terminalContext
+        ? '<div class="wk-terminal-context"><strong>Contextual capabilities</strong>' +
+          '<button type="button" class="wk-btn sm" data-action="capability" data-value="work">▣ Work</button></div>'
+        : "") +
+      '<div class="wk-terminal-conversation">' +
+      '<button type="button" class="wk-plus-btn" data-action="terminal-context" aria-label="Open capabilities">＋</button>' +
+      "<span>Ask Nession…</span><span class=\"wk-terminal-send\">↑</span></div>" +
+      '<button type="button" class="wk-terminal-destination" data-action="open-workspace" aria-label="Open Workspace">▣</button>' +
+      "</div></section>";
   }
-  function threadPanel() {
-    return '<section><div class="wc-section-title"><h2>Work thread</h2>'+badge(state.events.length+" events")+'</div>'+
-      '<p class="wc-section-note">Discussion, questions and decisions are not edits to the published Contract. External comments are untrusted source data.</p>'+
-      '<div class="wc-thread">'+state.events.map(function(e){
-        return '<div class="wc-event"><span class="wc-avatar">'+safe(e.initial)+'</span><div>'+
-          '<h3>'+safe(e.actor)+' <small>· '+safe(e.when)+'</small></h3><p>'+safe(e.body)+'</p>'+
-          '<small>'+safe(e.origin)+'</small></div></div>';
-      }).join("")+'</div>'+
-      '<form class="wc-compose" id="work-reply"><label for="work-reply-body"><strong>Add a reply</strong></label>'+
-      '<textarea id="work-reply-body" name="reply" placeholder="Ask a question or add context…">'+safe(state.draft)+'</textarea>'+
-      '<div class="wc-compose-actions"><button type="submit" class="wc-btn dark">Post reply</button></div></form></section>';
+
+  function renderWorkspaceDock() {
+    if (state.surface !== "workspace") return "";
+    var entries = [["files", "Files", "▤"], ["git", "Git", "⑂"], ["work", "Work", "▣"]];
+    return '<footer class="wk-dock-zone"><div class="wk-dock-pair">' +
+      (!state.mobile ? '<button class="wk-terminal-link" type="button" data-action="terminal" aria-label="Open Terminal">↩</button>' : "") +
+      '<nav class="wk-capability-capsule" aria-label="Workspace capabilities">' + entries.map(function (e) {
+        return '<button type="button" class="wk-capability-entry" data-action="capability" data-value="' + e[0] + '" aria-current="' + (state.capability === e[0] ? "page" : "false") + '">' +
+          '<span aria-hidden="true">' + e[2] + "</span><span>" + e[1] + "</span></button>";
+      }).join("") + "</nav></div></footer>";
   }
-  function sourceRow(label,value) {
-    return '<div class="wc-source-row"><span>'+safe(label)+'</span><strong>'+safe(value)+'</strong></div>';
-  }
-  function sourcePanel() {
-    var status=state.fixture==="denied"?"Access denied":state.fixture==="unavailable"?"Offline": "Authorized (fixture)";
-    var sourceRevision=state.fixture==="changed"?"s18":state.fixture==="feishu"?"b07":"s17";
-    var p='<section><div class="wc-section-title"><h2>Source binding</h2>'+badge(status,state.fixture==="denied"?"negative":state.fixture==="changed"?"attention":"")+'</div>'+
-      '<p class="wc-section-note">Provider identity and the source revision are separate from WorkContract identity and Contract revision.</p>'+
-      '<div class="wc-source-data">'+sourceRow("Provider",sourceName())+
-      sourceRow("Source key",sourceRef())+
-      sourceRow("Source revision",sourceRevision)+
-      sourceRow("Definition", "Published contract v"+state.published)+
-      sourceRow("Read state",status)+
-      sourceRow("Parser profile","nession-bug@1")+'</div></section>';
-    if (state.fixture==="denied" || state.fixture==="unavailable") {
-      p+='<section class="wc-empty"><h3>'+safe(status)+'</h3><p>Cached published Contract remains readable; source refresh is unavailable. No silent change or privileged action occurs.</p></section>';
-    } else if (isCandidate()) {
-      p+='<section><div class="wc-section-title"><h2>Proposed revision · v2</h2>'+badge("Not published","attention")+'</div>'+
-        '<p class="wc-section-note">The source change adds a new criterion. Reviewing a proposal is not equivalent to changing the published Contract.</p>'+
-        '<div class="wc-diff"><div class="wc-diff-head">Definition v1 → candidate v2</div>'+
-        '<p>SC-01 · Reconnect restores consistent visible Terminal content.</p>'+
-        '<p>SC-02 · TUI input works correctly after reconnect.</p>'+
-        '<p class="added">+ SC-03 · Desktop/mobile viewport transitions remain consistent.</p></div>'+
-        (state.compare?'<div class="wc-definition"><h3>Version comparison</h3><p>Published v1: 2 criteria, SHA a3e71c9…; proposed v2: 3 criteria, unpublished. Existing executions and evidence remain pinned to v1.</p></div>':'')+
-        (state.confirm?'<div class="wc-confirm"><h3>Adopt new Contract revision?</h3><p class="wc-section-note">v1 remains immutable. Existing executions and verification stay pinned to v1. This simulated action creates published v2 only in memory.</p>'+
-          '<div class="wc-actions">'+action("Cancel","cancel")+
-          action("Confirm adoption","adopt","dark")+'</div></div>':
-          '<div class="wc-actions" style="justify-content:flex-start">'+action(state.compare?"Hide comparison":"Compare revisions","compare")+
-          action("Review proposal","confirm","dark")+'</div>')+'</section>';
+
+  function render(keepScroll) {
+    var prevScroll = keepScroll && product.querySelector ? (product.querySelector(".wk-surface") || {}).scrollTop || 0 : 0;
+    product.classList.toggle("is-mobile", state.mobile);
+
+    var mainHtml = state.surface === "terminal"
+      ? renderTerminalSurface()
+      : '<div class="wk-shell" data-testid="workspace-shell">' +
+        renderAppHeader() +
+        '<div class="wk-surface" data-testid="workspace-tool-content">' + renderWorkspaceCapability() + "</div>" +
+        renderWorkspaceDock() + "</div>";
+
+    var toastHtml = state.toast ? '<div class="wk-toast" role="status">' + safe(state.toast) + "</div>" : "";
+
+    if (state.mobile) {
+      product.innerHTML = mainHtml + toastHtml;
     } else {
-      p+='<section><div class="wc-section-title"><h2>Source interpretation</h2></div>'+
-        '<p class="wc-prose">No unadopted contract definition change. Source comments or formatting may change without altering the published Contract revision. Parsing is read-only.</p></section>';
+      product.innerHTML = '<div class="wk-web-layout" data-testid="web-layout">' +
+        renderSidebar() +
+        '<main class="wk-web-main" data-testid="shell-main">' + mainHtml + "</main></div>" + toastHtml;
     }
-    return p;
-  }
-  function historyPanel() {
-    var revs = state.published===2?[2,1]:[1];
-    return '<section><div class="wc-section-title"><h2>Published revisions</h2></div>'+
-      '<p class="wc-section-note">Published definitions are immutable. External source revisions and comment edits are not automatically revisions of this contract.</p>'+
-      revs.map(function(v){
-        return '<button type="button" class="wc-revision'+(state.revision===v?" current":"")+'" data-action="revision" data-value="'+v+'">'+
-          '<span class="wc-dot"></span><span><strong>Revision v'+v+'</strong>'+
-          (v===state.published?' '+badge("Latest"):"")+
-          '<small>'+ (v===1?"Initial published definition · 2 criteria · SHA a3e71c9…":"Explicitly adopted source change · 3 criteria · SHA b418c5a…")+'</small>'+
-          '<small>Open immutable definition '+(state.revision===v?"(currently viewing)":"")+'</small></span></button>';
-      }).join("")+'</section>'+
-      (isCandidate()?'<section><div class="wc-banner neutral"><div class="copy"><h3>Candidate v2 is not a published revision</h3>'+
-        '<p>Source revision s18 is pending explicit review and does not appear in immutable history.</p></div>'+action("Review candidate","proposal")+'</div></section>':"");
-  }
-  function sidePanel() {
-    return '<aside class="wc-side" aria-label="Related work and identity">'+
-      '<h3>Contract context</h3><dl>'+
-      '<dt>Identity</dt><dd><code>wc_demo_terminal</code></dd>'+
-      '<dt>Source</dt><dd>'+safe(sourceName())+'</dd>'+
-      '<dt>Published</dt><dd>Revision v'+state.published+'</dd>'+
-      '<dt>Source status</dt><dd>'+safe(state.fixture==="denied"?"Access denied":state.fixture==="unavailable"?"Unavailable":state.fixture==="changed"?"Changed since v1":"Readable")+'</dd>'+
-      '</dl><div class="wc-mini-link">'+action("Inspect binding","source")+'</div>'+
-      '<div style="margin-top:26px"><h3>Execution references</h3><p class="wc-section-note">Developer task dev-01<br>Reviewer run rev-01<br>Both pin Contract v1</p></div>'+
-      '<div style="margin-top:19px"><h3>Verification</h3><p class="wc-section-note">2 criteria · Pending<br>No trusted Pass projected<br>No v2 evidence inherited</p></div></aside>';
-  }
-  function content() {
-    switch(state.tab) {
-      case "criteria":return criteriaPanel();
-      case "thread":return threadPanel();
-      case "source":return sourcePanel();
-      case "history":return historyPanel();
-      default:return overview();
+
+    if (keepScroll && product.querySelector) {
+      var surf = product.querySelector(".wk-surface");
+      if (surf) surf.scrollTop = prevScroll;
     }
   }
-  function webSidebar() {
-    var sessions=["dev-session","design-system","production-shell"];
-    if(state.sidebarCollapsed)return '<aside class="wc-web-sidebar collapsed" data-testid="sidebar" data-collapsed="true"><div class="wc-sidebar-top">'+action("☷","sidebar-expand","",' aria-label="Expand sidebar"')+'</div><div class="wc-rail-count">3 Agents</div><div class="wc-rail-count">3 Sessions</div></aside>';
-    return '<aside class="wc-web-sidebar" data-testid="sidebar"><div class="wc-sidebar-top"><strong>Agents</strong>'+action("☷","sidebar-collapse","",' aria-label="Collapse sidebar"')+'</div><div class="wc-agent-row">● devbox-01 <small>online</small></div><div class="wc-agent-row">● macbook <small>online</small></div><div class="wc-agent-row">○ sg-prod <small>offline</small></div><div class="wc-session-title">Sessions</div><div class="wc-session-list">'+sessions.map(function(name){return '<button type="button" data-action="select-session" data-value="'+safe(name)+'" class="wc-session-row'+(name===state.selectedSession?' selected':'')+'"><strong>'+safe(name)+'</strong><small>devbox-01 · '+(name==="dev-session"?"claude":"zsh")+'</small></button>';}).join("")+'</div><div class="wc-sidebar-status">● Connected <small>3 nodes</small></div></aside>';
-  }
-  function render(preserve) {
-    var previous=product.querySelector?product.querySelector(".wc-surface"):null;
-    var oldScroll=preserve===false?0:(previous?previous.scrollTop:0);
-    product.classList.toggle("is-mobile",state.mobile);
-    var inner=state.surface==="terminal"?terminalSurface():
-      '<section class="wc-shell" data-testid="workspace-shell">'+top()+
-      '<div class="wc-surface" data-testid="workspace-tool-content">'+workspaceCapability()+'</div>'+workspaceDock()+'</section>';
-    product.innerHTML=(state.mobile?inner:'<div class="wc-web-layout" data-testid="web-layout">'+webSidebar()+'<main class="wc-web-main" data-testid="shell-main">'+inner+'</main></div>')+
-      (state.message?'<div class="wc-pop" role="status" aria-live="polite"><span>'+safe(state.message)+'</span></div>':"");
-    var surface=product.querySelector?product.querySelector(".wc-surface"):null;
-    if(surface)surface.scrollTop=oldScroll;
-  }
-  function apply(actionName,value) {
-    state.message="";
-    if(actionName==="terminal-context"){state.terminalContext=!state.terminalContext;return render(true);}
-    if(actionName==="sidebar-collapse"){state.sidebarCollapsed=true;return render(true);}
-    if(actionName==="sidebar-expand"){state.sidebarCollapsed=false;return render(true);}
-    if(actionName==="select-session"){state.selectedSession=value;state.surface="terminal";return render(false);}
-    if(actionName==="terminal") {state.surface="terminal";return render(false);}
-    if(actionName==="open-workspace") {
-      state.terminalContext=false;state.surface="workspace";
-      if(state.fixture==="unbound" && state.capability==="work")state.capability="files";
+
+  function applyAction(name, value, el) {
+    state.toast = "";
+    if (name === "sidebar-collapse") { state.sidebarCollapsed = true; return render(true); }
+    if (name === "sidebar-expand") { state.sidebarCollapsed = false; return render(true); }
+    if (name === "select-session") {
+      state.selectedSession = value;
+      state.lastReceipt = null;
       return render(false);
     }
-    if(actionName==="capability") {
-      if(["work","files","git"].indexOf(value)<0 || (value==="work" && state.fixture==="unbound"))return;
-      state.capability=value;state.terminalContext=false;state.surface="workspace";return render(false);
-    }
-    if(actionName==="tab") {state.tab=value;state.expanded=null;state.confirm=false;return render(false);}
-    if(actionName==="back") {if(state.capability==="work"&&!state.list&&state.fixture!=="unbound")state.list=true;else state.surface="terminal";return render(false);}
-    if(actionName==="open") {if(state.capability!=="work"||state.fixture==="unbound")return;state.list=false;state.tab="overview";return render(false);}
-    if(actionName==="history") {state.tab="history";return render(false);}
-    if(actionName==="criteria") {state.tab="criteria";return render(false);}
-    if(actionName==="source") {state.tab="source";return render(false);}
-    if(actionName==="proposal") {state.tab="source";state.compare=true;return render(false);}
-    if(actionName==="compare") {state.compare=!state.compare;state.message=state.compare?"Candidate compared with immutable v1":"Comparison closed";return render(true);}
-    if(actionName==="criterion") {state.expanded=state.expanded===value?null:value;return render(true);}
-    if(actionName==="revision") {
-      var v=Number(value);
-      if(!Number.isInteger(v)||v<1||v>state.published)return;
-      state.revision=v;state.tab="overview";state.message="Viewing published definition v"+v;return render(false);
-    }
-    if(actionName==="confirm") {
-      if(!isCandidate()||!isSourceReadable())return;
-      state.confirm=true;return render(true);
-    }
-    if(actionName==="cancel") {state.confirm=false;return render(true);}
-    if(actionName==="adopt") {
-      if(!state.confirm||!isCandidate()||!isSourceReadable())return;
-      state.published=2;state.revision=2;state.confirm=false;state.tab="history";
-      state.events.push({id:"evt-03",actor:"Work owner",initial:"W",when:"Revision adopted · v2",body:"New definition v2 was adopted. Earlier definition v1 and its execution/verification references remain unchanged.",origin:"Simulated local revision decision"});
-      state.message="Published revision v2 in local mock only";
+    if (name === "open-session") {
+      state.selectedSession = value;
+      state.surface = "terminal";
+      state.terminalContext = false;
       return render(false);
     }
+    if (name === "terminal") { state.surface = "terminal"; return render(false); }
+    if (name === "terminal-context") { state.terminalContext = !state.terminalContext; return render(true); }
+    if (name === "open-workspace") { state.surface = "workspace"; state.terminalContext = false; return render(false); }
+    if (name === "capability") {
+      if (["files", "git", "work"].indexOf(value) < 0) return;
+      state.capability = value;
+      state.surface = "workspace";
+      state.terminalContext = false;
+      return render(false);
+    }
+    if (name === "source-tab") {
+      if (["nession", "github", "session"].indexOf(value) < 0) return;
+      state.sourceTab = value;
+      state.selectedRef = null;
+      state.creatingWork = false;
+      state.editingWork = false;
+      state.confirmDelete = false;
+      state.panelMode = null;
+      state.lastReceipt = null;
+      return render(false);
+    }
+    if (name === "native-filter") { state.nativeFilter = value; return render(false); }
+    if (name === "refresh-github") {
+      state.toast = isGithubReadable() ? "GitHub Issues refreshed (read-only live fetch mock)." : "GitHub source still unavailable: " + githubError().code;
+      return render(true);
+    }
+    if (name === "open-create") {
+      state.creatingWork = true;
+      state.selectedRef = null;
+      state.panelMode = null;
+      state.form.title = "";
+      state.form.description = "";
+      state.form.status = "open";
+      state.form.project_id = "";
+      return render(false);
+    }
+    if (name === "open-work") {
+      var k = el.getAttribute("data-kind");
+      var key = el.getAttribute("data-key");
+      state.selectedRef = { kind: k, key: key };
+      state.creatingWork = false;
+      state.editingWork = false;
+      state.confirmDelete = false;
+      state.panelMode = null;
+      state.lastReceipt = null;
+      return render(false);
+    }
+    if (name === "back") {
+      if (state.capability === "work" && (state.creatingWork || state.selectedRef)) {
+        state.creatingWork = false;
+        state.selectedRef = null;
+        state.editingWork = false;
+        state.confirmDelete = false;
+        state.panelMode = null;
+        state.lastReceipt = null;
+        return render(false);
+      }
+      state.surface = "terminal";
+      return render(false);
+    }
+    if (name === "start-edit" && state.selectedRef && state.selectedRef.kind === "native") {
+      var nw = findNative(state.selectedRef.key);
+      if (!nw) return;
+      state.editingWork = true;
+      state.confirmDelete = false;
+      state.form.title = nw.title;
+      state.form.description = nw.description;
+      state.form.status = nw.status;
+      state.form.project_id = nw.project_id;
+      return render(true);
+    }
+    if (name === "cancel-edit") { state.editingWork = false; return render(true); }
+    if (name === "ask-delete") { state.confirmDelete = true; state.editingWork = false; return render(true); }
+    if (name === "cancel-delete") { state.confirmDelete = false; return render(true); }
+    if (name === "confirm-delete" && state.selectedRef && state.selectedRef.kind === "native") {
+      var delKey = state.selectedRef.key;
+      nativeWorks = nativeWorks.filter(function (w) { return w.work_id !== delKey; });
+      bindings = bindings.filter(function (b) { return !(b.work_ref_kind === "native" && b.work_ref_key === delKey); });
+      state.selectedRef = null;
+      state.confirmDelete = false;
+      state.toast = "Deleted native:" + delKey + " and cleared its bindings. Sessions remain running.";
+      return render(false);
+    }
+    if (name === "open-panel" && state.selectedRef) {
+      state.panelMode = state.panelMode === value ? null : value;
+      if (state.panelMode === "dispatch") {
+        var rec = resolveWorkRecord(state.selectedRef.kind, state.selectedRef.key);
+        state.form.dispatchSession = state.selectedSession;
+        state.form.dispatchPrompt = rec ? buildPrefilledPrompt(rec) : "";
+      }
+      if (state.panelMode === "bind") {
+        state.form.bindSession = sessions[0] ? sessions[0].session_id : "";
+      }
+      if (state.panelMode === "new-session") {
+        state.form.newSessionName = state.selectedRef.kind === "github_issue"
+          ? "issue-" + state.selectedRef.key.split("#")[1]
+          : state.selectedRef.key;
+      }
+      return render(true);
+    }
+    if (name === "close-panel") { state.panelMode = null; return render(true); }
+    if (name === "dismiss-receipt") { state.lastReceipt = null; return render(true); }
+    if (name === "unbind") {
+      var bid = el.getAttribute("data-binding-id");
+      bindings = bindings.filter(function (b) { return b.binding_id !== bid; });
+      state.toast = "Session unbound. Work and Session remain intact.";
+      return render(true);
+    }
   }
-  product.addEventListener("click",function(event){
-    var btn=event.target.closest("[data-action]");
-    if(!btn || !product.contains(btn))return;
-    apply(btn.getAttribute("data-action"),btn.getAttribute("data-value"));
+
+  product.addEventListener("click", function (event) {
+    var btn = event.target.closest("[data-action]");
+    if (!btn || !product.contains(btn)) return;
+    if (btn.tagName === "SELECT") return;
+    applyAction(btn.getAttribute("data-action"), btn.getAttribute("data-value"), btn);
   });
-  product.addEventListener("input",function(event){
-    if(event.target.id==="work-reply-body")state.draft=event.target.value;
+
+  product.addEventListener("change", function (event) {
+    var t = event.target;
+    if (t.getAttribute && t.getAttribute("data-action") === "change-relation") {
+      var bid = t.getAttribute("data-binding-id");
+      var row = bindings.find(function (b) { return b.binding_id === bid; });
+      if (row) {
+        row.relation_state = t.value;
+        state.toast = "Binding relation updated to " + t.value + " (external issue unchanged).";
+        render(true);
+      }
+      return;
+    }
+    if (t.id === "wf-status" || t.id === "we-status") state.form.status = t.value;
+    if (t.id === "wb-session") state.form.bindSession = t.value;
+    if (t.id === "wb-state") state.form.bindState = t.value;
+    if (t.id === "wns-agent") state.form.newSessionAgent = t.value;
+    if (t.id === "wd-session") state.form.dispatchSession = t.value;
+    if (t.id === "wd-provider") state.form.dispatchProvider = t.value;
   });
-  product.addEventListener("submit",function(event){
-    if(event.target.id!=="work-reply")return;
-    event.preventDefault();
-    var body=state.draft.trim();
-    if(!body) {state.message="Write a reply before posting.";render(true);return;}
-    if(body.length>1200) {state.message="Reply must be 1200 characters or fewer.";render(true);return;}
-    state.events.push({id:"evt-local-"+state.events.length,actor:"You",initial:"Y",when:"Just now",body:body,origin:"Local draft · no external write"});
-    state.draft="";
-    state.message="Reply added to local Thread; Contract v"+state.published+" unchanged";
-    render(true);
+
+  product.addEventListener("input", function (event) {
+    var t = event.target;
+    if (t.id === "wf-title" || t.id === "we-title") state.form.title = t.value;
+    if (t.id === "wf-desc" || t.id === "we-desc") state.form.description = t.value;
+    if (t.id === "wf-project" || t.id === "we-project") state.form.project_id = t.value;
+    if (t.id === "wns-name") state.form.newSessionName = t.value;
+    if (t.id === "wd-prompt") state.form.dispatchPrompt = t.value;
   });
-  for(var btn of page.querySelectorAll("[data-fixture]")) {
-    btn.addEventListener("click",function() {
-      state.fixture=this.getAttribute("data-fixture");
-      state.tab="overview";state.revision=1;state.published=1;
-      state.confirm=false;state.compare=false;state.expanded=null;state.list=true;state.surface="workspace";state.capability="work";state.message="";
-      state.events=state.events.filter(function(e){return e.id!=="evt-03";});
-      for(var b of page.querySelectorAll("[data-fixture]")) b.setAttribute("aria-pressed",String(b===this));
-      render(false);
+
+  product.addEventListener("submit", function (event) {
+    var id = event.target.id;
+    if (id === "work-create-form") {
+      event.preventDefault();
+      var title = state.form.title.trim();
+      if (!title) { state.toast = "Title is required."; return render(true); }
+      var wid = "work-" + nextWorkSeq++;
+      nativeWorks.unshift({
+        work_id: wid,
+        title: title,
+        description: state.form.description.trim(),
+        status: state.form.status,
+        project_id: state.form.project_id.trim(),
+        updated_at: "2026-12-29 now"
+      });
+      state.creatingWork = false;
+      state.sourceTab = "nession";
+      state.selectedRef = { kind: "native", key: wid };
+      state.toast = "Created native:" + wid;
+      return render(false);
+    }
+    if (id === "work-edit-form" && state.selectedRef && state.selectedRef.kind === "native") {
+      event.preventDefault();
+      var nt = state.form.title.trim();
+      if (!nt) { state.toast = "Title is required."; return render(true); }
+      var nw = findNative(state.selectedRef.key);
+      if (nw) {
+        nw.title = nt;
+        nw.description = state.form.description.trim();
+        nw.status = state.form.status;
+        nw.project_id = state.form.project_id.trim();
+        nw.updated_at = "2026-12-29 now";
+      }
+      state.editingWork = false;
+      state.toast = "Saved changes to native:" + state.selectedRef.key;
+      return render(true);
+    }
+    if (id === "work-bind-form" && state.selectedRef) {
+      event.preventDefault();
+      var sObj = findSession(state.form.bindSession);
+      if (!sObj) return;
+      var res = addOrUpdateBinding(state.selectedRef.kind, state.selectedRef.key, sObj, state.form.bindState, null);
+      if (!res.ok && res.duplicate) {
+        state.toast = "Duplicate binding refused: " + sObj.session_id + " (" + sObj.instance_id + ") is already bound.";
+        return render(true);
+      }
+      state.panelMode = null;
+      state.toast = "Bound " + sObj.session_id + " as " + state.form.bindState + ".";
+      return render(true);
+    }
+    if (id === "work-new-session-form" && state.selectedRef) {
+      event.preventDefault();
+      var sName = state.form.newSessionName.trim();
+      if (!sName) { state.toast = "Session name is required."; return render(true); }
+      if (findSession(sName)) { state.toast = "Session name already exists."; return render(true); }
+      var created = {
+        agent_id: state.form.newSessionAgent,
+        session_id: sName,
+        instance_id: "inst_new_" + String(nextSessionSeq++).padStart(2, "0"),
+        runtime: "online",
+        cwd: "~/workspace/nession"
+      };
+      sessions.push(created);
+      addOrUpdateBinding(state.selectedRef.kind, state.selectedRef.key, created, "active", null);
+      state.panelMode = null;
+      state.toast = "Created Session " + sName + " and auto-bound as active.";
+      return render(true);
+    }
+    if (id === "work-dispatch-form" && state.selectedRef) {
+      event.preventDefault();
+      var target = findSession(state.form.dispatchSession);
+      if (!target) return;
+      if (!state.form.dispatchPrompt.trim()) {
+        state.toast = "Prompt cannot be empty.";
+        return render(true);
+      }
+      if (state.fixture === "agent-busy") {
+        state.lastReceipt = {
+          ok: false,
+          text: "Refused (Coding Agent busy): " + state.form.dispatchProvider + " on " + target.session_id + " did not accept dispatch. No binding was created or modified."
+        };
+        state.toast = "Dispatch refused — no binding changed.";
+        return render(true);
+      }
+      var reqId = "req_mock_" + String(nextReqSeq++).padStart(3, "0");
+      var meta = {
+        provider_id: state.form.dispatchProvider,
+        operation_request_id: reqId,
+        dispatched_at: "now"
+      };
+      addOrUpdateBinding(state.selectedRef.kind, state.selectedRef.key, target, "active", meta);
+      state.panelMode = null;
+      state.lastReceipt = {
+        ok: true,
+        text: "Accepted (" + reqId + "): " + state.form.dispatchProvider + " dispatched to " + target.session_id + ". Binding updated to active."
+      };
+      state.toast = "Dispatch accepted — bound as active.";
+      return render(true);
+    }
+  });
+
+  var fixtureBtns = page.querySelectorAll("[data-fixture]");
+  for (var i = 0; i < fixtureBtns.length; i++) {
+    fixtureBtns[i].addEventListener("click", function () {
+      state.fixture = this.getAttribute("data-fixture");
+      state.lastReceipt = null;
+      for (var j = 0; j < fixtureBtns.length; j++) {
+        fixtureBtns[j].setAttribute("aria-pressed", String(fixtureBtns[j] === this));
+      }
+      render(true);
     });
   }
-  page.addEventListener("np:resize",function(event){
-    var width=Number(event.detail && event.detail.width);
-    if(!Number.isFinite(width))return;
-    state.mobile=width<=600;
+
+  page.addEventListener("np:resize", function (event) {
+    var width = Number(event.detail && event.detail.width);
+    if (!Number.isFinite(width)) return;
+    state.mobile = width <= 600;
     render(true);
   });
-  state.mobile=Number(page.querySelector("[data-np-device]").style.getPropertyValue("--np-device-width").replace("px",""))<=600;
+
+  var deviceEl = page.querySelector("[data-np-device]");
+  var initWidth = deviceEl ? Number((deviceEl.style.getPropertyValue("--np-device-width") || "1180").replace("px", "")) : 1180;
+  state.mobile = initWidth <= 600;
   render(false);
 })();
