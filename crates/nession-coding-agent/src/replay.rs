@@ -44,6 +44,8 @@ pub struct PermissionDecisionOutcome {
     pub permission_ref: String,
     pub choice_id: String,
     pub already_resolved: bool,
+    #[serde(default)]
+    pub indeterminate: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,6 +118,10 @@ impl ReceiptOutcome {
                 | Self::Submit(Ok(SubmitOutcome::Indeterminate))
                 | Self::Cancel(Ok(CancelOutcome::Indeterminate))
                 | Self::Exit(Ok(ExitOutcome::Indeterminate))
+                | Self::PermissionRespond(Ok(PermissionDecisionOutcome {
+                    indeterminate: true,
+                    ..
+                }))
         )
     }
 
@@ -431,7 +437,12 @@ impl ReceiptStore {
                                 ReceiptOutcome::Exit(Ok(ExitOutcome::Indeterminate))
                             }
                             ReceiptOperation::PermissionRespond => {
-                                ReceiptOutcome::PermissionRespond(Err(Refusal::Conflict))
+                                ReceiptOutcome::PermissionRespond(Ok(PermissionDecisionOutcome {
+                                    permission_ref: String::new(),
+                                    choice_id: String::new(),
+                                    already_resolved: false,
+                                    indeterminate: true,
+                                }))
                             }
                         };
                         recovered_in_flight = true;
@@ -509,11 +520,15 @@ impl ReceiptStore {
         let mut state = self.state.lock().map_err(|_| Refusal::BackendError)?;
         let now = now_ms();
         self.prune_expired(&mut state.entries, now);
-        let classification = if outcome.is_ok() {
-            ReceiptClassification::Committed
-        } else {
-            ReceiptClassification::TerminalRefusal
+        let classification = match &outcome {
+            Ok(PermissionDecisionOutcome {
+                indeterminate: true,
+                ..
+            }) => ReceiptClassification::Indeterminate,
+            Ok(_) => ReceiptClassification::Committed,
+            Err(_) => ReceiptClassification::TerminalRefusal,
         };
+        let reconciled = classification != ReceiptClassification::Indeterminate;
         let record = ReceiptRecord {
             caller: caller.to_string(),
             operation: ReceiptOperation::PermissionRespond,
@@ -526,7 +541,7 @@ impl ReceiptStore {
             outcome: ReceiptOutcome::PermissionRespond(outcome),
             recorded_at_ms: now,
             in_flight: false,
-            reconciled: true,
+            reconciled,
         };
         state.entries.insert(record_key(&record), record.clone());
         let _ = self.persist_locked(&state.entries);

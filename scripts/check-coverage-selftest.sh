@@ -76,6 +76,18 @@ expect_contains "reports the tool boundary" "not installed or failed to run" "$o
 expect_contains "suggests the install" "cargo install cargo-llvm-cov" "$out"
 expect_not_contains "does not claim a test failure" "Rust tests failed" "$out"
 
+echo "→ CARGO_INCREMENTAL defaults to 0, honors override=1, and preserves CI empty RUSTC_WRAPPER"
+write_cargo 'printf "CARGO_INCREMENTAL=%s RUSTC_WRAPPER=%s\n" "${CARGO_INCREMENTAL-<unset>}" "${RUSTC_WRAPPER-<unset>}" >&2
+exit 101'
+out="$(env -u CARGO_INCREMENTAL -u RUSTC_WRAPPER -u NESSION_TMUX_SOCKET PATH="$FAKEBIN:$PATH" bash "$ROOT/scripts/check-coverage.sh" 2>&1)"
+expect_contains "defaults CARGO_INCREMENTAL=0" "CARGO_INCREMENTAL=0" "$out"
+out="$(env -u RUSTC_WRAPPER -u NESSION_TMUX_SOCKET CARGO_INCREMENTAL=1 PATH="$FAKEBIN:$PATH" bash "$ROOT/scripts/check-coverage.sh" 2>&1)"
+expect_contains "honors explicit CARGO_INCREMENTAL=1" "CARGO_INCREMENTAL=1" "$out"
+out="$(env -u CARGO_INCREMENTAL -u NESSION_TMUX_SOCKET CI=true RUSTC_WRAPPER= PATH="$FAKEBIN:$PATH" bash "$ROOT/scripts/check-coverage.sh" 2>&1)"
+expect_contains "CI default CARGO_INCREMENTAL=0" "CARGO_INCREMENTAL=0" "$out"
+expect_contains "preserves empty RUSTC_WRAPPER" "RUSTC_WRAPPER=" "$out"
+expect_not_contains "empty RUSTC_WRAPPER is not unset" "RUSTC_WRAPPER=<unset>" "$out"
+
 echo
 if [ "$fail" -ne 0 ]; then
     echo "check-coverage selftest: $fail failed, $pass passed"

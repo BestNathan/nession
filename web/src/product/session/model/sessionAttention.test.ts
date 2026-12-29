@@ -3,6 +3,7 @@ import {
   buildActiveFilterChips,
   buildNeedsAttentionQueue,
   computeProjectAttentionCounts,
+  dedupeSessionAttentionRequests,
   EMPTY_SESSION_MULTI_FILTERS,
   filterOrdinarySessions,
   loadPersistedAcknowledgedRefs,
@@ -585,5 +586,28 @@ describe('sessionAttention domain model (#5658)', () => {
     const fenced = resolveSessionCodingAgentBinding(boundSession, staleExec, true);
     expect(fenced?.provider_id).toBe('agy');
     expect(fenced?.conversation_id).toBe('conv-live-1');
+  });
+
+  it('dedupes paired generic/legacy runtime wait markers when canonical permission exists (#5755)', () => {
+    const baseReq = {
+      agent_id: 'devbox-01',
+      session_id: 'devbox-01:agy-urgent',
+      instance_id: '11111111-1111-4111-8111-111111111111',
+      source: { kind: 'provider' as const, provider_id: 'agy', provenance: 'native' as const },
+      reason: 'approval' as const,
+      severity: 'urgent' as const,
+      summary: 'Pending permission approval',
+      revision: 1,
+      created_at_ms: 1000,
+      updated_at_ms: 1000,
+      status: 'pending' as const,
+    };
+    const deduped = dedupeSessionAttentionRequests([
+      { ...baseReq, attention_ref: 'agy:permission_required', title: 'agy waiting' },
+      { ...baseReq, attention_ref: 'agy:agy:perm:rpc-1', title: 'raw marker' },
+      { ...baseReq, attention_ref: 'agy:perm:perm-1', title: 'AGY permission 1', reference: 'perm-1' },
+      { ...baseReq, attention_ref: 'agy:perm:perm-2', title: 'AGY permission 2', reference: 'perm-2' },
+    ]);
+    expect(deduped.map((r) => r.attention_ref)).toEqual(['agy:perm:perm-1', 'agy:perm:perm-2']);
   });
 });

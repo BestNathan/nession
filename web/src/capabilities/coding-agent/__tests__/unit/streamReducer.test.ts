@@ -4,8 +4,10 @@ import {
   applyPermissions,
   applySnapshot,
   applyStatus,
+  clearPermissionReceipt,
   createInitialNativeState,
   markDisconnected,
+  markPermissionUnknown,
   markReconnected,
   reconcileReceiptResult,
 } from '@/capabilities/coding-agent/model/streamReducer';
@@ -447,5 +449,42 @@ describe('coding-agent streamReducer', () => {
     );
     expect(refused.pendingCommand?.state).toBe('refused');
     expect(refused.notice?.message).toBe('Stale revision');
+  });
+
+  it('preserves local unknown permission state across stale pending polls until reconciled (#5755)', () => {
+    const base = createInitialNativeState('a1:s1:inst-1', {
+      agent_id: 'a1',
+      session: 's1',
+      session_instance_id: 'inst-1',
+    });
+    const pending = applyPermissions(base, [makePermission({ permission_ref: 'perm-u', revision: 1 })]);
+    const unknown = markPermissionUnknown(pending, {
+      permissionRef: 'perm-u',
+      requestId: 'req-u',
+      choiceId: 'allow_once',
+      message: 'Outcome unknown after disconnect',
+    });
+    expect(unknown.permissions[0].outcome).toBe('unknown');
+    expect(unknown.pendingPermissionReceipts['perm-u']).toEqual({
+      requestId: 'req-u',
+      choiceId: 'allow_once',
+    });
+
+    // Stale pending poll at same revision must NOT revert `unknown` back to `pending`.
+    const afterStale = applyPermissions(unknown, [makePermission({ permission_ref: 'perm-u', revision: 1 })]);
+    expect(afterStale.permissions[0].outcome).toBe('unknown');
+
+    // Resolved readback clears the receipt cleanly.
+    const afterResolved = applyPermissions(afterStale, [
+      makePermission({
+        permission_ref: 'perm-u',
+        revision: 2,
+        outcome: 'resolved',
+        resolved_choice_id: 'allow_once',
+      }),
+    ]);
+    expect(afterResolved.permissions[0].outcome).toBe('resolved');
+    expect(afterResolved.pendingPermissionReceipts['perm-u']).toBeUndefined();
+    expect(clearPermissionReceipt(afterResolved, 'perm-u')).toBe(afterResolved);
   });
 });

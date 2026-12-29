@@ -15,7 +15,7 @@
 //!   duplicate emissions on unchanged polls.
 //! - Records bounded, redacted operational diagnostics (`CodingAgentObserverMetrics`).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -128,6 +128,7 @@ struct SessionProviderState {
     last_verified: Option<LastVerifiedBinding>,
     last_emitted: Option<EmittedProjectionKey>,
     active_attention_key: Option<String>,
+    active_permission_refs: BTreeSet<String>,
     consecutive_failures: u32,
     backoff_until: Option<Instant>,
     observation_seq: u64,
@@ -140,6 +141,7 @@ impl SessionProviderState {
             last_verified: None,
             last_emitted: None,
             active_attention_key: None,
+            active_permission_refs: BTreeSet::new(),
             consecutive_failures: 0,
             backoff_until: None,
             observation_seq: 0,
@@ -423,6 +425,7 @@ impl CodingAgentObserver {
                 }
                 entry.last_emitted = None;
                 entry.active_attention_key = None;
+                entry.active_permission_refs.clear();
                 entry.consecutive_failures = 0;
                 entry.backoff_until = None;
             }
@@ -581,7 +584,12 @@ impl CodingAgentObserver {
             }
 
             // Reconcile attention state (independent from binding).
-            if obs_is_attention {
+            // Skip generic `permission_required` when canonical `perm:` blockers
+            // already represent this provider's pending requests (#5755).
+            let suppressed_generic_perm = obs_waiting_reason.as_deref()
+                == Some("permission_required")
+                && !entry.active_permission_refs.is_empty();
+            if obs_is_attention && !suppressed_generic_perm {
                 if let Some(ref reason_code) = obs_waiting_reason {
                     let blocker_key = reason_code.clone();
                     if entry.active_attention_key.as_deref() != Some(blocker_key.as_str()) {
@@ -605,7 +613,7 @@ impl CodingAgentObserver {
                         });
                     }
                 }
-            } else if entry.active_attention_key.take().is_some() {
+            } else if !obs_is_attention && entry.active_attention_key.take().is_some() {
                 emits.push(PendingBindingEmit::AttentionResolved {
                     instance_id: live_instance_id.to_string(),
                     next_activity: obs_activity_str,
@@ -893,6 +901,108 @@ impl CodingAgentObserver {
         }
     }
 
+    /// Synchronize canonical provider permissions into `CodingAgentService` and
+    /// reconcile per-request `#5581` `perm:<permission_ref>` attention blockers
+    /// with zero duplicate rows and no secrets/raw commands in event payloads (#5755).
+    pub async fn sync_and_emit_permissions(
+        &self,
+        session_name: &str,
+        instance_id: &str,
+        provider_id: &str,
+        discovery: &Discovery,
+        now_ms: i64,
+    ) {
+        let target = SessionRef {
+            agent_id: self.agent_id.clone(),
+            session: session_name.to_string(),
+        };
+        let rt_gen = self
+            .service
+            .runtime_generation(&self.agent_id, session_name, provider_id)
+            .unwrap_or(1);
+        let active_perms = self
+            .service
+            .sync_provider_permissions(&target, instance_id, provider_id, rt_gen, discovery, now_ms)
+            .await;
+        let next_refs: BTreeSet<String> = active_perms
+            .iter()
+            .map(|p| p.permission_ref.clone())
+            .collect();
+        let (to_resolve, cleared_generic_key) = {
+            let Ok(mut guard) = self.inner.lock() else {
+                return;
+            };
+            let entry = guard
+                .entries
+                .entry((session_name.to_string(), provider_id.to_string()))
+                .or_insert_with(|| SessionProviderState::new(instance_id.to_string()));
+            if entry.session_instance_id != instance_id {
+                return;
+            }
+            let prev_refs = std::mem::replace(&mut entry.active_permission_refs, next_refs.clone());
+            let resolved: Vec<String> = prev_refs.difference(&next_refs).cloned().collect();
+            let cleared_generic = if !next_refs.is_empty()
+                && entry.active_attention_key.as_deref() == Some("permission_required")
+            {
+                entry.active_attention_key.take()
+            } else {
+                None
+            };
+            (resolved, cleared_generic)
+        };
+        if let Some(old_key) = cleared_generic_key {
+            self.event_producer.resolve_attention_blocker(
+                session_name,
+                instance_id,
+                provider_id,
+                &old_key,
+                nession_protocol::contracts::session::events_v1::SessionAttentionStatus::Resolved,
+                "superseded_by_canonical_permission",
+                now_ms,
+            );
+        }
+        for pref in to_resolve {
+            self.event_producer.resolve_attention_blocker(
+                session_name,
+                instance_id,
+                provider_id,
+                &format!("perm:{pref}"),
+                nession_protocol::contracts::session::events_v1::SessionAttentionStatus::Resolved,
+                "permission_cleared",
+                now_ms,
+            );
+        }
+        for perm in active_perms {
+            let summary: String = perm
+                .action_description
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(160)
+                .collect();
+            let safe_summary = if summary.trim().is_empty() {
+                "Approval required".to_string()
+            } else {
+                summary
+            };
+            self.event_producer.observe_native_workload(
+                session_name,
+                instance_id,
+                NativeWorkloadObservation::HumanBlocker {
+                    source_kind: SessionEventSourceKind::Provider,
+                    provider_id: provider_id.to_string(),
+                    blocker_key: format!("perm:{}", perm.permission_ref),
+                    reason: SessionAttentionReason::Approval,
+                    severity: SessionAttentionSeverity::Urgent,
+                    title: format!("{provider_id} permission required"),
+                    summary: safe_summary,
+                    reference: Some(perm.permission_ref),
+                    execution_ref: perm.turn_ref.map(|t| t.turn_id),
+                },
+                now_ms,
+            );
+        }
+    }
+
     /// Reconcile a single live Session across all registered providers.
     pub async fn reconcile_session(&self, session_name: &str, instance_id: &str, force: bool) {
         if !force {
@@ -931,6 +1041,14 @@ impl CodingAgentObserver {
                         &discovery,
                         now_ms,
                     );
+                    self.sync_and_emit_permissions(
+                        session_name,
+                        instance_id,
+                        &provider_id,
+                        &discovery,
+                        now_ms,
+                    )
+                    .await;
                 }
             }
             Err(err) => {

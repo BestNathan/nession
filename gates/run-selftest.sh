@@ -286,4 +286,30 @@ for mode_args in "--route unit" ""; do
   fi
 done
 
+# #5762 M3: direct scripts/check-coverage.sh defaults CARGO_INCREMENTAL=0,
+# honors explicit caller override=1, and preserves CI RUSTC_WRAPPER="".
+COV_DIRECT_DIR="$TMP_DIR/rust-incremental/direct-cov/scripts"
+mkdir -p "$COV_DIRECT_DIR"
+cp "$GATES_DIR/../scripts/check-coverage.sh" "$COV_DIRECT_DIR/check-coverage.sh"
+chmod +x "$COV_DIRECT_DIR/check-coverage.sh"
+cat > "$COV_DIRECT_DIR/tmux-run-socket.sh" <<'EOF_TMUX'
+nession_tmux_run_cleanup() { :; }
+EOF_TMUX
+cat > "$RUST_INC_BIN/jq" <<'EOF_JQ'
+#!/usr/bin/env bash
+echo '0 0'
+EOF_JQ
+chmod +x "$RUST_INC_BIN/jq"
+cat > "$RUST_INC_BIN/cargo" <<'EOF_CARGO_COV'
+#!/usr/bin/env bash
+printf 'cargo CARGO_INCREMENTAL=%s RUSTC_WRAPPER=%s\n' \
+  "${CARGO_INCREMENTAL-<unset>}" "${RUSTC_WRAPPER-<unset>}" >> "$RUST_INC_LOG"
+echo '{"data":[{"files":[]}]}'
+exit 0
+EOF_CARGO_COV
+chmod +x "$RUST_INC_BIN/cargo"
+check_inc_case "check-coverage direct default" '0' '<unset>' env -u CARGO_INCREMENTAL -u RUSTC_WRAPPER bash "$COV_DIRECT_DIR/check-coverage.sh" nession-common
+check_inc_case "check-coverage direct override=1" '1' '<unset>' env -u RUSTC_WRAPPER CARGO_INCREMENTAL=1 bash "$COV_DIRECT_DIR/check-coverage.sh" nession-common
+check_inc_case "check-coverage direct ci empty wrapper" '0' '' env -u CARGO_INCREMENTAL CI=true RUSTC_WRAPPER= bash "$COV_DIRECT_DIR/check-coverage.sh" nession-common
+
 printf 'run-selftest: PASS\n'

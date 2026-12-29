@@ -30,6 +30,7 @@ fn audited(name: &str) -> Option<(bool, bool, bool)> {
         | "nession_server_image_list"
         | "nession_coding_agent_list_providers"
         | "nession_coding_agent_get_conversation"
+        | "nession_coding_agent_permissions"
         | "nession_chrome_list"
         | "nession_chrome_status"
         | "nession_chrome_tabs"
@@ -69,6 +70,7 @@ fn audited(name: &str) -> Option<(bool, bool, bool)> {
         | "nession_coding_agent_submit"
         | "nession_coding_agent_cancel"
         | "nession_coding_agent_exit"
+        | "nession_coding_agent_permission_respond"
         | "nession_claude_enter"
         | "nession_claude_submit"
         | "nession_chrome_tab_open"
@@ -131,6 +133,7 @@ mod tests {
             "nession_server_list_agents",
             "nession_agent_list_sessions",
             "nession_agent_session_capture",
+            "nession_coding_agent_permissions",
         ] {
             assert_eq!(
                 serde_json::to_value(for_tool(name)).unwrap(),
@@ -142,6 +145,7 @@ mod tests {
         for name in [
             "nession_agent_session_input",
             "nession_coding_agent_submit",
+            "nession_coding_agent_permission_respond",
             "nession_claude_submit",
             "nession_server_env_delete",
             "unknown",

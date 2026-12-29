@@ -411,7 +411,7 @@ export function AppSessionsSurface(props: AppSessionsSurfaceProps) {
         selectedId={props.selectedId} collapsed={vm.attentionCollapsed}
         onToggleCollapsed={() => vm.setAttentionCollapsed((prev) => !prev)}
         stale={vm.data.attention.streamStale || props.connectionStatus !== 'connected'}
-        experience="app" onSelect={props.onSelect}
+        experience="app" onSelect={props.onSelect} onSelectAttention={props.onSelectAttention}
       />
       <SessionsPullRegion
         connectionStatus={props.connectionStatus} refreshing={props.refreshingSessions ?? false}

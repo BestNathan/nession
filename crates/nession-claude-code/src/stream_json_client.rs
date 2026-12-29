@@ -20,7 +20,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use nession_coding_agent::{CancelOutcome, ConversationRef, Refusal, SubmitOutcome};
+use nession_coding_agent::{
+    CancelOutcome, ConversationRef, NativePermissionResponseOutcome, Refusal, SubmitOutcome,
+};
+use nession_protocol::contracts::coding_agent::{SafeParameterEntry, SafeValueKind};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
@@ -85,6 +88,9 @@ pub struct PendingPermission {
     pub request_id: String,
     pub tool_name: String,
     pub summary: String,
+    pub parameters: Vec<SafeParameterEntry>,
+    pub raw_input: Option<Value>,
+    pub created_at_ms: i64,
 }
 
 /// Live state machine snapshot for one managed `stream-json` child.
@@ -299,6 +305,84 @@ impl StreamJsonClient {
 
     pub async fn reported_session_id(&self) -> Option<String> {
         self.inner.lock().await.reported_session_id.clone()
+    }
+
+    pub async fn pending_permission(&self) -> Option<PendingPermission> {
+        match &self.inner.lock().await.state {
+            StreamJsonState::WaitingPermission(p) => Some(p.clone()),
+            _ => None,
+        }
+    }
+
+    /// Deliver an explicit `allow_once` or `deny` decision to a pending
+    /// Claude `can_use_tool` control request and verify stream health (#5755).
+    pub async fn respond_permission(
+        &self,
+        expected_request_id: &str,
+        choice_id: &str,
+    ) -> Result<NativePermissionResponseOutcome, Refusal> {
+        if !self.is_alive().await {
+            return Err(Refusal::Unavailable);
+        }
+        let pending = {
+            let guard = self.inner.lock().await;
+            match &guard.state {
+                StreamJsonState::WaitingPermission(p) => {
+                    if p.request_id != expected_request_id {
+                        return Err(Refusal::Conflict);
+                    }
+                    p.clone()
+                }
+                StreamJsonState::Exited => return Err(Refusal::Unavailable),
+                _ => return Ok(NativePermissionResponseOutcome::AlreadyResolved),
+            }
+        };
+        let decision_body = match choice_id {
+            "allow_once" => json!({
+                "behavior": "allow",
+                "updatedInput": pending.raw_input.clone().unwrap_or_else(|| json!({})),
+            }),
+            "deny" => json!({
+                "behavior": "deny",
+                "message": "Denied by operator",
+            }),
+            _ => return Err(Refusal::InvalidArgument),
+        };
+        let payload = json!({
+            "type": "control_response",
+            "response": {
+                "subtype": "success",
+                "request_id": pending.request_id,
+                "response": decision_body,
+            }
+        });
+        if self.write_ndjson(&payload).await.is_err() {
+            return Ok(NativePermissionResponseOutcome::Unknown {
+                detail:
+                    "Claude stream-json permission reply write failed; reconcile before retrying"
+                        .to_string(),
+            });
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        if !self.is_alive().await {
+            return Ok(NativePermissionResponseOutcome::Unknown {
+                detail: "Claude stream-json connection closed before confirming permission reply"
+                    .to_string(),
+            });
+        }
+        {
+            let mut guard = self.inner.lock().await;
+            if matches!(
+                &guard.state,
+                StreamJsonState::WaitingPermission(p) if p.request_id == expected_request_id
+            ) {
+                let turn_ref = guard.active_turn_ref.clone();
+                guard.state = StreamJsonState::Busy { turn_ref };
+            }
+        }
+        Ok(NativePermissionResponseOutcome::Confirmed {
+            resolved_choice_id: choice_id.to_string(),
+        })
     }
 
     async fn stderr_snapshot(&self) -> String {
@@ -540,6 +624,58 @@ fn classify_handshake_refusal(message: &str) -> Refusal {
     }
 }
 
+fn extract_claude_permission_parameters(input: Option<&Value>) -> Vec<SafeParameterEntry> {
+    let mut out = Vec::new();
+    let Some(Value::Object(map)) = input else {
+        return out;
+    };
+    for (key, value) in map.iter().take(10) {
+        let lower_key = key.to_ascii_lowercase();
+        let kind = if lower_key.contains("path") || lower_key.contains("file") {
+            SafeValueKind::Path
+        } else if lower_key.contains("command") || lower_key.contains("cmd") {
+            SafeValueKind::Command
+        } else {
+            match value {
+                Value::Bool(_) => SafeValueKind::Boolean,
+                Value::Number(_) => SafeValueKind::Number,
+                Value::String(_) => SafeValueKind::String,
+                _ => SafeValueKind::Redacted,
+            }
+        };
+        let is_secret_key = lower_key.contains("token")
+            || lower_key.contains("secret")
+            || lower_key.contains("password")
+            || lower_key.contains("key")
+            || lower_key.contains("auth");
+        if is_secret_key || kind == SafeValueKind::Redacted {
+            out.push(SafeParameterEntry {
+                key: key.chars().take(48).collect(),
+                value_preview: "[redacted]".to_string(),
+                value_kind: SafeValueKind::Redacted,
+                truncated: false,
+                redacted: true,
+            });
+            continue;
+        }
+        let raw = match value {
+            Value::String(s) => s.clone(),
+            Value::Bool(b) => b.to_string(),
+            Value::Number(n) => n.to_string(),
+            _ => "[omitted]".to_string(),
+        };
+        let truncated = raw.chars().count() > 256;
+        out.push(SafeParameterEntry {
+            key: key.chars().take(48).collect(),
+            value_preview: raw.chars().take(256).collect(),
+            value_kind: kind,
+            truncated,
+            redacted: false,
+        });
+    }
+    out
+}
+
 fn summarize_permission(tool_name: &str, input: Option<&Value>) -> String {
     let base = match input {
         Some(Value::Object(map)) if !map.is_empty() => {
@@ -702,10 +838,14 @@ async fn process_frame(inner: &Arc<Mutex<ClientInner>>, value: &Value) -> Vec<Cl
                         .unwrap_or("tool")
                         .to_string();
                     let summary = summarize_permission(&tool_name, req.get("input"));
+                    let parameters = extract_claude_permission_parameters(req.get("input"));
                     let pending = PendingPermission {
                         request_id,
                         tool_name,
                         summary,
+                        parameters,
+                        raw_input: req.get("input").cloned(),
+                        created_at_ms: chrono::Utc::now().timestamp_millis(),
                     };
                     if let Some(waiter) = guard.submit_waiter.take() {
                         let _ = waiter.tx.send(guard.active_turn_ref.clone());

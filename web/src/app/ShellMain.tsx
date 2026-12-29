@@ -32,6 +32,7 @@ import { useWorkSignals } from '@/app/useWorkSignals';
 import { Button } from '@/components/ui/button';
 import { PROJECT_CAPABILITY_ID } from '@/capabilities/project';
 import { SessionAttentionBanner } from '@/app/patterns/SessionAttentionBanner';
+import { agentSupportsUnifiedCodingAgent } from '@/capabilities/coding-agent';
 import type { SessionProjectContext } from '@/product/project/types';
 import type { WorkRuntimeBridge } from '@/capabilities/work';
 import type { Agent, Session } from '@/types';
@@ -577,7 +578,25 @@ export function ShellMain(props: ShellMainProps) {
         ) : (
           <>
             {showTerminal && surface === 'terminal' ? (
-              <SessionAttentionBanner session={selectedSession} agent={selectedAgent} experience={experience} />
+              <SessionAttentionBanner
+                session={selectedSession}
+                agent={selectedAgent}
+                experience={experience}
+                onOpenPermission={
+                  agentSupportsUnifiedCodingAgent(selectedAgent)
+                    ? (req) => {
+                        const nextFocus: CapabilityFocus = {
+                          capabilityId: 'coding-agent',
+                          resourceId: req.reference ?? req.attention_ref,
+                        };
+                        setFocus(nextFocus);
+                        onWorkspaceFocus?.(nextFocus);
+                        onToolChange('coding-agent');
+                        onSurfaceChange('workspace');
+                      }
+                    : undefined
+                }
+              />
             ) : null}
             {showTerminal ? (
               <ShellTerminal

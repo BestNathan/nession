@@ -25,6 +25,7 @@ fake_rustc="$tmp/fake-rustc"
 cat >"$fake_rustc" <<'EOF'
 #!/usr/bin/env bash
 printf 'rustc-pid=%s\n' "$$" >>"$NSESSION_WRAPPER_TEST_LOG"
+printf 'rustc-tmpdir=<<%s>>\n' "${TMPDIR-unset}" >>"$NSESSION_WRAPPER_TEST_LOG"
 for arg in "$@"; do printf 'rustc-arg=<<%s>>\n' "$arg" >>"$NSESSION_WRAPPER_TEST_LOG"; done
 if [ "${NSESSION_WRAPPER_TEST_FAIL:-0}" = "1" ]; then
   echo "fake rustc: deliberate failure" >&2
@@ -47,6 +48,7 @@ cat >"$tool" <<'EOF'
   printf 'cache_dir=<<%s>>\n' "${SCCACHE_DIR-unset}"
   printf 'cache_size=<<%s>>\n' "${SCCACHE_CACHE_SIZE-unset}"
   printf 'conf=<<%s>>\n' "${SCCACHE_CONF-unset}"
+  printf 'tmpdir=<<%s>>\n' "${TMPDIR-unset}"
   printf 'bucket=<<%s>>\n' "${SCCACHE_BUCKET-unset}"
   printf 'server_port=<<%s>>\n' "${SCCACHE_SERVER_PORT-unset}"
 } >>"$NSESSION_WRAPPER_TEST_LOG"
@@ -117,7 +119,8 @@ contains "$log" "ignore_io=<<1>>" "supported fail-open is not enabled"
 contains "$log" "server_uds=<<$sockdir/" "the private UDS is not selected"
 contains "$log" "/v0.21.0/artifacts>>" "the store is not versioned under the private cache home"
 contains "$log" "/v0.21.0/runtime/config.toml>>" "the project-only config is not selected"
-contains "$log" "cache_size=<<10G>>" "default cache size is not 10G"
+contains "$log" "tmpdir=<<$sockdir/tmp>>" "durable short TMPDIR was not exported to sccache"
+contains "$log" "cache_size=<<25G>>" "default cache size is not 25G"
 contains "$log" "bucket=<<unset>>" "an inherited remote bucket was not sanitized"
 contains "$log" "server_port=<<unset>>" "an inherited global server port was not sanitized"
 contains "$log" "rustc-arg=<<--crate-name>>" "rustc arguments were not preserved"
@@ -125,6 +128,15 @@ contains "$log" "rustc-arg=<<arg with space>>" "an argument containing a space w
 not_contains "$log" "PATH-SCCACHE-CALLED" "a PATH sccache was invoked instead of the pinned tool"
 [ -d "$sockdir" ] || fail "the private socket directory was not created"
 [ -d "$home" ] || fail "the private cache home was not created"
+
+# --- 1b. durable TMPDIR survives ephemeral caller TMPDIR, and override works -
+ephemeral_tmp="$tmp/ephemeral-test-runtime/tmp"
+run TMPDIR="$ephemeral_tmp" NSESSION_BUILD_CACHE_SIZE=12G
+[ "$rc" -eq 0 ] || fail "ephemeral TMPDIR + size override invocation exited $rc"
+contains "$log" "cache_size=<<12G>>" "NSESSION_BUILD_CACHE_SIZE override was not honored"
+exported_tmp=$(sed -n 's/^tmpdir=<<\(.*\)>>$/\1/p' "$log" | head -1)
+[ -n "$exported_tmp" ] && [ -d "$exported_tmp" ] || fail "durable TMPDIR directory was not created ($exported_tmp)"
+not_contains "$log" "tmpdir=<<$ephemeral_tmp>>" "ephemeral caller TMPDIR leaked to shared sccache daemon"
 
 # --- 2. CARGO_TARGET_DIR is an explicitly qualified second basedir ----------
 CARGO_TARGET_DIR="$tmp/private-target" run
@@ -151,6 +163,7 @@ run CI=true
 [ "$rc" -eq 0 ] || fail "CI bypass exited $rc"
 not_contains "$log" "tool-called=" "CI did not bypass the pinned tool"
 contains "$log" "rustc-arg=<<--crate-name>>" "CI bypass did not run rustc"
+contains "$log" "rustc-tmpdir=<<$tmp>>" "CI bypass unexpectedly changed caller TMPDIR"
 
 run GITHUB_ACTIONS=true
 [ "$rc" -eq 0 ] || fail "GITHUB_ACTIONS bypass exited $rc"
@@ -159,6 +172,7 @@ not_contains "$log" "tool-called=" "GITHUB_ACTIONS did not bypass the pinned too
 run NSESSION_DISABLE_SCCACHE=1
 [ "$rc" -eq 0 ] || fail "explicit opt-out exited $rc"
 not_contains "$log" "tool-called=" "NSESSION_DISABLE_SCCACHE=1 did not bypass the pinned tool"
+contains "$log" "rustc-tmpdir=<<$tmp>>" "explicit opt-out unexpectedly changed caller TMPDIR"
 
 # --- 4. compiler failures stay compiler failures ----------------------------
 run NSESSION_WRAPPER_TEST_FAIL=1
@@ -208,6 +222,12 @@ contains "$err" "NSESSION_BUILD_CACHE_INCREMENTAL must be 1 or cache" "invalid i
 not_contains "$log" "tool-called=" "invalid incremental policy still used the cache"
 
 rm -f "$tmp"/nession-build-cache-notice.*
+run NSESSION_BUILD_CACHE_SIZE=not-a-size
+[ "$rc" -eq 0 ] || fail "invalid cache size did not fall back to rustc"
+contains "$err" "NSESSION_BUILD_CACHE_SIZE has invalid sccache syntax" "invalid cache size diagnostic missing"
+not_contains "$log" "tool-called=" "invalid cache size still used the cache"
+
+rm -f "$tmp"/nession-build-cache-notice.*
 run NSESSION_BUILD_CACHE_COMMON_DIR=relative/.git
 [ "$rc" -eq 0 ] || fail "relative common dir did not fall back to rustc"
 contains "$err" "NSESSION_BUILD_CACHE_COMMON_DIR must be an existing absolute directory" "relative common dir diagnostic missing"
@@ -219,4 +239,4 @@ run NSESSION_BUILD_CACHE_COMMON_DIR="$tmp/does-not-exist"
 contains "$err" "NSESSION_BUILD_CACHE_COMMON_DIR must be an existing absolute directory" "missing common dir diagnostic missing"
 not_contains "$log" "tool-called=" "missing common dir still used the cache"
 
-echo "rustc wrapper selftest OK ✓ pinned tool, dynamic basedirs, snapshot scope inheritance, isolation, sanitization, bypass, exit codes"
+echo "rustc wrapper selftest OK ✓ pinned tool, durable TMPDIR, 25G default/override, dynamic basedirs, snapshot scope inheritance, isolation, sanitization, bypass, exit codes"

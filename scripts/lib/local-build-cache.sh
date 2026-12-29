@@ -9,7 +9,7 @@
 # normalization away from unrelated repositories and from any global daemon.
 
 NSESSION_BUILD_CACHE_VERSION='0.21.0'
-NSESSION_BUILD_CACHE_DEFAULT_SIZE='10G'
+NSESSION_BUILD_CACHE_DEFAULT_SIZE='25G'
 # sccache dispatches on its argv[0] file stem: anything other than `sccache`
 # is treated as "sccache <compiler> ...". The version therefore lives in the
 # directory name and the executable stays exactly `sccache`.
@@ -173,14 +173,23 @@ ns_cache_config() {
   printf '%s/runtime/config.toml\n' "$1"
 }
 
+# Durable short private TMPDIR for the sccache daemon, placed beside the Unix
+# socket so callers inside ephemeral test-runtime sandboxes cannot poison the
+# shared daemon with a deleted TMPDIR, while staying well under macOS SUN_LEN
+# (104 bytes) for sccache's internal startup-notify socket (#5762).
+ns_cache_tmp_dir() {
+  printf '%s/tmp\n' "$1"
+}
+
 # Create the private store and socket directories. Runs mkdir in a subshell so
 # the caller's umask (and therefore rustc output permissions) is unchanged.
 ns_cache_ensure_store() {
-  local store=${1:-} socket_dir=${2:-}
+  local store=${1:-} socket_dir=${2:-} tmp_dir
+  tmp_dir=$( ns_cache_tmp_dir "$socket_dir" ) || return 1
   ( umask 077
-    mkdir -p "$store/artifacts" "$store/runtime" "$store/metrics" || exit 1
+    mkdir -p "$store/artifacts" "$store/runtime" "$store/metrics" "$tmp_dir" || exit 1
     if [ ! -d "$socket_dir" ]; then mkdir -p "$socket_dir" || exit 1; fi
-    chmod 700 "$store" "$store/artifacts" "$store/runtime" "$store/metrics" "$socket_dir" 2>/dev/null || true
+    chmod 700 "$store" "$store/artifacts" "$store/runtime" "$store/metrics" "$socket_dir" "$tmp_dir" 2>/dev/null || true
   ) || return 1
   [ -d "$socket_dir" ] && [ ! -L "$socket_dir" ] && [ -O "$socket_dir" ] || return 1
   return 0
@@ -206,13 +215,28 @@ ns_cache_write_config() {
   return 1
 }
 
-# Print the configured cache size (sccache syntax, e.g. 10G).
+# Print the configured cache size (sccache syntax, e.g. 25G).
 ns_cache_size() {
   local size=${NSESSION_BUILD_CACHE_SIZE:-$NSESSION_BUILD_CACHE_DEFAULT_SIZE}
   case $size in
     ''|*[!0-9KMGTPkmgtp]*) return 1 ;;
   esac
   printf '%s\n' "$size"
+}
+
+# Convert an sccache size string (e.g. 25G, 512M, 1024K, or bytes) to KiB.
+ns_cache_size_to_kb() {
+  local raw=${1:-}
+  [ -n "$raw" ] || return 1
+  awk -v s="$raw" 'BEGIN {
+    if (s ~ /^[0-9]+[Kk]$/) { n = substr(s, 1, length(s)-1) + 0; printf "%.0f\n", n; exit 0 }
+    if (s ~ /^[0-9]+[Mm]$/) { n = substr(s, 1, length(s)-1) + 0; printf "%.0f\n", n * 1024; exit 0 }
+    if (s ~ /^[0-9]+[Gg]$/) { n = substr(s, 1, length(s)-1) + 0; printf "%.0f\n", n * 1024 * 1024; exit 0 }
+    if (s ~ /^[0-9]+[Tt]$/) { n = substr(s, 1, length(s)-1) + 0; printf "%.0f\n", n * 1024 * 1024 * 1024; exit 0 }
+    if (s ~ /^[0-9]+[Pp]$/) { n = substr(s, 1, length(s)-1) + 0; printf "%.0f\n", n * 1024 * 1024 * 1024 * 1024; exit 0 }
+    if (s ~ /^[0-9]+$/)     { n = s + 0; printf "%.0f\n", n / 1024; exit 0 }
+    exit 1
+  }'
 }
 
 # Print the incremental policy: 1 (default, non-incremental units shared),

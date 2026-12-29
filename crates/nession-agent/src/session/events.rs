@@ -1290,38 +1290,95 @@ impl SessionEventProducer {
                         provenance: SessionEventProvenance::Native,
                     };
                     let attention_ref = format!("{provider_id}:{blocker_key}");
-                    let next_blocker = TrackedBlocker {
-                        attention_ref: attention_ref.clone(),
-                        reason,
-                        severity,
-                        title: title.clone(),
-                        summary: summary.clone(),
-                        reference: reference.clone(),
-                    };
-                    let blocker_changed =
-                        tracked.open_blockers.get(&blocker_key) != Some(&next_blocker);
-                    if blocker_changed {
-                        tracked.open_blockers.insert(blocker_key, next_blocker);
-                        drafts.push(SessionEventDraft {
-                            session_name: session_name.to_string(),
-                            instance_id: instance_id.to_string(),
-                            server_instance_id: None,
-                            native_session_id: None,
-                            event_type: SessionEventType::AttentionRequired,
-                            source: source.clone(),
-                            execution_ref: execution_ref.clone(),
-                            correlation_id: None,
-                            causation_id: None,
-                            occurred_at_ms: now_ms,
-                            detail: SessionEventDetail::AttentionRequired {
-                                attention_ref,
-                                reason,
-                                severity,
-                                title,
-                                summary,
-                                reference,
-                            },
+                    let is_canonical_perm = blocker_key.starts_with("perm:");
+                    let provider_raw_perm_prefix = format!("{provider_id}:perm:");
+                    let is_legacy_perm = blocker_key.starts_with(&provider_raw_perm_prefix);
+                    let is_generic_wait = blocker_key == "permission_required"
+                        || blocker_key == "input_required"
+                        || is_legacy_perm;
+                    if is_canonical_perm {
+                        // Canonical structured/correlated permission supersedes
+                        // paired generic runtime-wait and raw provider-host
+                        // markers for the same (instance, provider) so only one
+                        // actionable row shows (#5755).
+                        let superseded_keys: Vec<String> = tracked
+                            .open_blockers
+                            .iter()
+                            .filter(|(k, b)| {
+                                (*k == "permission_required"
+                                    || *k == "input_required"
+                                    || k.starts_with(&provider_raw_perm_prefix))
+                                    && b.attention_ref
+                                        .strip_prefix(&provider_id)
+                                        .is_some_and(|rest| rest.starts_with(':'))
+                            })
+                            .map(|(k, _)| k.clone())
+                            .collect();
+                        for old_key in superseded_keys {
+                            if let Some(removed) = tracked.open_blockers.remove(&old_key) {
+                                drafts.push(SessionEventDraft {
+                                    session_name: session_name.to_string(),
+                                    instance_id: instance_id.to_string(),
+                                    server_instance_id: None,
+                                    native_session_id: None,
+                                    event_type: SessionEventType::AttentionResolved,
+                                    source: source.clone(),
+                                    execution_ref: execution_ref.clone(),
+                                    correlation_id: None,
+                                    causation_id: None,
+                                    occurred_at_ms: now_ms,
+                                    detail: SessionEventDetail::AttentionResolved {
+                                        attention_ref: removed.attention_ref,
+                                        status: SessionAttentionStatus::Resolved,
+                                        reason: Some(
+                                            "superseded_by_canonical_permission".to_string(),
+                                        ),
+                                    },
+                                });
+                            }
+                        }
+                    }
+                    let suppressed_by_canonical = is_generic_wait
+                        && tracked.open_blockers.iter().any(|(k, b)| {
+                            k.starts_with("perm:")
+                                && b.attention_ref
+                                    .strip_prefix(&provider_id)
+                                    .is_some_and(|rest| rest.starts_with(':'))
                         });
+                    if !suppressed_by_canonical {
+                        let next_blocker = TrackedBlocker {
+                            attention_ref: attention_ref.clone(),
+                            reason,
+                            severity,
+                            title: title.clone(),
+                            summary: summary.clone(),
+                            reference: reference.clone(),
+                        };
+                        let blocker_changed =
+                            tracked.open_blockers.get(&blocker_key) != Some(&next_blocker);
+                        if blocker_changed {
+                            tracked.open_blockers.insert(blocker_key, next_blocker);
+                            drafts.push(SessionEventDraft {
+                                session_name: session_name.to_string(),
+                                instance_id: instance_id.to_string(),
+                                server_instance_id: None,
+                                native_session_id: None,
+                                event_type: SessionEventType::AttentionRequired,
+                                source: source.clone(),
+                                execution_ref: execution_ref.clone(),
+                                correlation_id: None,
+                                causation_id: None,
+                                occurred_at_ms: now_ms,
+                                detail: SessionEventDetail::AttentionRequired {
+                                    attention_ref,
+                                    reason,
+                                    severity,
+                                    title,
+                                    summary,
+                                    reference,
+                                },
+                            });
+                        }
                     }
                     if tracked.execution != Some(SessionExecutionState::Waiting)
                         || tracked.provider_id.as_deref() != Some(provider_id.as_str())
@@ -1636,6 +1693,67 @@ impl SessionEventProducer {
                 now_ms,
             );
         }
+    }
+
+    /// Resolve a single targeted attention blocker by `(instance_id,
+    /// provider_id, blocker_key)` without closing unrelated open blockers on
+    /// the same Session (#5755).
+    #[allow(clippy::too_many_arguments)]
+    pub fn resolve_attention_blocker(
+        &self,
+        session_name: &str,
+        instance_id: &str,
+        provider_id: &str,
+        blocker_key: &str,
+        status: SessionAttentionStatus,
+        reason: &str,
+        now_ms: i64,
+    ) {
+        if session_name.trim().is_empty() || instance_id.trim().is_empty() {
+            return;
+        }
+        let draft = {
+            let mut map = self
+                .instances
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(tracked) = map.get_mut(instance_id) else {
+                return;
+            };
+            let matches_provider = tracked.open_blockers.get(blocker_key).is_some_and(|b| {
+                b.attention_ref
+                    .strip_prefix(provider_id)
+                    .is_some_and(|rest| rest.starts_with(':'))
+            });
+            if !matches_provider {
+                return;
+            }
+            let Some(removed) = tracked.open_blockers.remove(blocker_key) else {
+                return;
+            };
+            SessionEventDraft {
+                session_name: session_name.to_string(),
+                instance_id: instance_id.to_string(),
+                server_instance_id: None,
+                native_session_id: None,
+                event_type: SessionEventType::AttentionResolved,
+                source: SessionEventSource {
+                    kind: SessionEventSourceKind::Provider,
+                    provider_id: Some(provider_id.to_string()),
+                    provenance: SessionEventProvenance::Native,
+                },
+                execution_ref: None,
+                correlation_id: None,
+                causation_id: None,
+                occurred_at_ms: now_ms,
+                detail: SessionEventDetail::AttentionResolved {
+                    attention_ref: removed.attention_ref,
+                    status,
+                    reason: Some(reason.to_string()),
+                },
+            }
+        };
+        let _ = self.outbox.enqueue(draft);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2229,5 +2347,136 @@ mod tests {
             }
             other => panic!("unexpected detail: {other:?}"),
         }
+    }
+
+    #[test]
+    fn canonical_permission_supersedes_generic_and_legacy_markers_and_resolves_independently() {
+        let outbox = SessionEventOutbox::in_memory("agent-1");
+        let producer = SessionEventProducer::new(Arc::clone(&outbox));
+
+        // 1. Generic runtime wait and raw legacy host marker arrive first.
+        producer.observe_native_workload(
+            "work",
+            INST_1,
+            NativeWorkloadObservation::HumanBlocker {
+                source_kind: SessionEventSourceKind::Provider,
+                provider_id: "agy".into(),
+                blocker_key: "permission_required".into(),
+                reason: SessionAttentionReason::Approval,
+                severity: SessionAttentionSeverity::Urgent,
+                title: "agy requires attention".into(),
+                summary: "Runtime waiting".into(),
+                reference: None,
+                execution_ref: None,
+            },
+            100,
+        );
+        producer.observe_native_workload(
+            "work",
+            INST_1,
+            NativeWorkloadObservation::HumanBlocker {
+                source_kind: SessionEventSourceKind::Provider,
+                provider_id: "agy".into(),
+                blocker_key: "agy:perm:rpc-1".into(),
+                reason: SessionAttentionReason::Approval,
+                severity: SessionAttentionSeverity::Urgent,
+                title: "AGY permission required".into(),
+                summary: "raw host marker".into(),
+                reference: Some("rpc-1".into()),
+                execution_ref: None,
+            },
+            101,
+        );
+
+        // 2. Canonical `perm:<ref>` arrives -> closes both redundant markers.
+        producer.observe_native_workload(
+            "work",
+            INST_1,
+            NativeWorkloadObservation::HumanBlocker {
+                source_kind: SessionEventSourceKind::Provider,
+                provider_id: "agy".into(),
+                blocker_key: "perm:perm-aaa".into(),
+                reason: SessionAttentionReason::Approval,
+                severity: SessionAttentionSeverity::Urgent,
+                title: "agy permission required".into(),
+                summary: "Run cargo check".into(),
+                reference: Some("perm-aaa".into()),
+                execution_ref: None,
+            },
+            102,
+        );
+        // 3. Second distinct canonical permission remains independent.
+        producer.observe_native_workload(
+            "work",
+            INST_1,
+            NativeWorkloadObservation::HumanBlocker {
+                source_kind: SessionEventSourceKind::Provider,
+                provider_id: "agy".into(),
+                blocker_key: "perm:perm-bbb".into(),
+                reason: SessionAttentionReason::Approval,
+                severity: SessionAttentionSeverity::Urgent,
+                title: "agy permission required".into(),
+                summary: "Edit file".into(),
+                reference: Some("perm-bbb".into()),
+                execution_ref: None,
+            },
+            103,
+        );
+        // Drain initial events first so the duplicate check below only sees
+        // newly emitted events (next_ready_batch marks claimed events in-flight).
+        let initial_events = outbox.next_ready_batch(100);
+        let resolved_refs: Vec<String> = initial_events
+            .iter()
+            .filter_map(|e| match &e.detail {
+                SessionEventDetail::AttentionResolved { attention_ref, .. } => {
+                    Some(attention_ref.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(resolved_refs.contains(&"agy:permission_required".to_string()));
+        assert!(resolved_refs.contains(&"agy:agy:perm:rpc-1".to_string()));
+
+        // 4. Duplicate generic marker arriving while canonical is open is suppressed.
+        producer.observe_native_workload(
+            "work",
+            INST_1,
+            NativeWorkloadObservation::HumanBlocker {
+                source_kind: SessionEventSourceKind::Provider,
+                provider_id: "agy".into(),
+                blocker_key: "permission_required".into(),
+                reason: SessionAttentionReason::Approval,
+                severity: SessionAttentionSeverity::Urgent,
+                title: "duplicate wait".into(),
+                summary: "should be suppressed".into(),
+                reference: None,
+                execution_ref: None,
+            },
+            104,
+        );
+        assert!(outbox.next_ready_batch(100).is_empty());
+
+        // 5. Targeted resolve closes ONLY perm-aaa, leaving perm-bbb open.
+        producer.resolve_attention_blocker(
+            "work",
+            INST_1,
+            "agy",
+            "perm:perm-aaa",
+            SessionAttentionStatus::Resolved,
+            "permission_responded",
+            105,
+        );
+        let after_target = outbox.next_ready_batch(100);
+        let final_resolved: Vec<String> = after_target
+            .iter()
+            .filter_map(|e| match &e.detail {
+                SessionEventDetail::AttentionResolved { attention_ref, .. } => {
+                    Some(attention_ref.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(final_resolved.contains(&"agy:perm:perm-aaa".to_string()));
+        assert!(!final_resolved.contains(&"agy:perm:perm-bbb".to_string()));
     }
 }
