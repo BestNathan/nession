@@ -67,21 +67,8 @@ export async function verifyMcpAppsWorkspace(page: Page) {
         outcome: 'ok', agent_id: agent.agent_id, chrome_id: 'fixture', instance_id: 'generation',
         remote_control: {
           supported: true, opt_in_enabled: true, chrome_permissions_ready: true, default_profile: true,
-          readiness: 'ready', policy_revision: 1, active_policy_count: 1, pending_request_count: 1, owned_tab_count: 0,
+          readiness: 'ready', domain_allowlist_enabled: true, allowed_domains: ['github.com', 'docs.example'], owned_tab_count: 1,
         },
-        policies: [{
-          policy_id: 'pol-1', principal_id: 'authenticated_owner', chrome_id: 'fixture',
-          origin: 'https://docs.example', scope: 'read_only', decision: 'always_allow',
-          policy_revision: 1, created_at_ms: 1000, updated_at_ms: 1000,
-        }],
-        requests: [{
-          auth_request_id: 'req-5712', nonce: 'nonce-5712', principal_id: 'authenticated_owner',
-          agent_id: agent.agent_id, chrome_id: 'fixture', instance_id: 'generation',
-          origin: 'https://fixture.example', purpose: 'Read PR checks', scope: 'read_and_navigate',
-          task_id: 'task-5712', status: 'pending', policy_revision: 1, created_at_ms: 1000, expires_at_ms: 9999999999999,
-          handoff_url_path: '/workspace?tool=chrome&chrome_id=fixture&auth_request_id=req-5712',
-        }],
-        audit: [],
       } }
       if (name.endsWith('list_agents')) return { content: [], structuredContent: { agents: state.variant === 'empty' ? [] : [agent] } }
       if (name.endsWith('list_sessions')) return { content: [], structuredContent: state.variant === 'empty' ? { sessions: [], stale_agents: [] }
@@ -263,8 +250,10 @@ export async function verifyMcpAppsWorkspace(page: Page) {
   await load('chrome-auth', { account_id: 'fixture-host-only' })
   await expect(host.getByRole('heading', { name: 'Browser authorization', exact: true })).toBeVisible()
   await expect(host.getByText('Readiness: ready')).toBeVisible()
-  await expect(host.getByText('/workspace?tool=chrome&chrome_id=fixture&auth_request_id=req-5712')).toBeVisible()
-  await expect(host.getByText('https://docs.example · read_only')).toBeVisible()
+  await expect(host.getByText('Default profile: yes · Owned background tabs: 1')).toBeVisible()
+  await expect(host.getByText('Domain allowlist: 2 allowed')).toBeVisible()
+  await expect(host.getByText('github.com')).toBeVisible()
+  await expect(host.getByText('docs.example')).toBeVisible()
   for (const label of ['Allow once', 'Always allow', 'Deny', 'Revoke']) {
     await expect(host.getByRole('button', { name: label })).toHaveCount(0)
   }

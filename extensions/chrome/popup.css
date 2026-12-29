@@ -24,5 +24,13 @@ form button, .actions { margin-top: 12px; }
 .remote-access { margin-top: 12px; padding-top: 10px; border-top: 1px solid color-mix(in srgb, CanvasText 18%, transparent); }
 .checkbox-row { display: flex; align-items: flex-start; gap: 8px; margin-top: 6px; cursor: pointer; }
 .checkbox-row input[type="checkbox"] { width: auto; min-height: auto; margin: 3px 0 0; }
+.domain-allowlist { margin-top: 8px; padding: 8px; border: 1px solid color-mix(in srgb, CanvasText 15%, transparent); border-radius: 6px; }
+.domain-add-row { display: flex; gap: 6px; margin-bottom: 6px; }
+.domain-add-row input { flex: 1; min-width: 0; }
+.domain-add-row button { margin-top: 0; flex-shrink: 0; }
+.domain-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; max-height: 140px; overflow-y: auto; }
+.domain-item { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-family: ui-monospace, monospace; font-size: 12px; }
+.domain-item span { min-width: 0; overflow-wrap: anywhere; }
+.domain-item button { min-height: 24px; padding: 0 8px; font-size: 12px; flex-shrink: 0; }
 .muted { font-size: 12px; opacity: 0.78; margin-top: 6px; }
 #result:not(:empty) { margin-top: 8px; }

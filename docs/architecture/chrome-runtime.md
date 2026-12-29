@@ -2,10 +2,10 @@
 
 Chrome is an Agent-local capability. The Agent composes one Chrome manager and
 one extension in the existing Protocol Kernel manifest. Availability changes
-with the local browser and connection state. The 31 `chrome.*` v1 contracts
-(7 lifecycle + 20 automation/lease/view-stream/event + 4 remote authorization
-contracts) and 25 Agent-routed `nession_chrome_*` MCP tools remain registered
-for the lifetime of the manager so neither the protocol manifest nor the MCP
+with the local browser and connection state. The 28 `chrome.*` v1 contracts
+(7 lifecycle + 20 automation/lease/view-stream/event + `chrome.auth-status`)
+and 24 active Agent-routed `nession_chrome_*` MCP tools remain registered for
+the lifetime of the manager so neither the protocol manifest nor the MCP
 catalog churns when Chrome goes online or offline. Chrome creates no Session,
 Agent registration, or public endpoint.
 
@@ -33,41 +33,55 @@ handles:
   depth-1 latest-frame streams (`screencast` on Managed CDP; explicitly labeled
   `screenshot_refresh` on Paired Extension) with `dropped_frames` accounting so
   slow consumers never block control commands.
-- **MCP integration**: `ChromeTools` contributes 25 `nession_chrome_*` tools
-  with conservative read-only/destructive/open-world annotations in
+- **MCP integration**: `ChromeTools` contributes 24 active `nession_chrome_*`
+  tools with conservative read-only/destructive/open-world annotations in
   `crates/nession-mcp/src/annotations.rs` and canonical schemas in
   `crates/nession-mcp/catalog/mcp-owner-contracts.v1.json`.
   `nession_chrome_screenshot` emits a native MCP image content block with no
   `image_b64` in `structuredContent`; `nession_chrome_snapshot` redacts
-  password inputs. Approval and revocation (`chrome.auth-decide`,
-  `chrome.auth-revoke`) are never exposed as MCP tools.
+  password inputs. `nession_chrome_auth_request` is retired as a tombstone in
+  `crates/nession-mcp/catalog/mcp-tool-lifecycle.v1.json` (#5767).
 
-## Browser-level remote authorization & background owned tabs (#5712)
+## Extension-owned remote access & optional domain allowlist (#5767)
 
-Paired External profiles keep the minimal MV3 permission set (`activeTab`,
-`debugger`, `nativeMessaging`, `storage`) with no `tabs` permission and no
-`host_permissions`. Remote background tabs require explicit one-time local
-opt-in (`Allow AI to use this browser remotely`, default OFF) plus a valid
-pairing and active Chrome permissions (`local_setup_required` otherwise).
+Superseding #5712's secondary per-origin approval handoff (`chrome.auth-request`
+/ `chrome.auth-decide` / `chrome.auth-revoke`), paired External profiles keep
+the minimal MV3 permission set (`activeTab`, `debugger`, `nativeMessaging`,
+`storage`) with no `tabs` permission and no `host_permissions`. Remote
+background tabs are authorized directly by the local opt-in toggle
+(`Allow AI to use this browser remotely`, default OFF) plus a valid pairing and
+active Chrome permissions (`local_setup_required` otherwise).
 
+- **Optional domain allowlist (`domain_allowlist_enabled`, default `false`)**:
+  - When OFF (`false`): allows any valid `http` / `https` domain and normal
+    `http` / `https` cross-origin redirects. Still strictly forbids
+    `chrome://`, `file://`, `javascript:`, `data:`, `about:blank`, and URL
+    userinfo credentials (`chrome_url_userinfo_forbidden`).
+  - When ON (`true`): allows only normalized entries in `allowed_domains` (max
+    128) and all their subdomains using strict dot-boundary checking
+    (`host == domain || host.endsWith('.' + domain)` — `notgithub.com` never
+    matches `github.com`). IP literals match exact host only. Empty allowlist
+    fails closed.
+  - Both `domain_allowlist_enabled` and `allowed_domains` persist in
+    `chrome.storage.local`, sync to the local Agent via `Attach` / `Inventory`,
+    and are enforced fail-closed (`chrome_domain_not_allowed`) in both
+    `crates/nession-chrome` and `extensions/chrome` on `tab_open`, `navigate`,
+    history steps, and `Page.frameNavigated` redirects (detaching immediately
+    on disallowed redirect).
 - **Owned vs Manual tabs**: `owned` background tabs are opened inactive
   (`active: false`), capped at 8 concurrent tabs per profile, bounded by a
-  server-enforced expiry reaper, and governed by CDP `Page.getFrameTree` /
-  `Page.frameNavigated` origin-drift detection (cross-origin 302 redirects and
-  forbidden schemes detach immediately). `tab_activate` is refused on owned
-  tabs so AI never steals foreground focus. Existing unshared user tabs remain
-  private and are never auto-closed. Manual tabs keep page-scoped `activeTab`
+  server-enforced expiry reaper (15 min), and refuse `tab_activate` so AI never
+  steals foreground focus. Turning `opt_in_enabled` off immediately detaches all
+  owned tabs; tightening the allowlist immediately detaches any owned tab
+  outside the new list. Existing unshared user tabs remain private and are
+  never enumerated, read, or closed. Manual tabs keep page-scoped `activeTab`
   grants and `tabs.onUpdated` revocation.
-- **Authorization protocol & human-only decisions**: `chrome.auth-status`,
-  `chrome.auth-request`, `chrome.auth-decide`, and `chrome.auth-revoke` persist
-  origin-scoped policies (`allow_once`, `always_allow`, `deny`), monotonic
-  `policy_revision`, and redacted audit entries in `remote-auth.json` (`0600`,
-  atomic write). The Server overwrites `authenticated_principal` on relayed
-  auth calls from the authenticated client session.
-- **MCP split**: MCP exposes only `nession_chrome_auth_status` and
-  `nession_chrome_auth_request`. Pending requests return a workspace
-  `handoff_url_path`; the `chrome-auth` MCP App displays readiness, policies,
-  and handoff links with zero self-approval buttons.
+- **Read-only status projection**: `chrome.auth-status` (MCP tool
+  `nession_chrome_auth_status` and the `chrome-auth` MCP App) projects only
+  `readiness`, `default_profile`, `owned_tab_count`, `domain_allowlist_enabled`,
+  and `allowed_domains` with no pending-approval queue or decision controls.
+  The Server relay no longer stamps `browser_client_id` as
+  `authenticated_principal` on Chrome messages.
 
 ## Identity and attachment
 

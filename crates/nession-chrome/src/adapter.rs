@@ -48,6 +48,12 @@ pub fn validate_navigable_url(raw: &str) -> Result<(String, String), Fault> {
             "chrome_forbidden_url_scheme",
         ));
     }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(Fault::new(
+            Code::PermissionDenied,
+            "chrome_url_userinfo_forbidden",
+        ));
+    }
     let origin = parsed.origin().ascii_serialization();
     if origin == "null" {
         return Err(Fault::new(
@@ -157,14 +163,10 @@ pub enum ExternalTabCommand {
     OpenOwnedTab {
         local_id: uuid::Uuid,
         url: String,
-        allowed_origin: String,
         access: ChromeTabAccess,
     },
     CloseOwnedTab {
         local_id: uuid::Uuid,
-    },
-    RevokeOriginTabs {
-        origin: String,
     },
     TabActivate {
         local_id: uuid::Uuid,
@@ -239,9 +241,6 @@ pub enum ExternalTabReply {
     },
     OwnedTabClosed {
         closed: bool,
-    },
-    OriginTabsRevoked {
-        detached_count: u32,
     },
     Action(AdapterActionOutcome),
     Snapshot(AdapterSnapshot),

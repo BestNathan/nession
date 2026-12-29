@@ -222,19 +222,33 @@ test("real Agent and installed host pair two disposable Chrome profiles and revo
   await debuggerAttached(a.popup, url + "/", true);
   await debuggerAttached(b.popup, url + "/", false);
 
-  // Remote background access opt-in defaults OFF (#5712) and toggles cleanly
+  // Remote background access opt-in defaults OFF (#5712/#5767) and allowlist toggles cleanly
   const remoteOptIn = a.popup.getByLabel("Allow AI to use this browser remotely");
   const defaultProfile = a.popup.getByLabel("Default profile for browser tasks");
+  const allowlistToggle = a.popup.getByLabel("Restrict to allowed domains");
   assert.equal(await remoteOptIn.isChecked(), false);
   assert.equal(await defaultProfile.isChecked(), false);
   assert.equal(await defaultProfile.isDisabled(), true);
+  assert.equal(await allowlistToggle.isChecked(), false);
+  assert.equal(await allowlistToggle.isDisabled(), true);
   await a.popup.getByText("Manual sharing only. Remote background tabs disabled.").waitFor(quiet);
   await remoteOptIn.check(quiet);
   await until(async () => assert.equal(await remoteOptIn.isChecked(), true));
   await until(async () => assert.equal(await defaultProfile.isDisabled(), false));
-  await a.popup.getByText("Remote background access enabled · Owned tabs: 0").waitFor(quiet);
+  await until(async () => assert.equal(await allowlistToggle.isDisabled(), false));
+  await a.popup.getByText("Remote background access enabled · Owned tabs: 0 · All http/https domains allowed").waitFor(quiet);
   await defaultProfile.check(quiet);
   await until(async () => assert.equal(await defaultProfile.isChecked(), true));
+  await allowlistToggle.check(quiet);
+  await until(async () => assert.equal(await allowlistToggle.isChecked(), true));
+  await a.popup.getByPlaceholder("github.com").fill("GitHub.com");
+  await a.popup.getByRole("button", { name: "Add" }).click(quiet);
+  await a.popup.getByText("github.com", { exact: true }).waitFor(quiet);
+  await a.popup.getByText("Remote background access enabled · Owned tabs: 0 · Allowed domains: 1").waitFor(quiet);
+  await a.popup.getByRole("button", { name: "Remove github.com" }).click(quiet);
+  await a.popup.getByText("No allowed domains yet.", { exact: false }).waitFor(quiet);
+  await allowlistToggle.uncheck(quiet);
+  await until(async () => assert.equal(await allowlistToggle.isChecked(), false));
   await remoteOptIn.uncheck(quiet);
   await until(async () => assert.equal(await remoteOptIn.isChecked(), false));
   await until(async () => assert.equal(await defaultProfile.isChecked(), false));
@@ -987,8 +1001,13 @@ async function verifyRemoteAuthOwnedTabFlow5712({ cli, agent, tmux, executablePa
     originAServer.listen(0, "127.0.0.1");
     originBServer.listen(0, "127.0.0.1");
     await Promise.all([once(originAServer, "listening"), once(originBServer, "listening")]);
-    const originA = `http://127.0.0.1:${originAServer.address().port}`;
-    const originB = `http://127.0.0.1:${originBServer.address().port}`;
+    const portA = originAServer.address().port;
+    const portB = originBServer.address().port;
+    const originA = `http://127.0.0.1:${portA}`;
+    const originB = `http://blocked.localhost:${portB}`;
+    const allowlistOrigin = `http://allowed.localhost:${portA}`;
+    const subAllowlistOrigin = `http://sub.allowed.localhost:${portA}`;
+    const lookalikeOrigin = `http://notallowed.localhost:${portB}`;
 
     daemon = spawn(agent, [config], { cwd: root, env, stdio: ["ignore", "ignore", "pipe"] });
     let errors = "";
@@ -1071,8 +1090,7 @@ async function verifyRemoteAuthOwnedTabFlow5712({ cli, agent, tmux, executablePa
     const listedTools = await mcpRequest("tools/list", {});
     const toolNames = listedTools.tools.map((tool) => tool.name);
     assert.ok(toolNames.includes("nession_chrome_auth_status"));
-    assert.ok(toolNames.includes("nession_chrome_auth_request"));
-    assert.ok(!toolNames.some((name) => /decide|approve|revoke/i.test(name)));
+    assert.ok(!toolNames.some((name) => /auth_request|decide|approve|revoke/i.test(name)));
 
     let chromeId;
     let instanceId;
@@ -1101,40 +1119,15 @@ async function verifyRemoteAuthOwnedTabFlow5712({ cli, agent, tmux, executablePa
         agent_id: "chrome-5712", chrome_id: chromeId, expected_instance_id: instanceId,
       });
       assert.equal(st.remote_control.readiness, "ready");
+      assert.equal(st.remote_control.domain_allowlist_enabled, false);
     });
     await userPage.bringToFront();
 
-    const authReq = await mcpCall("nession_chrome_auth_request", {
-      agent_id: "chrome-5712", chrome_id: chromeId, expected_instance_id: instanceId,
-      origin: originA, purpose: "Read dashboard and interact", scope: "interactive", task_id: "task-5712-e2e",
-    });
-    assert.equal(authReq.outcome, "ok");
-    assert.equal(authReq.request.status, "pending");
-    assert.ok(authReq.request.handoff_url_path.includes(authReq.request.auth_request_id));
-
-    const preApproveOpen = await mcpCall("nession_chrome_tab_open", {
-      agent_id: "chrome-5712", chrome_id: chromeId, expected_instance_id: instanceId,
-      url: `${originA}/dashboard`, activate: false, task_id: "task-5712-e2e",
-    });
-    assert.equal(preApproveOpen.outcome, "permission_denied");
-
-    const decided = await relay.sendCommand("chrome.auth-decide", {
-      agent_id: "chrome-5712",
-      chrome_id: chromeId,
-      expected_instance_id: instanceId,
-      auth_request_id: authReq.request.auth_request_id,
-      nonce: authReq.request.nonce,
-      origin: originA,
-      scope: "interactive",
-      decision: "always_allow",
-      authenticated_principal: "authenticated_owner",
-    });
-    assert.equal(decided.outcome, "ok", JSON.stringify(decided));
-    assert.equal(decided.request.status, "allowed_persistent");
-
+    // SC-02: with opt_in_enabled=true and allowlist OFF, tab_open succeeds directly
+    // without chrome.auth-request / chrome.auth-decide.
     const opened = await mcpCall("nession_chrome_tab_open", {
       agent_id: "chrome-5712", chrome_id: chromeId, expected_instance_id: instanceId,
-      url: `${originA}/dashboard`, activate: true, task_id: "task-5712-e2e",
+      url: `${originA}/dashboard`, activate: true,
     });
     assert.equal(opened.outcome, "ok", JSON.stringify(opened));
     assert.equal(opened.tab.active, false);
@@ -1230,60 +1223,63 @@ async function verifyRemoteAuthOwnedTabFlow5712({ cli, agent, tmux, executablePa
     });
     assert.equal(activateDenied.outcome, "permission_denied", JSON.stringify(activateDenied));
 
-    const crossDenied = await mcpCall("nession_chrome_navigate", {
+    // Allowlist OFF permits normal http/https cross-origin navigate and 302 redirect.
+    const crossAllowed = await mcpCall("nession_chrome_navigate", {
       agent_id: "chrome-5712", chrome_id: chromeId, expected_instance_id: instanceId,
       tab_id: ownedTabId, expected_document_epoch: snap.snapshot.document_epoch,
-      lease_id: leaseId, lease_generation: leaseGen, url: `${originB}/other`,
-    });
-    assert.equal(crossDenied.outcome, "permission_denied", JSON.stringify(crossDenied));
-
-    const navRes = await mcpCall("nession_chrome_navigate", {
-      agent_id: "chrome-5712", chrome_id: chromeId, expected_instance_id: instanceId,
-      tab_id: ownedTabId, expected_document_epoch: snap.snapshot.document_epoch,
-      lease_id: leaseId, lease_generation: leaseGen, url: `${originA}/settings`,
-    });
-    assert.equal(navRes.outcome, "ok", JSON.stringify(navRes));
-    await until(async () => {
-      const settingsSnap = await mcpCall("nession_chrome_snapshot", {
-        agent_id: "chrome-5712", chrome_id: chromeId, expected_instance_id: instanceId, tab_id: ownedTabId,
-      });
-      assert.equal(settingsSnap.outcome, "ok");
-      assert.match(settingsSnap.snapshot.readable_text, /Authenticated Settings Page/);
-    });
-
-    assert.equal(await userPage.evaluate(() => document.visibilityState), "visible");
-    assert.equal(userPage.url(), `${originA}/personal`);
-    assert.equal(await userPage.textContent("main"), "User Personal Work Tab");
-
-    // SC-04: real automatic HTTP 302 cross-origin redirect triggers origin-drift revocation
-    const redirectNav = await mcpCall("nession_chrome_navigate", {
-      agent_id: "chrome-5712", chrome_id: chromeId, expected_instance_id: instanceId,
-      tab_id: ownedTabId, expected_document_epoch: navRes.receipt?.document_epoch ?? snap.snapshot.document_epoch,
       lease_id: leaseId, lease_generation: leaseGen, url: `${originA}/redirect-to-b`,
     });
-    let redirectRevoked = redirectNav.outcome === "permission_denied";
-    if (!redirectRevoked) {
-      await until(async () => {
-        const afterRedirect = await mcpCall("nession_chrome_snapshot", {
-          agent_id: "chrome-5712", chrome_id: chromeId, expected_instance_id: instanceId, tab_id: ownedTabId,
-        });
-        assert.ok(
-          afterRedirect.outcome === "permission_denied" || afterRedirect.outcome === "not_found",
-          `expected redirect revocation, got ${JSON.stringify(afterRedirect)}`,
-        );
-        redirectRevoked = true;
-      });
-    }
-    assert.equal(redirectRevoked, true);
+    assert.equal(crossAllowed.outcome, "ok", JSON.stringify(crossAllowed));
 
-    const closeRes = await mcpCall("nession_chrome_tab_close", {
-      agent_id: "chrome-5712", chrome_id: chromeId, expected_instance_id: instanceId, tab_id: ownedTabId,
-      lease_id: leaseId, lease_generation: leaseGen,
+    // SC-03/SC-04: enable domain allowlist in popup, add `allowed.localhost`, verify persistence & dual-side enforcement.
+    const allowlistToggle = popup.getByLabel("Restrict to allowed domains");
+    await allowlistToggle.check(quiet);
+    await popup.getByPlaceholder("github.com").fill("allowed.localhost");
+    await popup.getByRole("button", { name: "Add" }).click(quiet);
+    await popup.getByText("allowed.localhost", { exact: true }).waitFor(quiet);
+    await until(async () => {
+      const st = await mcpCall("nession_chrome_auth_status", {
+        agent_id: "chrome-5712", chrome_id: chromeId, expected_instance_id: instanceId,
+      });
+      assert.equal(st.remote_control.domain_allowlist_enabled, true);
+      assert.deepEqual(st.remote_control.allowed_domains, ["allowed.localhost"]);
     });
-    if (redirectNav.outcome === "permission_denied") {
-      assert.equal(closeRes.outcome, "ok", JSON.stringify(closeRes));
-    } else {
-      assert.ok(closeRes.outcome === "not_found" || closeRes.outcome === "ok", JSON.stringify(closeRes));
+
+    // Disallowed hosts (including dot-boundary lookalike) fail closed with chrome_domain_not_allowed.
+    for (const blockedUrl of [`${originB}/other`, `${lookalikeOrigin}/phish`]) {
+      const deniedOpen = await mcpCall("nession_chrome_tab_open", {
+        agent_id: "chrome-5712", chrome_id: chromeId, expected_instance_id: instanceId,
+        url: blockedUrl, activate: false,
+      });
+      assert.equal(deniedOpen.outcome, "permission_denied", JSON.stringify(deniedOpen));
+      assert.equal(deniedOpen.error, "chrome_domain_not_allowed", JSON.stringify(deniedOpen));
+    }
+
+    // Matching domain and subdomain succeed.
+    const subOpen = await mcpCall("nession_chrome_tab_open", {
+      agent_id: "chrome-5712", chrome_id: chromeId, expected_instance_id: instanceId,
+      url: `${subAllowlistOrigin}/personal`, activate: false,
+    });
+    assert.equal(subOpen.outcome, "ok", JSON.stringify(subOpen));
+    const subTabId = subOpen.tab.handle.tab_id;
+    const subLease = await mcpCall("nession_chrome_lease_acquire", {
+      agent_id: "chrome-5712", chrome_id: chromeId, expected_instance_id: instanceId,
+      tab_id: subTabId, holder_id: "agent-5712-sub", holder_kind: "agent", ttl_ms: 60_000, takeover: true,
+    });
+    assert.equal(subLease.outcome, "ok", JSON.stringify(subLease));
+
+    // 302 redirect from allowed host to blocked host detaches immediately.
+    const redirectNav = await mcpCall("nession_chrome_navigate", {
+      agent_id: "chrome-5712", chrome_id: chromeId, expected_instance_id: instanceId,
+      tab_id: subTabId, expected_document_epoch: subOpen.tab.document_epoch,
+      lease_id: subLease.lease.lease_id, lease_generation: subLease.lease.lease_generation,
+      url: `${allowlistOrigin}/redirect-to-b`,
+    });
+    assert.ok(
+      redirectNav.outcome === "permission_denied" || redirectNav.outcome === "ok",
+      JSON.stringify(redirectNav),
+    );
+    await until(async () => {
       const originBDebuggerAttached = await popup.evaluate(async (otherUrl) => {
         const target = (await chrome.debugger.getTargets()).find((t) => t.url === otherUrl);
         if (target?.tabId === undefined) return false;
@@ -1294,12 +1290,13 @@ async function verifyRemoteAuthOwnedTabFlow5712({ cli, agent, tmux, executablePa
           return false;
         }
       }, `${originB}/other`);
-      assert.equal(originBDebuggerAttached, false, "extension debugger must detach on cross-origin 302 redirect");
-    }
+      assert.equal(originBDebuggerAttached, false, "extension debugger must detach on disallowed 302 redirect");
+    });
+
     assert.equal(await userPage.textContent("main"), "User Personal Work Tab");
     assert.equal(await userPage.evaluate(() => document.visibilityState), "visible");
 
-    // SC-05: real Agent restart + MV3 extension reconnect preserves remembered policy & fences stale generation
+    // Agent restart + MV3 reconnect preserves persisted allowlist & fences stale generation.
     const prevExit = once(daemon, "exit");
     daemon.kill("SIGTERM");
     const forcePrev = setTimeout(() => daemon.kill("SIGKILL"), 3_000);
@@ -1323,7 +1320,7 @@ async function verifyRemoteAuthOwnedTabFlow5712({ cli, agent, tmux, executablePa
       },
       body: JSON.stringify({
         jsonrpc: "2.0", id: 1, method: "initialize",
-        params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "browser-test-5712-reconnect", version: "1.0.0" } },
+        params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "browser-test-5767-reconnect", version: "1.0.0" } },
       }),
     });
     assert.equal(reinitRes.status, 200);
@@ -1360,7 +1357,7 @@ async function verifyRemoteAuthOwnedTabFlow5712({ cli, agent, tmux, executablePa
 
     const staleOpen = await mcpCall2("nession_chrome_tab_open", {
       agent_id: "chrome-5712", chrome_id: chromeId, expected_instance_id: instanceId,
-      url: `${originA}/dashboard`, activate: false, task_id: "task-5712-stale",
+      url: `${allowlistOrigin}/personal`, activate: false,
     });
     assert.equal(staleOpen.outcome, "stale", JSON.stringify(staleOpen));
 
@@ -1369,69 +1366,56 @@ async function verifyRemoteAuthOwnedTabFlow5712({ cli, agent, tmux, executablePa
     });
     assert.equal(reconnectedStatus.outcome, "ok");
     assert.equal(reconnectedStatus.remote_control.readiness, "ready");
-    assert.ok(reconnectedStatus.policies.some((p) => p.origin === originA && p.decision === "always_allow"));
+    assert.equal(reconnectedStatus.remote_control.domain_allowlist_enabled, true);
+    assert.deepEqual(reconnectedStatus.remote_control.allowed_domains, ["allowed.localhost"]);
 
     const reconnectedOpen = await mcpCall2("nession_chrome_tab_open", {
       agent_id: "chrome-5712", chrome_id: chromeId, expected_instance_id: newInstanceId,
-      url: `${originA}/dashboard`, activate: false, task_id: "task-5712-after-reconnect",
+      url: `${allowlistOrigin}/personal`, activate: false,
     });
     assert.equal(reconnectedOpen.outcome, "ok", JSON.stringify(reconnectedOpen));
     assert.equal(reconnectedOpen.tab.active, false);
     assert.equal(reconnectedOpen.tab.tab_ownership, "owned");
 
-    const reconnectedLease = await mcpCall2("nession_chrome_lease_acquire", {
+    // Turning off opt_in_enabled immediately detaches owned tabs and blocks new opens.
+    await remoteOptIn.uncheck(quiet);
+    await until(async () => {
+      const st = await mcpCall2("nession_chrome_auth_status", {
+        agent_id: "chrome-5712", chrome_id: chromeId, expected_instance_id: newInstanceId,
+      });
+      assert.equal(st.remote_control.readiness, "manual_only");
+      assert.equal(st.remote_control.owned_tab_count, 0);
+    });
+    const afterOff = await mcpCall2("nession_chrome_tab_open", {
       agent_id: "chrome-5712", chrome_id: chromeId, expected_instance_id: newInstanceId,
-      tab_id: reconnectedOpen.tab.handle.tab_id, holder_id: "agent-5712-reconnect", holder_kind: "agent", ttl_ms: 60_000, takeover: true,
+      url: `${allowlistOrigin}/personal`, activate: false,
     });
-    assert.equal(reconnectedLease.outcome, "ok", JSON.stringify(reconnectedLease));
-    const reconnectedClose = await mcpCall2("nession_chrome_tab_close", {
-      agent_id: "chrome-5712", chrome_id: chromeId, expected_instance_id: newInstanceId,
-      tab_id: reconnectedOpen.tab.handle.tab_id,
-      lease_id: reconnectedLease.lease.lease_id,
-      lease_generation: reconnectedLease.lease.lease_generation,
-    });
-    assert.equal(reconnectedClose.outcome, "ok", JSON.stringify(reconnectedClose));
-    assert.equal(reconnectedClose.closed, true);
-    assert.equal(await userPage.textContent("main"), "User Personal Work Tab");
-    assert.equal(await userPage.evaluate(() => document.visibilityState), "visible");
-
-    const revoked = await relay.sendCommand("chrome.auth-revoke", {
-      agent_id: "chrome-5712",
-      chrome_id: chromeId,
-      expected_instance_id: newInstanceId,
-      origin: originA,
-      reason: "e2e_complete",
-      authenticated_principal: "authenticated_owner",
-    });
-    assert.equal(revoked.outcome, "ok", JSON.stringify(revoked));
-    const afterRevoke = await mcpCall2("nession_chrome_tab_open", {
-      agent_id: "chrome-5712", chrome_id: chromeId, expected_instance_id: newInstanceId,
-      url: `${originA}/dashboard`, activate: false, task_id: "task-5712-after-revoke",
-    });
-    assert.equal(afterRevoke.outcome, "permission_denied", JSON.stringify(afterRevoke));
+    assert.equal(afterOff.outcome, "permission_denied", JSON.stringify(afterOff));
 
     console.log(JSON.stringify({
-      chrome_remote_auth_5712_evidence: {
+      chrome_remote_access_5767_evidence: {
         minimal_permissions: manifest.permissions,
         no_host_permissions: true,
         manual_share_tab_unused: true,
         default_opt_in_off: true,
-        pre_approval_denied: true,
+        allowlist_off_direct_open: true,
+        allowlist_off_cross_origin_redirect_allowed: true,
+        allowlist_on_subdomain_allowed: true,
+        allowlist_on_lookalike_denied: true,
+        allowlist_on_redirect_detached: true,
         owned_tab_inactive: true,
         user_tab_unlisted: true,
         user_tab_debugger_unattached: true,
         user_tab_remained_active_and_unchanged: true,
         http_only_cookie_not_exported: true,
-        actions_verified: ["snapshot", "click", "type", "scroll", "same_origin_navigate", "close"],
+        actions_verified: ["snapshot", "click", "type", "scroll"],
         dom_click_count: 1,
         dom_typed_value_verified: true,
         dom_scroll_y: verifiedScrollY,
-        cross_origin_denied: true,
-        cross_origin_302_redirect_revoked: true,
         tab_activate_denied: true,
-        reconnect_policy_persisted: true,
+        reconnect_allowlist_persisted: true,
         reconnect_stale_instance_fenced: true,
-        revoke_fenced_new_open: true,
+        opt_in_off_detached_owned_tabs: true,
       },
     }));
   } finally {
