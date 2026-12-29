@@ -47,6 +47,7 @@ import {
 } from '@/capabilities/coding-agent';
 import { SANDBOX_CAPABILITY_ID, SANDBOX_TITLE } from '@/capabilities/sandbox';
 import { TIMERS_CAPABILITY_ID, TIMERS_TITLE } from '@/capabilities/timers';
+import { WORKERS_CAPABILITY_ID, WORKERS_TITLE } from '@/capabilities/workers';
 import {
   AI_RESOURCES_CAPABILITY_ID,
   AI_RESOURCES_TITLE,
@@ -116,6 +117,11 @@ const WORKSPACE_CAPABILITY_PROVIDERS: readonly WorkspaceCapabilityProvider[] = [
   {
     id: TIMERS_CAPABILITY_ID,
     title: TIMERS_TITLE,
+    available: () => true,
+  },
+  {
+    id: WORKERS_CAPABILITY_ID,
+    title: WORKERS_TITLE,
     available: () => true,
   },
 ];

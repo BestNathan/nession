@@ -136,7 +136,12 @@ parent?: SessionRef | null,
  * populated in batch from `session_execution_projections` with zero N+1
  * provider scans.
  */
-coding_agent_binding?: SessionCodingAgentBindingProjection | null, last_activity: string, };
+coding_agent_binding?: SessionCodingAgentBindingProjection | null, 
+/**
+ * Optional durable Worker provenance recorded when this Session was
+ * launched by a Worker (#5770).
+ */
+worker_provenance?: SessionWorkerProvenance | null, last_activity: string, };
 export type SessionRef = { 
 /**
  * The canonical Session address.
@@ -245,6 +250,9 @@ freshness: string,
  * Unix epoch milliseconds when this binding projection was last updated.
  */
 updated_at_ms: number, };
+export type SessionWorkerProvenance = { origin: string, worker_id: string, worker_revision: number, work_ref?: WorkerWorkRef | null, };
+export type WorkerWorkRef = { kind: WorkerWorkRefKind, ref_key: string, };
+export type WorkerWorkRefKind = "native" | "github_issue";
 export type SessionRefusal = { 
 /**
  * Always `"error"` today. A string rather than an enum because nothing

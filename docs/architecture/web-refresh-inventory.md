@@ -62,6 +62,10 @@ decides routes. See [web.md](web.md) "Reachability probing" and
 
 ## Known limits
 
+- `useWorkers` (`web/src/capabilities/workers/hooks/useWorkers.ts`) polls
+  `server.worker.list` via `usePullRefresh` (`intervalMs: 30_000`,
+  `onForeground: true`, `onReconnect: true`) and invalidates on
+  `server.workers.changed` pushes (#5770).
 - The ordinary Session read is not a force read; server-side registry freshness
   between force refreshes is a documented server limitation, not a frontend claim.
 - Hidden cached routes issue no periodic requests; they stay dirty until shown.

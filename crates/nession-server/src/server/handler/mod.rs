@@ -671,11 +671,13 @@ impl ConnectionHandler {
         let project_memberships = self.session_registry.project_memberships().await;
         let sessions = self.session_registry.list().await;
         let bindings = self.batch_coding_agent_bindings(&sessions).await;
+        let provenances = self.batch_worker_provenance(&sessions).await;
         self.web_client_registry
-            .broadcast_sessions_changed_with_bindings(
+            .broadcast_sessions_changed_with_projections(
                 Arc::clone(&self.session_registry),
                 &project_memberships,
                 &bindings,
+                &provenances,
             )
             .await;
     }
@@ -1628,12 +1630,24 @@ pub(crate) fn session_to_info(
     session_to_info_with_binding(s, project, None)
 }
 
+#[cfg(test)]
 pub(crate) fn session_to_info_with_binding(
     s: &crate::registry::SessionInfo,
     project: Option<&SessionProjectMembership>,
     coding_agent_binding: Option<
         &nession_protocol::contracts::session::v1::SessionCodingAgentBindingProjection,
     >,
+) -> WebSessionInfo {
+    session_to_info_with_projections(s, project, coding_agent_binding, None)
+}
+
+pub(crate) fn session_to_info_with_projections(
+    s: &crate::registry::SessionInfo,
+    project: Option<&SessionProjectMembership>,
+    coding_agent_binding: Option<
+        &nession_protocol::contracts::session::v1::SessionCodingAgentBindingProjection,
+    >,
+    worker_provenance: Option<&nession_protocol::contracts::worker::v1::SessionWorkerProvenance>,
 ) -> WebSessionInfo {
     WebSessionInfo {
         session_id: s.session_id.clone(),
@@ -1668,6 +1682,7 @@ pub(crate) fn session_to_info_with_binding(
         // `server.sessions.changed`, so the two always agree on Activity too.
         activity: s.activity.clone(),
         coding_agent_binding: coding_agent_binding.cloned(),
+        worker_provenance: worker_provenance.cloned(),
         last_activity: s.last_activity.to_rfc3339(),
     }
 }
@@ -1680,6 +1695,7 @@ pub(crate) fn session_to_json(
     serde_json::to_value(session_to_info(s, project)).unwrap_or(json!({}))
 }
 
+#[allow(dead_code)]
 pub(crate) fn session_to_json_with_binding(
     s: &crate::registry::SessionInfo,
     project: Option<&SessionProjectMembership>,
@@ -1687,10 +1703,22 @@ pub(crate) fn session_to_json_with_binding(
         &nession_protocol::contracts::session::v1::SessionCodingAgentBindingProjection,
     >,
 ) -> serde_json::Value {
-    serde_json::to_value(session_to_info_with_binding(
+    session_to_json_with_projections(s, project, coding_agent_binding, None)
+}
+
+pub(crate) fn session_to_json_with_projections(
+    s: &crate::registry::SessionInfo,
+    project: Option<&SessionProjectMembership>,
+    coding_agent_binding: Option<
+        &nession_protocol::contracts::session::v1::SessionCodingAgentBindingProjection,
+    >,
+    worker_provenance: Option<&nession_protocol::contracts::worker::v1::SessionWorkerProvenance>,
+) -> serde_json::Value {
+    serde_json::to_value(session_to_info_with_projections(
         s,
         project,
         coding_agent_binding,
+        worker_provenance,
     ))
     .unwrap_or(json!({}))
 }
@@ -1954,6 +1982,12 @@ mod server_timer_resume_v1;
 mod server_timer_runs_v1;
 mod server_timer_trigger_v1;
 mod server_timer_update_v1;
+mod server_worker_create_v1;
+mod server_worker_delete_v1;
+mod server_worker_get_v1;
+mod server_worker_list_v1;
+mod server_worker_run_v1;
+mod server_worker_update_v1;
 mod server_workspace_create_v1;
 mod server_workspace_delete_v1;
 mod server_workspace_list_v1;
@@ -1961,6 +1995,7 @@ mod telemetry;
 #[cfg(test)]
 mod tests;
 mod timer;
+mod worker;
 
 // ── Session metadata unit adapters (#2789) ─────────────────────────────────
 //
