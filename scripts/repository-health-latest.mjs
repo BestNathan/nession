@@ -10,7 +10,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { KEYS, REPO, SHA, ancestor, execution, mergeHealth, newer, validSample } from './collect-repo-health.mjs';
 
-const QUALITY='.github/workflows/ci-quality.yml', FULL='.github/workflows/e2e-full-regression.yml';
+const QUALITY='.github/workflows/ci-quality.yml', FULL='.github/workflows/e2e-full-regression.yml', FULL_SWEEP='.github/workflows/ci-full-sweep.yml';
 const positive=n=>Number.isSafeInteger(n)&&n>0;
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const date=s=>typeof s==='string'&&Number.isFinite(Date.parse(s));
@@ -102,7 +102,7 @@ function workflowId(path){
   return w.id;
 }
 export function listDiscoveryRuns(id,event,max,request=json){
-  assert.ok(positive(id)&&['push','schedule'].includes(event)&&positive(max)&&max<=100);
+  assert.ok(positive(id)&&['push','schedule','workflow_dispatch'].includes(event)&&positive(max)&&max<=100);
   const result=request('/actions/workflows/'+id+'/runs?branch=main&event='+event+
     '&status=completed&per_page='+max);
   assert.ok(Array.isArray(result.workflow_runs)&&result.workflow_runs.length<=max);
@@ -127,6 +127,63 @@ function findGateJobs(jobList,run){
   }
   return matches;
 }
+export function attestFullSweepSample(sample,artifact,job,run,key,main,isAncestor=ancestor){
+  assert.ok(trustedRun(run,FULL_SWEEP,run.workflow_id,main,'workflow_dispatch',isAncestor),'untrusted Full Sweep run');
+  const execute='Execute Gate '+key, upload='Preserve repository health measurement';
+  assert.ok(trustedJob(job,run,execute)&&job.name===key,'untrusted Full Sweep job');
+  assert.ok(step(job,upload)?.conclusion==='success','missing Full Sweep report upload proof');
+  assert.equal(artifact.name,'repository-health-'+key+'-'+run.run_attempt);
+  assert.ok(positive(artifact.id)&&artifact.expired===false);
+  if(artifact.workflow_run){
+    assert.equal(artifact.workflow_run.id,run.id);
+    assert.equal(artifact.workflow_run.head_sha,run.head_sha);
+  }
+  assert.equal(sample.repository,REPO);
+  assert.equal(sample.gate_id,key);
+  assert.equal(sample.execution_scope,'full');
+  assert.equal(sample.source_sha,run.head_sha);
+  assert.equal(sample.run_id,run.id);assert.equal(sample.run_attempt,run.run_attempt);
+  assert.equal(sample.outcome,step(job,execute).conclusion);
+  assert.ok(date(sample.measured_at)&&date(job.started_at)&&
+    Date.parse(sample.measured_at)>=Date.parse(job.started_at)-60000&&
+    Date.parse(sample.measured_at)<=Date.parse(job.completed_at)+60000,'report timestamp outside job');
+  assert.ok(validSample(sample,key),'incomplete or invalid Full Sweep report');
+  return {...sample,workflow_id:run.workflow_id,job_id:job.id,artifact_id:artifact.id};
+}
+function discoverFullSweep(slots,main){
+  const id=workflowId(FULL_SWEEP);
+  const hints=listRuns(id,'workflow_dispatch',MAX_RUNS);
+  for(const hint of hints){
+    if(KEYS.slice(0,-1).every(k=>slots[k].sample&&slots[k].latest_attempt))break;
+    if(!trustedRun(hint,FULL_SWEEP,id,main,'workflow_dispatch'))continue;
+    const run=exactRun(hint);
+    if(!trustedRun(run,FULL_SWEEP,id,main,'workflow_dispatch'))continue;
+    const js=jobs(run);
+    if(!js.complete)throw Error('Full Sweep job discovery incomplete');
+    const matched=new Map();
+    for(const key of KEYS.slice(0,-1)){
+      const list=js.values.filter(j=>j.name===key&&trustedJob(j,run,'Execute Gate '+key));
+      if(list.length===1)matched.set(key,list[0]);
+    }
+    for(const [key,job] of matched)best(slots[key],'latest_attempt',attemptOf(job,run,'Execute Gate '+key));
+    const as=getPages('/actions/runs/'+run.id+'/artifacts','artifacts',MAX_ARTIFACT_PAGES);
+    if(!as.complete)throw Error('Full Sweep artifact discovery incomplete');
+    for(const [key,job] of matched){
+      const candidates=as.values.filter(a=>a.name==='repository-health-'+key+'-'+run.run_attempt&&a.expired===false);
+      if(candidates.length!==1)continue;
+      try{
+        const sample=attestFullSweepSample(readArtifact(candidates[0],key),candidates[0],job,run,key,main);
+        best(slots[key],'sample',sample);
+      }catch(error){
+        slots[key].rejected_report=true;
+        console.warn('Rejected Full Sweep '+key+' evidence from '+run.id+': '+error.message.slice(0,140));
+      }
+    }
+  }
+  for(const key of KEYS.slice(0,-1)){
+    if(slots[key].sample)slots[key].discovery='complete';
+  }
+}
 function discoverQuality(slots,main){
   const id=workflowId(QUALITY);
   const hints=listRuns(id,'push',MAX_RUNS);
@@ -147,7 +204,10 @@ function discoverQuality(slots,main){
       const candidates=as.values.filter(a=>a.name==='repository-health-'+key+'-'+run.run_attempt&&a.expired===false);
       if(candidates.length!==1)continue;
       try{
-        const sample=attestGateSample(readArtifact(candidates[0],key),candidates[0],job,run,key,main);
+        const raw=readArtifact(candidates[0],key);
+        // Scoped samples are intentionally ignored without marking the slot rejected (#5777 SC-01).
+        if(raw?.scope==='scoped'||raw?.execution_scope==='scoped')continue;
+        const sample=attestGateSample(raw,candidates[0],job,run,key,main);
         best(slots[key],'sample',sample);
       }catch(error){
         slots[key].rejected_report=true;
@@ -224,6 +284,7 @@ export function discover(main){
   assert.ok(SHA.test(main));
   const slots=Object.fromEntries(KEYS.map(k=>[k,{sample:null,latest_attempt:null,discovery:'incomplete'}]));
   try{discoverQuality(slots,main);}catch(error){console.warn('Quality lookup incomplete: '+error.message.slice(0,140));}
+  try{discoverFullSweep(slots,main);}catch(error){console.warn('Full Sweep lookup incomplete: '+error.message.slice(0,140));}
   try{discoverFull(slots['e2e-playwright'],main);}catch(error){console.warn('Full lookup incomplete: '+error.message.slice(0,140));}
   return slots;
 }
@@ -244,6 +305,13 @@ function selfTest(){
   assert.throws(()=>attestGateSample({...sample,source_sha:'b'.repeat(40)},art,job,run,key,sha,isAncestor));
   assert.throws(()=>attestGateSample(sample,art,{...job,steps:[]},run,key,sha,isAncestor));
   assert.throws(()=>attestGateSample({...sample,completeness:'unavailable'},art,job,run,key,sha,isAncestor));
+  assert.throws(()=>attestGateSample({...sample,scope:'scoped',execution_scope:'scoped'},art,job,run,key,sha,isAncestor));
+  const sweepRun={...run,path:FULL_SWEEP,event:'workflow_dispatch'};
+  const sweepJob={...job,name:key};
+  const sweepSample={...sample,execution_scope:'full'};
+  assert.equal(attestFullSweepSample(sweepSample,art,sweepJob,sweepRun,key,sha,isAncestor).artifact_id,987);
+  assert.throws(()=>attestFullSweepSample({...sweepSample,execution_scope:'scoped'},art,sweepJob,sweepRun,key,sha,isAncestor));
+  assert.throws(()=>attestFullSweepSample(sweepSample,art,sweepJob,{...sweepRun,event:'push'},key,sha,isAncestor));
   const fullRun={...run,path:FULL,event:'schedule'};
   const fullJob={...job,name:'full',conclusion:'failure',steps:[
     {name:'Run full canonical Playwright suite at pinned SHA',status:'completed',conclusion:'failure'},

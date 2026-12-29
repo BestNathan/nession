@@ -15,8 +15,9 @@
 // `--test integration` alone) and a removed Gate both fail the contract.
 //
 // Subcommands (used by scripts/filtered-test.sh and the Gate):
-//   --cargo-args <unit|integration> [--manifest-path <path>]
-//   --inventory <unit|integration> [--manifest-path <path>]
+//   --cargo-args <unit|integration> [--manifest-path <path>] [--packages <csv>] [--targets <pkg:target,...>]
+//   --cargo-invocations <unit|integration> [--manifest-path <path>] [--packages <csv>] [--targets <pkg:target,...>]
+//   --inventory <unit|integration> [--manifest-path <path>] [--packages <csv>] [--targets <pkg:target,...>]
 //   --validate
 //   --selftest
 import {spawnSync} from 'node:child_process';
@@ -64,16 +65,48 @@ function fail(message) {
   throw new ContractError(message);
 }
 
+function parseCsvList(raw, flagName) {
+  if (typeof raw !== 'string') fail(`${flagName} requires a comma-separated value`);
+  const items = raw.split(',').map(s => s.trim()).filter(Boolean);
+  if (!items.length) fail(`${flagName} must not be empty`);
+  return [...new Set(items)].sort();
+}
+
+function parseTargetList(raw) {
+  const entries = parseCsvList(raw, '--targets');
+  return entries.map(entry => {
+    const sep = entry.indexOf(':');
+    if (sep <= 0 || sep === entry.length - 1) {
+      fail(`invalid --targets entry ${entry}; expected <package>:<target>`);
+    }
+    return {package: entry.slice(0, sep), target: entry.slice(sep + 1)};
+  });
+}
+
 function parseFlags(argv) {
-  const options = {mode: null, subcommand: null, manifestPath: null, validate: false, selftest: false};
+  const options = {
+    mode: null,
+    subcommand: null,
+    manifestPath: null,
+    packages: null,
+    targets: null,
+    validate: false,
+    selftest: false
+  };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
-    if (arg === '--cargo-args' || arg === '--inventory') {
-      options.subcommand = arg === '--cargo-args' ? 'cargo-args' : 'inventory';
+    if (arg === '--cargo-args' || arg === '--inventory' || arg === '--cargo-invocations') {
+      options.subcommand = arg.slice(2);
       options.mode = argv[index + 1];
       index += 1;
     } else if (arg === '--manifest-path') {
       options.manifestPath = argv[index + 1];
+      index += 1;
+    } else if (arg === '--packages') {
+      options.packages = parseCsvList(argv[index + 1], '--packages');
+      index += 1;
+    } else if (arg === '--targets') {
+      options.targets = parseTargetList(argv[index + 1]);
       index += 1;
     } else if (arg === '--validate') {
       options.validate = true;
@@ -83,12 +116,18 @@ function parseFlags(argv) {
       fail(`unknown argument ${arg}`);
     }
   }
+  if (options.packages && options.targets) {
+    fail('--packages and --targets are mutually exclusive');
+  }
   if (options.subcommand) {
     if (options.mode !== 'unit' && options.mode !== 'integration') {
-      fail('--cargo-args/--inventory require <unit|integration>');
+      fail(`--${options.subcommand} requires <unit|integration>`);
+    }
+    if (options.targets && options.mode !== 'integration') {
+      fail('--targets is only supported for integration routes');
     }
   } else if (!options.validate && !options.selftest) {
-    fail('usage: rust-test-route.mjs <--cargo-args|--inventory> <unit|integration> | --validate | --selftest');
+    fail('usage: rust-test-route.mjs <--cargo-args|--cargo-invocations|--inventory> <unit|integration> | --validate | --selftest');
   }
   return options;
 }
@@ -170,56 +209,163 @@ function targetId(target) {
 }
 
 // The route's expected coverage: every test-capable target that is not an
-// explicitly justified exception.
-export function expectedTargets(workspace, mode) {
+// explicitly justified exception. When `scope` specifies `packages` or
+// `targets`, narrows expected targets strictly to that verified scope.
+export function expectedTargets(workspace, mode, scope = null) {
   const packages = excludedPackages();
   const targets = excludedTargets();
-  return allTestTargets(workspace, mode).filter(target =>
+  const all = allTestTargets(workspace, mode).filter(target =>
     !packages.has(target.package) && !targets.has(targetId(target)));
+  if (!scope || (!scope.packages && !scope.targets)) return all;
+  if (scope.targets) {
+    const wanted = new Set(scope.targets.map(t => `${t.package}:${t.target}`));
+    const known = new Set(all.map(targetId));
+    const missing = [...wanted].filter(id => !known.has(id));
+    if (missing.length) {
+      fail(`scoped target(s) not found or excluded: ${missing.join(', ')}`);
+    }
+    return all.filter(target => wanted.has(targetId(target)));
+  }
+  const wantedPkgs = new Set(scope.packages);
+  const wsNames = new Set(workspace.packages.map(p => p.name));
+  const unknownPkgs = [...wantedPkgs].filter(p => !wsNames.has(p));
+  if (unknownPkgs.length) {
+    fail(`scoped package(s) not in workspace: ${unknownPkgs.join(', ')}`);
+  }
+  return all.filter(target => wantedPkgs.has(target.package));
 }
 
-export function routeArgs(workspace, mode) {
-  if (mode === 'unit') {
-    const args = ['--lib', '--bins'];
+export function routeArgs(workspace, mode, scope = null) {
+  if (!scope || (!scope.packages && !scope.targets)) {
+    if (mode === 'unit') {
+      const args = ['--lib', '--bins'];
+      for (const pkg of PACKAGE_EXCLUSIONS.keys()) args.push('--exclude', pkg);
+      return args;
+    }
+    const names = [...new Set(expectedTargets(workspace, mode).map(target => target.target))].sort();
+    if (!names.length) fail('the workspace has no integration test targets; refusing an empty route');
+    const args = [];
+    for (const name of names) args.push('--test', name);
     for (const pkg of PACKAGE_EXCLUSIONS.keys()) args.push('--exclude', pkg);
     return args;
   }
-  const names = [...new Set(expectedTargets(workspace, mode).map(target => target.target))].sort();
-  if (!names.length) fail('the workspace has no integration test targets; refusing an empty route');
+
+  const expected = expectedTargets(workspace, mode, scope);
+  if (!expected.length) fail('the scoped selection has no runnable test targets; refusing an empty route');
+  if (mode === 'unit') {
+    const pkgs = [...new Set(expected.map(t => t.package))].sort();
+    const args = [];
+    for (const pkg of pkgs) args.push('-p', pkg);
+    args.push('--lib', '--bins');
+    return args;
+  }
+  const names = [...new Set(expected.map(t => t.target))].sort();
+  const pkgs = [...new Set(expected.map(t => t.package))].sort();
   const args = [];
+  for (const pkg of pkgs) args.push('-p', pkg);
   for (const name of names) args.push('--test', name);
-  for (const pkg of PACKAGE_EXCLUSIONS.keys()) args.push('--exclude', pkg);
   return args;
+}
+
+// Return one or more exact `cargo test` argument vectors. Full mode always
+// returns a single `--workspace` invocation (#4064); scoped integration mode
+// groups by package when exclusions or target-level selection prevent a single
+// multi-`-p` `--test` invocation.
+export function routeInvocations(workspace, mode, scope = null) {
+  if (!scope || (!scope.packages && !scope.targets)) {
+    return [['--workspace', ...routeArgs(workspace, mode)]];
+  }
+  const expected = expectedTargets(workspace, mode, scope);
+  if (!expected.length) fail('the scoped selection has no runnable test targets; refusing an empty route');
+  if (mode === 'unit') {
+    const pkgs = [...new Set(expected.map(t => t.package))].sort();
+    return [[...pkgs.flatMap(pkg => ['-p', pkg]), '--lib', '--bins']];
+  }
+  if (scope.targets) {
+    const byPkg = new Map();
+    for (const t of expected) {
+      const list = byPkg.get(t.package) ?? [];
+      list.push(t.target);
+      byPkg.set(t.package, list);
+    }
+    return [...byPkg.keys()].sort().map(pkg => [
+      '-p', pkg,
+      ...[...new Set(byPkg.get(pkg))].sort().flatMap(name => ['--test', name]),
+    ]);
+  }
+  // Scoped integration by packages: packages without excluded targets can run
+  // together with `--tests`; packages with excluded targets run with explicit `--test`.
+  const declared = excludedTargets();
+  const cleanPkgs = [];
+  const partialInvocations = [];
+  const pkgs = [...new Set(expected.map(t => t.package))].sort();
+  const allInt = allTestTargets(workspace, 'integration');
+  for (const pkg of pkgs) {
+    const hasExcluded = allInt.some(t => t.package === pkg && declared.has(targetId(t)));
+    if (hasExcluded) {
+      const names = [...new Set(expected.filter(t => t.package === pkg).map(t => t.target))].sort();
+      partialInvocations.push(['-p', pkg, ...names.flatMap(name => ['--test', name])]);
+    } else {
+      cleanPkgs.push(pkg);
+    }
+  }
+  const invocations = [];
+  if (cleanPkgs.length) {
+    invocations.push([...cleanPkgs.flatMap(pkg => ['-p', pkg]), '--tests']);
+  }
+  invocations.push(...partialInvocations);
+  return invocations;
 }
 
 // The targets cargo actually selects from the emitted arguments. This is the
 // seam the validator compares against the full metadata set, so a hardcoded or
 // narrowed argument list cannot hide behind a correct-looking inventory.
 export function selectedTargets(workspace, mode, args) {
+  const included = new Set();
   const excluded = new Set();
   const libNames = new Set();
   const binNames = new Set();
   const testNames = new Set();
   let allLibs = false;
   let allBins = false;
+  let allTests = false;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
-    if (arg === '--lib') allLibs = true;
+    if (arg === '--workspace') continue;
+    else if (arg === '-p' || arg === '--package') included.add(args[++index]);
+    else if (arg === '--lib') allLibs = true;
     else if (arg === '--bins') allBins = true;
+    else if (arg === '--tests') allTests = true;
     else if (arg === '--exclude') excluded.add(args[++index]);
     else if (arg === '--test') testNames.add(args[++index]);
     else fail(`unsupported route argument ${arg}`);
   }
   const declared = excludedTargets();
   return allTestTargets(workspace, mode).filter(target => {
+    if (included.size && !included.has(target.package)) return false;
     if (excluded.has(target.package) || declared.has(targetId(target))) return false;
-    if (mode === 'integration') return testNames.has(target.target);
+    if (mode === 'integration') return allTests || testNames.has(target.target);
     if (target.kind.includes('lib') || target.kind.includes('proc-macro')) {
       return allLibs || libNames.has(target.target);
     }
     if (target.kind.includes('bin')) return allBins || binNames.has(target.target);
     return false;
   });
+}
+
+export function selectedTargetsFromInvocations(workspace, mode, invocations) {
+  const seen = new Set();
+  const result = [];
+  for (const args of invocations) {
+    for (const target of selectedTargets(workspace, mode, args)) {
+      const key = targetKey(target);
+      if (!seen.has(key)) {
+        seen.add(key);
+        result.push(target);
+      }
+    }
+  }
+  return result.sort((left, right) => targetKey(left).localeCompare(targetKey(right)));
 }
 
 export function coverageTestSkips(scriptText) {
@@ -233,13 +379,18 @@ export function coverageTestSkips(scriptText) {
   return [...new Set(skips)].sort();
 }
 
-export function buildInventory(workspace, mode, args, skips) {
-  const selected = selectedTargets(workspace, mode, args);
+export function buildInventory(workspace, mode, args, skips, scope = null) {
+  const isScoped = Boolean(scope && (scope.packages || scope.targets));
+  const selected = Array.isArray(args[0])
+    ? selectedTargetsFromInvocations(workspace, mode, args)
+    : selectedTargets(workspace, mode, args);
   return {
     schema: INVENTORY_SCHEMA,
     mode,
-    cargo_args: args,
-    packages: workspace.packages.map(pkg => pkg.name),
+    execution_scope: isScoped ? 'scoped' : 'full',
+    cargo_args: Array.isArray(args[0]) ? args.flat() : args,
+    ...(isScoped ? { scope_filter: { packages: scope.packages ?? null, targets: scope.targets ?? null } } : {}),
+    packages: isScoped ? [...new Set(selected.map(t => t.package))].sort() : workspace.packages.map(pkg => pkg.name),
     target_count: selected.length,
     targets: selected,
     package_exclusions: [...PACKAGE_EXCLUSIONS].map(([pkg, reason]) => ({package: pkg, reason})),
@@ -488,6 +639,29 @@ function selftest() {
       fail(`nested child libtest summary was not rejected with target identity: ${JSON.stringify(nestedAnalysis.diagnostic)}`);
     }
     console.log('  ✓ nested filtered child libtest summary is rejected with exact offending target identity');
+
+    // Scoped route contract proof (#5777 SC-03): scoped package/target routes
+    // must match their declared selection exactly, rejecting omitted targets.
+    const scopedScope = { targets: [{ package: 'omitted-crate', target: 'custom_target' }] };
+    const scopedInv = buildInventory(fixture, 'integration',
+      routeInvocations(fixture, 'integration', scopedScope), [], scopedScope);
+    if (scopedInv.execution_scope !== 'scoped') fail('scoped inventory did not mark execution_scope=scoped');
+    validateInventory(expectedTargets(fixture, 'integration', scopedScope), scopedInv, 'fixture scoped target route');
+    expectRejected('a scoped integration route omitting a selected target', () => {
+      validateInventory(
+        expectedTargets(fixture, 'integration', scopedScope),
+        { ...scopedInv, target_count: 0, targets: [] },
+        'fixture omitted scoped target',
+      );
+    });
+    expectRejected('a scoped route naming an unknown package', () => {
+      expectedTargets(fixture, 'unit', { packages: ['nonexistent-crate'] });
+    });
+    const scopedUnit = routeInvocations(fixture, 'unit', { packages: ['omitted-crate'] });
+    if (scopedUnit.length !== 1 || scopedUnit[0].includes('--workspace') || !scopedUnit[0].includes('-p')) {
+      fail(`unexpected scoped unit invocation: ${JSON.stringify(scopedUnit)}`);
+    }
+    console.log('  ✓ scoped package/target route contract validates exact equality and rejects omissions');
   } finally {
     fs.rmSync(tmp, {recursive: true, force: true});
   }
@@ -497,16 +671,22 @@ function selftest() {
 function main() {
   try {
     const options = parseFlags(process.argv.slice(2));
+    const scope = (options.packages || options.targets)
+      ? { packages: options.packages, targets: options.targets }
+      : null;
     if (options.subcommand === 'cargo-args') {
       const workspace = loadWorkspace(options.manifestPath);
-      for (const arg of routeArgs(workspace, options.mode)) console.log(arg);
+      for (const arg of routeArgs(workspace, options.mode, scope)) console.log(arg);
+    } else if (options.subcommand === 'cargo-invocations') {
+      const workspace = loadWorkspace(options.manifestPath);
+      console.log(JSON.stringify(routeInvocations(workspace, options.mode, scope)));
     } else if (options.subcommand === 'inventory') {
       const workspace = loadWorkspace(options.manifestPath);
       const skips = options.manifestPath
         ? []
         : coverageTestSkips(fs.readFileSync(COVERAGE_PATH, 'utf8'));
       console.log(JSON.stringify(
-        buildInventory(workspace, options.mode, routeArgs(workspace, options.mode), skips)));
+        buildInventory(workspace, options.mode, routeInvocations(workspace, options.mode, scope), skips, scope)));
     } else {
       if (options.validate) validateContract();
       if (options.selftest) selftest();

@@ -35,3 +35,25 @@ repository_health_run() {
   rm -rf "$tmp"
   return "$rc"
 }
+
+# Emit a scoped-empty observation when an impact-scoped Gate matched zero targets
+# or files. Never overwrites full-repository totals or coverage baselines.
+repository_health_emit_empty() {
+  local key="$1"
+  if [ -z "${NSESSION_REPOSITORY_HEALTH_DIR:-}" ]; then
+    return 0
+  fi
+  local scope="${NESSION_HEALTH_EXECUTION_SCOPE:-scoped}"
+  if [ "$scope" != "scoped" ]; then
+    scope="scoped"
+  fi
+  local tmp
+  tmp=$(mktemp -d) || return 0
+  NESSION_HEALTH_EXECUTION_SCOPE="$scope" \
+  NESSION_HEALTH_SCOPE_EMPTY=1 \
+    node scripts/collect-repo-health.mjs emit "$key" "$tmp/empty.json" "$tmp/empty-inv.json" 0 \
+      "$NSESSION_REPOSITORY_HEALTH_DIR/$key.json" || \
+    echo "Repository health scoped-empty export unavailable: $key" >&2
+  rm -rf "$tmp"
+  return 0
+}
