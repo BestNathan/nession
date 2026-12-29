@@ -8,6 +8,8 @@
 
 set -euo pipefail
 
+export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
+
 # Private tmux socket for this run. The coverage run executes the same tests as
 # `just test`, so it creates real tmux sessions and needs the same isolation —
 # and it is the gate CI runs, where a shared socket would be shared with

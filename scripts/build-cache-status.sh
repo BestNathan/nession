@@ -84,7 +84,7 @@ echo "main worktree: $main"
 if [ -n "${CARGO_INCREMENTAL:-}" ]; then
   echo "CARGO_INCREMENTAL: $CARGO_INCREMENTAL in this shell (overrides Cargo profile/Gate defaults)"
 else
-  echo "CARGO_INCREMENTAL: unset in this shell (Cargo.toml profiles apply; Gates/hooks/filtered-test default to 0)"
+  echo "CARGO_INCREMENTAL: unset in this shell (Cargo.toml profiles apply; Gates/hooks/filtered-test/coverage default to 0)"
 fi
 if [ -f "$root/Cargo.toml" ]; then
   profile_summary=$( ns_read_cargo_profiles "$root/Cargo.toml" || true )
@@ -158,25 +158,73 @@ if base_root=$( ns_cache_base ); then
     echo "  Fix: just build-cache-setup   (then the next local build starts the private daemon lazily)"
   fi
 
+  effective_budget=$( ns_cache_size 2>/dev/null || echo '' )
   if [ -n "$store" ] && [ -d "$store" ]; then
     store_kb=$( du -sk "$store" 2>/dev/null | awk '{print $1}' )
     if [ -n "$store_kb" ]; then
-      echo "store bytes: $( awk -v k="$store_kb" 'BEGIN { printf "%.1f MiB", k/1024 }' )"
+      store_fmt=$( ns_format_kb "$store_kb" )
+      echo "store bytes: $store_fmt"
+      if [ -n "$effective_budget" ]; then
+        budget_kb=$( ns_cache_size_to_kb "$effective_budget" 2>/dev/null || echo '' )
+        if [ -n "$budget_kb" ] && [ "$budget_kb" -gt 0 ]; then
+          util_pct=$( awk -v s="$store_kb" -v b="$budget_kb" 'BEGIN { printf "%.1f", (s * 100.0) / b }' )
+          echo "store utilization: ${util_pct}% ($store_fmt / $effective_budget)"
+          if awk -v s="$store_kb" -v b="$budget_kb" 'BEGIN { exit !((s * 100.0) >= (b * 90.0)) }'; then
+            echo "store utilization warning: >=90% of budget (LRU eviction active; raise NSESSION_BUILD_CACHE_SIZE if volume headroom allows)"
+          fi
+        fi
+      fi
     fi
   fi
   free_kb=$( df -Pk "$root" 2>/dev/null | awk 'NR==2 {print $4}' )
   if [ -n "$free_kb" ]; then
     echo "volume free: $( awk -v k="$free_kb" 'BEGIN { printf "%.1f GiB", k/1048576 }' )"
   fi
+  if [ -n "$socket_dir" ] && [ -d "$socket_dir" ]; then
+    stale_count=$( find "$socket_dir" -maxdepth 1 -type s -name 'source-*.sock' 2>/dev/null | wc -l | awk '{print $1}' )
+    echo "stale sockets: ${stale_count:-0} legacy snapshot sockets (source-*.sock) in $socket_dir"
+    if [ "${stale_count:-0}" -gt 0 ]; then
+      echo "  note: pre-#5648 leftovers; read-only status never deletes sockets automatically"
+    fi
+  else
+    echo "stale sockets: 0 (socket dir absent)"
+  fi
 
   if [ -n "$tool" ] && [ -x "$tool" ]; then
     if [ -n "$socket" ] && [ -S "$socket" ]; then
       echo "daemon socket: $socket (present)"
       echo "sccache stats (current process counters; not historical):"
-      stats_env=( SCCACHE_SERVER_UDS="$socket" SCCACHE_DIR="$store/artifacts" SCCACHE_CACHE_SIZE="$( ns_cache_size 2>/dev/null || echo 10G )" )
+      stats_env=( SCCACHE_SERVER_UDS="$socket" SCCACHE_DIR="$store/artifacts" SCCACHE_CACHE_SIZE="${effective_budget:-$NSESSION_BUILD_CACHE_DEFAULT_SIZE}" )
       [ -n "$config" ] && stats_env+=( SCCACHE_CONF="$config" )
-      if env "${stats_env[@]}" "$tool" --show-stats 2>/dev/null | sed 's/^/  /'; then
-        :
+      if stats_out=$( env "${stats_env[@]}" "$tool" --show-stats 2>/dev/null ); then
+        printf '%s\n' "$stats_out" | sed 's/^/  /'
+        printf '%s\n' "$stats_out" | awk '
+          {
+            line = $0
+            sub(/^[[:space:]]+/, "", line)
+            sub(/[[:space:]]+$/, "", line)
+            if (match(line, /^Compile requests[[:space:]]+[0-9]+$/)) { split(line, a, /[[:space:]]+/); reqs = a[3] + 0 }
+            else if (match(line, /^Cache hits[[:space:]]+[0-9]+$/)) { split(line, a, /[[:space:]]+/); hits = a[3] + 0 }
+            else if (match(line, /^Cache misses[[:space:]]+[0-9]+$/)) { split(line, a, /[[:space:]]+/); misses = a[3] + 0 }
+            else if (match(line, /^Cache errors[[:space:]]+[0-9]+$/)) { split(line, a, /[[:space:]]+/); errs = a[3] + 0 }
+            else if (match(line, /^Non-cacheable calls[[:space:]]+[0-9]+$/)) { split(line, a, /[[:space:]]+/); nc_calls = a[3] + 0 }
+            else if (match(line, /^Non-cacheable compilations[[:space:]]+[0-9]+$/)) { split(line, a, /[[:space:]]+/); nc_comp = a[3] + 0 }
+          }
+          END {
+            cacheable = hits + misses
+            nc = nc_calls + nc_comp
+            if (cacheable > 0) {
+              printf "cacheable hit rate: %.1f%% (%d/%d)\n", (hits * 100.0) / cacheable, hits, cacheable
+            } else {
+              printf "cacheable hit rate: n/a (0 cacheable requests)\n"
+            }
+            if (reqs > 0) {
+              printf "non-cacheable share: %.1f%% (%d/%d); cache errors: %d\n", (nc * 100.0) / reqs, nc, reqs, errs
+            } else {
+              printf "non-cacheable share: n/a (0 compile requests); cache errors: %d\n", errs
+            }
+          }
+        '
       else
         echo "  unavailable (the socket may be stale; the next compile starts a fresh daemon)"
       fi

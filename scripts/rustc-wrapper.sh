@@ -115,6 +115,13 @@ fi
 
 ns_cache_sanitize_env
 
+# Pin a durable, short private TMPDIR beside the socket before invoking sccache
+# so a daemon lazily started inside an ephemeral test-runtime cannot inherit a
+# TMPDIR that gets deleted when that run exits, while staying under macOS
+# SUN_LEN (104 bytes) for sccache's startup-notify socket (#5762).
+cache_tmp=$( ns_cache_tmp_dir "$socket_dir" )
+export TMPDIR="$cache_tmp"
+
 export SCCACHE_SERVER_UDS="$socket"
 export SCCACHE_DIR="$store/artifacts"
 export SCCACHE_CACHE_SIZE="$cache_size"

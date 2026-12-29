@@ -89,7 +89,7 @@ assert_contains "$out" "private target: $rootdir/target" 'status reports the pri
 assert_contains "$out" 'target bytes: 0 B (not created yet)' 'status reports missing target as 0 B'
 assert_contains "$out" 'target incremental bytes: 0 B (absent)' 'status reports absent incremental as 0 B'
 assert_contains "$out" "main worktree: $maindir" 'status reports the main worktree'
-assert_contains "$out" 'CARGO_INCREMENTAL: unset in this shell (Cargo.toml profiles apply; Gates/hooks/filtered-test default to 0)' 'status explains unset CARGO_INCREMENTAL'
+assert_contains "$out" 'CARGO_INCREMENTAL: unset in this shell (Cargo.toml profiles apply; Gates/hooks/filtered-test/coverage default to 0)' 'status explains unset CARGO_INCREMENTAL'
 assert_contains "$out" 'local compiler cache (pinned sccache 0.21.0)' 'status reports the pinned cache owner'
 assert_contains "$out" 'wrapper: .cargo/config.toml selects scripts/rustc-wrapper.sh (executable)' 'status reports the repository wrapper'
 assert_contains "$out" "pinned tool: not installed at $cache_home/tool/v0.21.0/sccache" 'status reports the missing pinned tool'
@@ -147,4 +147,54 @@ assert_eq "$rc" 0 'status exits 0 in CI'
 assert_contains "$out" 'CI: set — the wrapper deliberately execs rustc directly here' 'status explains the CI bypass'
 pass_test 'status explains the CI wrapper bypass'
 
-echo "build-cache-status selftest OK ✓ cache owner, private target, incremental bytes, profiles, CI bypass, no retired seed state"
+# --- 6. utilization warning (>=90%), stale socket count, and hit-rate summary ---
+mkdir -p "$rootdir/.git" "$cache_home/tool/v0.21.0" "$cache_home/demo-scope/v0.21.0/artifacts" "$cache_sock"
+printf 'demo-scope\n' >"$rootdir/.git/nession-build-cache-scope-v2"
+cat >"$cache_home/tool/v0.21.0/sccache" <<'EOF'
+#!/usr/bin/env bash
+if [ "${1:-}" = "--version" ]; then
+  echo "sccache 0.21.0"
+  exit 0
+fi
+if [ "${1:-}" = "--show-stats" ]; then
+  cat <<'STATS'
+Compile requests                    458
+Compile requests executed           364
+Cache hits                          359
+Cache misses                          0
+Cache errors                          0
+Non-cacheable calls                  89
+Non-cacheable compilations            0
+STATS
+  exit 0
+fi
+exit 0
+EOF
+chmod +x "$cache_home/tool/v0.21.0/sccache"
+dd if=/dev/zero of="$cache_home/demo-scope/v0.21.0/artifacts/blob.bin" bs=1024 count=960 2>/dev/null
+python3 - "$cache_sock" <<'PY'
+import os, socket, sys
+sock_dir = sys.argv[1]
+for name in ("source-111.sock", "source-222.sock", "demo-scope.sock"):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.bind(os.path.join(sock_dir, name))
+    s.close()
+PY
+
+run_status
+assert_eq "$rc" 0 'status exits 0 with populated store and mock daemon'
+assert_contains "$out" 'budget: 25G (NSESSION_BUILD_CACHE_SIZE overrides)' 'default budget is 25G'
+assert_contains "$out" 'store utilization:' 'status reports store utilization'
+assert_not_contains "$out" 'store utilization warning: >=90%' 'under-90% utilization must not warn'
+assert_contains "$out" 'stale sockets: 2 legacy snapshot sockets (source-*.sock)' 'status counts only legacy source-*.sock sockets'
+assert_contains "$out" 'cacheable hit rate: 100.0% (359/359)' 'status reports cacheable hit rate'
+assert_contains "$out" 'non-cacheable share: 19.4% (89/458); cache errors: 0' 'status reports non-cacheable share and cache errors'
+[ -S "$cache_sock/source-111.sock" ] && [ -S "$cache_sock/source-222.sock" ] || fail_test 'status must not delete sockets' 'stale sockets were modified'
+pass_test 'status reports 25G budget, utilization, stale sockets read-only, hit rate and non-cacheable share'
+
+run_status NSESSION_BUILD_CACHE_SIZE=1M
+assert_eq "$rc" 0 'status exits 0 with 1M budget'
+assert_contains "$out" 'store utilization warning: >=90% of budget' 'status warns at >=90% store utilization'
+pass_test 'status warns when store utilization reaches >=90%'
+
+echo "build-cache-status selftest OK ✓ cache owner, 25G budget, utilization warning, stale sockets, hit rate, private target, incremental bytes, profiles, CI bypass, no retired seed state"
