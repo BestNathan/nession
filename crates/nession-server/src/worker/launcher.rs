@@ -1,0 +1,706 @@
+//! Unified `WorkerLauncher` (#5770): single canonical launch path shared by
+//! manual `server.worker.run`, `#2541` Work dispatch, and downstream `#5771`
+//! Timer `worker_execution`.
+//!
+//! Always delegates Session creation to `ConnectionHandler::create_with_project_context`
+//! so real resolved working directories, `#170` / `#3649` ENV snapshots, Sandbox
+//! launch barriers, durable Worker provenance, configured `provider_id` +
+//! `launch_mode`, and automatic `#2541` `Work <-> Session` bindings apply
+//! uniformly in both Project and Direct modes.
+
+use nession_protocol::contracts::coding_agent::capabilities::CodingAgentOperation;
+use nession_protocol::contracts::coding_agent::commands::{
+    CommandEnvelope, EnterModeV2, EnterRequestV2, EnterResponseV2, NativeSubmitStatus,
+    SubmitContentBlock, SubmitRequestV2, SubmitResponseV2, TransportAckStatus,
+};
+use nession_protocol::contracts::coding_agent::common::{CodingAgentSessionRef, ControlTransport};
+use nession_protocol::contracts::env::v1::{EnvFileRef, EnvSource};
+use nession_protocol::contracts::sandbox::v1::SandboxPolicy;
+use nession_protocol::contracts::session::v1::{
+    ClientSessionCreatePayload, ClientSessionCreateResponsePayload, EnvSelectionMode,
+    SessionInitialMetadata,
+};
+use nession_protocol::contracts::worker::v1::{
+    validate_worker_definition, validate_worker_run, SessionWorkerProvenance, WorkerDefinition,
+    WorkerEnvSelection, WorkerErrorKind, WorkerLaunchMode, WorkerProviderId, WorkerRunPayload,
+    WorkerRunResponsePayload, WorkerTarget, WorkerWorkSessionBindingReceipt,
+};
+use nession_protocol::ProtocolMessage;
+use nession_runtime::frame::WsFrame;
+
+use crate::sandbox_policy::SandboxPolicyCatalog;
+use crate::server::handler::{ConnectionHandler, HandlerAction};
+use crate::worker::prompt_composer::PromptComposer;
+use crate::worker::service::WorkerServiceError;
+use crate::worker::work_resolver::{LiveWorkContextResolver, WorkContextResolver};
+
+/// Outcome returned by [`WorkerLauncher::launch`].
+#[derive(Debug, Clone)]
+pub struct WorkerLaunchOutcome {
+    pub response: WorkerRunResponsePayload,
+}
+
+/// Resolved concrete launch target derived from a [`WorkerDefinition`].
+#[derive(Debug, Clone)]
+pub struct ResolvedWorkerTarget {
+    pub project_id: Option<String>,
+    pub project_row: Option<crate::db::ProjectRow>,
+    pub agent_id: String,
+    pub working_dir: String,
+    pub env_selection_mode: EnvSelectionMode,
+    pub env_files: Vec<EnvFileRef>,
+    /// Explicit Sandbox policy to forward on `ClientSessionCreatePayload`
+    /// (populated for Direct Workers with `sandbox_profile`, or Project Workers
+    /// whose Project does not declare its own `sandbox_policy_ref`).
+    pub sandbox_policy: Option<SandboxPolicy>,
+}
+
+/// Canonical Worker launcher.
+pub struct WorkerLauncher;
+
+impl WorkerLauncher {
+    /// Resolve a Worker's target, ENV selection mode, and Sandbox launch
+    /// barrier before any Session side effect occurs.
+    pub async fn resolve_target(
+        db: &crate::db::Database,
+        sandbox_policies: &SandboxPolicyCatalog,
+        worker: &WorkerDefinition,
+    ) -> Result<ResolvedWorkerTarget, WorkerServiceError> {
+        validate_worker_definition(worker)
+            .map_err(|e| WorkerServiceError::new(e.kind, e.message))?;
+
+        let (project_id, project_row, agent_id, working_dir) = match &worker.target {
+            WorkerTarget::Project {
+                project_id,
+                agent_id,
+                path,
+            } => {
+                let project = db
+                    .get_project(project_id)
+                    .await
+                    .map_err(|e| {
+                        WorkerServiceError::new(
+                            WorkerErrorKind::Unavailable,
+                            format!("Failed to load Project `{project_id}`: {e}"),
+                        )
+                    })?
+                    .ok_or_else(|| {
+                        WorkerServiceError::new(
+                            WorkerErrorKind::NotFound,
+                            format!("Project `{project_id}` not found"),
+                        )
+                    })?;
+
+                let matching: Vec<_> = project
+                    .locations
+                    .iter()
+                    .filter(|loc| {
+                        agent_id.as_deref().is_none_or(|a| loc.agent_id == a)
+                            && path.as_deref().is_none_or(|p| loc.path == p)
+                    })
+                    .collect();
+
+                let location = match matching.as_slice() {
+                    [only] => *only,
+                    [] => {
+                        return Err(WorkerServiceError::new(
+                            WorkerErrorKind::NotFound,
+                            format!(
+                                "Project `{project_id}` has no matching Existing Location for Worker `{}`",
+                                worker.worker_id
+                            ),
+                        ));
+                    }
+                    _ => {
+                        return Err(WorkerServiceError::new(
+                            WorkerErrorKind::Invalid,
+                            format!(
+                                "Project `{project_id}` declares multiple Existing Locations; set target.agent_id and target.path on Worker `{}`",
+                                worker.worker_id
+                            ),
+                        ));
+                    }
+                };
+                (
+                    Some(project_id.clone()),
+                    Some(project.clone()),
+                    location.agent_id.clone(),
+                    location.path.clone(),
+                )
+            }
+            WorkerTarget::Direct {
+                agent_id,
+                working_dir,
+            } => {
+                if matches!(worker.env_selection, WorkerEnvSelection::InheritProject) {
+                    return Err(WorkerServiceError::new(
+                        WorkerErrorKind::Invalid,
+                        "env_selection `inherit_project` is forbidden on Direct targets",
+                    ));
+                }
+                (None, None, agent_id.clone(), working_dir.clone())
+            }
+        };
+
+        let (env_selection_mode, env_files) = match &worker.env_selection {
+            WorkerEnvSelection::InheritProject => (EnvSelectionMode::Inherit, Vec::new()),
+            WorkerEnvSelection::Replace { env_files } => (
+                EnvSelectionMode::Replace,
+                env_files
+                    .iter()
+                    .map(|name| EnvFileRef {
+                        name: name.clone(),
+                        source: EnvSource::Server,
+                        agent_id: None,
+                    })
+                    .collect(),
+            ),
+        };
+
+        let project_policy_ref = project_row
+            .as_ref()
+            .and_then(|p| p.session_defaults.as_ref())
+            .and_then(|d| d.sandbox_policy_ref.as_deref());
+
+        let sandbox_policy = match (worker.sandbox_profile.as_deref(), project_policy_ref) {
+            (Some(worker_ref), Some(proj_ref)) if worker_ref != proj_ref => {
+                return Err(WorkerServiceError::new(
+                    WorkerErrorKind::SandboxRefused,
+                    format!(
+                        "Worker sandbox_profile `{worker_ref}` conflicts with Project sandbox_policy_ref `{proj_ref}`"
+                    ),
+                ));
+            }
+            (Some(_), Some(_)) | (None, Some(_)) => {
+                // Canonical Project Session create resolves and enforces the
+                // Project's declared sandbox_policy_ref (and refuses a caller
+                // sandbox override).
+                None
+            }
+            (Some(worker_ref), None) => {
+                let resolved = sandbox_policies
+                    .resolve_for_worker(worker_ref, project_id.as_deref(), &agent_id)
+                    .map_err(|e| {
+                        WorkerServiceError::new(WorkerErrorKind::SandboxRefused, e.to_string())
+                    })?;
+                Some(resolved.policy)
+            }
+            (None, None) => None,
+        };
+
+        Ok(ResolvedWorkerTarget {
+            project_id,
+            project_row,
+            agent_id,
+            working_dir,
+            env_selection_mode,
+            env_files,
+            sandbox_policy,
+        })
+    }
+
+    /// Mint a valid, unique tmux Session name for a Worker launch.
+    pub fn build_session_name(worker: &WorkerDefinition) -> String {
+        let slug: String = worker
+            .name
+            .to_ascii_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let slug = slug.trim_matches('-');
+        let slug = if slug.is_empty() { "run" } else { slug };
+        let short_slug: String = slug.chars().take(24).collect();
+        let short_id = uuid::Uuid::new_v4().simple().to_string();
+        format!("wrk-{short_slug}-{}", &short_id[..6])
+    }
+
+    /// Map `(provider_id, launch_mode)` to the canonical coding-agent v2
+    /// [`ControlTransport`].
+    pub fn control_transport_for(
+        provider_id: WorkerProviderId,
+        launch_mode: WorkerLaunchMode,
+    ) -> ControlTransport {
+        match launch_mode {
+            WorkerLaunchMode::InteractiveTui => ControlTransport::ManagedPty,
+            WorkerLaunchMode::ManagedAcp => match provider_id {
+                WorkerProviderId::ClaudeCode => ControlTransport::NativeStreamJson,
+                WorkerProviderId::Codex => ControlTransport::NativeAppServer,
+                WorkerProviderId::Agy => ControlTransport::NativeAcp,
+            },
+        }
+    }
+
+    /// Execute a Worker run through the canonical Project/Direct Session
+    /// creation pipeline using the live [`LiveWorkContextResolver`].
+    pub async fn launch(
+        handler: &mut ConnectionHandler,
+        correlation_id: &str,
+        worker: &WorkerDefinition,
+        run: &WorkerRunPayload,
+    ) -> WorkerLaunchOutcome {
+        let resolver = LiveWorkContextResolver::new(
+            handler.db_arc(),
+            handler.agent_registry_arc(),
+            handler.session_registry_arc(),
+            handler.command_broker_arc(),
+        );
+        Self::launch_with_resolver(handler, correlation_id, worker, run, &resolver).await
+    }
+
+    /// Execute a Worker run with an injected [`WorkContextResolver`] (used by
+    /// both production and deterministic integration tests).
+    pub async fn launch_with_resolver(
+        handler: &mut ConnectionHandler,
+        correlation_id: &str,
+        worker: &WorkerDefinition,
+        run: &WorkerRunPayload,
+        work_resolver: &dyn WorkContextResolver,
+    ) -> WorkerLaunchOutcome {
+        if let Err(err) = validate_worker_run(run) {
+            return failure_outcome(err.kind, err.message);
+        }
+
+        let target =
+            match Self::resolve_target(&handler.db_arc(), &handler.sandbox_policies_arc(), worker)
+                .await
+            {
+                Ok(t) => t,
+                Err(err) => return failure_outcome(err.kind, err.message),
+            };
+
+        // Resolve live Work context BEFORE creating any Session so an
+        // unresolvable or offline Work reference fails closed cleanly.
+        let resolved_work = match &run.work_ref {
+            Some(work_ref) => match work_resolver
+                .resolve(
+                    work_ref,
+                    &target.agent_id,
+                    target.project_id.as_deref(),
+                    run.source_session_id.as_deref(),
+                )
+                .await
+            {
+                Ok(ctx) => Some(ctx),
+                Err(err) => return failure_outcome(err.kind, err.message),
+            },
+            None => None,
+        };
+
+        let composed_prompt = PromptComposer::compose(
+            &worker.base_prompt,
+            resolved_work.as_ref(),
+            run.extra_prompt.as_deref(),
+        );
+
+        let session_name = Self::build_session_name(worker);
+        let title = resolved_work
+            .as_ref()
+            .map(|w| format!("{} · {}", worker.name, w.work_ref.ref_key))
+            .unwrap_or_else(|| worker.name.clone());
+        let description = resolved_work
+            .as_ref()
+            .map(|w| {
+                format!(
+                    "Worker {}@r{} · {}",
+                    worker.worker_id, worker.revision, w.title
+                )
+            })
+            .unwrap_or_else(|| format!("Worker {}@r{}", worker.worker_id, worker.revision));
+
+        let create_payload = ClientSessionCreatePayload {
+            attempt_id: None,
+            scope: None,
+            agent_id: target.agent_id.clone(),
+            name: session_name.clone(),
+            working_dir: Some(target.working_dir.clone()),
+            env_files: target.env_files.clone(),
+            env_selection_mode: Some(target.env_selection_mode),
+            sandbox: target.sandbox_policy.clone(),
+            project_id: target.project_id.clone(),
+            managed: None,
+            initial_metadata: Some(SessionInitialMetadata {
+                title: Some(truncate_metadata(&title, 120)),
+                description: Some(truncate_metadata(&description, 400)),
+                tags: vec![
+                    "worker".to_string(),
+                    worker.provider_id.as_str().to_string(),
+                ],
+            }),
+            parent: None,
+        };
+
+        let create_json = match serde_json::to_value(&create_payload) {
+            Ok(v) => v,
+            Err(e) => {
+                return failure_outcome(
+                    WorkerErrorKind::Invalid,
+                    format!("Failed to encode session create payload: {e}"),
+                );
+            }
+        };
+
+        let create_msg = ProtocolMessage {
+            msg_type: "server.session.create".to_string(),
+            id: format!("{correlation_id}-create"),
+            timestamp: u64::try_from(chrono::Utc::now().timestamp().max(0)).unwrap_or(0),
+            payload: create_json,
+        };
+
+        let create_action = match Box::pin(
+            handler.create_with_project_context(create_msg, target.project_row.as_ref()),
+        )
+        .await
+        {
+            Ok(a) => a,
+            Err(e) => {
+                return failure_outcome(
+                    WorkerErrorKind::Unavailable,
+                    format!("Session creation failed: {e}"),
+                );
+            }
+        };
+
+        let create_reply = match decode_session_create_reply(create_action) {
+            Ok(r) => r,
+            Err(msg) => return failure_outcome(WorkerErrorKind::Unavailable, msg),
+        };
+
+        if !create_reply.success {
+            return failure_outcome(
+                WorkerErrorKind::Unavailable,
+                create_reply
+                    .error
+                    .unwrap_or_else(|| "Session creation refused".to_string()),
+            );
+        }
+
+        let session_id = create_reply
+            .session_id
+            .clone()
+            .unwrap_or_else(|| format!("{}:{session_name}", target.agent_id));
+        let instance_id = create_reply
+            .instance_id
+            .clone()
+            .unwrap_or_else(|| "unknown".to_string());
+
+        let provenance = SessionWorkerProvenance {
+            origin: "worker".to_string(),
+            worker_id: worker.worker_id.clone(),
+            worker_revision: worker.revision,
+            work_ref: run.work_ref.clone(),
+        };
+
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        if let Err(e) = handler
+            .db_arc()
+            .record_worker_session_provenance(&session_id, &instance_id, &provenance, now_ms)
+            .await
+        {
+            return failure_outcome(
+                WorkerErrorKind::Unavailable,
+                format!("Session created, but failed to persist Worker provenance: {e}"),
+            );
+        }
+
+        let work_binding: Option<WorkerWorkSessionBindingReceipt> = match &run.work_ref {
+            Some(work_ref) => {
+                let now_secs = u64::try_from(chrono::Utc::now().timestamp().max(0)).unwrap_or(0);
+                match handler
+                    .db_arc()
+                    .upsert_work_session_binding(
+                        work_ref,
+                        &target.agent_id,
+                        &session_id,
+                        &instance_id,
+                        "active",
+                        now_secs,
+                    )
+                    .await
+                {
+                    Ok(receipt) => Some(receipt),
+                    Err(e) => {
+                        return failure_outcome(
+                            WorkerErrorKind::Unavailable,
+                            format!(
+                                "Session created, but failed to persist Work <-> Session binding: {e}"
+                            ),
+                        );
+                    }
+                }
+            }
+            None => None,
+        };
+
+        // Enter configured provider + launch mode and submit composed prompt
+        // when the target Agent advertises the unified coding-agent v2 units.
+        let (provider_entered, prompt_submitted, submission_receipt, dispatch_error) =
+            dispatch_provider_and_prompt(
+                handler,
+                &target.agent_id,
+                &session_name,
+                &instance_id,
+                worker,
+                &composed_prompt,
+            )
+            .await;
+
+        handler.broadcast_sessions_snapshot().await;
+
+        if let Some(error) = dispatch_error {
+            return WorkerLaunchOutcome {
+                response: WorkerRunResponsePayload {
+                    success: false,
+                    session_id: Some(session_id),
+                    agent_id: Some(target.agent_id),
+                    session_name: Some(session_name),
+                    instance_id: Some(instance_id),
+                    project_id: create_reply.project_id.or(target.project_id),
+                    provenance: Some(provenance),
+                    work_binding,
+                    composed_prompt: Some(composed_prompt),
+                    provider_entered,
+                    prompt_submitted,
+                    submission_receipt,
+                    error: Some(error),
+                    error_kind: Some(WorkerErrorKind::Unavailable),
+                },
+            };
+        }
+
+        WorkerLaunchOutcome {
+            response: WorkerRunResponsePayload {
+                success: true,
+                session_id: Some(session_id),
+                agent_id: Some(target.agent_id),
+                session_name: Some(session_name),
+                instance_id: Some(instance_id),
+                project_id: create_reply.project_id.or(target.project_id),
+                provenance: Some(provenance),
+                work_binding,
+                composed_prompt: Some(composed_prompt),
+                provider_entered,
+                prompt_submitted,
+                submission_receipt,
+                error: None,
+                error_kind: None,
+            },
+        }
+    }
+}
+
+async fn dispatch_provider_and_prompt(
+    handler: &ConnectionHandler,
+    agent_id: &str,
+    session_name: &str,
+    instance_id: &str,
+    worker: &WorkerDefinition,
+    composed_prompt: &str,
+) -> (bool, bool, Option<String>, Option<String>) {
+    let manifest = handler
+        .agent_registry_arc()
+        .get(agent_id)
+        .await
+        .and_then(|a| a.protocol_manifest);
+    let supports_enter_v2 = manifest.as_ref().is_some_and(|m| {
+        m.unit_for_wire("agent.coding-agent.enter")
+            .and_then(|id| m.support(id))
+            .is_some_and(|s| s.versions.contains(&nession_protocol::ContractVersion::V2))
+    });
+    let supports_submit_v2 = manifest.as_ref().is_some_and(|m| {
+        m.unit_for_wire("agent.coding-agent.submit")
+            .and_then(|id| m.support(id))
+            .is_some_and(|s| s.versions.contains(&nession_protocol::ContractVersion::V2))
+    });
+
+    if !supports_enter_v2 || !supports_submit_v2 {
+        return (false, false, None, None);
+    }
+
+    let timeout = std::time::Duration::from_secs(worker.default_timeout_seconds.min(60));
+    let session_ref = CodingAgentSessionRef {
+        agent_id: agent_id.to_string(),
+        session: session_name.to_string(),
+        session_instance_id: Some(instance_id.to_string()),
+    };
+    let enter_req = EnterRequestV2 {
+        contract_version: 2,
+        agent_id: agent_id.to_string(),
+        envelope: CommandEnvelope {
+            request_id: uuid::Uuid::new_v4().to_string(),
+            operation: CodingAgentOperation::EnterNew,
+            session_ref: session_ref.clone(),
+            expected_session_instance_id: instance_id.to_string(),
+            provider_id: worker.provider_id.as_str().to_string(),
+            expected_runtime_generation: None,
+            expected_conversation_ref: None,
+            expected_turn_ref: None,
+            expected_permission_ref: None,
+            expected_revision: None,
+        },
+        mode: EnterModeV2::New,
+        control_transport: Some(WorkerLauncher::control_transport_for(
+            worker.provider_id,
+            worker.launch_mode,
+        )),
+    };
+    let enter_json = match serde_json::to_value(&enter_req) {
+        Ok(v) => v,
+        Err(e) => {
+            return (
+                false,
+                false,
+                None,
+                Some(format!("Failed to serialize enter request: {e}")),
+            )
+        }
+    };
+    let enter_reply = match handler
+        .agent_command_with_timeout(agent_id, "agent.coding-agent.enter", enter_json, timeout)
+        .await
+    {
+        Ok(v) => v,
+        Err(e) => {
+            return (
+                false,
+                false,
+                None,
+                Some(format!("Provider enter failed: {e}")),
+            )
+        }
+    };
+    let enter_resp: EnterResponseV2 = match serde_json::from_value(enter_reply) {
+        Ok(r) => r,
+        Err(e) => {
+            return (
+                false,
+                false,
+                None,
+                Some(format!("Malformed provider enter reply: {e}")),
+            )
+        }
+    };
+    if enter_resp.receipt.transport_ack != TransportAckStatus::Admitted
+        || enter_resp.error.is_some()
+    {
+        let reason = enter_resp
+            .error
+            .map(|e| e.message)
+            .unwrap_or_else(|| "Provider enter rejected".to_string());
+        return (false, false, None, Some(reason));
+    }
+
+    let runtime_generation = enter_resp
+        .runtime_ref
+        .as_ref()
+        .map(|r| r.runtime_generation);
+    let submit_req = SubmitRequestV2 {
+        contract_version: 2,
+        agent_id: agent_id.to_string(),
+        envelope: CommandEnvelope {
+            request_id: uuid::Uuid::new_v4().to_string(),
+            operation: CodingAgentOperation::SubmitText,
+            session_ref,
+            expected_session_instance_id: instance_id.to_string(),
+            provider_id: worker.provider_id.as_str().to_string(),
+            expected_runtime_generation: runtime_generation,
+            expected_conversation_ref: None,
+            expected_turn_ref: None,
+            expected_permission_ref: None,
+            expected_revision: None,
+        },
+        blocks: vec![SubmitContentBlock::Text {
+            text: composed_prompt.to_string(),
+        }],
+    };
+    let submit_json = match serde_json::to_value(&submit_req) {
+        Ok(v) => v,
+        Err(e) => {
+            return (
+                true,
+                false,
+                None,
+                Some(format!("Failed to serialize submit request: {e}")),
+            )
+        }
+    };
+    let submit_reply = match handler
+        .agent_command_with_timeout(agent_id, "agent.coding-agent.submit", submit_json, timeout)
+        .await
+    {
+        Ok(v) => v,
+        Err(e) => {
+            return (
+                true,
+                false,
+                None,
+                Some(format!("Prompt submit failed: {e}")),
+            )
+        }
+    };
+    let submit_resp: SubmitResponseV2 = match serde_json::from_value(submit_reply) {
+        Ok(r) => r,
+        Err(e) => {
+            return (
+                true,
+                false,
+                None,
+                Some(format!("Malformed prompt submit reply: {e}")),
+            )
+        }
+    };
+    let submitted = submit_resp.receipt.native_submit == NativeSubmitStatus::Accepted
+        && submit_resp.error.is_none();
+    let receipt_id = submit_resp
+        .turn_ref
+        .map(|t| t.turn_id)
+        .or(Some(submit_resp.receipt.request_id));
+    if !submitted {
+        let reason = submit_resp
+            .error
+            .map(|e| e.message)
+            .unwrap_or_else(|| "Prompt submission was not accepted by provider".to_string());
+        return (true, false, receipt_id, Some(reason));
+    }
+
+    (true, true, receipt_id, None)
+}
+
+fn decode_session_create_reply(
+    action: HandlerAction,
+) -> Result<ClientSessionCreateResponsePayload, String> {
+    let HandlerAction::Reply(Some(WsFrame::Text(text))) = action else {
+        return Err("Session create returned no reply frame".to_string());
+    };
+    let envelope: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("Invalid session create envelope: {e}"))?;
+    let payload = envelope
+        .get("payload")
+        .cloned()
+        .ok_or_else(|| "Session create envelope omitted payload".to_string())?;
+    serde_json::from_value(payload).map_err(|e| format!("Invalid session create payload: {e}"))
+}
+
+fn failure_outcome(kind: WorkerErrorKind, error: String) -> WorkerLaunchOutcome {
+    WorkerLaunchOutcome {
+        response: WorkerRunResponsePayload {
+            success: false,
+            session_id: None,
+            agent_id: None,
+            session_name: None,
+            instance_id: None,
+            project_id: None,
+            provenance: None,
+            work_binding: None,
+            composed_prompt: None,
+            provider_entered: false,
+            prompt_submitted: false,
+            submission_receipt: None,
+            error: Some(error),
+            error_kind: Some(kind),
+        },
+    }
+}
+
+fn truncate_metadata(input: &str, max_chars: usize) -> String {
+    input.chars().take(max_chars).collect()
+}

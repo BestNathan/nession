@@ -94,6 +94,7 @@ An optional `image_digest` is an immutable reference (`sha256:<64 hex>`) to an E
 | Workspace Location | Physical realization of part of the work (Agent/provider + directory/environment) | [product-model.md](product-model.md) |
 | Existing Location | A Project's reference to a user-owned Agent directory | This document |
 | Session | Primary active work object; executes on one location today | [product-model.md](product-model.md) |
+| Worker | Optional Project-backed or Direct reusable execution configuration template (#5770) | [../architecture/worker.md](../architecture/worker.md) |
 | EROFS image / digest | Globally deduplicated artifact owned by the Image Manager | Follow-up [#3022](https://github.com/BestNathan/nession/issues/3022) |
 | Agent | Infrastructure context: node-side execution endpoint | [product-model.md](product-model.md) |
 

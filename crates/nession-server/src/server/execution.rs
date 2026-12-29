@@ -220,6 +220,8 @@ pub enum ResourceKey {
     Work(String),
     /// A Work–Session binding or WorkRef key lane (#2541).
     WorkBinding(String),
+    /// A Server-owned Worker template, by `worker_id` (#5770).
+    Worker(String),
 }
 
 impl std::fmt::Display for ResourceKey {
@@ -231,6 +233,7 @@ impl std::fmt::Display for ResourceKey {
             Self::Timer(id) => write!(f, "timer:{id}"),
             Self::Work(id) => write!(f, "work:{id}"),
             Self::WorkBinding(id) => write!(f, "work-binding:{id}"),
+            Self::Worker(id) => write!(f, "worker:{id}"),
         }
     }
 }

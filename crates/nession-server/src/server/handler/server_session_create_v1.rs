@@ -135,7 +135,7 @@ impl ConnectionHandler {
     /// Internal Project conversations may pass the Project already resolved
     /// by their authenticated product owner. Wire clients never supply this
     /// argument. Re-read the declaration at admission in case it changed.
-    pub(super) async fn create_with_project_context(
+    pub(crate) async fn create_with_project_context(
         &mut self,
         msg: ProtocolMessage<serde_json::Value>,
         harness_project: Option<&crate::db::ProjectRow>,

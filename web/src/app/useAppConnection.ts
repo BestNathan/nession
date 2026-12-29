@@ -15,6 +15,7 @@ import { commandsApi } from '@/capabilities/commands';
 import { sandboxApi, workspaceApi } from '@/capabilities/sandbox';
 import { timersApi } from '@/capabilities/timers';
 import { workApi } from '@/capabilities/work';
+import { workersApi } from '@/capabilities/workers';
 import { telemetryApi } from '@/capabilities/telemetry';
 import { mcpConfigApi, skillsApi } from '@/capabilities/ai-resources';
 import { gitApi, githubApi } from '@/capabilities/git';
@@ -61,6 +62,7 @@ const SERVER_PLUGINS = [
   workspaceApi,
   timersApi,
   workApi,
+  workersApi,
   telemetryApi,
   skillsApi,
   mcpConfigApi,

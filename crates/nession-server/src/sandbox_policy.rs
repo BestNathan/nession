@@ -265,6 +265,77 @@ impl SandboxPolicyCatalog {
         })
     }
 
+    /// Resolve a Worker's `sandbox_profile` (#5770).
+    ///
+    /// For Project-backed Workers this enforces both `allowed_projects` and
+    /// `allowed_agents`. For Direct Workers (`project_id == None`), a policy
+    /// with a non-empty `allowed_projects` restriction fails closed so a
+    /// project-scoped policy can never be bypassed via Direct mode.
+    pub fn resolve_for_worker(
+        &self,
+        policy_ref: &str,
+        project_id: Option<&str>,
+        agent_id: &str,
+    ) -> Result<ResolvedSandboxPolicy, SandboxPolicyResolutionError> {
+        let Some(entry) = self.entries.get(policy_ref) else {
+            let reason = if !self.configured {
+                format!(
+                    "The Server cannot resolve sandbox_profile '{policy_ref}': \
+                     no trusted Sandbox policy catalog is configured"
+                )
+            } else {
+                format!(
+                    "The Server cannot resolve sandbox_profile '{policy_ref}': \
+                     policy reference not found in the configured Sandbox policy catalog"
+                )
+            };
+            return Err(SandboxPolicyResolutionError::Unresolvable {
+                policy_ref: policy_ref.to_string(),
+                reason,
+            });
+        };
+
+        if let Some(allowed) = &entry.allowed_projects {
+            match project_id {
+                Some(pid) if allowed.contains(pid) => {}
+                Some(pid) => {
+                    return Err(SandboxPolicyResolutionError::Unauthorized {
+                        policy_ref: policy_ref.to_string(),
+                        reason: format!(
+                            "Project '{pid}' is not authorized to use sandbox_profile '{policy_ref}'"
+                        ),
+                    });
+                }
+                None => {
+                    return Err(SandboxPolicyResolutionError::Unauthorized {
+                        policy_ref: policy_ref.to_string(),
+                        reason: format!(
+                            "sandbox_profile '{policy_ref}' requires an allowed Project and cannot be used in Direct mode"
+                        ),
+                    });
+                }
+            }
+        }
+
+        if let Some(allowed) = &entry.allowed_agents {
+            if !allowed.contains(agent_id) {
+                return Err(SandboxPolicyResolutionError::Unauthorized {
+                    policy_ref: policy_ref.to_string(),
+                    reason: format!(
+                        "Agent '{agent_id}' is not authorized to use sandbox_profile '{policy_ref}'"
+                    ),
+                });
+            }
+        }
+
+        Ok(ResolvedSandboxPolicy {
+            policy_ref: policy_ref.to_string(),
+            policy: entry.policy.clone(),
+            digest: entry.digest.clone(),
+            description: entry.description.clone(),
+        })
+    }
+
     /// Resolve a Project's `sandbox_policy_ref` and enforce optional
     /// `allowed_projects` / `allowed_agents` allowlists.
     pub fn resolve(

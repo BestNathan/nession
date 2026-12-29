@@ -1,0 +1,234 @@
+import { useState, type FormEvent } from 'react';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
+import { FormField, FormGrid, FormSection, FormSurface } from '@/components/ui/configuration-form';
+import { OperationActions, OperationError } from '@/components/ui/operation-surface';
+import { cn } from '@/shared/lib/utils';
+import { chromeSansRole } from '@/shared/typography/chromeRoles';
+import type { Agent } from '@/types';
+import {
+  WORKER_CLEANUP_POLICIES,
+  WORKER_LAUNCH_MODES,
+  WORKER_PERMISSION_SCOPES,
+  WORKER_PROVIDER_LIST,
+  WORK_PLACEHOLDER,
+  validateWorkerDraft,
+  type WorkerDraft,
+} from '../model';
+
+export interface WorkerFormProps {
+  initialDraft: WorkerDraft;
+  agents: readonly Agent[];
+  isEdit: boolean;
+  isApp: boolean;
+  submitting: boolean;
+  serverError: string | null;
+  onSubmit: (draft: WorkerDraft) => Promise<void>;
+  onCancel: () => void;
+}
+
+const SELECT_CLS = cn(
+  'w-full rounded-[var(--nession-radius-control)] border border-input bg-background px-[var(--nession-shell-space-2)] py-[var(--nession-shell-space-2)] text-foreground disabled:opacity-50',
+  chromeSansRole('caption'),
+);
+
+type UpdateFn = <K extends keyof WorkerDraft>(key: K, value: WorkerDraft[K]) => void;
+
+function WorkerTargetSection({
+  draft,
+  agents,
+  gridClass,
+  update,
+  onSetTargetKind,
+}: {
+  draft: WorkerDraft;
+  agents: readonly Agent[];
+  gridClass: string | undefined;
+  update: UpdateFn;
+  onSetTargetKind: (kind: 'project' | 'direct') => void;
+}) {
+  return (
+    <FormSection
+      title="Target"
+      description="Project is optional. Choose a declared Project or target an Agent + absolute directory directly."
+    >
+      <div className="flex items-center gap-[var(--nession-shell-space-2)]">
+        <Button type="button" size="sm" variant={draft.targetKind === 'project' ? 'default' : 'outline'} data-testid="worker-target-project" onClick={() => onSetTargetKind('project')}>
+          Project
+        </Button>
+        <Button type="button" size="sm" variant={draft.targetKind === 'direct' ? 'default' : 'outline'} data-testid="worker-target-direct" onClick={() => onSetTargetKind('direct')}>
+          Direct
+        </Button>
+      </div>
+      {draft.targetKind === 'project' ? (
+        <>
+          <FormField id="worker-project-id" label="Project ID">
+            <Input id="worker-project-id" data-testid="worker-draft-project-id" value={draft.projectId} onChange={(e) => update('projectId', e.target.value)} placeholder="project-..." />
+          </FormField>
+          <FormGrid className={gridClass}>
+            <FormField id="worker-project-agent" label="Agent override (optional)">
+              <select id="worker-project-agent" data-testid="worker-draft-project-agent" className={SELECT_CLS} value={draft.projectAgentId} onChange={(e) => update('projectAgentId', e.target.value)}>
+                <option value="">Auto (single Existing Location)</option>
+                {agents.map((agent) => (
+                  <option key={agent.agent_id} value={agent.agent_id}>{agent.display_name || agent.hostname || agent.agent_id}</option>
+                ))}
+              </select>
+            </FormField>
+            <FormField id="worker-project-path" label="Path override (optional)">
+              <Input id="worker-project-path" data-testid="worker-draft-project-path" value={draft.projectPath} onChange={(e) => update('projectPath', e.target.value)} placeholder="/abs/path" />
+            </FormField>
+          </FormGrid>
+        </>
+      ) : (
+        <FormGrid className={gridClass}>
+          <FormField id="worker-direct-agent" label="Agent">
+            <select id="worker-direct-agent" data-testid="worker-draft-direct-agent" className={SELECT_CLS} value={draft.directAgentId} onChange={(e) => update('directAgentId', e.target.value)}>
+              <option value="">Select an Agent…</option>
+              {agents.map((agent) => (
+                <option key={agent.agent_id} value={agent.agent_id}>{agent.display_name || agent.hostname || agent.agent_id}</option>
+              ))}
+            </select>
+          </FormField>
+          <FormField id="worker-direct-dir" label="Working directory">
+            <Input id="worker-direct-dir" data-testid="worker-draft-direct-dir" value={draft.directWorkingDir} onChange={(e) => update('directWorkingDir', e.target.value)} placeholder="/srv/workspace" />
+          </FormField>
+        </FormGrid>
+      )}
+    </FormSection>
+  );
+}
+
+function WorkerEnvSection({ draft, update }: { draft: WorkerDraft; update: UpdateFn }) {
+  return (
+    <FormSection
+      title="Environment (#170 ENV)"
+      description="Model selection, account selection, and credentials are configured exclusively through #170 ENV profiles — never duplicated on Worker."
+    >
+      <div className="flex items-center gap-[var(--nession-shell-space-2)]">
+        <Button type="button" size="sm" variant={draft.envKind === 'inherit_project' ? 'default' : 'outline'} data-testid="worker-env-inherit" disabled={draft.targetKind === 'direct'} onClick={() => update('envKind', 'inherit_project')}>
+          Inherit Project
+        </Button>
+        <Button type="button" size="sm" variant={draft.envKind === 'replace' ? 'default' : 'outline'} data-testid="worker-env-replace" onClick={() => update('envKind', 'replace')}>
+          Replace
+        </Button>
+      </div>
+      {draft.targetKind === 'direct' ? (
+        <p data-testid="worker-env-direct-note" className={cn('text-muted-foreground', chromeSansRole('caption'))}>
+          Inherit Project is disabled on Direct targets. Provide explicit ENV profile names or leave empty for none.
+        </p>
+      ) : null}
+      {draft.envKind === 'replace' ? (
+        <FormField id="worker-env-files" label="ENV files (comma-separated)" description="Bare Server ENV profile names, e.g. claude-default.env, github-ro.env">
+          <Input id="worker-env-files" data-testid="worker-draft-env-files" value={draft.envFilesText} onChange={(e) => update('envFilesText', e.target.value)} placeholder="claude-default.env, github-ro.env" />
+        </FormField>
+      ) : null}
+    </FormSection>
+  );
+}
+
+function WorkerRuntimeSection({ draft, gridClass, update }: { draft: WorkerDraft; gridClass: string | undefined; update: UpdateFn }) {
+  return (
+    <FormSection title="Runtime">
+      <FormGrid className={gridClass}>
+        <FormField id="worker-provider" label="Provider">
+          <select id="worker-provider" data-testid="worker-draft-provider" className={SELECT_CLS} value={draft.providerId} onChange={(e) => update('providerId', e.target.value as WorkerDraft['providerId'])}>
+            {WORKER_PROVIDER_LIST.map((p) => (<option key={p.id} value={p.id}>{p.label}</option>))}
+          </select>
+        </FormField>
+        <FormField id="worker-launch-mode" label="Launch mode">
+          <select id="worker-launch-mode" data-testid="worker-draft-launch-mode" className={SELECT_CLS} value={draft.launchMode} onChange={(e) => update('launchMode', e.target.value as WorkerDraft['launchMode'])}>
+            {WORKER_LAUNCH_MODES.map((m) => (<option key={m.id} value={m.id}>{m.label} — {m.hint}</option>))}
+          </select>
+        </FormField>
+      </FormGrid>
+      <FormGrid className={gridClass}>
+        <FormField id="worker-permission" label="Permission scope">
+          <select id="worker-permission" data-testid="worker-draft-permission" className={SELECT_CLS} value={draft.permissionScope} onChange={(e) => update('permissionScope', e.target.value as WorkerDraft['permissionScope'])}>
+            {WORKER_PERMISSION_SCOPES.map((s) => (<option key={s.id} value={s.id}>{s.label}</option>))}
+          </select>
+        </FormField>
+        <FormField id="worker-cleanup" label="Cleanup policy">
+          <select id="worker-cleanup" data-testid="worker-draft-cleanup" className={SELECT_CLS} value={draft.cleanupPolicy} onChange={(e) => update('cleanupPolicy', e.target.value as WorkerDraft['cleanupPolicy'])}>
+            {WORKER_CLEANUP_POLICIES.map((c) => (<option key={c.id} value={c.id}>{c.label}</option>))}
+          </select>
+        </FormField>
+      </FormGrid>
+      <FormGrid className={gridClass}>
+        <FormField id="worker-timeout" label="Timeout (seconds)">
+          <Input id="worker-timeout" type="number" data-testid="worker-draft-timeout" value={draft.defaultTimeoutSeconds} onChange={(e) => update('defaultTimeoutSeconds', Number(e.target.value))} min={30} max={86400} />
+        </FormField>
+        <FormField id="worker-sandbox" label="Sandbox profile (optional)">
+          <Input id="worker-sandbox" data-testid="worker-draft-sandbox" value={draft.sandboxProfile} onChange={(e) => update('sandboxProfile', e.target.value)} placeholder="Operator catalog policy ref" />
+        </FormField>
+      </FormGrid>
+    </FormSection>
+  );
+}
+
+export function WorkerForm({
+  initialDraft,
+  agents,
+  isEdit,
+  isApp,
+  submitting,
+  serverError,
+  onSubmit,
+  onCancel,
+}: WorkerFormProps) {
+  const [draft, setDraft] = useState<WorkerDraft>(initialDraft);
+  const [localError, setLocalError] = useState<string | null>(null);
+
+  const update: UpdateFn = (key, value) => {
+    setDraft((prev) => ({ ...prev, [key]: value }));
+    setLocalError(null);
+  };
+  const setTargetKind = (kind: 'project' | 'direct') => {
+    setDraft((prev) => ({
+      ...prev,
+      targetKind: kind,
+      envKind: kind === 'direct' && prev.envKind === 'inherit_project' ? 'replace' : prev.envKind,
+    }));
+    setLocalError(null);
+  };
+  const handleSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    const validationError = validateWorkerDraft(draft);
+    if (validationError) {
+      setLocalError(validationError);
+      return;
+    }
+    void onSubmit(draft);
+  };
+
+  const errorMessage = localError ?? serverError;
+  const gridClass = isApp ? 'lg:grid-cols-1' : undefined;
+
+  return (
+    <form data-testid="worker-form" onSubmit={handleSubmit}>
+      <FormSurface>
+        <FormSection title="Identity">
+          <FormField id="worker-name" label="Name">
+            <Input id="worker-name" data-testid="worker-draft-name" value={draft.name} onChange={(e) => update('name', e.target.value)} placeholder="PR Reviewer" />
+          </FormField>
+          <FormField id="worker-description" label="Description (optional)">
+            <Input id="worker-description" data-testid="worker-draft-description" value={draft.description} onChange={(e) => update('description', e.target.value)} placeholder="Reusable review worker for backend changes" />
+          </FormField>
+        </FormSection>
+        <WorkerTargetSection draft={draft} agents={agents} gridClass={gridClass} update={update} onSetTargetKind={setTargetKind} />
+        <WorkerEnvSection draft={draft} update={update} />
+        <WorkerRuntimeSection draft={draft} gridClass={gridClass} update={update} />
+        <FormSection title="Base prompt" description={`Use ${WORK_PLACEHOLDER} to control placement; otherwise ## Work Context is appended automatically when a Work reference is attached.`}>
+          <FormField id="worker-base-prompt" label="Prompt template">
+            <Textarea id="worker-base-prompt" data-testid="worker-draft-prompt" value={draft.basePrompt} onChange={(e) => update('basePrompt', e.target.value)} rows={6} />
+          </FormField>
+        </FormSection>
+        {errorMessage ? <OperationError testId="worker-form-error">{errorMessage}</OperationError> : null}
+        <OperationActions className="justify-end">
+          <Button type="button" variant="outline" data-testid="worker-form-cancel" onClick={() => onCancel()}>Cancel</Button>
+          <Button type="submit" data-testid="worker-form-submit" disabled={submitting}>{isEdit ? 'Save changes' : 'Create Worker'}</Button>
+        </OperationActions>
+      </FormSurface>
+    </form>
+  );
+}

@@ -30,6 +30,7 @@ import { commandsApi } from '@/capabilities/commands';
 import { sandboxApi } from '@/capabilities/sandbox';
 import { timersApi } from '@/capabilities/timers';
 import { workApi, type WorkRuntimeBridge } from '@/capabilities/work';
+import { workersApi } from '@/capabilities/workers';
 import { createFixtureWorkEnvironment } from './fixtureWork';
 import { envApi } from '@/capabilities/env';
 import { gitApi, githubApi } from '@/capabilities/git';
@@ -56,6 +57,7 @@ import { fixtureTranscriptsSurface } from './fixtureTranscripts';
 import { fixtureEnvSurface } from './fixtureEnv';
 import { fixtureSandboxSurface } from './fixtureSandbox';
 import { fixtureTimersSurface } from './fixtureTimers';
+import { fixtureWorkersSurface } from './fixtureWorkers';
 import { installWorkspaceSurface } from './fixtureWorkspaces';
 import { fixtureFileOps } from './fixtureFileOps';
 import { fixtureGitSurface } from './fixtureGit';
@@ -400,6 +402,7 @@ function fixtureAppSelection({
 function useFixtureAppSurfaces(search: string): void {
   useEffect(() => sandboxApi.install(fixtureSandboxSurface(search)), [search]);
   useEffect(() => timersApi.install(fixtureTimersSurface(search)), [search]);
+  useEffect(() => workersApi.install(fixtureWorkersSurface(search)), [search]);
   useEffect(() => {
     if (fixtureChromeScenario(search) === null) {
       return undefined;

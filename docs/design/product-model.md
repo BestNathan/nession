@@ -85,6 +85,12 @@ A declared reference is an exact `(session_id, instance_id)` pair, so a
 same-name replacement is never mistaken for the original parent. See
 [../architecture/session-parent.md](../architecture/session-parent.md).
 
+A Session may also be launched from a reusable **Worker** execution template
+(`worker-<uuid>`), recording durable launch provenance (`worker_id`,
+`worker_revision`, and optional pure-reference `work_ref`) without coupling
+live Session lifetime to the template. See
+[../architecture/worker.md](../architecture/worker.md).
+
 ### Terminal
 
 Terminal is the primary live interaction surface for the current Session implementation.

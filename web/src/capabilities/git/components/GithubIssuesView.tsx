@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState, type ReactNode } from 'react';
 import { RefreshCw, Search } from 'lucide-react';
 import { cn } from '@/shared/lib/utils';
 import { chromeSansRole } from '@/shared/typography/chromeRoles';
@@ -6,6 +6,7 @@ import { WorkspaceBoundedScrollport } from '@/components/ui/workspace-scrollport
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Markdown } from '@/shared/markdown';
+import { WorkerDispatchTrigger } from '@/capabilities/workers';
 import { githubApi } from '../GithubPlugin';
 import { asGithubError, type GithubIssueDetail, type GithubIssueFilter, type GithubIssueSummary, type GithubRepositoryRef } from '../githubTypes';
 import { useGithubPagedList } from '../hooks/useGithubPagedList';
@@ -157,7 +158,7 @@ function IssuesListBody({
   return (
     <WorkspaceBoundedScrollport
       data-testid="github-issue-list-scroll"
-      className="p-2"
+      className="p-[var(--nession-shell-space-2)]"
     >
       {error ? (
         <GithubNotice error={error} testId="github-issues-error" onRetry={onRefresh} />
@@ -168,7 +169,7 @@ function IssuesListBody({
           {search ? 'No loaded Issue matches this search.' : 'No Issues in this filter.'}
         </GithubNotice>
       ) : (
-        <ul className="flex flex-col gap-1">
+        <ul className="flex flex-col gap-[var(--nession-shell-space-1)]">
           {issues.map((issue) => (
             <IssueRow
               key={issue.number}
@@ -180,7 +181,7 @@ function IssuesListBody({
         </ul>
       )}
       {hasMore && !loading && !error ? (
-        <div className="p-2">
+        <div className="p-[var(--nession-shell-space-2)]">
           <Button
             type="button"
             variant="outline"
@@ -212,7 +213,7 @@ function IssuesToolbar({
 }) {
   return (
     <>
-      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-2">
+      <div className="flex shrink-0 flex-wrap items-center gap-[var(--nession-shell-space-2)] border-b px-[var(--nession-shell-space-3)] py-[var(--nession-shell-space-2)]">
         {FILTERS.map((option) => (
           <Button
             key={option.value}
@@ -234,19 +235,19 @@ function IssuesToolbar({
           aria-label="Refresh Issues"
           onClick={() => onRefresh()}
         >
-          <RefreshCw className="h-3.5 w-3.5" aria-hidden />
+          <RefreshCw className="size-[length:var(--nession-icon-sm)]" aria-hidden />
         </Button>
       </div>
-      <div className="shrink-0 border-b px-3 py-2">
-        <div className="relative">
-          <Search className="pointer-events-none absolute left-2 top-2 h-3.5 w-3.5 text-muted-foreground" aria-hidden />
+      <div className="shrink-0 border-b px-[var(--nession-shell-space-3)] py-[var(--nession-shell-space-2)]">
+        <div className="flex items-center gap-[var(--nession-shell-space-2)] rounded-[var(--nession-radius-control)] border border-input bg-background px-[var(--nession-shell-space-2)]">
+          <Search className="size-[length:var(--nession-icon-sm)] shrink-0 text-muted-foreground" aria-hidden />
           <Input
             data-testid="github-issues-search"
             aria-label="Search Issues"
             value={search}
             onChange={(event) => onSearchChange(event.target.value)}
             placeholder="Search loaded Issues"
-            className="h-8 pl-7"
+            className="border-0 bg-transparent px-0 shadow-none focus-visible:ring-0"
           />
         </div>
       </div>
@@ -271,20 +272,20 @@ function IssueRow({
         aria-current={selected}
         onClick={() => onSelect(issue.number)}
         className={cn(
-          'flex w-full flex-col gap-1 rounded-[var(--nession-radius-control)] px-2 py-2 text-left hover:bg-muted',
+          'flex w-full flex-col gap-[var(--nession-shell-space-1)] rounded-[var(--nession-radius-control)] px-[var(--nession-shell-space-2)] py-[var(--nession-shell-space-2)] text-left hover:bg-muted',
           selected && 'bg-muted',
         )}
       >
-        <span className="flex items-baseline gap-2">
+        <span className="flex items-baseline gap-[var(--nession-shell-space-2)]">
           <span className="text-muted-foreground">#{issue.number}</span>
           <span className={cn('line-clamp-2', chromeSansRole('primary'))}>{issue.title}</span>
         </span>
-        <span className={cn('flex flex-wrap items-center gap-2 text-muted-foreground', chromeSansRole('metadata'))}>
+        <span className={cn('flex flex-wrap items-center gap-[var(--nession-shell-space-2)] text-muted-foreground', chromeSansRole('metadata'))}>
           <span>{issue.state}</span>
           <span>·</span>
           <span>{issue.author.login}</span>
           {issue.labels.slice(0, 3).map((label) => (
-            <span key={label.name} className={cn('rounded-full border px-1.5', chromeSansRole('metadata'))}>
+            <span key={label.name} className={cn('rounded-full border px-[var(--nession-shell-space-1)]', chromeSansRole('metadata'))}>
               {label.name}
             </span>
           ))}
@@ -331,31 +332,56 @@ function GithubIssueReader({
   if (detail.loading || !issue) {
     return <GithubNotice testId="github-issue-detail-loading">Reading Issue…</GithubNotice>;
   }
-  return <GithubIssueDetailBody issue={issue} repository={repository} />;
+  return (
+    <GithubIssueDetailBody
+      issue={issue}
+      repository={repository}
+      dispatchAction={
+        <WorkerDispatchTrigger
+          sourceSessionId={`${agentId}:${sessionId}`}
+          work={{
+            workRef: {
+              kind: 'github_issue',
+              ref_key: `${repository.owner}/${repository.repo}#${issue.number}`,
+            },
+            title: issue.title,
+            status: issue.state,
+            url: issue.url,
+            labels: issue.labels.map((l) => l.name),
+          }}
+        />
+      }
+    />
+  );
 }
 
 export function GithubIssueDetailBody({
   issue,
   repository,
+  dispatchAction,
 }: {
   issue: GithubIssueDetail;
   repository: GithubRepositoryRef;
+  dispatchAction?: ReactNode;
 }) {
   return (
     // #4188: the reader scroller owns the measured Capsule clearance; a fixed
     // `pb-16` here could not track a dynamically sized Capsule or viewport.
-    <article data-testid={`github-issue-detail-${issue.number}`} className="flex flex-col gap-3 p-4">
-      <header className="flex flex-col gap-1">
-        <p className={cn('text-muted-foreground', chromeSansRole('metadata'))}>#{issue.number}</p>
+    <article data-testid={`github-issue-detail-${issue.number}`} className="flex flex-col gap-[var(--nession-shell-space-3)] p-[var(--nession-shell-space-4)]">
+      <header className="flex flex-col gap-[var(--nession-shell-space-1)]">
+        <div className="flex flex-wrap items-center justify-between gap-[var(--nession-shell-space-2)]">
+          <p className={cn('text-muted-foreground', chromeSansRole('metadata'))}>#{issue.number}</p>
+          {dispatchAction}
+        </div>
         <h2 className={chromeSansRole('title')}>{issue.title}</h2>
         <p className={cn('text-muted-foreground', chromeSansRole('metadata'))}>
           {issue.state} · {issue.author.login} · updated {issue.updated_at}
         </p>
       </header>
       {issue.labels.length > 0 ? (
-        <div className="flex flex-wrap gap-1">
+        <div className="flex flex-wrap gap-[var(--nession-shell-space-1)]">
           {issue.labels.map((label) => (
-            <span key={label.name} className={cn('rounded-full border px-2 py-0.5', chromeSansRole('metadata'))}>
+            <span key={label.name} className={cn('rounded-full border px-[var(--nession-shell-space-2)] py-[var(--nession-shell-space-1)]', chromeSansRole('metadata'))}>
               {label.name}
             </span>
           ))}

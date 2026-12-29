@@ -7,6 +7,7 @@ import { EnvWebLayout } from './EnvWebLayout';
 import { SandboxWebLayout } from '@/capabilities/sandbox';
 import { TimersWebLayout } from '@/capabilities/timers';
 import { WorkWebLayout } from '@/capabilities/work';
+import { WorkersWebLayout } from '@/capabilities/workers';
 import { AiResourcesWebLayout } from '@/capabilities/ai-resources';
 import type { WorkspaceContext, WorkspaceViewId } from '@/app/workspace/workspaceContext';
 
@@ -52,6 +53,11 @@ export const WEB_WORKSPACE_VIEWS: Record<WorkspaceViewId, ComponentType<{ ctx: W
   timers: ({ ctx }) => (
     <WorkspaceScrollRegion data-testid="timers-web-scroll">
       <TimersWebLayout ctx={ctx} />
+    </WorkspaceScrollRegion>
+  ),
+  workers: ({ ctx }) => (
+    <WorkspaceScrollRegion data-testid="workers-web-scroll">
+      <WorkersWebLayout ctx={ctx} />
     </WorkspaceScrollRegion>
   ),
   ai: ({ ctx }) => (

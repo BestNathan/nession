@@ -3,7 +3,7 @@ pub mod client_registry;
 pub mod command_broker;
 pub mod execution;
 pub mod extension_tools;
-mod handler;
+pub(crate) mod handler;
 mod mcp;
 pub mod offline_grace;
 mod orphan_sweep;

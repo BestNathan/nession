@@ -2,9 +2,9 @@
 //! Route identity, version and execution policy are owned by routes.rs.
 
 use super::{
-    info, session_list_reply, session_to_info_with_binding, warn, ConnectionHandler, HandlerAction,
-    ProtocolMessage, ServerSessionListPayload, ServerSessionListReply, SessionRefusal,
-    WebSessionInfo, WebSessionsListResponse,
+    info, session_list_reply, session_to_info_with_projections, warn, ConnectionHandler,
+    HandlerAction, ProtocolMessage, ServerSessionListPayload, ServerSessionListReply,
+    SessionRefusal, WebSessionInfo, WebSessionsListResponse,
 };
 
 impl ConnectionHandler {
@@ -83,6 +83,7 @@ impl ConnectionHandler {
                 .project_memberships_for(&sessions)
                 .await;
             let bindings = self.batch_coding_agent_bindings(&sessions).await;
+            let provenances = self.batch_worker_provenance(&sessions).await;
             let sessions = sessions
                 .iter()
                 .filter(|session| {
@@ -97,10 +98,14 @@ impl ConnectionHandler {
                         .instance_id
                         .as_deref()
                         .and_then(|id| bindings.get(id));
-                    session_to_info_with_binding(
+                    let provenance = session.instance_id.as_deref().and_then(|iid| {
+                        provenances.get(&(session.session_id.clone(), iid.to_string()))
+                    });
+                    session_to_info_with_projections(
                         session,
                         memberships.get(&session.session_id),
                         binding,
+                        provenance,
                     )
                 })
                 .collect();
@@ -135,6 +140,7 @@ impl ConnectionHandler {
             .project_memberships_for(&sessions)
             .await;
         let bindings = self.batch_coding_agent_bindings(&sessions).await;
+        let provenances = self.batch_worker_provenance(&sessions).await;
         let sessions: Vec<WebSessionInfo> = sessions
             .iter()
             .filter(|session| {
@@ -149,10 +155,14 @@ impl ConnectionHandler {
                     .instance_id
                     .as_deref()
                     .and_then(|id| bindings.get(id));
-                session_to_info_with_binding(
+                let provenance = session.instance_id.as_deref().and_then(|iid| {
+                    provenances.get(&(session.session_id.clone(), iid.to_string()))
+                });
+                session_to_info_with_projections(
                     session,
                     project_memberships.get(&session.session_id),
                     binding,
+                    provenance,
                 )
             })
             .collect();

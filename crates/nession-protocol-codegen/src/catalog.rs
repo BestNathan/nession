@@ -2323,6 +2323,9 @@ wires: &["client.auth"],
                 decl_of::<nession_protocol::contracts::session::v1::SessionMetadataSummary>(cfg),
                 decl_of::<nession_protocol::contracts::session::v1::SessionActivityView>(cfg),
                 decl_of::<nession_protocol::contracts::session::v1::SessionCodingAgentBindingProjection>(cfg),
+                decl_of::<nession_protocol::contracts::worker::v1::SessionWorkerProvenance>(cfg),
+                decl_of::<nession_protocol::contracts::worker::v1::WorkerWorkRef>(cfg),
+                decl_of::<nession_protocol::contracts::worker::v1::WorkerWorkRefKind>(cfg),
             ],
             request: Some((
                 "ClientSessionsListCall",
@@ -2417,6 +2420,9 @@ wires: &["client.auth"],
                 decl_of::<nession_protocol::contracts::session::v1::SessionMetadataSummary>(cfg),
                 decl_of::<nession_protocol::contracts::session::v1::SessionActivityView>(cfg),
                 decl_of::<nession_protocol::contracts::session::v1::SessionCodingAgentBindingProjection>(cfg),
+                decl_of::<nession_protocol::contracts::worker::v1::SessionWorkerProvenance>(cfg),
+                decl_of::<nession_protocol::contracts::worker::v1::WorkerWorkRef>(cfg),
+                decl_of::<nession_protocol::contracts::worker::v1::WorkerWorkRefKind>(cfg),
                 decl_of::<nession_protocol::contracts::session::v1::SessionRefusal>(cfg),
             ],
             request: Some((
@@ -6060,6 +6066,7 @@ wires: &["agent.file.cwd"],
     ];
     result.extend(chrome_units(cfg));
     result.extend(timer_units(cfg));
+    result.extend(worker_units(cfg));
     result.extend(skills_units(cfg));
     result.extend(mcp_config_units(cfg));
     result
@@ -7098,4 +7105,159 @@ fn mcp_config_units(cfg: &ts_rs::Config) -> Vec<Unit> {
         "McpConfigShareResyncReply"
     );
     out
+}
+
+/// Reusable Worker V1 configuration template units (#5770).
+fn worker_units(cfg: &ts_rs::Config) -> Vec<Unit> {
+    use nession_protocol::contracts::worker::v1 as w;
+    let common_decls = || {
+        vec![
+            decl_of::<w::WorkerErrorKind>(cfg),
+            decl_of::<w::WorkerProviderId>(cfg),
+            decl_of::<w::WorkerLaunchMode>(cfg),
+            decl_of::<w::WorkerPermissionScope>(cfg),
+            decl_of::<w::WorkerCleanupPolicy>(cfg),
+            decl_of::<w::WorkerTarget>(cfg),
+            decl_of::<w::WorkerEnvSelection>(cfg),
+            decl_of::<w::WorkerWorkRefKind>(cfg),
+            decl_of::<w::WorkerWorkRef>(cfg),
+            decl_of::<w::WorkerDefinition>(cfg),
+        ]
+    };
+    vec![
+        Unit {
+            owner: "core",
+            id: w::WIRE_SERVER_WORKER_CREATE,
+            version: 1,
+            wires: &[w::WIRE_SERVER_WORKER_CREATE],
+            decls: {
+                let mut d = common_decls();
+                d.push(decl_of::<w::WorkerCreatePayload>(cfg));
+                d.push(decl_of::<w::WorkerMutationResponsePayload>(cfg));
+                d
+            },
+            request: Some((
+                "WorkerCreateCall",
+                w::WorkerCreatePayload::inline,
+                schema_of::<w::WorkerCreatePayload>,
+            )),
+            response: Some((
+                "WorkerCreateReply",
+                w::WorkerMutationResponsePayload::inline,
+                schema_of::<w::WorkerMutationResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: w::WIRE_SERVER_WORKER_GET,
+            version: 1,
+            wires: &[w::WIRE_SERVER_WORKER_GET],
+            decls: {
+                let mut d = common_decls();
+                d.push(decl_of::<w::WorkerGetPayload>(cfg));
+                d.push(decl_of::<w::WorkerGetResponsePayload>(cfg));
+                d
+            },
+            request: Some((
+                "WorkerGetCall",
+                w::WorkerGetPayload::inline,
+                schema_of::<w::WorkerGetPayload>,
+            )),
+            response: Some((
+                "WorkerGetReply",
+                w::WorkerGetResponsePayload::inline,
+                schema_of::<w::WorkerGetResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: w::WIRE_SERVER_WORKER_LIST,
+            version: 1,
+            wires: &[w::WIRE_SERVER_WORKER_LIST],
+            decls: {
+                let mut d = common_decls();
+                d.push(decl_of::<w::WorkerListPayload>(cfg));
+                d.push(decl_of::<w::WorkerListResponsePayload>(cfg));
+                d
+            },
+            request: Some((
+                "WorkerListCall",
+                w::WorkerListPayload::inline,
+                schema_of::<w::WorkerListPayload>,
+            )),
+            response: Some((
+                "WorkerListReply",
+                w::WorkerListResponsePayload::inline,
+                schema_of::<w::WorkerListResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: w::WIRE_SERVER_WORKER_UPDATE,
+            version: 1,
+            wires: &[w::WIRE_SERVER_WORKER_UPDATE],
+            decls: {
+                let mut d = common_decls();
+                d.push(decl_of::<w::WorkerUpdatePayload>(cfg));
+                d.push(decl_of::<w::WorkerMutationResponsePayload>(cfg));
+                d
+            },
+            request: Some((
+                "WorkerUpdateCall",
+                w::WorkerUpdatePayload::inline,
+                schema_of::<w::WorkerUpdatePayload>,
+            )),
+            response: Some((
+                "WorkerUpdateReply",
+                w::WorkerMutationResponsePayload::inline,
+                schema_of::<w::WorkerMutationResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: w::WIRE_SERVER_WORKER_DELETE,
+            version: 1,
+            wires: &[w::WIRE_SERVER_WORKER_DELETE],
+            decls: {
+                let mut d = common_decls();
+                d.push(decl_of::<w::WorkerDeletePayload>(cfg));
+                d.push(decl_of::<w::WorkerDeleteResponsePayload>(cfg));
+                d
+            },
+            request: Some((
+                "WorkerDeleteCall",
+                w::WorkerDeletePayload::inline,
+                schema_of::<w::WorkerDeletePayload>,
+            )),
+            response: Some((
+                "WorkerDeleteReply",
+                w::WorkerDeleteResponsePayload::inline,
+                schema_of::<w::WorkerDeleteResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: w::WIRE_SERVER_WORKER_RUN,
+            version: 1,
+            wires: &[w::WIRE_SERVER_WORKER_RUN],
+            decls: {
+                let mut d = common_decls();
+                d.push(decl_of::<w::SessionWorkerProvenance>(cfg));
+                d.push(decl_of::<w::WorkerWorkSessionBindingReceipt>(cfg));
+                d.push(decl_of::<w::WorkerRunPayload>(cfg));
+                d.push(decl_of::<w::WorkerRunResponsePayload>(cfg));
+                d
+            },
+            request: Some((
+                "WorkerRunCall",
+                w::WorkerRunPayload::inline,
+                schema_of::<w::WorkerRunPayload>,
+            )),
+            response: Some((
+                "WorkerRunReply",
+                w::WorkerRunResponsePayload::inline,
+                schema_of::<w::WorkerRunResponsePayload>,
+            )),
+        },
+    ]
 }

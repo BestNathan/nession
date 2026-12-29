@@ -6,6 +6,7 @@ import { FilesAppLayout } from './FilesAppLayout';
 import { SandboxAppLayout } from './SandboxAppLayout';
 import { TimersAppLayout } from '@/capabilities/timers';
 import { WorkAppLayout } from '@/capabilities/work';
+import { WorkersAppLayout } from '@/capabilities/workers';
 import { AiResourcesAppLayout } from '@/capabilities/ai-resources';
 import type { WorkspaceAppViewProps, WorkspaceViewId } from '@/app/workspace/workspaceContext';
 
@@ -60,6 +61,7 @@ export const APP_WORKSPACE_VIEWS: Record<WorkspaceViewId, ComponentType<Workspac
   files: FilesAppLayout,
   sandbox: SandboxAppLayout,
   timers: TimersAppLayout,
+  workers: WorkersAppLayout,
   ai: AiResourcesAppLayout,
   work: WorkAppLayout,
 };
