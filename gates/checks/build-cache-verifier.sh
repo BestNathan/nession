@@ -27,9 +27,10 @@ GATE_INPUTS=(
   '.cargo/**'
   'justfile'
 )
-GATE_REQUIRES=('git')
+GATE_REQUIRES=('git' 'python3')
 
 gate_check() {
+  gate_require_command python3 'Install python3 to run build-cache-status Unix socket selftest fixtures.' || return $?
   gate_require_path './scripts/build-cache-verify-selftest.sh' 'Restore ./scripts/build-cache-verify-selftest.sh.' || return $?
   gate_require_path './scripts/build-cache-status-selftest.sh' 'Restore ./scripts/build-cache-status-selftest.sh.' || return $?
   gate_require_path './scripts/session-start-hook-selftest.sh' 'Restore ./scripts/session-start-hook-selftest.sh.' || return $?

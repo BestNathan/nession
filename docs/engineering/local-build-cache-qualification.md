@@ -286,7 +286,7 @@ dwarfdump --debug-line <extracted-obj>
 Controlled 3-repeat native benchmark for
 [#5762](https://github.com/BestNathan/nession/issues/5762) at `origin/main`
 `9791b4185ae21e32d7d9bf06f8d90a5279727ba0` (full report in
-[Issue comment #8173070592](https://github.com/BestNathan/nession/issues/5762#issuecomment-8173070592)).
+[Issue comment 8173070592](https://github.com/BestNathan/nession/issues/5762#issuecomment-8173070592)).
 **Local cache only — zero remote backend.**
 
 ### Host and isolation
