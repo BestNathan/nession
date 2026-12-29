@@ -281,6 +281,76 @@ dwarfdump --debug-line <extracted-obj>
 
 *Operational note*: During SC-01 setup, the pre-existing private `sccache` daemon had inherited a deleted test-runtime `TMPDIR` (`/private/tmp/nession-test-runtime.gK0KaK/tmp`), causing `Failed to create temp dir`; stopping only the project socket let the daemon restart cleanly with the normal `TMPDIR`.
 
+## #5762 local `sccache` optimization and controlled cross-worktree benchmark (2026-12-29)
+
+Controlled 3-repeat native benchmark for
+[#5762](https://github.com/BestNathan/nession/issues/5762) at `origin/main`
+`9791b4185ae21e32d7d9bf06f8d90a5279727ba0` (full report in
+[Issue comment 8173070592](https://github.com/BestNathan/nession/issues/5762#issuecomment-8173070592)).
+**Local cache only — zero remote backend.**
+
+### Host and isolation
+
+- Apple M5 (10 cores, 24 GiB RAM), macOS Darwin 27.2.0 `arm64`, `rustc 1.96.0`,
+  `cargo 1.96.0`, pinned `sccache 0.21.0`, `CARGO_BUILD_JOBS=4`.
+- 22 workspace members (21 lib, 12 bin, 1 build-script, 59 integration tests;
+  `33` duplicate dependency families via `cargo tree --locked -d`).
+- Disposable isolated `NSESSION_BUILD_CACHE_HOME` / `SOCKET_DIR` / `CARGO_TARGET_DIR`
+  per group; live shared store (`10246.7 MiB / 10 GiB`, 100% saturated) and sibling
+  worktrees untouched. Available disk remained `522–543 GiB`; ambient load `8.3–23.3`.
+
+### Summary table (3 repeats per condition; Cargo `Fresh` never counted as hits)
+
+| Condition | Median (s) | Range (s) | Cacheable hits | Non-cacheable (%) | `target` (MiB) | `inc` (MiB) | `store` (MiB) |
+|---|---:|---|---:|---:|---:|---:|---:|
+| C1 cold isolated `build --workspace` (`inc=0`) | 153.855 | 143.84–168.44 | 0/359 (0.0%) | 89 (19.4%) | 3728–3739 | 0 | 395 |
+| C2 warm cross-wt empty target (`inc=0`) | **39.070** (-74.6%) | 38.20–39.25 | **359/359 (100.0%)** | 89 (19.4%) | 3281 | 0 | 395 |
+| C3-pop cold default `incremental=true` | 162.357 | — | 0/338 (0.0%) | 110 (24.0%) | 5732 | 2578 | 198 |
+| C3 warm cross-wt empty target (`inc=true`) | **134.228** (3.44× slower) | 129.25–144.49 | 338/338 (100.0%) | 110 (24.0%, `inc:21`) | 5727–5732 | 2574–2579 | 198 |
+| C4a same-wt leaf edit (`nession-cli`, `inc=0` / `inc=true`) | 1.720 / 1.651 | 1.34–2.22 / 1.41–3.68 | n/a (1 bin) | 1 (100.0%) | 3281 / 5742 | 0 / 2588 | 395 / 198 |
+| C4b same-wt shared edit (`nession-common`, `inc=0`) | 65.497 | 63.42–69.27 | 0/11 (0.0%) | 8 (42.1%) | 3615–3683 | 0 | **+124.5/edit** |
+| C4b same-wt shared edit (`nession-common`, `inc=true`) | **14.213** (4.6× faster) | 12.89–15.37 | n/a (11 inc skipped) | 19 (100.0%) | 6867–6890 | **3712–3735** | 198 |
+| C5a cross-wt empty target leaf edit (`inc=0`) | 35.380 | 35.14–38.91 | 359/359 (100.0%) | 89 (19.4%) | 3281 | 0 | 768 |
+| C5b cross-wt empty target shared edit (`inc=0`) | 83.925 | 76.96–101.38 | 348/359 (96.9%) | 89 (19.4%) | 3603–3613 | 0 | **+124.5/edit** |
+| C6a warm cross-wt `test --no-run` (`inc=0`) | 198.804 (pop 306.944) | 189.82–296.00 | **369/369 (100.0%)** | **184 (32.7%)** | 4031–4111 | 0 | 373 |
+| C6b warm cross-wt `clippy --all-targets` (`inc=0`) | 186.931 (pop 210.419) | 184.37–202.82 | **358/358 (100.0%)** | **209 (36.2%)** | 548 | 0 | 432 |
+
+Cumulative single-SHA store (`dev -> +test --no-run -> +clippy --all-targets`,
+`CARGO_INCREMENTAL=0`): `395 MiB -> 624 MiB -> 682 MiB`. Six independent
+`nession-common` edits each added `+124.5 MiB` across 11 downstream workspace libs.
+
+### Debug-log non-cacheable attribution (`C7`)
+
+- `crate-type (bin)` (`dev`: 52 = 40 `build_script_build` + 12 workspace bins),
+  `crate-type (proc-macro)` (27), `crate-type` with no flag (`test`: 92 `--test`
+  harnesses), and `multiple input files` (`clippy`: 133/133 workspace `clippy-driver`
+  calls across 22 crates) are `sccache 0.21.0` structural boundaries.
+- Benign probes: `missing input: 2` (`rustc -vV`), `missing output_dir: 2`
+  (`clippy-driver <rustc> -vV`), `-: 5` (Cargo print + 4 `autocfg`), `-o: 3` (`rustix`
+  stdin probes), `Compilation failures: 5` (`E0554 #![feature]` probes).
+- Isolated runs had `0` cache errors across all phases; live daemon's `2` errors align
+  with ephemeral `TMPDIR` inheritance from `scripts/test-runtime.sh` /
+  `e2e/runner/runtime/test-runtime.js`.
+
+### Implemented decisions (M1–M5; M6 deferred)
+
+- **M1**: `scripts/rustc-wrapper.sh` + `scripts/lib/local-build-cache.sh` pin a durable,
+  short private `$socket_dir/tmp` (`0700`, staying well under macOS `SUN_LEN` for
+  sccache's startup-notify socket) before invoking `sccache`; bypass paths preserve
+  caller `TMPDIR`.
+- **M2**: `NSESSION_BUILD_CACHE_DEFAULT_SIZE` raised from `10G` to `25G`
+  (`NSESSION_BUILD_CACHE_SIZE` override and invalid-size fallback retained).
+- **M3**: `scripts/check-coverage.sh` defaults `CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"`
+  (matching `scripts/filtered-test.sh` and `gates/checks/rust-coverage.sh`).
+- **M4**: Read-only `scripts/build-cache-status.sh` reports store utilization % with
+  `>=90%` warning, legacy `source-*.sock` stale socket count (pre-#5648 leftovers, never
+  auto-deleted), and cacheable hit rate / non-cacheable share.
+- **M5**: `Cargo.toml` `[profile.dev] incremental = true` stays unchanged;
+  `.claude/hooks/session-start.sh` (from `.claude/settings.json`) idempotently exports
+  `CARGO_INCREMENTAL=0` via `CLAUDE_ENV_FILE` only inside linked worktrees when unset.
+- **M6 (deferred)**: Test-binary reduction and `33` duplicate dependency families stay a
+  separate follow-up; no remote cache is introduced.
+
 ## Limits and non-claims
 
 - One host/user, one run per row; timings are wall-clock under other Agent load, not a

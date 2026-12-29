@@ -137,10 +137,11 @@ from automated verification ([#5704](https://github.com/BestNathan/nession/issue
 
 | Surface | Setting | Effect |
 |---|---|---|
-| `[profile.dev]` | `debug = "line-tables-only"`, `incremental = true` | Preserves workspace file:line panic info and incremental compilation for direct human `cargo build/check` |
+| `[profile.dev]` | `debug = "line-tables-only"`, `incremental = true` | Preserves workspace file:line panic info and incremental compilation for direct human `cargo build/check` in the root checkout |
 | `[profile.dev.package."*"]` | `debug = 0` | Strips debug line tables from third-party dependency `.rlib` archives; workspace crates retain `[profile.dev]` debug |
 | `[profile.test]` | `debug = 0`, `opt-level = 0`, `incremental = false` | Prevents unbounded per-hash `target/debug/incremental/` growth on direct `cargo test` runs |
-| Gates, hooks, and test runner | `CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"` (and `env.CARGO_INCREMENTAL ??= '0'` in `gates/lib/hook-impact.mjs`) | Applies to `gates/checks/rust-{clippy,test-unit,test-integration,coverage}.sh`, `scripts/filtered-test.sh`, and `pre-push` content Gates; honors explicit caller `CARGO_INCREMENTAL=1` and leaves CI `RUSTC_WRAPPER=""` / `rust-cache` untouched |
+| Gates, hooks, coverage, and test runner | `CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"` (and `env.CARGO_INCREMENTAL ??= '0'` in `gates/lib/hook-impact.mjs`) | Applies to `gates/checks/rust-{clippy,test-unit,test-integration,coverage}.sh`, `scripts/check-coverage.sh`, `scripts/filtered-test.sh`, and `pre-push` content Gates; honors explicit caller `CARGO_INCREMENTAL=1` and leaves CI `RUSTC_WRAPPER=""` / `rust-cache` untouched |
+| Non-interactive linked-worktree sessions (`#5762`) | `.claude/hooks/session-start.sh` writes `export CARGO_INCREMENTAL=0` to `CLAUDE_ENV_FILE` when unset in a linked worktree | Root checkout remains untouched (`[profile.dev] incremental = true`); explicit `CARGO_INCREMENTAL=1` overrides |
 
 The wrapper default preserves Cargo's incremental behavior when a developer enables it:
 
@@ -257,9 +258,11 @@ Measured on macOS arm64 (27.2) / `rustc 1.96.0` / pinned `sccache 0.21.0` on 202
   with `-C strip=debuginfo` and `0` `debug_line` `name:` entries.
 - Tradeoff: direct `cargo build/check` in a single worktree retains `[profile.dev]
   incremental = true`; the #5704 disk bound applies to `cargo test`, Gates, `pre-push`,
-  and `filtered-test.sh`. If the private daemon is ever started by a process with an
-  ephemeral `TMPDIR` that is later deleted, stop only that project socket (below) so the
-  next compile restarts it with the normal `TMPDIR`.
+  `scripts/check-coverage.sh`, and `filtered-test.sh`. As of `#5762`,
+  `scripts/rustc-wrapper.sh` pins a durable, short private `TMPDIR`
+  (`$socket_dir/tmp`, `0700`, well under macOS `SUN_LEN`) before invoking the pinned
+  `sccache`, so ephemeral `test-runtime` callers can no longer poison the shared daemon
+  with a deleted `TMPDIR`.
 
 ## Seed retirement and migration
 
@@ -291,8 +294,11 @@ Acceptance records it. No existing machine data is deleted by the source change.
 ## Rollback and maintenance
 
 - Disable locally: `NSESSION_DISABLE_SCCACHE=1` (or CI-style `RUSTC_WRAPPER=""`).
-- The pinned store is bounded by `NSESSION_BUILD_CACHE_SIZE` (default `10G`); sccache
-  evicts LRU entries. The wrapper does not raise the cap automatically.
+- The pinned store is bounded by `NSESSION_BUILD_CACHE_SIZE` (default `25G`, raised
+  from `10G` in `#5762` after measuring `682 MiB/SHA` across `dev+test+clippy` and
+  `+124.5 MiB` per `nession-common` edit); sccache evicts LRU entries. `build-cache-status`
+  reports utilization %, emits a warning at `>=90%`, counts legacy `source-*.sock`
+  leftovers read-only, and summarizes cacheable hit rate and non-cacheable share.
 - To stop only this project's daemon, use the socket printed by `build-cache-status`:
   `SCCACHE_SERVER_UDS=<socket> SCCACHE_DIR=<store>/artifacts SCCACHE_CONF=<config> <tool>
   --stop-server`. Never stop or reset the machine-wide sccache daemon.
