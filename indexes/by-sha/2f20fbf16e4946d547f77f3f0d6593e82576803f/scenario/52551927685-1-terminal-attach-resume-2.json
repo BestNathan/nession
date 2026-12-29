@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "mode": "scenario",
+  "source": {
+    "repository": "BestNathan/nession",
+    "workflow_id": 378682095,
+    "run_id": 52551927685,
+    "run_attempt": 1,
+    "event": "push",
+    "branch": "main",
+    "target_sha": "2f20fbf16e4946d547f77f3f0d6593e82576803f",
+    "conclusion": "success",
+    "source_url": "https://github.com/BestNathan/nession/actions/runs/52551927685",
+    "scenario_tree_sha": "bdabf5e8e31f31a089a93927615d1bb3a3115318",
+    "original_sha256": "f99b857b75a75a7dc4802071f921be424657c3392b2b8f7c0d1e2ea3b932ff2a"
+  },
+  "record": "runs/2026-12-29/52551927685-1/scenario/terminal-attach-resume-2.json",
+  "execution_id": "c04149477fc221fe742864dc4a6de039f5a278f0fcd0282b8ec1e87177de2590"
+}
