@@ -27,6 +27,7 @@ const pairs = [
   ['rust-test-route-contract', ['rust-test-route-contract'], 'rust'],
   ['design-system-fast', ['design-token-boundary-selftest'], 'web'],
   ['design-system-full', ['design-token-boundary-selftest'], 'web'],
+  ['e2e-visual-scoped', ['e2e-selected-report-selftest'], 'tooling'],
   ['acceptance-runtime-contract', ['e2e-cli-selftest'], 'tooling'],
   ['gate-runtime-contract', ['gate-runtime-contract'], 'tooling'],
   ['instruction-contract', ['instruction-contract'], 'tooling'],

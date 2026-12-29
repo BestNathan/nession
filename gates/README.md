@@ -141,7 +141,12 @@ protocol-integrity Gate. See #1258 for the handler locality contract.
 ## Browser regression routing
 
 In normal E2E CI, `e2e-playwright` wraps the canonical `e2e/run test --all`
-runner. Explicit snapshot regeneration is a mutable developer/workflow operation
+runner. For scoped PR and push runs, `e2e-visual-scoped` (owned by
+`scripts/e2e-visual-selection.mjs`) selects a bounded visual Gate family
+(`none` | `web` | `app` | `all`) from the exact diff and emits an authenticated
+`E2E_VISUAL_SCOPED_RECEIPT_V1` receipt without expanding ordinary PRs to Full;
+see [scoped-visual-gate-routing.md](../docs/engineering/scoped-visual-gate-routing.md).
+Explicit snapshot regeneration is a mutable developer/workflow operation
 and is intentionally not treated as a passing Gate. Browser dependency setup
 and Rust/Web builds remain workflow-owned prerequisites.
 
