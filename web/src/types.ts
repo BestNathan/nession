@@ -236,6 +236,8 @@ export interface SessionsListResponse {
 export interface CreateSessionResponse {
   success: boolean;
   session_id?: string;
+  /** Durable tmux incarnation id (`@nession_instance_id`), present on success (#4081, #2541). */
+  instance_id?: string | null;
   /** The Project membership committed with this create, when one was named. */
   project_id?: string | null;
   error?: string;

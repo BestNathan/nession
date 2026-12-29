@@ -2,7 +2,8 @@
 // invoked from the protected policy checkout before any candidate code runs.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { resolve } from 'node:path';
+import os from 'node:os';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { planFromRevisions } from '../quality-plan.mjs';
 import { verifyReusedScope } from '../quality-atomic-receipts.mjs';
@@ -107,6 +108,44 @@ export async function authenticateOrdinarySource(expected, reader, mergeBase, op
   return run;
 }
 
+export function withCandidateSourceWorktree(policyRoot, head, callback) {
+  const currentHead = repositoryGit(policyRoot, ['rev-parse', 'HEAD']).toString('utf8').trim();
+  if (currentHead === head) return callback(policyRoot);
+  const tempParent = fs.mkdtempSync(join(os.tmpdir(), 'nession-ordinary-source-'));
+  const sourceRoot = join(tempParent, 'source');
+  try {
+    repositoryGit(policyRoot, [
+      '-c', 'core.hooksPath=/dev/null',
+      '-c', 'filter.lfs.smudge=',
+      '-c', 'filter.lfs.process=',
+      '-c', 'submodule.recurse=false',
+      'worktree', 'add', '--detach', sourceRoot, head,
+    ]);
+    assert.equal(
+      repositoryGit(sourceRoot, ['rev-parse', 'HEAD']).toString('utf8').trim(),
+      head,
+      'candidate source worktree moved',
+    );
+    return callback(sourceRoot);
+  } finally {
+    try {
+      repositoryGit(policyRoot, ['worktree', 'remove', '--force', sourceRoot]);
+    } catch {
+      try {
+        repositoryGit(policyRoot, ['worktree', 'prune']);
+      } catch {
+        // best-effort cleanup
+      }
+    }
+    fs.rmSync(tempParent, { recursive: true, force: true });
+  }
+}
+
+export function reconstructOrdinaryNativePlan({ policyRoot, expected, planAttempt }) {
+  return withCandidateSourceWorktree(policyRoot, expected.head, sourceRoot =>
+    planFromRevisions({ ...expected, attempt: planAttempt, policyRoot, sourceRoot }));
+}
+
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   const [file] = process.argv.slice(2);
   const {GITHUB_REPOSITORY:repo,GITHUB_EVENT_NAME:event,GITHUB_RUN_ID:runId,GITHUB_RUN_ATTEMPT:attempt,
@@ -121,7 +160,10 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
   await authenticateOrdinarySource(expected,createTrustedReadContext(),(a,b)=>git('merge-base',a,b),{
     readRun:endpoint=>createTrustedReadContext().getJson(endpoint),
   });
-  verifyOrdinaryNativePlan(JSON.parse(fs.readFileSync(file,'utf8')),expected,
-    ()=>planFromRevisions({...expected,attempt:planAttempt,policyRoot:root,sourceRoot:root}));
+  verifyOrdinaryNativePlan(
+    JSON.parse(fs.readFileSync(file,'utf8')),
+    expected,
+    ()=>reconstructOrdinaryNativePlan({policyRoot:root,expected,planAttempt}),
+  );
   console.log('Authenticated ordinary protected native Gate source and matrix');
 }
