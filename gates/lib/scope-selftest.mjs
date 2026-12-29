@@ -31,6 +31,12 @@ import {
   stripComments,
 } from './scope-web.mjs';
 import {
+  CORE_SMOKE_SPECS,
+  E2E_DOMAIN_RULES,
+  planE2eScope,
+  validateE2eDomainCatalog,
+} from './scope-e2e.mjs';
+import {
   computeRustClosure,
   parseCargoTomlDeps,
   planRustScope,
@@ -428,4 +434,109 @@ test('scope-rust: verifyWorkspaceGraphAcyclic detects dev cycles and accepts DAG
   ]);
   assert.equal(dag.acyclic, true);
   assert.deepEqual(dag.cycles, []);
+});
+
+// ── M5c (SC-06): scope-e2e.mjs declarative domain mapping & fail-closed ──────
+
+test('scope-e2e: live catalog validates every core smoke and domain spec ID', () => {
+  const catalogIds = validateE2eDomainCatalog(REPO_ROOT);
+  for (const id of CORE_SMOKE_SPECS) {
+    assert.ok(catalogIds.has(id), `missing core smoke spec ${id}`);
+  }
+  for (const rule of E2E_DOMAIN_RULES) {
+    for (const id of rule.specs) {
+      assert.ok(catalogIds.has(id), `missing domain spec ${rule.domain}:${id}`);
+    }
+  }
+  assert.throws(
+    () => validateE2eDomainCatalog(REPO_ROOT, {
+      rules: [{ domain: 'broken', prefixes: ['web/src/capabilities/timers/'], specs: ['nonexistent-spec-id'] }],
+      coreSmokeSpecs: CORE_SMOKE_SPECS,
+    }),
+    /invalid-catalog-spec:broken:nonexistent-spec-id/,
+  );
+});
+
+test('scope-e2e: routes single-domain, multi-domain, direct spec, and tooling-only edits', () => {
+  const timers = planE2eScope({
+    sourceRoot: REPO_ROOT,
+    paths: ['web/src/capabilities/timers/TimerCard.tsx'],
+  });
+  assert.equal(timers.mode, 'scoped');
+  assert.equal(timers.reason, 'e2e-domain-scoped');
+  assert.deepEqual(timers.matchedDomains, ['timers']);
+  assert.deepEqual(timers.specs, ['login', 'session-lifecycle', 'timer-workspace']);
+
+  const multi = planE2eScope({
+    sourceRoot: REPO_ROOT,
+    paths: [
+      'docs/notes.md',
+      'web/src/capabilities/timers/TimerCard.tsx',
+      'web/src/capabilities/chrome/ChromePanel.tsx',
+    ],
+  });
+  assert.equal(multi.mode, 'scoped');
+  assert.deepEqual(multi.matchedDomains, ['chrome', 'timers']);
+  assert.deepEqual(multi.specs, ['chrome-workspace', 'login', 'session-lifecycle', 'timer-workspace']);
+
+  const direct = planE2eScope({
+    sourceRoot: REPO_ROOT,
+    paths: ['e2e/tests/browser/chrome-workspace.spec.ts'],
+  });
+  assert.equal(direct.mode, 'scoped');
+  assert.deepEqual(direct.specs, ['chrome-workspace', 'login', 'session-lifecycle']);
+
+  const toolingOnly = planE2eScope({
+    sourceRoot: REPO_ROOT,
+    paths: ['docs/README.md'],
+  });
+  assert.equal(toolingOnly.mode, 'scoped');
+  assert.equal(toolingOnly.reason, 'tooling-only-not-applicable');
+  assert.deepEqual(toolingOnly.specs, []);
+
+  // Works even in a minimal fixture repo without e2e/tests/browser/ on disk.
+  const tmp = makeTempDir('nession-scope-e2e-min-');
+  try {
+    const minimalTooling = planE2eScope({ sourceRoot: tmp, paths: ['docs/a.md'] });
+    assert.equal(minimalTooling.mode, 'scoped');
+    assert.deepEqual(minimalTooling.specs, []);
+    assert.equal(minimalTooling.reason, 'tooling-only-not-applicable');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('scope-e2e: fails closed to full on shared shell, protocol, backend, runner, and unknown paths', () => {
+  const fullTriggers = [
+    'web/src/App.tsx',
+    'web/src/platform/socket/client.ts',
+    'web/src/components/ui/button.tsx',
+    'crates/nession-server/src/lib.rs',
+    'e2e/runner/test-catalog.cjs',
+    'e2e/helpers/wait.ts',
+    'e2e/fixtures/server.js',
+    'unknown/path/file.txt',
+  ];
+  for (const file of fullTriggers) {
+    const plan = planE2eScope({ sourceRoot: REPO_ROOT, paths: [file] });
+    assert.equal(plan.mode, 'full', `${file} must fail closed to full`);
+    assert.equal(plan.specs, null, `${file} must not return a partial spec list`);
+  }
+
+  // Empty paths fail closed.
+  assert.equal(planE2eScope({ sourceRoot: REPO_ROOT, paths: [] }).mode, 'full');
+
+  // NESSION_GATE_SCOPE_MODE=full overrides scoped E2E back to full.
+  const scope = planExecutionScopes({
+    sourceRoot: REPO_ROOT,
+    base: SHA_A,
+    head: SHA_B,
+    paths: ['web/src/capabilities/timers/TimerCard.tsx'],
+  });
+  assert.equal(scope.domains.e2e.mode, 'scoped');
+  const resolvedScoped = resolveGateScope('e2e-playwright', verifyExecutionScopes(JSON.stringify(scope), { expectedHead: SHA_B }));
+  assert.equal(resolvedScoped.mode, 'scoped');
+  assert.deepEqual(resolvedScoped.specs, ['login', 'session-lifecycle', 'timer-workspace']);
+  const resolvedFull = resolveGateScope('e2e-playwright', verifyExecutionScopes(JSON.stringify(scope), { expectedHead: SHA_B, forceFullEnv: 'full' }));
+  assert.equal(resolvedFull.mode, 'full');
 });

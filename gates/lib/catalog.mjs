@@ -13,7 +13,7 @@ export const capabilities = Object.freeze([
 const sharedInputs = [
   'gates/catalog', 'gates/impact', 'gates/lib/catalog.mjs', 'gates/lib/common.sh',
   'gates/lib/impact.mjs', 'gates/lib/hook-impact.mjs',
-  'gates/lib/scope.mjs', 'gates/lib/scope-rust.mjs', 'gates/lib/scope-web.mjs',
+  'gates/lib/scope.mjs', 'gates/lib/scope-rust.mjs', 'gates/lib/scope-web.mjs', 'gates/lib/scope-e2e.mjs',
   'gates/route', 'gates/run', 'gates/run-staged-index',
   'scripts/ci/quality-impact.mjs', 'scripts/ci/quality-execution.mjs', 'scripts/ci/quality-lightweight.sh', 'scripts/ci/quality-plan.mjs','scripts/ci/quality-plan-outputs.mjs', 'scripts/ci/quality-scope.mjs', 'scripts/ci/quality-producers.mjs', 'scripts/ci/quality-atomic-receipts.mjs',
 ];

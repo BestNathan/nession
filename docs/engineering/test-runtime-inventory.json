@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 23,
-    "entries": 2413,
-    "references": 1516,
+    "entries": 2414,
+    "references": 1517,
     "unresolved": 0
   },
   "crates": [
@@ -9348,6 +9348,11 @@
     },
     {
       "file": "e2e/acceptance/cases/5719/SC-01/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/5777/SC-07/verify.cjs",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
     },
@@ -22973,6 +22978,15 @@
       "replacement": "serialized path string, not a resolved host resource"
     },
     {
+      "file": "e2e/acceptance/cases/5777/SC-07/verify.cjs",
+      "line": 29,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "read-only-tooling",
+      "reference": "const output = execFileSync(process.execPath, args, {",
+      "replacement": "read-only repository/tooling command"
+    },
+    {
       "file": "e2e/acceptance/cases/845/SC-16/verify.js",
       "line": 13,
       "kind": "process-spawn",
@@ -23856,7 +23870,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 75,
+      "line": 76,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -23865,7 +23879,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 78,
+      "line": 79,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -23874,7 +23888,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 90,
+      "line": 91,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -23883,7 +23897,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 97,
+      "line": 98,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -23892,7 +23906,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 242,
+      "line": 243,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -23901,7 +23915,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 246,
+      "line": 247,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -23910,7 +23924,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 373,
+      "line": 374,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -23919,7 +23933,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 376,
+      "line": 377,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -23937,7 +23951,7 @@
     },
     {
       "file": "scripts/gate-staged-snapshot-selftest.mjs",
-      "line": 98,
+      "line": 99,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -23946,7 +23960,7 @@
     },
     {
       "file": "scripts/gate-staged-snapshot-selftest.mjs",
-      "line": 129,
+      "line": 130,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -23955,7 +23969,7 @@
     },
     {
       "file": "scripts/gate-staged-snapshot-selftest.mjs",
-      "line": 234,
+      "line": 235,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",

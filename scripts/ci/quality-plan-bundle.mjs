@@ -76,9 +76,17 @@ export function inspectBundle(root, revision) {
     objects.outputSchema=objects.planner.filter(entry=>entry.file==='scripts/ci/quality-plan.mjs');
   }
   const scopeFiles=['gates/lib/scope.mjs','gates/lib/scope-rust.mjs','gates/lib/scope-web.mjs'];
-  const scopeEntries=git(root,'ls-tree',revision,'--',...scopeFiles).split('\n').filter(Boolean);
+  const e2eScopeFile='gates/lib/scope-e2e.mjs';
+  const scopeEntries=git(root,'ls-tree',revision,'--',...scopeFiles,e2eScopeFile).split('\n').filter(Boolean);
   if (scopeEntries.length) {
-    objects.scopeSelector=scopeFiles.map(file=>{
+    const activeScopeFiles=[...scopeFiles];
+    if (scopeEntries.some(entry=>entry.split('\t')[1]===e2eScopeFile)) {
+      activeScopeFiles.push(e2eScopeFile);
+    } else {
+      assert.ok(!git(root,'show',revision+':gates/lib/scope.mjs').includes('./scope-e2e.mjs'),
+        'missing scopeSelector component '+e2eScopeFile);
+    }
+    objects.scopeSelector=activeScopeFiles.map(file=>{
       const row=scopeEntries.find(entry=>entry.split('\t')[1]===file);
       assert.ok(row,'missing scopeSelector component '+file);
       const [mode,type,oid]=row.split('\t')[0].split(' ');

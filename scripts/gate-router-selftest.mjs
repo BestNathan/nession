@@ -57,7 +57,8 @@ try {
   fs.mkdirSync(repo);
   for (const file of ['.githooks', '.gitignore', 'gates/checks', 'gates/suites', 'gates/route', 'gates/lib/catalog.mjs',
     'gates/lib/impact.mjs', 'gates/lib/hook-impact.mjs', 'gates/lib/scope.mjs', 'gates/lib/scope-rust.mjs',
-    'gates/lib/scope-web.mjs', 'scripts/lib/git-diff-base.sh', 'scripts/check-dev-workspace.sh']) {
+    'gates/lib/scope-web.mjs', 'gates/lib/scope-e2e.mjs', 'scripts/e2e-full-applicability.mjs',
+    'scripts/lib/git-diff-base.sh', 'scripts/check-dev-workspace.sh']) {
     fs.cpSync(path.join(root, file), path.join(repo, file), {recursive: true});
   }
   // Capture actual selection, execution cwd/SHA, and reused target marker

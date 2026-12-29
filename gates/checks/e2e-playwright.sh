@@ -34,10 +34,30 @@ gate_check() {
   gate_prepare_web_preview || return $?
   gate_require_command node "Install Node.js and rerun the E2E gate." || return $?
   gate_require_path "./e2e/run" "Restore the canonical E2E runner." || return $?
-  local list_file="${RUNNER_TEMP:-/tmp}/e2e-playwright-list-${GITHUB_RUN_ID:-local}.txt"
-  local full_report="${E2E_PLAYWRIGHT_REPORT_FILE:-${RUNNER_TEMP:-/tmp}/e2e-playwright-full-${GITHUB_RUN_ID:-local}.json}"
+  local run_suffix="${GITHUB_RUN_ID:-local-$$}"
+  local scope_json scope_meta scope_mode scope_reason scope_empty scope_digest scope_summary specs_csv
+  scope_mode='full'
+  scope_reason='default-full'
+  scope_empty='false'
+  scope_digest=''
+  scope_summary='full'
+  specs_csv=''
+  if [ -n "${NESSION_GATE_SCOPE_FILE:-}" ] || [ "${NESSION_GATE_SCOPE_MODE:-}" = "full" ]; then
+    scope_json="$(node "${GATE_DIR}/../lib/scope.mjs" resolve --gate "$GATE_ID" --repo-root "$PWD")" || return $?
+    scope_meta="$(node -e 'const s=JSON.parse(process.argv[1]); console.log([s.mode,s.reason,String(!!s.empty),s.scopeDigest||"",s.summary||"",(s.specs||[]).join(",")].join("\t"));' "$scope_json")" || return $?
+    IFS=$'\t' read -r scope_mode scope_reason scope_empty scope_digest scope_summary specs_csv <<< "$scope_meta"
+  fi
+  if [ "$scope_mode" = "scoped" ]; then
+    if [ "$scope_empty" = "true" ]; then
+      printf 'GATE_SCOPE_RECEIPT_V1 {"gateId":"%s","mode":"scoped","status":"scoped_empty","reason":"%s","scopeDigest":"%s"}\n' "$GATE_ID" "$scope_reason" "$scope_digest"
+      return 0
+    fi
+    printf 'GATE_SCOPE_RECEIPT_V1 {"gateId":"%s","mode":"scoped","status":"running","reason":"%s","scopeDigest":"%s","summary":"%s"}\n' "$GATE_ID" "$scope_reason" "$scope_digest" "$scope_summary"
+  fi
+  local list_file="${RUNNER_TEMP:-/tmp}/e2e-playwright-list-${run_suffix}.txt"
+  local full_report="${E2E_PLAYWRIGHT_REPORT_FILE:-${RUNNER_TEMP:-/tmp}/e2e-playwright-full-${run_suffix}.json}"
   local assertions="${E2E_PLAYWRIGHT_ASSERTIONS_FILE:-${full_report%.json}-assertions.json}"
-  local provision_log="${RUNNER_TEMP:-/tmp}/e2e-playwright-provisions-${GITHUB_RUN_ID:-local}.jsonl"
+  local provision_log="${RUNNER_TEMP:-/tmp}/e2e-playwright-provisions-${run_suffix}.jsonl"
   # #1876 Phase A: the independent Browser Design verdict is derived from these
   # exact files after this Gate returns. They are part of this Gate's evidence,
   # so a missing pair fails here too rather than leaving the next step to
@@ -51,6 +71,29 @@ gate_check() {
   # Playwright list-only discovery has no full-stack startup; verify it matches file-ID catalog.
   gate_run_invariant bash -c 'cd e2e && pnpm exec playwright test --list > "$1"' _ "$list_file" || return $?
   gate_run_invariant node e2e/runner/verify-playwright-list.cjs "$list_file" || return $?
+  if [ "$scope_mode" = "scoped" ] && [ -n "$specs_csv" ]; then
+    local -a selected_specs=()
+    local -a id_args=()
+    local spec_id
+    IFS=',' read -r -a selected_specs <<< "$specs_csv"
+    for spec_id in "${selected_specs[@]}"; do
+      id_args+=("--id" "$spec_id")
+    done
+    gate_run_invariant node e2e/runner/verify-e2e-selector.cjs "${selected_specs[@]}" || return $?
+    gate_prepare_browser_binaries || return $?
+    gate_run_invariant bash -c 'cd e2e && report="$1"; assertions="$2"; plog="$3"; shift 3; CI=true E2E_RUNTIME_PROVISION_LOG="$plog" PLAYWRIGHT_JSON_OUTPUT_FILE="$report" NESSION_E2E_ASSERTIONS_OUTPUT_FILE="$assertions" ./run test "$@"' _ "$full_report" "$assertions" "$provision_log" "${id_args[@]}" || return $?
+    if [ ! -s "$full_report" ] || [ ! -s "$assertions" ]; then
+      gate_invariant_failure "Scoped E2E did not produce the report and assertion receipt" \
+        "restore the canonical Playwright reporters; a run without executed assertion evidence is not a Pass" || return $?
+    fi
+    gate_run_invariant node e2e/runner/verify-playwright-selected.cjs "$full_report" "${selected_specs[@]}" || return $?
+    if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+      printf 'e2e-playwright: mode=scoped specs=%s full_stack_provisions=%s sha=%s\n' \
+        "$specs_csv" "$(wc -l < "$provision_log" | tr -d ' ')" "${GITHUB_SHA:-unknown}" \
+        >> "$GITHUB_STEP_SUMMARY"
+    fi
+    return 0
+  fi
   # #1866 SC-03: this Gate used to provision the real full stack TWICE — a
   # two-ID canary run, then `--all`. Selection is a pure ID -> spec-file
   # mapping, so its positive and negative contract is verified without a
