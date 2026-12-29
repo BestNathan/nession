@@ -271,4 +271,36 @@ describe('fixtureCodingAgent', () => {
     expect(counts.exit).toBe(1);
     expect(counts.enter).toBe(2);
   });
+
+  it('sets fallback permission action_kind based on interactive vs headless transport (#5755)', async () => {
+    const agents = withFixtureCodingAgentAgents([makeAgent()], '?codingAgent=native');
+    uninstall = installFixtureCodingAgentSurface(agents);
+    const ctl = window.fixtureCodingAgent!;
+
+    ctl.emitPermission('agy-protocol', 'Confirm edit in managed PTY', {
+      permissionRef: 'perm-pty-fallback',
+      readOnlyFallback: true,
+    });
+    ctl.emitPermission('agy-protocol', 'Unmapped ACP permission', {
+      permissionRef: 'perm-acp-fallback',
+      readOnlyFallback: true,
+      controlTransport: 'native_acp',
+    });
+
+    const perms = await codingAgentApi.permissionsV1({
+      agent_id: 'devbox-01',
+      session_ref: {
+        agent_id: 'devbox-01',
+        session: 'agy-protocol',
+        session_instance_id: 'inst-agy-3',
+      },
+      include_resolved: false,
+    });
+    const ptyPerm = perms.items.find((p) => p.permission_ref === 'perm-pty-fallback');
+    const acpPerm = perms.items.find((p) => p.permission_ref === 'perm-acp-fallback');
+    expect(ptyPerm?.action_kind).toBe('native_terminal_prompt');
+    expect(ptyPerm?.read_only_fallback).toBe(true);
+    expect(acpPerm?.action_kind).toBe('headless_permission_unavailable');
+    expect(acpPerm?.read_only_fallback).toBe(true);
+  });
 });

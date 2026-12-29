@@ -772,6 +772,9 @@ function emitPermissionOnSession(
 ): void {
   const permRef = options.permissionRef ?? `perm-${st.sessionName}-${st.seq + 1}`;
   const isFallback = Boolean(options.readOnlyFallback);
+  const effectiveTransport = options.controlTransport ?? st.statusEntry.control_transport;
+  const isHeadless =
+    effectiveTransport === 'native_acp' || effectiveTransport === 'native_stream_json';
   const perm: PermissionRequest = {
     permission_ref: permRef,
     session_ref: { agent_id: AGENT_ID, session: st.sessionName, session_instance_id: st.instanceId },
@@ -779,7 +782,9 @@ function emitPermissionOnSession(
     runtime_generation: st.runtimeGeneration,
     conversation_ref: st.conversationRef,
     provider_id: st.providerId,
-    action_kind: options.actionKind ?? (isFallback ? 'headless_permission_unavailable' : 'command'),
+    action_kind:
+      options.actionKind ??
+      (isFallback ? (isHeadless ? 'headless_permission_unavailable' : 'native_terminal_prompt') : 'command'),
     action_description: actionDescription,
     parameters: options.parameters ?? [{ key: 'command', value_preview: 'npm test', value_kind: 'command', truncated: false, redacted: false }],
     choices: isFallback
