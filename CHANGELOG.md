@@ -2172,3 +2172,17 @@
 - Categories: architecture, project, workspace, session, ownership, server, protocol
 - Reason: Add incoming cross-link to Worker reusable execution configuration templates and Work prompt augmentation (#5770, PR #5779), which optionally references a Project declaration and inherits #3649 ENV defaults
 - Source: https://github.com/BestNathan/nession/issues/5770
+
+## 2026-12-29T18:23:45Z | update | Nession Gate execution architecture integrity
+- Path: topics/workflows/nession-gate-execution-architecture-integrity.md
+- Topic: workflows
+- Categories: architecture, ci, security, workflows
+- Reason: Record #5777 (PRs #5778/#5780/#5781/#5782/#5784): unified Level-2 in-Gate impact scoping via gates/lib/scope.mjs (Rust norm+1hop dev closure, acyclic nession-workspace-tests leaf crate, real-tmux integration split, Web static import graph + W-A coverage, declarative scope-e2e.mjs, ordinary-admission detached candidate sourceRoot, and post-merge SC-07 Case pass)
+- Source: https://github.com/BestNathan/nession/issues/5777
+
+## 2026-12-29T18:23:45Z | update | Nession CI, E2E and acceptance qualification timing
+- Path: topics/workflows/nession-ci-e2e-and-acceptance-qualification-timing.md
+- Topic: workflows
+- Categories: acceptance, ci, e2e, release
+- Reason: Record #5777 (PRs #5778/#5780/#5781/#5782/#5784): forced-full safety nets on release/Full E2E/daily CI Quality Full Sweep (scheduler branch 99cb868d5c), Repository Health full/scoped baseline isolation, and post-merge SC-07 Case verification receipts
+- Source: https://github.com/BestNathan/nession/issues/5777
