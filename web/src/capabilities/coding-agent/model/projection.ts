@@ -46,15 +46,40 @@ export function classifyToolCategory(name: string): AIToolCategory {
   return 'other';
 }
 
+const PREFERRED_PARAMETER_KEYS = [
+  'command',
+  'commandline',
+  'command_line',
+  'cmd',
+  'path',
+  'file',
+  'file_path',
+  'filepath',
+  'target_file',
+  'targetfile',
+  'absolute_path',
+  'absolutepath',
+  'url',
+  'query',
+  'pattern',
+  'toolsummary',
+  'tool_summary',
+] as const;
+
 function summarizeParameters(name: string, parameters: readonly SafeParameterEntry[]): string {
   if (parameters.length === 0) {
     return name;
   }
-  const preferred = parameters.find((entry) =>
-    ['command', 'path', 'file', 'query', 'url', 'pattern'].includes(entry.key.toLowerCase()),
+  const usable = parameters.filter(
+    (entry) => !entry.redacted && entry.value_preview.trim().length > 0,
   );
-  const chosen = preferred ?? parameters[0];
-  return chosen.value_preview.trim() || name;
+  for (const preferredKey of PREFERRED_PARAMETER_KEYS) {
+    const match = usable.find((entry) => entry.key.toLowerCase() === preferredKey);
+    if (match) {
+      return match.value_preview.trim();
+    }
+  }
+  return usable[0]?.value_preview.trim() || name;
 }
 
 function formatParametersPayload(parameters: readonly SafeParameterEntry[]): AIToolPayload | null {

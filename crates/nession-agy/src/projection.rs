@@ -218,6 +218,11 @@ const KNOWN_TRAJECTORY_KEYS: &[&str] = &[
     "input_tokens",
     "output_tokens",
     "cache_read_tokens",
+    "exit_code",
+    "error",
+    "error_code",
+    "response_id",
+    "media",
 ];
 
 fn decode_trajectory_object(
@@ -350,5 +355,31 @@ mod tests {
         assert_eq!(transcripts.len(), 2);
         let preferred = select_preferred_transcript(&transcripts).unwrap();
         assert_eq!(preferred.meta.kind, AgyTranscriptKind::Full);
+    }
+
+    #[test]
+    fn recognizes_1_6_5_trajectory_fields_without_false_unknown_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = agy_conversation_logs_dir(dir.path(), CONV_ID).unwrap();
+        fs::create_dir_all(&logs).unwrap();
+        let fixture = concat!(
+            "{\"step_index\":0,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"created_at\":\"2026-12-29T05:40:00Z\",\"response_id\":\"resp-1\",\"model\":\"gemini\",\"thinking\":\"plan\",\"tool_calls\":[{\"name\":\"run_command\",\"args\":\"{}\"}]}\n",
+            "{\"step_index\":1,\"source\":\"MODEL\",\"type\":\"GENERIC\",\"status\":\"ERROR\",\"created_at\":\"2026-12-29T05:40:01Z\",\"content\":\"failed\",\"exit_code\":1,\"error\":\"boom\",\"media\":[{\"mime_type\":\"image/png\",\"uri\":\"file:///tmp/x.png\"}]}\n",
+            "{\"step_index\":2,\"source\":\"SYSTEM\",\"type\":\"ERROR_MESSAGE\",\"status\":\"ERROR\",\"created_at\":\"2026-12-29T05:40:02Z\",\"error_code\":\"E_RATE\",\"error\":\"limit\",\"future_unknown_key\":42}\n"
+        );
+        fs::write(logs.join("transcript_full.jsonl"), fixture).unwrap();
+
+        let transcripts = discover_transcripts(dir.path(), CONV_ID, None).unwrap();
+        let preferred = select_preferred_transcript(&transcripts).unwrap();
+
+        match project_conversation_page(preferred, None, Some(10)) {
+            ConversationProjectionRead::Ready { messages, .. } => {
+                assert_eq!(messages.len(), 3);
+                assert!(messages[0].unknown_fields.is_empty());
+                assert!(messages[1].unknown_fields.is_empty());
+                assert_eq!(messages[2].unknown_fields, vec!["future_unknown_key"]);
+            }
+            other => panic!("expected Ready, got {other:?}"),
+        }
     }
 }

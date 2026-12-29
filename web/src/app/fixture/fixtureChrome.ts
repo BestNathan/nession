@@ -3,7 +3,6 @@ import type { PluginSurface } from '@/platform/socket/types';
 import type { Agent } from '@/types';
 import {
   CHROME_AUTOMATION_UNITS,
-  type ChromeAuthRequestView,
   type ChromeInstanceView,
   type ChromeLeaseView,
   type ChromeTabView,
@@ -16,7 +15,7 @@ const FIXTURE_PNG_B64 =
 export type FixtureChromeScenario =
   | 'ready'
   | 'external'
-  | 'auth-pending'
+  | 'auth-allowlist'
   | 'auth-setup'
   | 'conflict'
   | 'revoked'
@@ -28,7 +27,7 @@ export function fixtureChromeScenario(search: string): FixtureChromeScenario | n
   if (
     raw === 'ready' ||
     raw === 'external' ||
-    raw === 'auth-pending' ||
+    raw === 'auth-allowlist' ||
     raw === 'auth-setup' ||
     raw === 'conflict' ||
     raw === 'revoked' ||
@@ -74,7 +73,7 @@ function makeFixtureInstances(agentId: string, scenario: FixtureChromeScenario):
   if (scenario === 'empty') {
     return [];
   }
-  if (scenario === 'external' || scenario === 'auth-pending' || scenario === 'auth-setup') {
+  if (scenario === 'external' || scenario === 'auth-allowlist' || scenario === 'auth-setup') {
     const sharedTabs =
       scenario === 'external'
         ? [{ handle: { chrome_id: 'chr-ext-1', instance_id: 'inst-ext-1', tab_id: 'tab-1' }, origin: 'https://fixture.local', access: 'interactive' as const, tab_ownership: 'manual' as const }]
@@ -130,47 +129,11 @@ function makeFixtureSnapshot(tab: ChromeTabView | undefined) {
   };
 }
 
-interface FixtureAuthPolicy {
-  policy_id: string;
-  principal_id: string;
-  chrome_id: string;
-  origin: string;
-  scope: 'read_only' | 'read_and_navigate' | 'interactive';
-  decision: 'allow_once' | 'always_allow' | 'deny';
-  policy_revision: number;
-  created_at_ms: number;
-  updated_at_ms: number;
-}
-
 function createFixtureAuthHandlers(agentId: string, chromeId: string, instanceId: string, scenario: FixtureChromeScenario) {
-  let policyRevision = 1;
-  let policies: FixtureAuthPolicy[] = [];
-  let requests: ChromeAuthRequestView[] =
-    scenario === 'auth-pending'
-      ? [
-          {
-            auth_request_id: 'req-5712',
-            nonce: 'nonce-5712',
-            principal_id: 'authenticated_owner',
-            agent_id: agentId,
-            chrome_id: chromeId,
-            instance_id: instanceId,
-            origin: 'https://fixture.example',
-            purpose: 'Read PR checks',
-            scope: 'read_and_navigate' as const,
-            task_id: 'task-5712',
-            status: 'pending' as const,
-            policy_revision: 1,
-            created_at_ms: Date.now() - 2000,
-            expires_at_ms: Date.now() + 120_000,
-            handoff_url_path: `/workspace?tool=chrome&chrome_id=${chromeId}&auth_request_id=req-5712`,
-          },
-        ]
-      : [];
-
-  return (wire: string, payload: Record<string, unknown>): unknown | undefined => {
+  return (wire: string): unknown | undefined => {
     if (wire === 'chrome.auth-status') {
       const isSetup = scenario === 'auth-setup';
+      const isAllowlist = scenario === 'auth-allowlist';
       return {
         outcome: 'ok',
         agent_id: agentId,
@@ -182,39 +145,11 @@ function createFixtureAuthHandlers(agentId: string, chromeId: string, instanceId
           chrome_permissions_ready: !isSetup,
           default_profile: !isSetup,
           readiness: isSetup ? 'local_setup_required' : 'ready',
-          policy_revision: policyRevision,
-          active_policy_count: policies.length,
-          pending_request_count: requests.filter((r) => r.status === 'pending').length,
-          owned_tab_count: 0,
+          domain_allowlist_enabled: isAllowlist,
+          allowed_domains: isAllowlist ? ['github.com', 'docs.example'] : [],
+          owned_tab_count: isAllowlist ? 1 : 0,
         },
-        policies,
-        requests,
-        audit: [],
       };
-    }
-    if (wire === 'chrome.auth-decide') {
-      const reqId = String(payload.auth_request_id ?? '');
-      const decision = String(payload.decision ?? 'deny') as 'allow_once' | 'always_allow' | 'deny';
-      const matched = requests.find((r) => r.auth_request_id === reqId);
-      if (!matched) {
-        return { outcome: 'not_found', agent_id: agentId, chrome_id: chromeId, request: null, error: 'request_not_found' };
-      }
-      policyRevision += 1;
-      const status = decision === 'always_allow' ? 'allowed_persistent' as const : decision === 'allow_once' ? 'allowed_once' as const : 'denied' as const;
-      requests = requests.map((r) => (r.auth_request_id === reqId ? { ...r, status, policy_revision: policyRevision } : r));
-      if (decision === 'always_allow') {
-        policies = [
-          ...policies.filter((p) => p.origin !== matched.origin),
-          { policy_id: `pol-${policyRevision}`, principal_id: 'authenticated_owner', chrome_id: matched.chrome_id, origin: matched.origin, scope: matched.scope, decision: 'always_allow', policy_revision: policyRevision, created_at_ms: Date.now(), updated_at_ms: Date.now() },
-        ];
-      }
-      return { outcome: 'ok', agent_id: agentId, chrome_id: matched.chrome_id, request: requests.find((r) => r.auth_request_id === reqId) ?? null };
-    }
-    if (wire === 'chrome.auth-revoke') {
-      const origin = typeof payload.origin === 'string' && payload.origin ? payload.origin : null;
-      policyRevision += 1;
-      policies = origin ? policies.filter((p) => p.origin !== origin) : [];
-      return { outcome: 'ok', agent_id: agentId, chrome_id: chromeId, policy_revision: policyRevision, detached_tab_count: 0 };
     }
     return undefined;
   };
@@ -239,7 +174,7 @@ function makeFixtureFrame(activeInst: ChromeInstanceView | undefined): ChromeVie
 }
 
 function makeFixtureTabs(activeInst: ChromeInstanceView | undefined, scenario: FixtureChromeScenario, currentLease: ChromeLeaseView | null): ChromeTabView[] {
-  if (!activeInst || scenario === 'auth-pending' || scenario === 'auth-setup') { return []; }
+  if (!activeInst || scenario === 'auth-allowlist' || scenario === 'auth-setup') { return []; }
   return [
     {
       handle: { chrome_id: activeInst.chrome_id, instance_id: activeInst.instance_id ?? 'inst-1', tab_id: 'tab-1' },
@@ -278,7 +213,7 @@ export function fixtureChromeSurface(search: string): PluginSurface {
   const handleAuth = createFixtureAuthHandlers(agentId, activeInst?.chrome_id ?? 'chr-ext-1', activeInst?.instance_id ?? 'inst-ext-1', scenario);
 
   const request = async <T,>(wire: string, payload: Record<string, unknown>): Promise<T> => {
-    const authReply = handleAuth(wire, payload);
+    const authReply = handleAuth(wire);
     if (authReply !== undefined) { return authReply as T; }
     switch (wire) {
       case 'chrome.list':

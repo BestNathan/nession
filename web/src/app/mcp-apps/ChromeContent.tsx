@@ -2,24 +2,32 @@ import { Button } from '@/components/ui/button'
 import type { WorkspaceController } from './controller'
 import type { Data } from './types'
 
+function formatAllowlistSummary(enabled: boolean, domains: readonly string[]): string {
+  if (!enabled) {return 'off (all http/https domains allowed)'}
+  return domains.length > 0 ? `${domains.length} allowed` : 'enabled (empty — blocked)'
+}
+
+function ChromeAuthSummary({ data, navigate }: { data: Extract<Data, { kind: 'chrome-auth' }>; navigate: WorkspaceController['navigate'] }) {
+  const status = data.status
+  const rc = status.remote_control
+  const readiness = rc?.readiness ?? (status.outcome === 'unsupported' ? 'unsupported' : status.outcome)
+  const allowlistEnabled = rc?.domain_allowlist_enabled ?? false
+  const allowedDomains = rc?.allowed_domains ?? []
+  return <div>
+    <p>Readiness: {readiness}{status.error ? ` (${status.error})` : ''}</p>
+    {rc && <p className="secondary">Default profile: {rc.default_profile ? 'yes' : 'no'} · Owned background tabs: {rc.owned_tab_count}</p>}
+    {rc && <p className="secondary">Domain allowlist: {formatAllowlistSummary(allowlistEnabled, allowedDomains)}</p>}
+    {rc && allowlistEnabled && allowedDomains.length > 0 && <ul className="rows">{allowedDomains.map(domain => <li key={domain} className="row">
+      <span>{domain}</span>
+    </li>)}</ul>}
+    {status.instance_id && readiness === 'ready' && <Button variant="outline"
+      onClick={() => navigate('chrome-tabs', { agent_id: data.agent, chrome_id: status.chrome_id, expected_instance_id: status.instance_id })}>Open tabs</Button>}
+  </div>
+}
+
 export function ChromeContent({ data, navigate }: { data: Data; navigate: WorkspaceController['navigate'] }) {
   if (data.kind === 'chrome-auth') {
-    const status = data.status
-    const readiness = status.remote_control?.readiness ?? (status.outcome === 'unsupported' ? 'unsupported' : status.outcome)
-    const pending = status.requests.filter(req => req.status === 'pending')
-    const policies = status.policies.filter(policy => policy.decision === 'always_allow')
-    return <div>
-      <p>Readiness: {readiness}{status.error ? ` (${status.error})` : ''}</p>
-      {status.remote_control && <p className="secondary">Owned background tabs: {status.remote_control.owned_tab_count}</p>}
-      {pending.length > 0 && <ul className="rows">{pending.map(req => <li key={req.auth_request_id} className="row">
-        <span>{req.origin} · {req.purpose} · Approve in Nession Workspace: {req.handoff_url_path}</span>
-      </li>)}</ul>}
-      {policies.length > 0 && <ul className="rows">{policies.map(policy => <li key={policy.policy_id} className="row">
-        <span>{policy.origin} · {policy.scope}</span>
-      </li>)}</ul>}
-      {status.instance_id && readiness === 'ready' && <Button variant="outline"
-        onClick={() => navigate('chrome-tabs', { agent_id: data.agent, chrome_id: status.chrome_id, expected_instance_id: status.instance_id })}>Open tabs</Button>}
-    </div>
+    return <ChromeAuthSummary data={data} navigate={navigate} />
   }
   if (data.kind === 'chrome-list') {
     if (!data.instances.length) {return <p>No Chrome instances.</p>}

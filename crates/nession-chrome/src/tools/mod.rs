@@ -20,6 +20,7 @@ use crate::manager::{ChromeManager, Fault};
 use crate::model::ChromeOutcomeCode;
 
 pub const OWNER: &str = crate::protocol::OWNER;
+pub const RETIRED_TOOL_NAMES: &[&str] = &["nession_chrome_auth_request"];
 
 macro_rules! chrome_tool {
     ($name:literal, $description:literal, $wire:path, $request:ty, $response:ty) => {
@@ -84,7 +85,6 @@ macro_rules! chrome_tool {
     };
 }
 
-mod nession_chrome_auth_request;
 mod nession_chrome_auth_status;
 mod nession_chrome_back;
 mod nession_chrome_click;
@@ -154,7 +154,6 @@ impl McpToolProvider for ChromeTools {
             Arc::new(nession_chrome_lease_acquire::Tool(Arc::clone(m))),
             Arc::new(nession_chrome_lease_release::Tool(Arc::clone(m))),
             Arc::new(nession_chrome_auth_status::Tool(Arc::clone(m))),
-            Arc::new(nession_chrome_auth_request::Tool(Arc::clone(m))),
         ])
     }
 }
@@ -186,7 +185,6 @@ pub fn published_descriptors() -> Vec<McpToolDescriptor> {
         nession_chrome_lease_acquire::descriptor(),
         nession_chrome_lease_release::descriptor(),
         nession_chrome_auth_status::descriptor(),
-        nession_chrome_auth_request::descriptor(),
     ]
 }
 

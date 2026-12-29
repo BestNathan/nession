@@ -1,5 +1,11 @@
 import { executeTabCommand } from "./commands";
 import type { ExternalTabCommand, ExternalTabReply } from "./commands";
+import {
+  isUrlAllowedByAllowlist,
+  MAX_ALLOWED_DOMAINS,
+  normalizeAllowedDomain,
+  normalizeAllowedDomains,
+} from "./domainAllowlist";
 import { isSecret, isUuid, label } from "./messages";
 import type { Agent, Connection, LocalTab, PopupCommand, PopupState } from "./messages";
 import { NativeConnection } from "./native";
@@ -19,6 +25,8 @@ let generation: string | undefined;
 let pairing: Pairing | undefined;
 let remoteControlEnabled = false;
 let defaultProfile = false;
+let domainAllowlistEnabled = false;
+let allowedDomains: string[] = [];
 let connection: Connection = "offline";
 let retryDelay = 500;
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -123,6 +131,8 @@ async function initialize() {
     "paired_agent",
     "remote_control_enabled",
     "default_profile",
+    "domain_allowlist_enabled",
+    "allowed_domains",
   ]);
   const saved = stored.paired_agent as Partial<Pairing> | undefined;
   if (saved && label(saved.agent_id, 128) && label(saved.alias, 64) && isSecret(saved.credential)) {
@@ -130,6 +140,8 @@ async function initialize() {
   }
   remoteControlEnabled = stored.remote_control_enabled === true;
   defaultProfile = remoteControlEnabled && stored.default_profile === true;
+  domainAllowlistEnabled = stored.domain_allowlist_enabled === true;
+  allowedDomains = normalizeAllowedDomains(stored.allowed_domains as unknown[]);
   if (isUuid(stored.installation_id)) return stored.installation_id;
   const id = crypto.randomUUID();
   await chrome.storage.local.set({ installation_id: id });
@@ -200,6 +212,8 @@ async function attach(port: NativeConnection) {
     remote_control_enabled: remoteControlEnabled,
     chrome_permissions_ready: await chromePermissionsReady(),
     default_profile: defaultProfile,
+    domain_allowlist_enabled: domainAllowlistEnabled,
+    allowed_domains: [...allowedDomains],
   });
   if (channel !== port) return;
   if (reply.type === "denied") {
@@ -234,6 +248,8 @@ async function reconcile(port: NativeConnection, epoch: string) {
       remote_control_enabled: remoteControlEnabled,
       chrome_permissions_ready: await chromePermissionsReady(),
       default_profile: defaultProfile,
+      domain_allowlist_enabled: domainAllowlistEnabled,
+      allowed_domains: [...allowedDomains],
     });
     if (channel !== port) return;
     if (reply.type === "denied") {
@@ -282,6 +298,15 @@ function revoke(id: number) {
 function revokeOwnedTabs() {
   for (const [id, entry] of [...grants.entries()]) {
     if (entry.ownership === "owned") revoke(id);
+  }
+}
+
+function revokeDisallowedOwnedTabs() {
+  if (!domainAllowlistEnabled) return;
+  for (const [id, entry] of [...grants.entries()]) {
+    if (entry.ownership === "owned" && !isUrlAllowedByAllowlist(entry.origin, true, allowedDomains)) {
+      revoke(id);
+    }
   }
 }
 
@@ -350,6 +375,8 @@ async function popup(command: PopupCommand): Promise<PopupState | boolean> {
         remote_control_enabled: remoteControlEnabled,
         chrome_permissions_ready: await chromePermissionsReady(),
         default_profile: defaultProfile,
+        domain_allowlist_enabled: domainAllowlistEnabled,
+        allowed_domains: [...allowedDomains],
       };
     case "retry":
       if (!busy) {
@@ -386,6 +413,38 @@ async function popup(command: PopupCommand): Promise<PopupState | boolean> {
       if (command.enabled === true && !remoteControlEnabled) return false;
       defaultProfile = command.enabled === true;
       await chrome.storage.local.set({ default_profile: defaultProfile });
+      dirty = true;
+      publish();
+      return true;
+    }
+    case "set_domain_allowlist_enabled": {
+      const enabled = command.enabled === true;
+      domainAllowlistEnabled = enabled;
+      if (enabled) revokeDisallowedOwnedTabs();
+      await chrome.storage.local.set({ domain_allowlist_enabled: domainAllowlistEnabled });
+      dirty = true;
+      publish();
+      return true;
+    }
+    case "add_allowed_domain": {
+      const normalized = normalizeAllowedDomain(command.domain);
+      if (!normalized) return false;
+      if (allowedDomains.includes(normalized)) return true;
+      if (allowedDomains.length >= MAX_ALLOWED_DOMAINS) return false;
+      allowedDomains = [...allowedDomains, normalized];
+      await chrome.storage.local.set({ allowed_domains: allowedDomains });
+      dirty = true;
+      publish();
+      return true;
+    }
+    case "remove_allowed_domain": {
+      const normalized = normalizeAllowedDomain(command.domain);
+      if (!normalized) return false;
+      const next = allowedDomains.filter((d) => d !== normalized);
+      if (next.length === allowedDomains.length) return true;
+      allowedDomains = next;
+      revokeDisallowedOwnedTabs();
+      await chrome.storage.local.set({ allowed_domains: allowedDomains });
       dirty = true;
       publish();
       return true;
@@ -465,8 +524,11 @@ async function openOwnedTab(
     return { kind: "denied", code: "invalid_request", message: "chrome_invalid_access" };
   }
   const initialOrigin = httpOrigin(command.url);
-  if (!initialOrigin || initialOrigin !== command.allowed_origin) {
-    return { kind: "denied", code: "permission_denied", message: "chrome_cross_origin_approval_required" };
+  if (!initialOrigin) {
+    return { kind: "denied", code: "permission_denied", message: "chrome_forbidden_url_scheme" };
+  }
+  if (!isUrlAllowedByAllowlist(command.url, domainAllowlistEnabled, allowedDomains)) {
+    return { kind: "denied", code: "permission_denied", message: "chrome_domain_not_allowed" };
   }
   if (ownedCount() >= OWNED_TAB_LIMIT || grants.size + changingDebugger.size >= TAB_LIMIT) {
     return { kind: "denied", code: "quota_exceeded", message: "chrome_tab_limit_reached" };
@@ -488,10 +550,15 @@ async function openOwnedTab(
     }
     await sendCdp(tabId, "Page.enable");
     const frame = await waitForMainFrame(tabId, 2_500);
-    if (!frame || !frame.origin || frame.origin !== command.allowed_origin) {
+    if (!frame || !frame.origin) {
       await detach(tabId);
       await chrome.tabs.remove(tabId).catch(() => {});
-      return { kind: "denied", code: "permission_denied", message: "chrome_cross_origin_approval_required" };
+      return { kind: "denied", code: "permission_denied", message: "chrome_forbidden_url_scheme" };
+    }
+    if (!isUrlAllowedByAllowlist(frame.url, domainAllowlistEnabled, allowedDomains)) {
+      await detach(tabId);
+      await chrome.tabs.remove(tabId).catch(() => {});
+      return { kind: "denied", code: "permission_denied", message: "chrome_domain_not_allowed" };
     }
     if (channel !== port || generation !== cmdGen || !remoteControlEnabled) {
       await detach(tabId);
@@ -552,17 +619,6 @@ async function handleRemoteCommand(port: NativeConnection, message: Record<strin
     send(await openOwnedTab(cmdGen, port, command));
     return;
   }
-  if (command.op === "revoke_origin_tabs") {
-    let detachedCount = 0;
-    for (const [tabId, entry] of [...grants.entries()]) {
-      if (entry.ownership === "owned" && entry.origin === command.origin) {
-        revoke(tabId);
-        detachedCount++;
-      }
-    }
-    send({ kind: "origin_tabs_revoked", detached_count: detachedCount });
-    return;
-  }
   const localId = (command as { local_id?: unknown }).local_id;
   if (!isUuid(localId)) {
     send({ kind: "denied", code: "invalid_request", message: "chrome_invalid_tab_id" });
@@ -595,7 +651,21 @@ async function handleRemoteCommand(port: NativeConnection, message: Record<strin
     send({ kind: "denied", code: "not_found", message: "chrome_tab_not_authorized" });
     return;
   }
-  const reply = await executeTabCommand(targetTabId, targetGrant, command, revoke);
+  const reply = await executeTabCommand(
+    targetTabId,
+    targetGrant,
+    command,
+    revoke,
+    { enabled: domainAllowlistEnabled, domains: allowedDomains },
+    (updatedTabId, newOrigin) => {
+      const current = grants.get(updatedTabId);
+      if (current && current.ownership === "owned") {
+        current.origin = newOrigin;
+        dirty = true;
+        publish();
+      }
+    },
+  );
   if ((command.op === "screenshot" || command.op === "snapshot") &&
       (grants.get(targetTabId) !== targetGrant || !attached.has(targetTabId))) {
     send({ kind: "denied", code: "not_found", message: "chrome_tab_not_authorized" });
@@ -628,8 +698,19 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     return;
   }
   const origin = frame.url ? httpOrigin(frame.url) : frame.securityOrigin;
-  if (!origin || origin !== entry.origin) {
+  if (!origin) {
     revoke(source.tabId);
+    return;
+  }
+  const urlToCheck = frame.url ?? origin;
+  if (domainAllowlistEnabled && !isUrlAllowedByAllowlist(urlToCheck, true, allowedDomains)) {
+    revoke(source.tabId);
+    return;
+  }
+  if (entry.origin !== origin) {
+    entry.origin = origin;
+    dirty = true;
+    publish();
   }
 });
 chrome.tabs.onRemoved.addListener(revoke);

@@ -1,5 +1,11 @@
 import visibleText from '../../../crates/nession-chrome/assets/visible_text.txt';
+import { extractCanonicalHost, isUrlAllowedByAllowlist } from "./domainAllowlist";
 import type { Access, LocalTab } from "./messages";
+
+export type DomainAllowlistConfig = {
+  enabled: boolean;
+  domains: readonly string[];
+};
 
 const MAX_SCREENSHOT_BYTES = 4 * 1024 * 1024;
 const MAX_SNAPSHOT_ELEMENTS = 256;
@@ -21,9 +27,8 @@ export type ViewportMetrics = {
 };
 
 export type ExternalTabCommand =
-  | { op: "open_owned_tab"; local_id: string; url: string; allowed_origin: string; access: Access }
+  | { op: "open_owned_tab"; local_id: string; url: string; access: Access }
   | { op: "close_owned_tab"; local_id: string }
-  | { op: "revoke_origin_tabs"; origin: string }
   | { op: "tab_activate"; local_id: string }
   | { op: "navigate"; local_id: string; url: string }
   | { op: "reload"; local_id: string; ignore_cache: boolean }
@@ -55,7 +60,6 @@ export type ExternalTabCommand =
 export type ExternalTabReply =
   | { kind: "owned_tab_opened"; url: string; origin: string; title: string }
   | { kind: "owned_tab_closed"; closed: boolean }
-  | { kind: "origin_tabs_revoked"; detached_count: number }
   | { kind: "action"; url: string; origin: string; navigated: boolean }
   | {
       kind: "snapshot";
@@ -454,12 +458,10 @@ export async function executeTabCommand(
   grant: LocalTab,
   command: ExternalTabCommand,
   onOriginDrift: (tabId: number) => void,
+  allowlist: DomainAllowlistConfig = { enabled: false, domains: [] },
+  onOwnedOriginUpdated?: (tabId: number, origin: string) => void,
 ): Promise<ExternalTabReply> {
-  if (
-    command.op === "open_owned_tab" ||
-    command.op === "close_owned_tab" ||
-    command.op === "revoke_origin_tabs"
-  ) {
+  if (command.op === "open_owned_tab" || command.op === "close_owned_tab") {
     return denied("invalid_request", "chrome_invalid_tab_command");
   }
   const owned = grant.ownership === "owned";
@@ -480,11 +482,19 @@ export async function executeTabCommand(
     const meta = await readOwnedDocumentMeta(tabId);
     if (!meta) {
       onOriginDrift(tabId);
-      return denied("stale", "chrome_tab_origin_changed");
+      return denied("permission_denied", "chrome_forbidden_url_scheme");
+    }
+    if (!isUrlAllowedByAllowlist(meta.url, allowlist.enabled, allowlist.domains)) {
+      onOriginDrift(tabId);
+      return denied("permission_denied", "chrome_domain_not_allowed");
     }
     currentUrl = meta.url;
     currentOrigin = meta.origin;
     currentTitle = meta.title;
+    if (currentOrigin !== grant.origin) {
+      grant.origin = currentOrigin;
+      onOwnedOriginUpdated?.(tabId, currentOrigin);
+    }
   } else {
     if (!tab.url) {
       onOriginDrift(tabId);
@@ -503,10 +513,10 @@ export async function executeTabCommand(
     }
     currentUrl = tab.url;
     currentTitle = tab.title ?? "";
-  }
-  if (currentOrigin !== grant.origin) {
-    onOriginDrift(tabId);
-    return denied("stale", "chrome_tab_origin_changed");
+    if (currentOrigin !== grant.origin) {
+      onOriginDrift(tabId);
+      return denied("stale", "chrome_tab_origin_changed");
+    }
   }
   if (MUTATING_OPS.has(command.op) && grant.access !== ("interactive" satisfies Access)) {
     return denied("permission_denied", "chrome_tab_read_only");
@@ -527,14 +537,39 @@ export async function executeTabCommand(
         };
       }
       case "navigate": {
-        if (!isNavigableHttpUrl(command.url)) {
+        if (!extractCanonicalHost(command.url)) {
           return denied("permission_denied", "chrome_forbidden_url_scheme");
         }
+        if (owned) {
+          if (!isUrlAllowedByAllowlist(command.url, allowlist.enabled, allowlist.domains)) {
+            return denied("permission_denied", "chrome_domain_not_allowed");
+          }
+        }
         const targetOrigin = new URL(command.url).origin;
-        if (owned && targetOrigin !== grant.origin) {
-          return denied("permission_denied", "chrome_cross_origin_approval_required");
+        if (!owned && targetOrigin !== grant.origin) {
+          return denied("permission_denied", "chrome_navigation_outside_authorized_origin");
         }
         await sendCdp(tabId, "Page.navigate", { url: command.url });
+        // Re-check landed frame URL after navigation/redirects for owned tabs.
+        if (owned) {
+          const after = await readOwnedDocumentMeta(tabId);
+          if (after) {
+            if (!isUrlAllowedByAllowlist(after.url, allowlist.enabled, allowlist.domains)) {
+              onOriginDrift(tabId);
+              return denied("permission_denied", "chrome_domain_not_allowed");
+            }
+            if (after.origin !== grant.origin) {
+              grant.origin = after.origin;
+              onOwnedOriginUpdated?.(tabId, after.origin);
+            }
+            return {
+              kind: "action",
+              url: after.url,
+              origin: after.origin,
+              navigated: true,
+            };
+          }
+        }
         return {
           kind: "action",
           url: command.url,
@@ -560,9 +595,20 @@ export async function executeTabCommand(
           return denied("conflict", "chrome_history_boundary");
         }
         const nextUrl = target.url ?? currentUrl;
-        const nextOrigin = isNavigableHttpUrl(nextUrl) ? new URL(nextUrl).origin : currentOrigin;
-        if (owned && nextOrigin !== grant.origin) {
-          return denied("permission_denied", "chrome_cross_origin_approval_required");
+        if (!extractCanonicalHost(nextUrl)) {
+          return denied("permission_denied", "chrome_forbidden_url_scheme");
+        }
+        const nextOrigin = new URL(nextUrl).origin;
+        if (owned) {
+          if (!isUrlAllowedByAllowlist(nextUrl, allowlist.enabled, allowlist.domains)) {
+            return denied("permission_denied", "chrome_domain_not_allowed");
+          }
+          if (nextOrigin !== grant.origin) {
+            grant.origin = nextOrigin;
+            onOwnedOriginUpdated?.(tabId, nextOrigin);
+          }
+        } else if (nextOrigin !== grant.origin) {
+          return denied("permission_denied", "chrome_navigation_outside_authorized_origin");
         }
         await sendCdp(tabId, "Page.navigateToHistoryEntry", { entryId: target.id });
         return { kind: "action", url: nextUrl, origin: nextOrigin, navigated: true };

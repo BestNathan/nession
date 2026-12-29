@@ -223,4 +223,83 @@ describe('coding-agent projection', () => {
     expect(projected.title).toBe('Fix tests');
     expect(projected.id).toContain('thread-1');
   });
+
+  it('summarizes expanded AGY parameters, pairs agy:step call_refs, and shows authorized thinking', () => {
+    const records: MessageRecordV3[] = [
+      makeRecord({
+        message_id: 'agy-planner',
+        source_order: 1,
+        blocks: [
+          {
+            kind: 'reasoning_summary',
+            block_id: 'r-auth',
+            summary_text: 'Checking git status first',
+            provider_authorized_visible: true,
+            bounds: BOUNDS,
+          },
+          {
+            kind: 'tool_call',
+            block_id: 'tc-cmd',
+            call_ref: 'agy:step:4:tc:0',
+            name: 'run_command',
+            parameters: [
+              { key: 'WaitMsBeforeAsync', value_preview: '5000', value_kind: 'number', truncated: false, redacted: false },
+              { key: 'CommandLine', value_preview: 'git status', value_kind: 'command', truncated: false, redacted: false },
+            ],
+            bounds: BOUNDS,
+            native_paired: true,
+          },
+          {
+            kind: 'tool_call',
+            block_id: 'tc-path',
+            call_ref: 'agy:step:4:tc:1',
+            name: 'read_file',
+            parameters: [
+              { key: 'Path', value_preview: 'src/app.ts', value_kind: 'path', truncated: false, redacted: false },
+            ],
+            bounds: BOUNDS,
+            native_paired: false,
+          },
+        ],
+      }),
+      makeRecord({
+        message_id: 'agy-generic-0',
+        source_order: 2,
+        role: 'tool',
+        blocks: [
+          {
+            kind: 'tool_result',
+            block_id: 'tr-0',
+            call_ref: 'agy:step:4:tc:0',
+            outcome: 'succeeded',
+            output_preview: 'clean tree',
+            bounds: BOUNDS,
+            correlation_known: true,
+          },
+        ],
+      }),
+    ];
+
+    const items = projectSnapshotRecordsToItems(records, 'idle');
+    expect(items).toHaveLength(3);
+    expect(items[0]).toMatchObject({
+      kind: 'reasoning',
+      summary: 'Checking git status first',
+      status: 'success',
+    });
+    expect(items[1]).toMatchObject({
+      kind: 'tool',
+      id: 'tool:agy:step:4:tc:0',
+      summary: 'git status',
+      status: 'success',
+      category: 'command',
+    });
+    expect(items[2]).toMatchObject({
+      kind: 'tool',
+      id: 'tool:agy:step:4:tc:1',
+      summary: 'src/app.ts',
+      status: 'unknown',
+      category: 'read',
+    });
+  });
 });

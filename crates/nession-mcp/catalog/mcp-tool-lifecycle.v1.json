@@ -474,8 +474,13 @@
     {
       "name": "nession_chrome_auth_request",
       "owner": "nession-chrome",
-      "status": "active",
-      "since": "1.6.0"
+      "status": "retired",
+      "replacement": "nession_chrome_tab_open",
+      "since": "1.6.0",
+      "removal_version": "1.8.0",
+      "action": "refresh_tools_and_migrate",
+      "message": "Tool `nession_chrome_auth_request` was retired in 1.8.0 under #5767; enabling remote access in the Chrome extension popup authorizes `nession_chrome_tab_open` directly (subject to the optional domain allowlist).",
+      "security_exception": "https://github.com/BestNathan/nession/issues/5767"
     },
     {
       "name": "nession_claude_get_transcript",

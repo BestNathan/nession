@@ -14,12 +14,44 @@ const access = element<HTMLSelectElement>("access");
 const revoke = element<HTMLButtonElement>("revoke");
 const remoteOptIn = element<HTMLInputElement>("remote-opt-in");
 const defaultProfile = element<HTMLInputElement>("default-profile");
+const domainAllowlistEnabled = element<HTMLInputElement>("domain-allowlist-enabled");
+const domainAllowlistSection = element("domain-allowlist-section");
+const domainAddForm = element<HTMLFormElement>("domain-add-form");
+const domainInput = element<HTMLInputElement>("domain-input");
+const domainAddBtn = element<HTMLButtonElement>("domain-add-btn");
+const domainEmpty = element("domain-empty");
+const domainList = element<HTMLUListElement>("domain-list");
 const remoteStatus = element("remote-status");
 const nonce = element<HTMLInputElement>("nonce");
 const result = element("result");
 let state: PopupState | undefined;
 let busy = false;
 let refreshing = false;
+let renderedDomainsKey = "";
+
+function renderDomains(domains: string[]) {
+  const key = domains.join("\0");
+  if (key === renderedDomainsKey) return;
+  renderedDomainsKey = key;
+  domainEmpty.hidden = domains.length > 0;
+  domainList.replaceChildren(
+    ...domains.map((domain) => {
+      const li = document.createElement("li");
+      li.className = "domain-item";
+      const label = document.createElement("span");
+      label.textContent = domain;
+      const removeBtn = document.createElement("button");
+      removeBtn.type = "button";
+      removeBtn.textContent = "Remove";
+      removeBtn.setAttribute("aria-label", `Remove ${domain}`);
+      removeBtn.addEventListener("click", () => {
+        void submit({ type: "remove_allowed_domain", domain }, "Could not remove domain.");
+      });
+      li.append(label, removeBtn);
+      return li;
+    }),
+  );
+}
 
 async function refresh() {
   if (refreshing) return;
@@ -47,10 +79,19 @@ async function refresh() {
     remoteOptIn.checked = Boolean(reply.remote_control_enabled);
     defaultProfile.disabled = busy || !reply.remote_control_enabled;
     defaultProfile.checked = Boolean(reply.default_profile);
+    domainAllowlistEnabled.disabled = busy || !reply.remote_control_enabled;
+    domainAllowlistEnabled.checked = Boolean(reply.domain_allowlist_enabled);
+    domainAllowlistSection.hidden = !reply.remote_control_enabled || !reply.domain_allowlist_enabled;
+    domainInput.disabled = busy;
+    domainAddBtn.disabled = busy;
+    renderDomains(Array.isArray(reply.allowed_domains) ? reply.allowed_domains : []);
     if (!reply.chrome_permissions_ready) {
       remoteStatus.textContent = "Local setup required: Chrome permissions missing.";
     } else if (reply.remote_control_enabled) {
-      remoteStatus.textContent = `Remote background access enabled · Owned tabs: ${reply.owned_count}`;
+      const mode = reply.domain_allowlist_enabled
+        ? `Allowed domains: ${reply.allowed_domains.length}`
+        : "All http/https domains allowed";
+      remoteStatus.textContent = `Remote background access enabled · Owned tabs: ${reply.owned_count} · ${mode}`;
     } else {
       remoteStatus.textContent = "Manual sharing only. Remote background tabs disabled.";
     }
@@ -63,17 +104,20 @@ async function refresh() {
 }
 
 async function submit(command: PopupCommand, failure: string) {
-  if (busy) return;
+  if (busy) return false;
   busy = true;
   result.textContent = "";
+  let ok = false;
   try {
-    if (!await chrome.runtime.sendMessage(command)) result.textContent = failure;
+    ok = Boolean(await chrome.runtime.sendMessage(command));
+    if (!ok) result.textContent = failure;
   } catch {
     result.textContent = failure;
   } finally {
     busy = false;
     await refresh();
   }
+  return ok;
 }
 
 retry.addEventListener("click", () => void submit({ type: "retry" }, "Could not reconnect."));
@@ -107,6 +151,23 @@ defaultProfile.addEventListener("change", () => {
     { type: "set_default_profile", enabled: defaultProfile.checked },
     "Could not update default profile setting.",
   );
+});
+domainAllowlistEnabled.addEventListener("change", () => {
+  void submit(
+    { type: "set_domain_allowlist_enabled", enabled: domainAllowlistEnabled.checked },
+    "Could not update domain allowlist setting.",
+  );
+});
+domainAddForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const domain = domainInput.value.trim();
+  if (!domain || busy) return;
+  void submit(
+    { type: "add_allowed_domain", domain },
+    "Enter a valid domain (e.g. github.com) or IP address (max 128 entries).",
+  ).then((ok) => {
+    if (ok) domainInput.value = "";
+  });
 });
 element("unpair").addEventListener("click", () => void submit({ type: "unpair" }, "Could not unpair. Reconnect to the local Agent and try again."));
 

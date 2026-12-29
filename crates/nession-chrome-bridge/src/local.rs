@@ -44,6 +44,10 @@ pub(crate) enum Request {
         chrome_permissions_ready: bool,
         #[serde(default)]
         default_profile: bool,
+        #[serde(default)]
+        domain_allowlist_enabled: bool,
+        #[serde(default)]
+        allowed_domains: Vec<String>,
     },
     Inventory {
         generation: Uuid,
@@ -54,6 +58,10 @@ pub(crate) enum Request {
         chrome_permissions_ready: Option<bool>,
         #[serde(default)]
         default_profile: Option<bool>,
+        #[serde(default)]
+        domain_allowlist_enabled: Option<bool>,
+        #[serde(default)]
+        allowed_domains: Option<Vec<String>>,
     },
     Unpair {
         generation: Uuid,
@@ -161,13 +169,26 @@ impl Request {
                 profile_id,
                 expected_agent_id,
                 credential,
+                allowed_domains,
                 ..
-            } => !profile_id.is_nil() && label(expected_agent_id, 128) && secret(credential),
+            } => {
+                !profile_id.is_nil()
+                    && label(expected_agent_id, 128)
+                    && secret(credential)
+                    && nession_chrome::auth::normalize_allowed_domains(allowed_domains).is_ok()
+            }
             Self::Inventory {
-                generation, tabs, ..
+                generation,
+                tabs,
+                allowed_domains,
+                ..
             } => {
                 let mut seen = HashSet::new();
+                let domains_ok = allowed_domains
+                    .as_deref()
+                    .is_none_or(|d| nession_chrome::auth::normalize_allowed_domains(d).is_ok());
                 !generation.is_nil()
+                    && domains_ok
                     && tabs.len() <= TAB_LIMIT
                     && tabs.iter().all(|tab| {
                         !tab.local_id.is_nil()

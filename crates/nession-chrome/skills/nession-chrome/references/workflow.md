@@ -38,9 +38,11 @@ description: Operational SOP for Chrome instance lifecycle, tab observation, exc
 
 1. **Acquire lease**: call `nession_chrome_lease_acquire` for the target tab
    before any mutating navigation or input action.
-2. **Open or navigate**: use `nession_chrome_tab_open` (managed instances,
-   `http`/`https` URLs), `nession_chrome_navigate`, `nession_chrome_reload`,
-   `nession_chrome_back`, or `nession_chrome_forward`.
+2. **Open or navigate**: use `nession_chrome_tab_open` (managed instances and
+   paired external profiles with remote access enabled in the extension popup,
+   subject to any configured domain allowlist; `http`/`https` URLs only),
+   `nession_chrome_navigate`, `nession_chrome_reload`, `nession_chrome_back`,
+   or `nession_chrome_forward`.
 3. **Interact**:
    - Read a fresh `nession_chrome_snapshot` to obtain current element refs.
    - Perform `nession_chrome_click`, `nession_chrome_type`,

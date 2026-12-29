@@ -93,9 +93,6 @@ function ChromeAppTabsView({ chrome }: { chrome: ChromeWorkspaceController }) {
         <ChromeAuthPanel
           authStatus={chrome.authStatus}
           unsupported={chrome.authUnsupported}
-          busy={chrome.authBusy}
-          onDecide={(req, decision) => void chrome.decideAuth(req, decision)}
-          onRevokeOrigin={(origin) => void chrome.revokeOrigin(origin)}
         />
       ) : null}
 

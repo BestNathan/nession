@@ -393,6 +393,8 @@ impl Service {
                 remote_control_enabled,
                 chrome_permissions_ready,
                 default_profile,
+                domain_allowlist_enabled,
+                allowed_domains,
             } if active.is_none() => {
                 let mut auth = self.auth.lock().await;
                 if !auth
@@ -402,6 +404,11 @@ impl Service {
                     return Reply::Denied {};
                 }
                 let Some(alias) = auth.pairings.alias(profile_id) else {
+                    return Reply::Denied {};
+                };
+                let Ok(normalized_domains) =
+                    nession_chrome::auth::normalize_allowed_domains(&allowed_domains)
+                else {
                     return Reply::Denied {};
                 };
                 let (cmd_tx, cmd_rx) = mpsc::channel(MAX_PENDING_COMMANDS);
@@ -414,7 +421,7 @@ impl Service {
                 else {
                     return Reply::Denied {};
                 };
-                let _ = self
+                if self
                     .manager
                     .update_external_capabilities(
                         &attachment,
@@ -423,9 +430,17 @@ impl Service {
                             opt_in_enabled: remote_control_enabled,
                             chrome_permissions_ready,
                             default_profile,
+                            domain_allowlist_enabled,
+                            allowed_domains: normalized_domains,
                         },
                     )
-                    .await;
+                    .await
+                    .is_err()
+                {
+                    auth.active.remove(&profile_id);
+                    self.withdraw(&attachment).await;
+                    return Reply::Denied {};
+                }
                 let generation = attachment.instance_id;
                 auth.active.insert(profile_id, attachment.clone());
                 *active = Some(Active {
@@ -443,6 +458,8 @@ impl Service {
                 remote_control_enabled,
                 chrome_permissions_ready,
                 default_profile,
+                domain_allowlist_enabled,
+                allowed_domains,
             } => {
                 let Some(lease) = same_generation(active.as_ref(), generation) else {
                     return Reply::Denied {};
@@ -462,9 +479,21 @@ impl Service {
                     *active = None;
                     return Reply::Denied {};
                 }
+                let normalized_domains = match allowed_domains {
+                    Some(domains) => {
+                        let Ok(norm) = nession_chrome::auth::normalize_allowed_domains(&domains)
+                        else {
+                            return Reply::Denied {};
+                        };
+                        Some(norm)
+                    }
+                    None => None,
+                };
                 if remote_control_enabled.is_some()
                     || chrome_permissions_ready.is_some()
                     || default_profile.is_some()
+                    || domain_allowlist_enabled.is_some()
+                    || normalized_domains.is_some()
                 {
                     let _ = self
                         .manager
@@ -473,6 +502,8 @@ impl Service {
                             remote_control_enabled,
                             chrome_permissions_ready,
                             default_profile,
+                            domain_allowlist_enabled,
+                            normalized_domains,
                         )
                         .await;
                 }
@@ -583,6 +614,8 @@ mod tests {
                     remote_control_enabled: None,
                     chrome_permissions_ready: None,
                     default_profile: None,
+                    domain_allowlist_enabled: None,
+                    allowed_domains: None,
                 }
             )
             .await,
@@ -611,6 +644,8 @@ mod tests {
             remote_control_enabled: false,
             chrome_permissions_ready: false,
             default_profile: false,
+            domain_allowlist_enabled: false,
+            allowed_domains: Vec::new(),
         };
         assert!(matches!(
             request(&mut second, attach(Uuid::new_v4(), "fixture-agent")).await,
@@ -636,6 +671,8 @@ mod tests {
             remote_control_enabled: None,
             chrome_permissions_ready: None,
             default_profile: None,
+            domain_allowlist_enabled: None,
+            allowed_domains: None,
         };
         assert!(matches!(
             request(&mut first, inventory).await,
@@ -674,6 +711,8 @@ mod tests {
                 remote_control_enabled: false,
                 chrome_permissions_ready: false,
                 default_profile: false,
+                domain_allowlist_enabled: false,
+                allowed_domains: Vec::new(),
             },
         )
         .await
@@ -695,6 +734,8 @@ mod tests {
                     remote_control_enabled: None,
                     chrome_permissions_ready: None,
                     default_profile: None,
+                    domain_allowlist_enabled: None,
+                    allowed_domains: None,
                 },
             )
             .await,
@@ -795,6 +836,8 @@ mod tests {
                 remote_control_enabled: false,
                 chrome_permissions_ready: false,
                 default_profile: false,
+                domain_allowlist_enabled: false,
+                allowed_domains: Vec::new(),
             },
         )
         .await
@@ -816,6 +859,8 @@ mod tests {
                     remote_control_enabled: None,
                     chrome_permissions_ready: None,
                     default_profile: None,
+                    domain_allowlist_enabled: None,
+                    allowed_domains: None,
                 },
             )
             .await,
@@ -867,6 +912,103 @@ mod tests {
         assert_eq!(activated.title, "Bridge Home");
         assert_eq!(activated.origin, "https://bridge.example");
         let _peer = peer_task.await.unwrap();
+        endpoint.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn live_endpoint_syncs_domain_allowlist_and_rejects_invalid_entries_5767() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        fs::set_permissions(&root, Permissions::from_mode(0o700)).unwrap();
+        let socket = root.join("agent-allowlist.sock");
+        let manager = ChromeManager::open(
+            "fixture-agent".into(),
+            ExtensionContext::new("chrome", root),
+            None,
+        )
+        .await
+        .unwrap();
+        let endpoint = Endpoint::start(&socket, Arc::clone(&manager), Some("Fixture Agent"))
+            .await
+            .unwrap();
+        let mut peer = local::connect(&socket).await.unwrap();
+        let profile = Uuid::new_v4();
+        let nonce = local::approve(&socket).await.unwrap();
+        let Reply::Paired { credential } = request(
+            &mut peer,
+            Request::Pair {
+                profile_id: profile,
+                expected_agent_id: "fixture-agent".into(),
+                nonce,
+                alias: "Allowlist Browser".into(),
+            },
+        )
+        .await
+        else {
+            panic!("pairing failed")
+        };
+
+        // Invalid domain entry on Attach fails closed (connection dropped / invalid request).
+        let bad_attach = Request::Attach {
+            profile_id: profile,
+            expected_agent_id: "fixture-agent".into(),
+            credential: credential.clone(),
+            remote_control_supported: true,
+            remote_control_enabled: true,
+            chrome_permissions_ready: true,
+            default_profile: false,
+            domain_allowlist_enabled: true,
+            allowed_domains: vec!["https://*.bad.example".into()],
+        };
+        assert!(!bad_attach.valid());
+
+        let Reply::Attached { generation } = request(
+            &mut peer,
+            Request::Attach {
+                profile_id: profile,
+                expected_agent_id: "fixture-agent".into(),
+                credential,
+                remote_control_supported: true,
+                remote_control_enabled: true,
+                chrome_permissions_ready: true,
+                default_profile: true,
+                domain_allowlist_enabled: true,
+                allowed_domains: vec!["GitHub.COM".into(), "https://docs.example/guide".into()],
+            },
+        )
+        .await
+        else {
+            panic!("attach failed")
+        };
+
+        let inst = manager.list().await.pop().unwrap();
+        let rc = inst.remote_control.expect("remote_control present");
+        assert!(rc.domain_allowlist_enabled);
+        assert_eq!(rc.allowed_domains, vec!["github.com", "docs.example"]);
+
+        assert!(matches!(
+            request(
+                &mut peer,
+                Request::Inventory {
+                    generation,
+                    tabs: Vec::new(),
+                    remote_control_enabled: Some(true),
+                    chrome_permissions_ready: Some(true),
+                    default_profile: Some(false),
+                    domain_allowlist_enabled: Some(false),
+                    allowed_domains: Some(vec!["example.org".into()]),
+                },
+            )
+            .await,
+            Reply::Ack {}
+        ));
+        let (status, _) = manager
+            .auth_status(&inst.chrome_id, Some(&generation.to_string()))
+            .await
+            .unwrap();
+        assert!(!status.default_profile);
+        assert!(!status.domain_allowlist_enabled);
+        assert_eq!(status.allowed_domains, vec!["example.org"]);
         endpoint.shutdown().await;
     }
 }

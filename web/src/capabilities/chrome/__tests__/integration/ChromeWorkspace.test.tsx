@@ -156,26 +156,11 @@ function createMockClient(overrides: Partial<ChromeClient> = {}): ChromeClient {
         chrome_permissions_ready: true,
         default_profile: true,
         readiness: 'ready',
-        policy_revision: 1,
-        active_policy_count: 0,
-        pending_request_count: 0,
+        domain_allowlist_enabled: false,
+        allowed_domains: [],
         owned_tab_count: 0,
       },
-      policies: [],
-      requests: [],
-      audit: [],
     }),
-    authRequest: vi.fn().mockResolvedValue({
-      outcome: 'ok',
-      agent_id: 'agent-1',
-      chrome_id: inst.chrome_id,
-      readiness: 'ready',
-      authorized: false,
-      denied_previously: false,
-      request: null,
-    }),
-    authDecide: vi.fn().mockResolvedValue({ outcome: 'ok', agent_id: 'agent-1', chrome_id: inst.chrome_id, request: null }),
-    authRevoke: vi.fn().mockResolvedValue({ outcome: 'ok', agent_id: 'agent-1', chrome_id: inst.chrome_id, policy_revision: 2, detached_tab_count: 0 }),
     ...overrides,
   };
 }
@@ -346,42 +331,14 @@ describe('Chrome Workspace integration (#5310)', () => {
     expect(screen.getAllByTestId('app-workspace-page-head')).toHaveLength(1);
   });
 
-  it('5712: External ChromeAuthPanel renders readiness, handles pending decisions and revoke, and handles unsupported', async () => {
+  it('5767: External ChromeAuthPanel renders read-only readiness, default profile, owned tabs, and domain allowlist without approval controls', async () => {
     const ext = makeInstance({
-      chrome_id: 'chr-ext-5712',
+      chrome_id: 'chr-ext-5767',
       display_name: 'Daily Chrome',
       ownership: 'external',
       transport: 'extension',
       supported_operations: ['disconnect'],
     });
-    const pendingReq = {
-      auth_request_id: 'req-5712',
-      nonce: 'nonce-5712',
-      principal_id: 'owner-1',
-      agent_id: 'agent-1',
-      chrome_id: 'chr-ext-5712',
-      instance_id: 'inst-1',
-      origin: 'https://fixture.example',
-      purpose: 'Read PR checks',
-      scope: 'read_and_navigate' as const,
-      task_id: 'task-5712',
-      status: 'pending' as const,
-      policy_revision: 1,
-      created_at_ms: 1000,
-      expires_at_ms: Date.now() + 60_000,
-      handoff_url_path: '/workspace?tool=chrome&chrome_id=chr-ext-5712&auth_request_id=req-5712',
-    };
-    const policy = {
-      policy_id: 'pol-1',
-      principal_id: 'owner-1',
-      chrome_id: 'chr-ext-5712',
-      origin: 'https://docs.example',
-      scope: 'read_only' as const,
-      decision: 'always_allow' as const,
-      policy_revision: 1,
-      created_at_ms: 1000,
-      updated_at_ms: 1000,
-    };
     const client = createMockClient({
       list: vi.fn().mockResolvedValue({
         outcome: 'ok',
@@ -401,14 +358,10 @@ describe('Chrome Workspace integration (#5310)', () => {
           chrome_permissions_ready: true,
           default_profile: true,
           readiness: 'ready',
-          policy_revision: 1,
-          active_policy_count: 1,
-          pending_request_count: 1,
-          owned_tab_count: 0,
+          domain_allowlist_enabled: true,
+          allowed_domains: ['github.com', 'docs.example'],
+          owned_tab_count: 2,
         },
-        policies: [policy],
-        requests: [pendingReq],
-        audit: [],
       }),
     });
 
@@ -423,19 +376,12 @@ describe('Chrome Workspace integration (#5310)', () => {
 
     await waitFor(() => expect(screen.getByTestId('chrome-auth-panel')).toBeInTheDocument());
     await waitFor(() => expect(screen.getByTestId('chrome-auth-readiness')).toHaveTextContent('Remote ready'));
-    fireEvent.click(screen.getByTestId('chrome-auth-always-allow-req-5712'));
-    await waitFor(() => expect(client.authDecide).toHaveBeenCalledWith(expect.objectContaining({
-      chrome_id: 'chr-ext-5712',
-      auth_request_id: 'req-5712',
-      nonce: 'nonce-5712',
-      origin: 'https://fixture.example',
-      decision: 'always_allow',
-    })));
-    fireEvent.click(screen.getByTestId('chrome-auth-revoke-https://docs.example'));
-    await waitFor(() => expect(client.authRevoke).toHaveBeenCalledWith(expect.objectContaining({
-      chrome_id: 'chr-ext-5712',
-      origin: 'https://docs.example',
-    })));
+    expect(screen.getByTestId('chrome-auth-default-profile')).toHaveTextContent('Default profile');
+    expect(screen.getByTestId('chrome-auth-owned-tabs')).toHaveTextContent('Owned tabs: 2');
+    expect(screen.getByTestId('chrome-auth-allowlist-mode')).toHaveTextContent('Allowed domains only');
+    expect(screen.getByTestId('chrome-auth-allowed-domains')).toHaveTextContent('github.com');
+    expect(screen.getByTestId('chrome-auth-allowed-domains')).toHaveTextContent('docs.example');
+    expect(screen.queryByRole('button', { name: /allow once|always allow|deny|revoke/i })).toBeNull();
 
     // Unsupported legacy client shows unsupported badge and no approval buttons
     const legacyClient = createMockClient({
@@ -460,54 +406,21 @@ describe('Chrome Workspace integration (#5310)', () => {
         </RefreshProvider>
       </JotaiProvider>,
     );
-    await waitFor(() => expect(screen.getByTestId('chrome-app-instance-chr-ext-5712')).toBeInTheDocument());
-    fireEvent.click(screen.getByTestId('chrome-app-instance-chr-ext-5712'));
+    await waitFor(() => expect(screen.getByTestId('chrome-app-instance-chr-ext-5767')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('chrome-app-instance-chr-ext-5767'));
     await waitFor(() => expect(screen.getAllByTestId('chrome-auth-panel')).toHaveLength(2));
     const readinessBadges = screen.getAllByTestId('chrome-auth-readiness');
     expect(readinessBadges[readinessBadges.length - 1]).toHaveTextContent('Unsupported');
   });
 
-  it('5712: ChromeAuthPanel supports allow_once, deny, revoke all, audit summary, readiness variants, and error outcomes', async () => {
+  it('5767: ChromeAuthPanel renders local_setup_required and empty fail-closed allowlist warning', async () => {
     const ext = makeInstance({
-      chrome_id: 'chr-ext-err',
+      chrome_id: 'chr-ext-setup',
       display_name: 'Daily Chrome',
       ownership: 'external',
       transport: 'extension',
       supported_operations: ['disconnect'],
     });
-    const pendingReq = {
-      auth_request_id: 'req-once',
-      nonce: 'nonce-once',
-      principal_id: 'owner-1',
-      agent_id: 'agent-1',
-      chrome_id: 'chr-ext-err',
-      instance_id: 'inst-1',
-      origin: 'https://once.example',
-      purpose: 'Check status',
-      scope: 'read_only' as const,
-      task_id: 'task-once',
-      status: 'pending' as const,
-      policy_revision: 1,
-      created_at_ms: 1000,
-      expires_at_ms: Date.now() + 60_000,
-      handoff_url_path: '/workspace?tool=chrome&chrome_id=chr-ext-err&auth_request_id=req-once',
-    };
-    const policy = {
-      policy_id: 'pol-all',
-      principal_id: 'owner-1',
-      chrome_id: 'chr-ext-err',
-      origin: 'https://all.example',
-      scope: 'read_only' as const,
-      decision: 'always_allow' as const,
-      policy_revision: 1,
-      created_at_ms: 1000,
-      updated_at_ms: 1000,
-    };
-    const authDecide = vi.fn()
-      .mockResolvedValueOnce({ outcome: 'ok', agent_id: 'agent-1', chrome_id: ext.chrome_id, request: null })
-      .mockResolvedValueOnce({ outcome: 'permission_denied', agent_id: 'agent-1', chrome_id: ext.chrome_id, request: null, error: 'denied' });
-    const authRevoke = vi.fn()
-      .mockResolvedValueOnce({ outcome: 'permission_denied', agent_id: 'agent-1', chrome_id: ext.chrome_id, policy_revision: 1, detached_tab_count: 0, error: 'denied' });
     const client = createMockClient({
       list: vi.fn().mockResolvedValue({
         outcome: 'ok',
@@ -527,17 +440,11 @@ describe('Chrome Workspace integration (#5310)', () => {
           chrome_permissions_ready: false,
           default_profile: false,
           readiness: 'local_setup_required',
-          policy_revision: 1,
-          active_policy_count: 1,
-          pending_request_count: 1,
+          domain_allowlist_enabled: true,
+          allowed_domains: [],
           owned_tab_count: 0,
         },
-        policies: [policy],
-        requests: [pendingReq],
-        audit: [{ event_id: 'ev-1', action: 'requested', origin: 'https://once.example', principal_id: 'owner-1', policy_revision: 1, timestamp_ms: 1000, outcome: 'ok', detail: null }],
       }),
-      authDecide,
-      authRevoke,
     });
 
     render(
@@ -549,15 +456,6 @@ describe('Chrome Workspace integration (#5310)', () => {
     );
 
     await waitFor(() => expect(screen.getByTestId('chrome-auth-readiness')).toHaveTextContent('Local setup required'));
-    expect(screen.getByTestId('chrome-auth-audit-summary')).toHaveTextContent('Recent authorization events: 1');
-
-    fireEvent.click(screen.getByTestId('chrome-auth-allow-once-req-once'));
-    await waitFor(() => expect(authDecide).toHaveBeenCalledWith(expect.objectContaining({ decision: 'allow_once' })));
-
-    fireEvent.click(screen.getByTestId('chrome-auth-deny-req-once'));
-    await waitFor(() => expect(authDecide).toHaveBeenCalledWith(expect.objectContaining({ decision: 'deny' })));
-
-    fireEvent.click(screen.getByTestId('chrome-auth-revoke-all'));
-    await waitFor(() => expect(authRevoke).toHaveBeenCalledWith(expect.objectContaining({ origin: null })));
+    expect(screen.getByTestId('chrome-auth-allowlist-empty')).toHaveTextContent('No allowed domains configured');
   });
 });

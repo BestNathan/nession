@@ -6249,14 +6249,14 @@ async fn standalone_dynamic_37_to_60_chrome_discovery_notifies_list_changed_and_
     assert_eq!(first.tools.len(), 39);
     assert!(first.tools.iter().all(|t| !t.name.contains("chrome")));
 
-    // 3. Dynamically register a Chrome-capable Agent with the 23 real canonical
-    //    Chrome tools (+23 Chrome tools -> 59 total).
+    // 3. Dynamically register a Chrome-capable Agent with the 24 real canonical
+    //    Chrome tools (+24 Chrome tools -> 63 total).
     let chrome_tools: Vec<Value> = canonical
         .tools()
         .filter(|t| t.descriptor.name.starts_with("nession_chrome_"))
         .map(|t| serde_json::to_value(&t.descriptor).expect("chrome descriptor JSON"))
         .collect();
-    assert_eq!(chrome_tools.len(), 25);
+    assert_eq!(chrome_tools.len(), 24);
     let (chrome_agent, _) = register_extension_agent(
         server_addr,
         CLUSTER_AGENT,
@@ -6268,7 +6268,7 @@ async fn standalone_dynamic_37_to_60_chrome_discovery_notifies_list_changed_and_
     // notifications/tools/list_changed to the already-connected legacy session.
     tokio::time::timeout(Duration::from_secs(20), changed_rx.recv())
         .await
-        .expect("standalone must emit notifications/tools/list_changed on 36->59 transition")
+        .expect("standalone must emit notifications/tools/list_changed on 39->63 transition")
         .expect("notification channel must remain open");
 
     let updated = legacy.list_tools(None).await.expect("updated tools/list");
@@ -6277,17 +6277,17 @@ async fn standalone_dynamic_37_to_60_chrome_discovery_notifies_list_changed_and_
         updated_rev > first_rev,
         "catalog revision must advance ({updated_rev} <= {first_rev})"
     );
-    assert_eq!(updated.tools.len(), 64);
+    assert_eq!(updated.tools.len(), 63);
     assert_eq!(
         updated
             .tools
             .iter()
             .filter(|t| t.name.starts_with("nession_chrome_"))
             .count(),
-        25
+        24
     );
 
-    // 4. Fresh modern stateless client also observes all 62 tools and updated revision.
+    // 4. Fresh modern stateless client also observes all 63 tools and updated revision.
     let modern = ()
         .serve_with_lifecycle(
             StreamableHttpClientTransport::from_config(
@@ -6301,7 +6301,7 @@ async fn standalone_dynamic_37_to_60_chrome_discovery_notifies_list_changed_and_
         .expect("modern client on standalone");
     let modern_tools = modern.list_tools(None).await.expect("modern tools/list");
     assert_eq!(catalog_revision(&modern_tools), updated_rev);
-    assert_eq!(modern_tools.tools.len(), 64);
+    assert_eq!(modern_tools.tools.len(), 63);
 
     modern.cancel().await.expect("cancel modern");
     legacy.cancel().await.expect("cancel legacy");

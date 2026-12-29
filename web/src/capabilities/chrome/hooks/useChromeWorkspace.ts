@@ -5,8 +5,6 @@ import type { Agent } from '@/types';
 import { chromeApi, type ChromeClient } from '../ChromePlugin';
 import {
   CHROME_AUTOMATION_UNITS,
-  type ChromeAuthDecision,
-  type ChromeAuthRequestView,
   type ChromeAuthStatusResponseV1,
   type ChromeInstanceView,
   type ChromeLeaseView,
@@ -288,13 +286,9 @@ function useChromeRemoteAuth(args: {
   selectedInstance: ChromeInstanceView | null;
   instanceReplaced: boolean;
   documentHidden: boolean;
-  invalidateTabs: () => void;
-  refreshInstances: () => void;
-  setFailure: (f: ChromeFailureDescriptor | null) => void;
 }) {
-  const { client, activeAgentId, selectedInstance, instanceReplaced, documentHidden, invalidateTabs, refreshInstances, setFailure } = args;
+  const { client, activeAgentId, selectedInstance, instanceReplaced, documentHidden } = args;
   const [authStatus, setAuthStatus] = useState<ChromeAuthStatusResponseV1 | null>(null);
-  const [authBusy, setAuthBusy] = useState(false);
 
   const isExternal = Boolean(selectedInstance && isExternalInstance(selectedInstance));
   const authSupported = Boolean(activeAgentId && client.supportsUnit(activeAgentId, CHROME_AUTOMATION_UNITS.authStatus));
@@ -312,11 +306,7 @@ function useChromeRemoteAuth(args: {
       expected_instance_id: selectedInstance!.instance_id ?? null,
     }),
     apply: (res) => {
-      if (res.outcome === 'ok' || res.remote_control) {
-        setAuthStatus(res);
-      } else {
-        setAuthStatus(res);
-      }
+      setAuthStatus(res);
     },
   });
 
@@ -325,65 +315,9 @@ function useChromeRemoteAuth(args: {
     void refreshAuthFn('manual');
   }, [refreshAuthFn]);
 
-  const decideAuth = useCallback(async (req: ChromeAuthRequestView, decision: ChromeAuthDecision) => {
-    if (!activeAgentId || !selectedInstance?.instance_id) { return false; }
-    setAuthBusy(true);
-    try {
-      const res = await client.authDecide({
-        agent_id: activeAgentId,
-        chrome_id: selectedInstance.chrome_id,
-        expected_instance_id: selectedInstance.instance_id,
-        auth_request_id: req.auth_request_id,
-        nonce: req.nonce,
-        origin: req.origin,
-        scope: req.scope,
-        decision,
-      });
-      if (res.outcome !== 'ok') {
-        setFailure(classifyChromeOutcome(res.outcome, res.error));
-        return false;
-      }
-      setFailure(null);
-      void refreshAuthFn('invalidate');
-      invalidateTabs();
-      refreshInstances();
-      return true;
-    } finally {
-      setAuthBusy(false);
-    }
-  }, [activeAgentId, selectedInstance, client, refreshAuthFn, invalidateTabs, refreshInstances, setFailure]);
-
-  const revokeOrigin = useCallback(async (origin: string | null) => {
-    if (!activeAgentId || !selectedInstance) { return false; }
-    setAuthBusy(true);
-    try {
-      const res = await client.authRevoke({
-        agent_id: activeAgentId,
-        chrome_id: selectedInstance.chrome_id,
-        expected_instance_id: selectedInstance.instance_id ?? null,
-        origin,
-        reason: origin ? 'revoked_from_workspace' : 'revoked_all_from_workspace',
-      });
-      if (res.outcome !== 'ok') {
-        setFailure(classifyChromeOutcome(res.outcome, res.error));
-        return false;
-      }
-      setFailure(null);
-      void refreshAuthFn('invalidate');
-      invalidateTabs();
-      refreshInstances();
-      return true;
-    } finally {
-      setAuthBusy(false);
-    }
-  }, [activeAgentId, selectedInstance, client, refreshAuthFn, invalidateTabs, refreshInstances, setFailure]);
-
   return {
     authStatus: isExternal ? authStatus : null,
     authUnsupported,
-    authBusy,
-    decideAuth,
-    revokeOrigin,
     refreshAuthStatus,
   };
 }
@@ -526,7 +460,7 @@ export function useChromeWorkspace({ defaultAgent, agents, isPageVisible, client
   const { refresh: refreshInstancesFn } = instancesRefresh;
   const refreshInstances = useCallback(() => refreshInstancesFn('manual'), [refreshInstancesFn]);
   const refreshTabs = useCallback(() => refreshTabsFn('manual'), [refreshTabsFn]);
-  const auth = useChromeRemoteAuth({ client, activeAgentId, selectedInstance, instanceReplaced, documentHidden, invalidateTabs, refreshInstances, setFailure });
+  const auth = useChromeRemoteAuth({ client, activeAgentId, selectedInstance, instanceReplaced, documentHidden });
   const setAppDepth = useCallback((appDepth: ChromeAppDepth) => {
     if (appDepth !== 'page') { void stopActiveSubscription('app_depth_pop'); void releaseActiveLease(); }
     setSelection((prev) => ({ ...prev, appDepth }));
@@ -541,9 +475,9 @@ export function useChromeWorkspace({ defaultAgent, agents, isPageVisible, client
     instances, selectedInstance, instanceReplaced, tabs, selectedTab, selection,
     frame: stream.frame, snapshot: obs.snapshot, streamStatus: stream.streamStatus, effectiveLease, hasHumanControl,
     leaseConflict: lease.leaseConflict, holderId, inputGuard, failure, lastEvent: stream.lastEvent,
-    actionBusy: lease.leaseBusy || actions.busy || auth.authBusy, instancesStatus: instancesRefresh.status, tabsStatus: tabsRefresh.status,
-    authStatus: auth.authStatus, authUnsupported: auth.authUnsupported, authBusy: auth.authBusy,
-    decideAuth: auth.decideAuth, revokeOrigin: auth.revokeOrigin, refreshAuthStatus: auth.refreshAuthStatus,
+    actionBusy: lease.leaseBusy || actions.busy, instancesStatus: instancesRefresh.status, tabsStatus: tabsRefresh.status,
+    authStatus: auth.authStatus, authUnsupported: auth.authUnsupported,
+    refreshAuthStatus: auth.refreshAuthStatus,
     refreshInstances, refreshTabs, selectInstance, setAppDepth, ...selectionHandlers,
     takeControl: lease.takeControl, releaseControl: lease.releaseControl, refreshCapture: obs.refreshCapture, refreshSnapshot: obs.refreshSnapshot,
     ...actions,
