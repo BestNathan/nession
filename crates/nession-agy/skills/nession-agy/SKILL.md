@@ -67,17 +67,28 @@ persistent history run through the shared `nession-coding-agent` Tools with
   `agy --no-server --settings '{"altScreenMode":"never"}'` TUI inside the
   Session via `AgyPtyDriver` and canonical `ControlLease` arbitration. It never
   auto-trusts workspaces or skips approvals; startup auth/trust and permission
-  prompts wait for explicit human action. Fresh unbound runtimes report
-  `present` / `unbound` (`pre_first_turn`) until post-baseline hook/transcript
-  readback confirms `rootConversationId`. Safe `exit` preserves the Session
-  shell.
+  prompts wait for explicit human action. Recognized unambiguous tool
+  permission prompts are registered as canonical pending permission requests
+  queryable via `nession_coding_agent_permissions` and answered explicitly via
+  `nession_coding_agent_permission_respond` under `ControlLease` with
+  prompt-fingerprint verification and bounded readback (ambiguous prompts expose
+  read-only Terminal handoff with zero remote writes). Fresh unbound runtimes
+  report `present` / `unbound` (`pre_first_turn`) until post-baseline
+  hook/transcript readback confirms `rootConversationId`. Safe `exit` preserves
+  the Session shell.
 - **Managed ACP (explicit `control_transport = "native_acp"`)**: launches one
   headless owned `agy acp --stdio --process-per-session` child over bounded
   stdio JSON-RPC with stdout/stderr separation, single-writer fencing across
   live TUI and ACP candidates sharing the authorized storage scope,
   non-auto-approved permission prompts (`waiting` / `permission_required`),
-  native `session/cancel`, and safe idle `exit`. Never pretends to have a
-  terminal surface. Legacy `NESSION_AGY_CONTROL_MODE` is deprecated and ignored.
+  native `session/cancel`, and safe idle `exit`. Server-initiated
+  `session/request_permission` prompts are registered as canonical pending
+  permission requests queryable via `nession_coding_agent_permissions` and
+  answered explicitly via `nession_coding_agent_permission_respond` using exact
+  advertised choices (empty-option requests report
+  `headless_permission_unavailable` with no fake terminal handoff). Never
+  pretends to have a terminal surface. Legacy `NESSION_AGY_CONTROL_MODE` is
+  deprecated and ignored.
 - **Switching transports**: Managed PTY and ACP are mutually exclusive per
   conversation. Cancel/readback → safe `exit` (preserving shell) → explicit
   `enter(resume)` with the desired `control_transport`.

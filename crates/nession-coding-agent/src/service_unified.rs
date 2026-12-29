@@ -32,8 +32,9 @@ use crate::unified::{
 };
 use crate::{
     CancelOutcome, CancelTarget, CodingAgentService, Discovery, EnterMode, EnterOutcome,
-    EnterTarget, ExitOutcome, GuardedRuntime, HistoryScope, MutationAuthority, ProcessPresence,
-    RecoveryHint, Refusal, RuntimeActivity, RuntimeObservation, RuntimeRef, SessionRef,
+    EnterTarget, ExitOutcome, GuardedRuntime, HistoryScope, MutationAuthority,
+    NativePermissionResponseOutcome, ProcessPresence, RecoveryHint, Refusal, RuntimeActivity,
+    RuntimeControlMode, RuntimeControlTransport, RuntimeObservation, RuntimeRef, SessionRef,
     SubmitOutcome,
 };
 
@@ -78,7 +79,42 @@ impl CodingAgentService {
         Ok(())
     }
 
-    fn sync_permission_fallback(
+    /// Derive the stable opaque `permission_ref` for a provider-owned request.
+    /// Never correlates by text/path alone — keyed on session incarnation,
+    /// provider ID, runtime generation, and the provider's opaque `native_key`.
+    pub fn derive_permission_ref(
+        agent_id: &str,
+        session: &str,
+        session_instance_id: &str,
+        provider_id: &str,
+        runtime_generation: u64,
+        native_key: &str,
+    ) -> String {
+        let material = format!(
+            "{agent_id}\0{session}\0{session_instance_id}\0{provider_id}\0{runtime_generation}\0{native_key}"
+        );
+        let digest = payload_sha256_hex(material.as_bytes());
+        format!("perm-{}", &digest[..16])
+    }
+
+    fn permission_material_changed(existing: &PermissionRequest, next: &PermissionRequest) -> bool {
+        existing.action_kind != next.action_kind
+            || existing.action_description != next.action_description
+            || existing.parameters != next.parameters
+            || existing.choices != next.choices
+            || existing.expires_at_ms != next.expires_at_ms
+            || existing.read_only_fallback != next.read_only_fallback
+            || existing.native_detail_summary != next.native_detail_summary
+            || existing.conversation_ref != next.conversation_ref
+            || existing.turn_ref != next.turn_ref
+    }
+
+    /// Synchronize live provider-owned permission requests into the canonical
+    /// `PermissionArbiter`, supersede matching fallback entries when structured
+    /// requests exist, reconcile disappeared native-bound requests (never
+    /// touching synthetic `register_permission()` entries), and emit stream
+    /// events for transitions (#5755).
+    pub async fn sync_provider_permissions(
         &self,
         session: &SessionRef,
         session_instance_id: &str,
@@ -86,7 +122,21 @@ impl CodingAgentService {
         runtime_generation: u64,
         discovery: &Discovery,
         now: i64,
-    ) -> Option<PermissionRequest> {
+    ) -> Vec<PermissionRequest> {
+        let provider_opt = self.provider(provider_id).ok();
+        let is_running = matches!(
+            discovery,
+            Discovery::Present { observation } if observation.process == ProcessPresence::Running
+        );
+        let native_snaps = match (provider_opt, is_running) {
+            (Some(provider), true) => provider
+                .pending_permissions(session)
+                .await
+                .ok()
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+
         let waiting_permission = matches!(
             discovery,
             Discovery::Present { observation }
@@ -98,87 +148,363 @@ impl CodingAgentService {
                             observation.recovery_hint,
                         ) == Some(WaitingReason::Permission))
         );
+        let is_headless_transport = matches!(
+            discovery,
+            Discovery::Present { observation }
+                if matches!(
+                    observation.control_transport,
+                    Some(
+                        RuntimeControlTransport::NativeAcp
+                            | RuntimeControlTransport::NativeStreamJson
+                    )
+                )
+        );
         let fallback_ref = format!(
             "fallback:{}:{provider_id}:{runtime_generation}",
             session.session
         );
-        let mut state = self.permissions.lock().ok()?;
-        let existing_structured = state
-            .list_for_session(&session.agent_id, &session.session, false)
-            .into_iter()
-            .find(|p| {
-                p.provider_id == provider_id
-                    && p.runtime_generation == runtime_generation
-                    && !p.read_only_fallback
-                    && p.outcome == PermissionOutcome::Pending
-            })
-            .cloned();
-        if let Some(structured) = existing_structured {
-            return Some(structured);
-        }
-        if waiting_permission {
-            if let Some(existing) = state
+
+        let mut events_to_publish: Vec<(
+            EventSubscriptionScope,
+            Option<EventSubscriptionScope>,
+            CodingAgentEventPayload,
+        )> = Vec::new();
+        let mut active_refs = BTreeSet::new();
+        let mut resolved_any_unknown = false;
+
+        {
+            let mut state = match self.permissions.lock() {
+                Ok(s) => s,
+                Err(_) => return Vec::new(),
+            };
+
+            // 1. Upsert live native-owned permission snapshots.
+            let mut has_structured_pending = false;
+            for snap in native_snaps {
+                let perm_ref = Self::derive_permission_ref(
+                    &session.agent_id,
+                    &session.session,
+                    session_instance_id,
+                    provider_id,
+                    runtime_generation,
+                    &snap.native_key,
+                );
+                active_refs.insert(perm_ref.clone());
+                if !snap.read_only_fallback {
+                    has_structured_pending = true;
+                }
+                let conv_wire = snap.conversation_ref.as_ref().map(to_wire_conversation_ref);
+                let turn_wire = snap.turn_ref.as_ref().map(|t| CodingAgentTurnRef {
+                    turn_id: t.clone(),
+                    provenance: TurnRefProvenance::Native,
+                });
+                let existing_opt = state.arbiter.get(&perm_ref).cloned();
+                let (next_req, should_emit) = match existing_opt {
+                    Some(existing) => {
+                        let mut candidate = existing.clone();
+                        candidate.action_kind = snap.action_kind;
+                        candidate.action_description = snap.action_description;
+                        candidate.parameters = snap.parameters;
+                        candidate.choices = snap.choices;
+                        candidate.expires_at_ms = snap.expires_at_ms;
+                        candidate.read_only_fallback = snap.read_only_fallback;
+                        candidate.native_detail_summary = snap.native_detail_summary;
+                        candidate.conversation_ref = conv_wire.clone();
+                        candidate.turn_ref = turn_wire;
+                        if Self::permission_material_changed(&existing, &candidate) {
+                            candidate.revision = existing.revision.saturating_add(1);
+                            (candidate, true)
+                        } else {
+                            (existing, false)
+                        }
+                    }
+                    None => (
+                        PermissionRequest {
+                            permission_ref: perm_ref.clone(),
+                            session_ref: to_wire_session_ref(session, Some(session_instance_id)),
+                            session_instance_id: session_instance_id.to_string(),
+                            runtime_generation,
+                            conversation_ref: conv_wire.clone(),
+                            turn_ref: turn_wire,
+                            provider_id: provider_id.to_string(),
+                            action_kind: snap.action_kind,
+                            action_description: snap.action_description,
+                            parameters: snap.parameters,
+                            choices: snap.choices,
+                            revision: 1,
+                            created_at_ms: snap.created_at_ms,
+                            expires_at_ms: snap.expires_at_ms,
+                            outcome: PermissionOutcome::Pending,
+                            resolved_choice_id: None,
+                            winner_request_id: None,
+                            read_only_fallback: snap.read_only_fallback,
+                            native_detail_summary: snap.native_detail_summary,
+                        },
+                        true,
+                    ),
+                };
+                state.native_bindings.insert(
+                    perm_ref.clone(),
+                    NativePermissionBinding {
+                        native_key: snap.native_key,
+                        provider_id: provider_id.to_string(),
+                        runtime_instance_id: snap.runtime_instance_id,
+                        runtime_generation,
+                        has_interactive_terminal: snap.has_interactive_terminal,
+                    },
+                );
+                if should_emit {
+                    state.revision = state.revision.saturating_add(1);
+                    state.refs.insert(perm_ref.clone());
+                    state.arbiter.insert(next_req.clone());
+                    let s_scope =
+                        session_scope(&session.agent_id, &session.session, Some(provider_id));
+                    let c_scope = conv_wire.map(conversation_scope);
+                    events_to_publish.push((
+                        s_scope,
+                        c_scope,
+                        CodingAgentEventPayload::PermissionRequested {
+                            permission: Box::new(next_req),
+                        },
+                    ));
+                }
+            }
+
+            // 2. Check whether any manually-registered structured pending
+            // permission already exists for this (session, provider, rt_gen).
+            if !has_structured_pending {
+                has_structured_pending = state
+                    .list_for_session(&session.agent_id, &session.session, false)
+                    .into_iter()
+                    .any(|p| {
+                        p.provider_id == provider_id
+                            && p.runtime_generation == runtime_generation
+                            && !p.read_only_fallback
+                            && matches!(
+                                p.outcome,
+                                PermissionOutcome::Pending | PermissionOutcome::Unknown
+                            )
+                    });
+            }
+
+            // 3. Reconcile disappeared native-bound requests (never touch
+            // synthetic `register_permission()` entries without a native binding).
+            let bound_refs: Vec<String> = state
+                .native_bindings
+                .iter()
+                .filter(|(pref, b)| {
+                    b.provider_id == provider_id
+                        && state.arbiter.get(pref).is_some_and(|p| {
+                            p.session_ref.agent_id == session.agent_id
+                                && p.session_ref.session == session.session
+                                && matches!(
+                                    p.outcome,
+                                    PermissionOutcome::Pending | PermissionOutcome::Unknown
+                                )
+                        })
+                })
+                .map(|(pref, _)| pref.clone())
+                .collect();
+            for pref in bound_refs {
+                if active_refs.contains(&pref) {
+                    continue;
+                }
+                if state.in_flight.contains_key(&pref) {
+                    continue;
+                }
+                if let Some(mut perm) = state.arbiter.get(&pref).cloned() {
+                    let stale_runtime = !is_running
+                        || perm.session_instance_id != session_instance_id
+                        || perm.runtime_generation != runtime_generation;
+                    let next_outcome = if stale_runtime {
+                        PermissionOutcome::Expired
+                    } else {
+                        if perm.outcome == PermissionOutcome::Unknown {
+                            resolved_any_unknown = true;
+                        }
+                        PermissionOutcome::Resolved
+                    };
+                    perm.outcome = next_outcome;
+                    perm.revision = perm.revision.saturating_add(1);
+                    state.revision = state.revision.saturating_add(1);
+                    state.arbiter.insert(perm.clone());
+                    let s_scope =
+                        session_scope(&session.agent_id, &session.session, Some(provider_id));
+                    let c_scope = perm.conversation_ref.map(conversation_scope);
+                    events_to_publish.push((
+                        s_scope,
+                        c_scope,
+                        CodingAgentEventPayload::PermissionResolved {
+                            permission_ref: perm.permission_ref,
+                            revision: perm.revision,
+                            outcome: next_outcome,
+                            resolved_choice_id: perm.resolved_choice_id,
+                            winner_request_id: perm.winner_request_id,
+                        },
+                    ));
+                }
+            }
+
+            // 4. Retire matching fallback when superseded by a structured
+            // request OR when the runtime is no longer waiting on permission.
+            let stale_fallbacks: Vec<String> = state
                 .list_for_session(&session.agent_id, &session.session, false)
                 .into_iter()
-                .find(|p| p.permission_ref == fallback_ref)
-                .cloned()
-            {
-                return Some(existing);
-            }
-            let detail = match discovery {
-                Discovery::Present { observation } => {
-                    observation.waiting_reason.clone().unwrap_or_else(|| {
-                        "provider is waiting for permission approval in native terminal".to_string()
-                    })
+                .filter(|p| {
+                    p.provider_id == provider_id
+                        && p.permission_ref.starts_with("fallback:")
+                        && (has_structured_pending
+                            || !waiting_permission
+                            || p.runtime_generation != runtime_generation
+                            || p.session_instance_id != session_instance_id)
+                })
+                .map(|p| p.permission_ref.clone())
+                .collect();
+            for fb_ref in stale_fallbacks {
+                if let Some(mut fb) = state.arbiter.get(&fb_ref).cloned() {
+                    let outcome = if !is_running
+                        || fb.runtime_generation != runtime_generation
+                        || fb.session_instance_id != session_instance_id
+                    {
+                        PermissionOutcome::Expired
+                    } else {
+                        PermissionOutcome::Resolved
+                    };
+                    fb.outcome = outcome;
+                    fb.revision = fb.revision.saturating_add(1);
+                    state.revision = state.revision.saturating_add(1);
+                    state.arbiter.insert(fb.clone());
+                    let s_scope =
+                        session_scope(&session.agent_id, &session.session, Some(provider_id));
+                    let c_scope = fb.conversation_ref.map(conversation_scope);
+                    events_to_publish.push((
+                        s_scope,
+                        c_scope,
+                        CodingAgentEventPayload::PermissionResolved {
+                            permission_ref: fb.permission_ref,
+                            revision: fb.revision,
+                            outcome,
+                            resolved_choice_id: None,
+                            winner_request_id: None,
+                        },
+                    ));
                 }
-                _ => "provider is waiting for permission approval in native terminal".to_string(),
-            };
-            let req =
-                PermissionRequest {
-                    permission_ref: fallback_ref,
-                    session_ref: to_wire_session_ref(session, Some(session_instance_id)),
-                    session_instance_id: session_instance_id.to_string(),
-                    runtime_generation,
-                    conversation_ref: match discovery {
-                        Discovery::Present { observation } => match &observation.binding {
-                            crate::Binding::Verified { conversation_ref } => {
-                                Some(to_wire_conversation_ref(conversation_ref))
+            }
+
+            // 5. Materialize honest read-only fallback ONLY when waiting and
+            // no structured pending request exists for this runtime.
+            if waiting_permission && !has_structured_pending && active_refs.is_empty() {
+                let already_exists = state
+                    .arbiter
+                    .get(&fallback_ref)
+                    .is_some_and(|p| p.outcome == PermissionOutcome::Pending);
+                if !already_exists {
+                    let (action_kind, action_description, detail) = if is_headless_transport {
+                        (
+                            "headless_permission_unavailable".to_string(),
+                            "Permission approval unavailable for headless runtime".to_string(),
+                            "No interactive terminal is attached to this headless runtime. Cancel the turn or recover via explicit resume.".to_string(),
+                        )
+                    } else {
+                        let d = match discovery {
+                            Discovery::Present { observation } => {
+                                observation.waiting_reason.clone().unwrap_or_else(|| {
+                                    "provider is waiting for permission approval in native terminal"
+                                        .to_string()
+                                })
                             }
+                            _ => "provider is waiting for permission approval in native terminal"
+                                .to_string(),
+                        };
+                        (
+                            "native_terminal_prompt".to_string(),
+                            "Permission required in native terminal".to_string(),
+                            d,
+                        )
+                    };
+                    let req = PermissionRequest {
+                        permission_ref: fallback_ref.clone(),
+                        session_ref: to_wire_session_ref(session, Some(session_instance_id)),
+                        session_instance_id: session_instance_id.to_string(),
+                        runtime_generation,
+                        conversation_ref: match discovery {
+                            Discovery::Present { observation } => match &observation.binding {
+                                crate::Binding::Verified { conversation_ref } => {
+                                    Some(to_wire_conversation_ref(conversation_ref))
+                                }
+                                _ => None,
+                            },
                             _ => None,
                         },
-                        _ => None,
-                    },
-                    turn_ref: match discovery {
-                        Discovery::Present { observation } => observation
-                            .native_turn_ref
-                            .as_ref()
-                            .map(|t| CodingAgentTurnRef {
-                                turn_id: t.clone(),
-                                provenance: TurnRefProvenance::Native,
-                            }),
-                        _ => None,
-                    },
-                    provider_id: provider_id.to_string(),
-                    action_kind: "native_terminal_prompt".to_string(),
-                    action_description: "Permission required in native terminal".to_string(),
-                    parameters: Vec::new(),
-                    choices: Vec::new(),
-                    revision: 1,
-                    created_at_ms: now,
-                    expires_at_ms: None,
-                    outcome: PermissionOutcome::Pending,
-                    resolved_choice_id: None,
-                    winner_request_id: None,
-                    read_only_fallback: true,
-                    native_detail_summary: Some(detail),
-                };
-            state.revision = state.revision.saturating_add(1);
-            state.refs.insert(req.permission_ref.clone());
-            state.arbiter.insert(req.clone());
-            Some(req)
-        } else {
-            None
+                        turn_ref: match discovery {
+                            Discovery::Present { observation } => observation
+                                .native_turn_ref
+                                .as_ref()
+                                .map(|t| CodingAgentTurnRef {
+                                    turn_id: t.clone(),
+                                    provenance: TurnRefProvenance::Native,
+                                }),
+                            _ => None,
+                        },
+                        provider_id: provider_id.to_string(),
+                        action_kind,
+                        action_description,
+                        parameters: Vec::new(),
+                        choices: Vec::new(),
+                        revision: 1,
+                        created_at_ms: now,
+                        expires_at_ms: None,
+                        outcome: PermissionOutcome::Pending,
+                        resolved_choice_id: None,
+                        winner_request_id: None,
+                        read_only_fallback: true,
+                        native_detail_summary: Some(detail),
+                    };
+                    state.revision = state.revision.saturating_add(1);
+                    state.refs.insert(fallback_ref);
+                    state.arbiter.insert(req.clone());
+                    let s_scope =
+                        session_scope(&session.agent_id, &session.session, Some(provider_id));
+                    let c_scope = req.conversation_ref.clone().map(conversation_scope);
+                    events_to_publish.push((
+                        s_scope,
+                        c_scope,
+                        CodingAgentEventPayload::PermissionRequested {
+                            permission: Box::new(req),
+                        },
+                    ));
+                }
+            }
         }
+
+        if resolved_any_unknown {
+            self.receipts
+                .mark_reconciled_for_session(session, provider_id);
+        }
+
+        for (s_scope, c_scope, payload) in events_to_publish {
+            self.event_stream.publish(&s_scope, None, payload.clone());
+            if let Some(conv_scope) = c_scope {
+                self.event_stream.publish(&conv_scope, None, payload);
+            }
+        }
+
+        let state = match self.permissions.lock() {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
+        state
+            .list_for_session(&session.agent_id, &session.session, true)
+            .into_iter()
+            .filter(|p| {
+                p.provider_id == provider_id
+                    && matches!(
+                        p.outcome,
+                        PermissionOutcome::Pending | PermissionOutcome::Unknown
+                    )
+            })
+            .cloned()
+            .collect()
     }
 
     fn observation_fingerprint(
@@ -263,9 +589,26 @@ impl CodingAgentService {
                 rt_id,
                 &Self::observation_fingerprint(&discovery, has_barrier, None),
             );
-            let active_perm = eff_sess_inst.and_then(|inst| {
-                self.sync_permission_fallback(target, inst, &id, rt_gen, &discovery, observed_at_ms)
-            });
+            let active_perms = match eff_sess_inst {
+                Some(inst) => {
+                    self.sync_provider_permissions(
+                        target,
+                        inst,
+                        &id,
+                        rt_gen,
+                        &discovery,
+                        observed_at_ms,
+                    )
+                    .await
+                }
+                None => Vec::new(),
+            };
+            let active_perm = active_perms
+                .iter()
+                .find(|p| p.outcome == PermissionOutcome::Unknown)
+                .or_else(|| active_perms.iter().find(|p| !p.read_only_fallback))
+                .or_else(|| active_perms.first())
+                .cloned();
             let (_, revision) = self.tracker.observe(
                 &target.agent_id,
                 &target.session,
@@ -392,7 +735,7 @@ impl CodingAgentService {
         Ok(())
     }
 
-    pub fn permissions_v1(
+    pub async fn permissions_v1(
         &self,
         req: &PermissionsRequestV1,
         session_instance_id: Option<&str>,
@@ -405,6 +748,54 @@ impl CodingAgentService {
             if let Some(actual) = session_instance_id {
                 if expected != actual {
                     return Err(Refusal::Conflict);
+                }
+            }
+        }
+        let session = SessionRef {
+            agent_id: req.session_ref.agent_id.clone(),
+            session: req.session_ref.session.clone(),
+        };
+        let now = now_ms();
+        let sync_ids: Vec<String> = match req.provider_id.as_deref() {
+            Some(id) => {
+                if self.providers.contains_key(id) {
+                    vec![id.to_string()]
+                } else {
+                    Vec::new()
+                }
+            }
+            None => self.providers.keys().cloned().collect(),
+        };
+        for pid in sync_ids {
+            if let Ok(provider) = self.provider(&pid) {
+                let discovery = provider
+                    .status(&session)
+                    .await
+                    .unwrap_or(Discovery::Unknown);
+                let rt_id = match &discovery {
+                    Discovery::Present { observation } => {
+                        Some(observation.runtime_ref.runtime_instance_id.as_str())
+                    }
+                    _ => None,
+                };
+                let eff_inst = match &discovery {
+                    Discovery::Present { observation } => {
+                        Some(observation.runtime_ref.session_instance_id.as_str())
+                    }
+                    _ => session_instance_id,
+                };
+                if let Some(inst) = eff_inst {
+                    let (rt_gen, _) = self.tracker.observe(
+                        &session.agent_id,
+                        &session.session,
+                        &pid,
+                        Some(inst),
+                        rt_id,
+                        &Self::observation_fingerprint(&discovery, false, None),
+                    );
+                    let _ = self
+                        .sync_provider_permissions(&session, inst, &pid, rt_gen, &discovery, now)
+                        .await;
                 }
             }
         }
@@ -434,7 +825,7 @@ impl CodingAgentService {
             contract_version: 1,
             items,
             revision: state.revision,
-            observed_at_ms: now_ms(),
+            observed_at_ms: now,
         })
     }
 
@@ -544,14 +935,22 @@ impl CodingAgentService {
             &Self::observation_fingerprint(&discovery, has_barrier, None),
         );
         let now = now_ms();
-        let active_perm = self.sync_permission_fallback(
-            authority.session,
-            authority.instance,
-            provider_id,
-            rt_gen,
-            &discovery,
-            now,
-        );
+        let active_perms = self
+            .sync_provider_permissions(
+                authority.session,
+                authority.instance,
+                provider_id,
+                rt_gen,
+                &discovery,
+                now,
+            )
+            .await;
+        let active_perm = active_perms
+            .iter()
+            .find(|p| p.outcome == PermissionOutcome::Unknown)
+            .or_else(|| active_perms.iter().find(|p| !p.read_only_fallback))
+            .or_else(|| active_perms.first())
+            .cloned();
         let caps = derive_capabilities(
             provider,
             &discovery,
@@ -1501,38 +1900,137 @@ impl CodingAgentService {
     ) -> Result<PermissionRespondResponseV1, Refusal> {
         let now = now_ms();
         let fp = payload_sha256_hex(&serde_json::to_vec(req).map_err(|_| Refusal::BackendError)?);
-        if req.envelope.session_ref.agent_id != authority.session.agent_id
-            || req.envelope.session_ref.session != authority.session.session
-            || req.envelope.expected_session_instance_id != authority.instance
-        {
-            let err = CodingAgentError::new(
-                CodingAgentErrorCode::StaleBinding,
-                "permission respond envelope does not match live Session incarnation",
-                false,
-            );
+        let reject_resp = |code: CodingAgentErrorCode,
+                           msg: &str,
+                           perm: Option<PermissionRequest>,
+                           already_resolved: bool,
+                           rt_gen: Option<u64>| {
+            let err = CodingAgentError::new(code, msg, false);
             let receipt = rejected_receipt(
                 authority.caller,
                 CodingAgentOperation::PermissionRespond,
                 &req.envelope,
                 authority.instance,
-                req.envelope.expected_runtime_generation,
-                fp,
+                rt_gen,
+                fp.clone(),
                 err.clone(),
             );
+            PermissionRespondResponseV1 {
+                contract_version: 1,
+                receipt,
+                permission: perm,
+                already_resolved,
+                error: Some(err),
+            }
+        };
+
+        // 1. Validate envelope identity and explicit authorization.
+        if authority.caller.is_empty() {
+            return Ok(reject_resp(
+                CodingAgentErrorCode::Forbidden,
+                "actor is not authorized to respond to permission requests",
+                None,
+                false,
+                req.envelope.expected_runtime_generation,
+            ));
+        }
+        if req.envelope.session_ref.agent_id != authority.session.agent_id
+            || req.envelope.session_ref.session != authority.session.session
+            || req.envelope.expected_session_instance_id != authority.instance
+        {
+            return Ok(reject_resp(
+                CodingAgentErrorCode::StaleBinding,
+                "permission respond envelope does not match live Session incarnation",
+                None,
+                false,
+                req.envelope.expected_runtime_generation,
+            ));
+        }
+        if let Some(expected_perm) = req.envelope.expected_permission_ref.as_deref() {
+            if expected_perm != req.permission_ref {
+                return Ok(reject_resp(
+                    CodingAgentErrorCode::InvalidInput,
+                    "expected_permission_ref does not match permission_ref",
+                    None,
+                    false,
+                    req.envelope.expected_runtime_generation,
+                ));
+            }
+        }
+
+        // 2. Durable idempotency check BEFORE any provider interaction.
+        if let Some(existing) = self.receipts.lookup(
+            authority.caller,
+            authority.session,
+            &req.envelope.request_id,
+            Some(ReceiptOperation::PermissionRespond),
+        )? {
+            if existing.payload_sha256 != fp {
+                let mut err = CodingAgentError::new(
+                    CodingAgentErrorCode::Conflict,
+                    "request_id was already used with a different payload fingerprint",
+                    false,
+                )
+                .with_receipt_id(req.envelope.request_id.clone());
+                let receipt = rejected_receipt(
+                    authority.caller,
+                    CodingAgentOperation::PermissionRespond,
+                    &req.envelope,
+                    authority.instance,
+                    req.envelope.expected_runtime_generation,
+                    fp.clone(),
+                    err.clone(),
+                );
+                let perm = self
+                    .permissions
+                    .lock()
+                    .ok()
+                    .and_then(|s| s.arbiter.get(&req.permission_ref).cloned());
+                err.message =
+                    "request_id was already used with a different payload fingerprint".into();
+                return Ok(PermissionRespondResponseV1 {
+                    contract_version: 1,
+                    receipt,
+                    permission: perm,
+                    already_resolved: false,
+                    error: Some(err),
+                });
+            }
+            let perm = self
+                .permissions
+                .lock()
+                .ok()
+                .and_then(|s| s.arbiter.get(&req.permission_ref).cloned());
+            let rt_gen = self.tracker.current_generation(
+                &authority.session.agent_id,
+                &authority.session.session,
+                &req.envelope.provider_id,
+            );
+            let receipt = receipt_record_to_command_receipt(&existing, rt_gen, true);
+            let err = receipt.error.clone();
+            let already_resolved = perm
+                .as_ref()
+                .is_some_and(|p| p.outcome == PermissionOutcome::Resolved);
             return Ok(PermissionRespondResponseV1 {
                 contract_version: 1,
                 receipt,
-                permission: None,
-                already_resolved: false,
-                error: Some(err),
+                permission: perm,
+                already_resolved,
+                error: err,
             });
         }
-        // Ensure any live waiting-permission fallback is materialized before arbitrating.
+
+        // 3. Refresh live provider permissions and check runtime control mode.
+        let mut live_observe_only = false;
         if let Ok(provider) = self.provider(&req.envelope.provider_id) {
             let discovery = provider
                 .status(authority.session)
                 .await
                 .unwrap_or(Discovery::Unknown);
+            if let Discovery::Present { ref observation } = discovery {
+                live_observe_only =
+                    observation.control_mode == Some(RuntimeControlMode::ObservationOnly);
+            }
             let rt_id = match &discovery {
                 Discovery::Present { observation } => {
                     Some(observation.runtime_ref.runtime_instance_id.as_str())
@@ -1547,55 +2045,454 @@ impl CodingAgentService {
                 rt_id,
                 &Self::observation_fingerprint(&discovery, false, None),
             );
-            let _ = self.sync_permission_fallback(
+            let _ = self
+                .sync_provider_permissions(
+                    authority.session,
+                    authority.instance,
+                    &req.envelope.provider_id,
+                    rt_gen,
+                    &discovery,
+                    now,
+                )
+                .await;
+        }
+
+        // 4. Short critical section: inspect arbiter preconditions and claim
+        // single-winner `in_flight` CAS slot BEFORE any `.await`.
+        enum Precheck {
+            DispatchNative(NativePermissionBinding, Box<PermissionRequest>),
+            CommitSynthetic,
+            Immediate(Box<PermissionRespondResponseV1>),
+        }
+
+        let precheck = {
+            let mut state = self.permissions.lock().map_err(|_| Refusal::BackendError)?;
+            let binding_opt = state.native_bindings.get(&req.permission_ref).cloned();
+            let Some(perm) = state.arbiter.get(&req.permission_ref).cloned() else {
+                drop(state);
+                let resp = reject_resp(
+                    CodingAgentErrorCode::NotFound,
+                    "permission_ref not found",
+                    None,
+                    false,
+                    req.envelope.expected_runtime_generation,
+                );
+                let _ = self.receipts.record_permission_receipt(
+                    authority.caller,
+                    &req.envelope.request_id,
+                    fp,
+                    authority.session,
+                    authority.instance,
+                    &req.envelope.provider_id,
+                    Err(Refusal::NotFound),
+                );
+                return Ok(resp);
+            };
+            let perm_rt_gen = perm.runtime_generation;
+            if perm.provider_id != req.envelope.provider_id
+                || perm.session_ref.agent_id != req.envelope.session_ref.agent_id
+                || perm.session_ref.session != req.envelope.session_ref.session
+                || perm.session_instance_id != req.envelope.expected_session_instance_id
+                || req
+                    .envelope
+                    .expected_runtime_generation
+                    .is_some_and(|g| g != perm_rt_gen)
+                || req
+                    .envelope
+                    .expected_conversation_ref
+                    .as_ref()
+                    .is_some_and(|c| perm.conversation_ref.as_ref() != Some(c))
+            {
+                Precheck::Immediate(Box::new(reject_resp(
+                    CodingAgentErrorCode::StaleBinding,
+                    "permission response does not match live Session/runtime/conversation binding",
+                    Some(perm),
+                    false,
+                    req.envelope.expected_runtime_generation,
+                )))
+            } else if live_observe_only && binding_opt.is_some() {
+                Precheck::Immediate(Box::new(reject_resp(
+                    CodingAgentErrorCode::Unsupported,
+                    "observe-only runtime does not allow remote permission responses",
+                    Some(perm),
+                    false,
+                    Some(perm_rt_gen),
+                )))
+            } else if perm.read_only_fallback {
+                Precheck::Immediate(Box::new(reject_resp(
+                    CodingAgentErrorCode::Unsupported,
+                    "permission request is read-only fallback and cannot be answered remotely",
+                    Some(perm),
+                    false,
+                    Some(perm_rt_gen),
+                )))
+            } else if perm.outcome == PermissionOutcome::Resolved {
+                let is_winner_replay = perm.winner_request_id.as_deref()
+                    == Some(req.envelope.request_id.as_str())
+                    && perm.resolved_choice_id.as_deref() == Some(req.choice_id.as_str());
+                if is_winner_replay {
+                    let resp = state.arbiter.respond(authority.caller, true, req, now);
+                    Precheck::Immediate(Box::new(resp))
+                } else {
+                    Precheck::Immediate(Box::new(reject_resp(
+                        CodingAgentErrorCode::Conflict,
+                        "permission request already resolved by another decision",
+                        Some(perm),
+                        true,
+                        Some(perm_rt_gen),
+                    )))
+                }
+            } else if perm.outcome == PermissionOutcome::Unknown {
+                Precheck::Immediate(Box::new(reject_resp(
+                    CodingAgentErrorCode::Indeterminate,
+                    "permission decision outcome is unknown; reconcile before retrying",
+                    Some(perm),
+                    false,
+                    Some(perm_rt_gen),
+                )))
+            } else if perm.outcome == PermissionOutcome::Expired
+                || perm.expires_at_ms.is_some_and(|exp| now >= exp)
+            {
+                let mut expired = perm;
+                expired.outcome = PermissionOutcome::Expired;
+                state.arbiter.insert(expired.clone());
+                Precheck::Immediate(Box::new(reject_resp(
+                    CodingAgentErrorCode::Expired,
+                    "permission request has expired",
+                    Some(expired),
+                    false,
+                    Some(perm_rt_gen),
+                )))
+            } else if req
+                .envelope
+                .expected_revision
+                .is_some_and(|rev| rev != perm.revision)
+            {
+                Precheck::Immediate(Box::new(reject_resp(
+                    CodingAgentErrorCode::Conflict,
+                    "permission request revision mismatch",
+                    Some(perm),
+                    false,
+                    Some(perm_rt_gen),
+                )))
+            } else if !perm.choices.iter().any(|c| c.choice_id == req.choice_id) {
+                Precheck::Immediate(Box::new(reject_resp(
+                    CodingAgentErrorCode::InvalidInput,
+                    "choice_id is not one of the provider-supported choices",
+                    Some(perm),
+                    false,
+                    Some(perm_rt_gen),
+                )))
+            } else if state.in_flight.contains_key(&req.permission_ref) {
+                Precheck::Immediate(Box::new(reject_resp(
+                    CodingAgentErrorCode::Conflict,
+                    "another permission decision is currently in flight",
+                    Some(perm),
+                    false,
+                    Some(perm_rt_gen),
+                )))
+            } else if let Some(binding) = binding_opt {
+                state
+                    .in_flight
+                    .insert(req.permission_ref.clone(), req.envelope.request_id.clone());
+                Precheck::DispatchNative(binding, Box::new(perm))
+            } else {
+                Precheck::CommitSynthetic
+            }
+        };
+
+        let (response, decision_result, should_emit_resolved) = match precheck {
+            Precheck::Immediate(resp) => {
+                let err_refusal = resp.error.as_ref().map(|err| match err.code {
+                    CodingAgentErrorCode::Unsupported => Refusal::Unsupported,
+                    CodingAgentErrorCode::Forbidden => Refusal::Forbidden,
+                    CodingAgentErrorCode::InvalidInput => Refusal::InvalidArgument,
+                    CodingAgentErrorCode::NotFound => Refusal::NotFound,
+                    _ => Refusal::Conflict,
+                });
+                let result = match err_refusal {
+                    Some(r) => Err(r),
+                    None => Ok(PermissionDecisionOutcome {
+                        permission_ref: req.permission_ref.clone(),
+                        choice_id: req.choice_id.clone(),
+                        already_resolved: resp.already_resolved,
+                        indeterminate: false,
+                    }),
+                };
+                if resp
+                    .error
+                    .as_ref()
+                    .is_some_and(|e| e.code != CodingAgentErrorCode::Indeterminate)
+                    || resp.error.is_none()
+                {
+                    let _ = self.receipts.record_permission_receipt(
+                        authority.caller,
+                        &req.envelope.request_id,
+                        fp,
+                        authority.session,
+                        authority.instance,
+                        &req.envelope.provider_id,
+                        result,
+                    );
+                }
+                return Ok(*resp);
+            }
+            Precheck::CommitSynthetic => {
+                let resp = {
+                    let mut state = self.permissions.lock().map_err(|_| Refusal::BackendError)?;
+                    let r = state.arbiter.respond(authority.caller, true, req, now);
+                    if r.error.is_none() && !r.already_resolved {
+                        state.revision = state.revision.saturating_add(1);
+                    }
+                    r
+                };
+                let decision_result = if let Some(ref err) = resp.error {
+                    Err(match err.code {
+                        CodingAgentErrorCode::Unsupported => Refusal::Unsupported,
+                        CodingAgentErrorCode::Forbidden => Refusal::Forbidden,
+                        CodingAgentErrorCode::InvalidInput => Refusal::InvalidArgument,
+                        CodingAgentErrorCode::NotFound => Refusal::NotFound,
+                        _ => Refusal::Conflict,
+                    })
+                } else {
+                    Ok(PermissionDecisionOutcome {
+                        permission_ref: req.permission_ref.clone(),
+                        choice_id: req.choice_id.clone(),
+                        already_resolved: resp.already_resolved,
+                        indeterminate: false,
+                    })
+                };
+                let emit = resp.error.is_none() && !resp.already_resolved;
+                (resp, decision_result, emit)
+            }
+            Precheck::DispatchNative(binding, perm_snapshot) => {
+                let perm_snapshot = *perm_snapshot;
+                // Durably admit the attempt BEFORE awaiting provider I/O so a
+                // mid-flight crash or drop recovers as `Indeterminate` rather
+                // than silently losing the receipt (#5755).
+                let attempt = match self.receipts.admit(AttemptContext {
+                    caller: authority.caller.to_owned(),
+                    operation: ReceiptOperation::PermissionRespond,
+                    operation_request_id: req.envelope.request_id.clone(),
+                    payload_sha256: fp.clone(),
+                    session: authority.session.clone(),
+                    session_instance_id: authority.instance.to_owned(),
+                    provider_id: req.envelope.provider_id.clone(),
+                    indeterminate: ReceiptOutcome::PermissionRespond(Ok(
+                        PermissionDecisionOutcome {
+                            permission_ref: req.permission_ref.clone(),
+                            choice_id: req.choice_id.clone(),
+                            already_resolved: false,
+                            indeterminate: true,
+                        },
+                    )),
+                }) {
+                    Ok(Admission::Started(a)) => a,
+                    Ok(Admission::Replay(_)) => {
+                        if let Ok(mut state) = self.permissions.lock() {
+                            state.in_flight.remove(&req.permission_ref);
+                        }
+                        return Err(Refusal::Conflict);
+                    }
+                    Err(r) => {
+                        if let Ok(mut state) = self.permissions.lock() {
+                            state.in_flight.remove(&req.permission_ref);
+                        }
+                        let err = refusal_to_coding_agent_error(r, &r.to_string());
+                        return Ok(reject_resp(
+                            err.code,
+                            &err.message,
+                            Some(perm_snapshot),
+                            false,
+                            Some(binding.runtime_generation),
+                        ));
+                    }
+                };
+
+                let guarded = GuardedRuntime {
+                    runtime_ref: RuntimeRef {
+                        target: authority.session.clone(),
+                        session_instance_id: authority.instance.to_string(),
+                        runtime_instance_id: binding.runtime_instance_id.clone(),
+                        provider_id: binding.provider_id.clone(),
+                    },
+                    expected_conversation_ref: perm_snapshot
+                        .conversation_ref
+                        .as_ref()
+                        .map(from_wire_conversation_ref),
+                };
+                let provider_res = match self.provider(&binding.provider_id) {
+                    Ok(provider) => {
+                        provider
+                            .respond_permission(&guarded, &binding.native_key, &req.choice_id)
+                            .await
+                    }
+                    Err(r) => Err(r),
+                };
+
+                let (r, dec, emit) = {
+                    let mut state = self.permissions.lock().map_err(|_| Refusal::BackendError)?;
+                    state.in_flight.remove(&req.permission_ref);
+
+                    match provider_res {
+                        Ok(NativePermissionResponseOutcome::Confirmed { .. }) => {
+                            let r = state.arbiter.respond(authority.caller, true, req, now);
+                            if r.error.is_none() && !r.already_resolved {
+                                state.revision = state.revision.saturating_add(1);
+                            }
+                            let dec = if r.error.is_none() {
+                                Ok(PermissionDecisionOutcome {
+                                    permission_ref: req.permission_ref.clone(),
+                                    choice_id: req.choice_id.clone(),
+                                    already_resolved: r.already_resolved,
+                                    indeterminate: false,
+                                })
+                            } else {
+                                Err(Refusal::Conflict)
+                            };
+                            let emit = r.error.is_none() && !r.already_resolved;
+                            (r, dec, emit)
+                        }
+                        Ok(NativePermissionResponseOutcome::Unknown { detail }) => {
+                            let mut updated = perm_snapshot;
+                            updated.outcome = PermissionOutcome::Unknown;
+                            updated.revision = updated.revision.saturating_add(1);
+                            state.revision = state.revision.saturating_add(1);
+                            state.arbiter.insert(updated.clone());
+                            let err = CodingAgentError::new(
+                                CodingAgentErrorCode::Indeterminate,
+                                detail,
+                                false,
+                            )
+                            .with_receipt_id(req.envelope.request_id.clone());
+                            let r = PermissionRespondResponseV1 {
+                                contract_version: 1,
+                                receipt: nession_protocol::contracts::coding_agent::CommandReceipt {
+                                    request_id: req.envelope.request_id.clone(),
+                                    idempotency_key: format!(
+                                        "{}:{}",
+                                        authority.caller, req.envelope.request_id
+                                    ),
+                                    payload_fingerprint: fp.clone(),
+                                    operation: CodingAgentOperation::PermissionRespond,
+                                    session_ref: req.envelope.session_ref.clone(),
+                                    session_instance_id: authority.instance.to_string(),
+                                    runtime_generation: Some(updated.runtime_generation),
+                                    conversation_ref: updated.conversation_ref.clone(),
+                                    transport_ack: nession_protocol::contracts::coding_agent::TransportAckStatus::Admitted,
+                                    native_submit: nession_protocol::contracts::coding_agent::NativeSubmitStatus::Unknown,
+                                    execution_outcome: nession_protocol::contracts::coding_agent::ExecutionOutcome::Unknown,
+                                    replayed: false,
+                                    reconciled: false,
+                                    recorded_at_ms: now,
+                                    error: Some(err.clone()),
+                                },
+                                permission: Some(updated),
+                                already_resolved: false,
+                                error: Some(err),
+                            };
+                            let dec = Ok(PermissionDecisionOutcome {
+                                permission_ref: req.permission_ref.clone(),
+                                choice_id: req.choice_id.clone(),
+                                already_resolved: false,
+                                indeterminate: true,
+                            });
+                            (r, dec, true)
+                        }
+                        Ok(NativePermissionResponseOutcome::AlreadyResolved) => {
+                            let mut updated = perm_snapshot;
+                            updated.outcome = PermissionOutcome::Resolved;
+                            updated.revision = updated.revision.saturating_add(1);
+                            state.revision = state.revision.saturating_add(1);
+                            state.arbiter.insert(updated.clone());
+                            let r = reject_resp(
+                                CodingAgentErrorCode::Conflict,
+                                "permission request was already resolved externally",
+                                Some(updated),
+                                true,
+                                Some(binding.runtime_generation),
+                            );
+                            (r, Err(Refusal::Conflict), true)
+                        }
+                        Ok(NativePermissionResponseOutcome::Expired) => {
+                            let mut updated = perm_snapshot;
+                            updated.outcome = PermissionOutcome::Expired;
+                            updated.revision = updated.revision.saturating_add(1);
+                            state.revision = state.revision.saturating_add(1);
+                            state.arbiter.insert(updated.clone());
+                            let r = reject_resp(
+                                CodingAgentErrorCode::Expired,
+                                "permission request has expired",
+                                Some(updated),
+                                false,
+                                Some(binding.runtime_generation),
+                            );
+                            (r, Err(Refusal::Conflict), true)
+                        }
+                        Err(refusal) => {
+                            let err = refusal_to_coding_agent_error(refusal, &refusal.to_string());
+                            let r = reject_resp(
+                                err.code,
+                                &err.message,
+                                Some(perm_snapshot),
+                                false,
+                                Some(binding.runtime_generation),
+                            );
+                            (r, Err(refusal), false)
+                        }
+                    }
+                };
+                // Record final outcome via the admitted attempt (transient
+                // `Unavailable`/`BackendError` clears the key automatically).
+                let _ = attempt.record(&ReceiptOutcome::PermissionRespond(dec));
+
+                if emit {
+                    if let Some(ref perm) = r.permission {
+                        let s_scope = session_scope(
+                            &authority.session.agent_id,
+                            &authority.session.session,
+                            Some(&req.envelope.provider_id),
+                        );
+                        let payload = CodingAgentEventPayload::PermissionResolved {
+                            permission_ref: perm.permission_ref.clone(),
+                            revision: perm.revision,
+                            outcome: perm.outcome,
+                            resolved_choice_id: perm.resolved_choice_id.clone(),
+                            winner_request_id: perm.winner_request_id.clone(),
+                        };
+                        self.event_stream.publish(&s_scope, None, payload.clone());
+                        if let Some(ref conv) = perm.conversation_ref {
+                            self.event_stream.publish(
+                                &conversation_scope(conv.clone()),
+                                None,
+                                payload,
+                            );
+                        }
+                    }
+                }
+                return Ok(r);
+            }
+        };
+
+        // Persist durable receipt (transient `Unavailable`/`BackendError` do
+        // not poison `operation_request_id`).
+        let should_persist = match &decision_result {
+            Err(refusal) => !crate::is_transient_infrastructure_refusal(*refusal),
+            Ok(_) => true,
+        };
+        if should_persist {
+            let _ = self.receipts.record_permission_receipt(
+                authority.caller,
+                &req.envelope.request_id,
+                fp,
                 authority.session,
                 authority.instance,
                 &req.envelope.provider_id,
-                rt_gen,
-                &discovery,
-                now,
+                decision_result,
             );
         }
 
-        let response = {
-            let mut state = self.permissions.lock().map_err(|_| Refusal::BackendError)?;
-            let authorized = !authority.caller.is_empty();
-            let resp = state
-                .arbiter
-                .respond(authority.caller, authorized, req, now);
-            if resp.error.is_none() && !resp.already_resolved {
-                state.revision = state.revision.saturating_add(1);
-            }
-            resp
-        };
-
-        // Persist receipt durably for receipt lookup.
-        let decision_result = if let Some(ref err) = response.error {
-            Err(match err.code {
-                CodingAgentErrorCode::Unsupported => Refusal::Unsupported,
-                CodingAgentErrorCode::Forbidden => Refusal::Forbidden,
-                CodingAgentErrorCode::InvalidInput => Refusal::InvalidArgument,
-                CodingAgentErrorCode::NotFound => Refusal::NotFound,
-                _ => Refusal::Conflict,
-            })
-        } else {
-            Ok(PermissionDecisionOutcome {
-                permission_ref: req.permission_ref.clone(),
-                choice_id: req.choice_id.clone(),
-                already_resolved: response.already_resolved,
-            })
-        };
-        let _ = self.receipts.record_permission_receipt(
-            authority.caller,
-            &req.envelope.request_id,
-            fp,
-            authority.session,
-            authority.instance,
-            &req.envelope.provider_id,
-            decision_result,
-        );
-
-        if response.error.is_none() && !response.already_resolved {
+        if should_emit_resolved {
             if let Some(ref perm) = response.permission {
                 let s_scope = session_scope(
                     &authority.session.agent_id,
@@ -1620,9 +2517,21 @@ impl CodingAgentService {
     }
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct NativePermissionBinding {
+    pub(crate) native_key: String,
+    pub(crate) provider_id: String,
+    pub(crate) runtime_instance_id: String,
+    pub(crate) runtime_generation: u64,
+    #[allow(dead_code)]
+    pub(crate) has_interactive_terminal: bool,
+}
+
 pub(crate) struct PermissionState {
     pub(crate) arbiter: PermissionArbiter,
     pub(crate) refs: BTreeSet<String>,
+    pub(crate) native_bindings: HashMap<String, NativePermissionBinding>,
+    pub(crate) in_flight: HashMap<String, String>,
     pub(crate) revision: u64,
 }
 
@@ -1637,7 +2546,13 @@ impl PermissionState {
             .iter()
             .filter_map(|id| self.arbiter.get(id))
             .filter(|p| p.session_ref.agent_id == agent_id && p.session_ref.session == session)
-            .filter(|p| include_resolved || p.outcome == PermissionOutcome::Pending)
+            .filter(|p| {
+                include_resolved
+                    || matches!(
+                        p.outcome,
+                        PermissionOutcome::Pending | PermissionOutcome::Unknown
+                    )
+            })
             .collect()
     }
 }
@@ -1647,6 +2562,8 @@ impl Default for PermissionState {
         Self {
             arbiter: PermissionArbiter::new(),
             refs: BTreeSet::new(),
+            native_bindings: HashMap::new(),
+            in_flight: HashMap::new(),
             revision: 0,
         }
     }

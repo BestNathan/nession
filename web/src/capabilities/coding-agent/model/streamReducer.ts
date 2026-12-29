@@ -54,6 +54,7 @@ export interface NativeWorkspaceState {
   coverage: ConversationCoverage | null;
   permissions: PermissionRequest[];
   inFlightPermissions: string[];
+  pendingPermissionReceipts: Record<string, { requestId: string; choiceId: string }>;
   pendingCommand: PendingCommand | null;
   connectionOnline: boolean;
   notice: NativeNotice | null;
@@ -110,6 +111,7 @@ export function createInitialNativeState(
     coverage: null,
     permissions: [],
     inFlightPermissions: [],
+    pendingPermissionReceipts: {},
     pendingCommand: null,
     connectionOnline: online,
     notice: online
@@ -407,17 +409,79 @@ export function applyEvents(
   return next;
 }
 
+export interface UnknownPermissionDetails {
+  permissionRef: string;
+  requestId: string;
+  choiceId: string;
+  message: string;
+}
+
+export function markPermissionUnknown(
+  state: NativeWorkspaceState,
+  details: UnknownPermissionDetails,
+): NativeWorkspaceState {
+  const { permissionRef, requestId, choiceId, message } = details;
+  return {
+    ...state,
+    inFlightPermissions: state.inFlightPermissions.filter((id) => id !== permissionRef),
+    pendingPermissionReceipts: {
+      ...state.pendingPermissionReceipts,
+      [permissionRef]: { requestId, choiceId },
+    },
+    permissions: state.permissions.map((perm) =>
+      perm.permission_ref === permissionRef
+        ? { ...perm, outcome: 'unknown' as const }
+        : perm,
+    ),
+    notice: { kind: 'warning', message },
+  };
+}
+
+export function clearPermissionReceipt(
+  state: NativeWorkspaceState,
+  permissionRef: string,
+): NativeWorkspaceState {
+  if (!(permissionRef in state.pendingPermissionReceipts)) {
+    return state;
+  }
+  const next = { ...state.pendingPermissionReceipts };
+  delete next[permissionRef];
+  return { ...state, pendingPermissionReceipts: next };
+}
+
 export function applyPermissions(
   state: NativeWorkspaceState,
   items: readonly PermissionRequest[],
 ): NativeWorkspaceState {
   let permissions = state.permissions;
+  let pendingPermissionReceipts = state.pendingPermissionReceipts;
   for (const item of items) {
+    const prev = permissions.find((p) => p.permission_ref === item.permission_ref);
+    // Preserve local `unknown` when a stale `pending` poll arrives before
+    // explicit reconciliation settles the in-flight receipt (#5755).
+    if (
+      prev?.outcome === 'unknown' &&
+      item.outcome === 'pending' &&
+      item.permission_ref in pendingPermissionReceipts &&
+      item.revision <= prev.revision
+    ) {
+      continue;
+    }
     permissions = upsertPermission(permissions, item);
+    if (
+      item.outcome === 'resolved' ||
+      item.outcome === 'expired'
+    ) {
+      if (item.permission_ref in pendingPermissionReceipts) {
+        pendingPermissionReceipts = { ...pendingPermissionReceipts };
+        delete pendingPermissionReceipts[item.permission_ref];
+      }
+    }
   }
   return {
     ...state,
     permissions,
+    pendingPermissionReceipts,
   };
 }
 

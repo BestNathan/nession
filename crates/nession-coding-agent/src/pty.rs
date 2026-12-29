@@ -233,6 +233,23 @@ impl InteractivePtyDriver {
         Ok(self.classifier.classify(&bytes))
     }
 
+    pub async fn capture_screen(&self, target: &GuardedRuntime) -> Result<Vec<u8>, Refusal> {
+        self.transport
+            .capture_screen(target, self.capture_lines)
+            .await
+    }
+
+    pub async fn write_actions(
+        &self,
+        target: &GuardedRuntime,
+        actions: Vec<SessionInputAction>,
+        take_control: bool,
+    ) -> SessionInputDelivery {
+        self.transport
+            .write_actions(target, actions, take_control)
+            .await
+    }
+
     /// Execute the 5-step fail-closed PTY submit pipeline.
     pub async fn submit(
         &self,

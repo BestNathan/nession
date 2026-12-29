@@ -3249,6 +3249,1107 @@
             ],
             "type": "object"
           }
+        },
+        {
+          "name": "nession_coding_agent_permissions",
+          "provider": "nession-coding-agent",
+          "description": "Query canonical pending (and optionally resolved) Coding Agent permission requests for a Session (<session_name> or <agent_id>:<session_name> matching agent_id). Returns safe redacted parameter previews, exact provider choice IDs, revisions, outcomes, and read_only_fallback indicators without mutating any runtime.",
+          "input_schema": {
+            "$defs": {
+              "CodingAgentConversationRef": {
+                "additionalProperties": false,
+                "description": "Durable conversation address independent of Session runtime association.",
+                "properties": {
+                  "provider_conversation_id": {
+                    "type": "string"
+                  },
+                  "scope": {
+                    "$ref": "#/$defs/CodingAgentHistoryScope"
+                  }
+                },
+                "required": [
+                  "scope",
+                  "provider_conversation_id"
+                ],
+                "type": "object"
+              },
+              "CodingAgentHistoryScope": {
+                "additionalProperties": false,
+                "description": "Authorized provider history storage scope, independent of active runtime.",
+                "properties": {
+                  "agent_id": {
+                    "type": "string"
+                  },
+                  "provider_id": {
+                    "type": "string"
+                  },
+                  "storage_scope_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "agent_id",
+                  "provider_id",
+                  "storage_scope_id"
+                ],
+                "type": "object"
+              }
+            },
+            "additionalProperties": false,
+            "properties": {
+              "agent_id": {
+                "type": "string"
+              },
+              "conversation_ref": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CodingAgentConversationRef"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "expected_session_instance_id": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "include_resolved": {
+                "default": null,
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "provider_id": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "runtime_generation": {
+                "default": null,
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "session": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "agent_id",
+              "session"
+            ],
+            "type": "object"
+          },
+          "output_schema": {
+            "$defs": {
+              "CodingAgentConversationRef": {
+                "additionalProperties": false,
+                "description": "Durable conversation address independent of Session runtime association.",
+                "properties": {
+                  "provider_conversation_id": {
+                    "type": "string"
+                  },
+                  "scope": {
+                    "$ref": "#/$defs/CodingAgentHistoryScope"
+                  }
+                },
+                "required": [
+                  "scope",
+                  "provider_conversation_id"
+                ],
+                "type": "object"
+              },
+              "CodingAgentHistoryScope": {
+                "additionalProperties": false,
+                "description": "Authorized provider history storage scope, independent of active runtime.",
+                "properties": {
+                  "agent_id": {
+                    "type": "string"
+                  },
+                  "provider_id": {
+                    "type": "string"
+                  },
+                  "storage_scope_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "agent_id",
+                  "provider_id",
+                  "storage_scope_id"
+                ],
+                "type": "object"
+              },
+              "CodingAgentSessionRef": {
+                "additionalProperties": false,
+                "description": "Session target scope, aligned with `#5707` and `#5709`.\n\nRuntime-bound queries and all mutations require `session_instance_id` via\nthe command envelope or `CodingAgentRuntimeRef` so recreated Sessions with\nthe same name are fenced fail-closed.",
+                "properties": {
+                  "agent_id": {
+                    "type": "string"
+                  },
+                  "session": {
+                    "type": "string"
+                  },
+                  "session_instance_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "agent_id",
+                  "session"
+                ],
+                "type": "object"
+              },
+              "CodingAgentTurnRef": {
+                "additionalProperties": false,
+                "description": "Optional turn reference with explicit provenance (never fabricated).",
+                "properties": {
+                  "provenance": {
+                    "$ref": "#/$defs/TurnRefProvenance"
+                  },
+                  "turn_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "turn_id",
+                  "provenance"
+                ],
+                "type": "object"
+              },
+              "PermissionChoice": {
+                "additionalProperties": false,
+                "description": "Exact provider-supported permission choice.",
+                "properties": {
+                  "choice_id": {
+                    "type": "string"
+                  },
+                  "decision_kind": {
+                    "$ref": "#/$defs/PermissionDecisionKind"
+                  },
+                  "is_destructive": {
+                    "type": "boolean"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "choice_id",
+                  "label",
+                  "decision_kind",
+                  "is_destructive"
+                ],
+                "type": "object"
+              },
+              "PermissionDecisionKind": {
+                "description": "Canonical classification of a provider-offered permission decision.",
+                "enum": [
+                  "allow_once",
+                  "allow_session",
+                  "allow_always",
+                  "deny",
+                  "abort",
+                  "other"
+                ],
+                "type": "string"
+              },
+              "PermissionOutcome": {
+                "description": "Outcome of a permission request.",
+                "enum": [
+                  "pending",
+                  "resolved",
+                  "expired",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "PermissionRequest": {
+                "additionalProperties": false,
+                "description": "Structured permission request fenced to exact Session/runtime/conversation/\nturn/revision references.\n\nProviders whose prompt shape cannot be safely mapped into `choices` set\n`read_only_fallback = true` and populate `native_detail_summary` so clients\ndisplay details read-only without synthesizing approval actions.",
+                "properties": {
+                  "action_description": {
+                    "type": "string"
+                  },
+                  "action_kind": {
+                    "type": "string"
+                  },
+                  "choices": {
+                    "items": {
+                      "$ref": "#/$defs/PermissionChoice"
+                    },
+                    "type": "array"
+                  },
+                  "conversation_ref": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/CodingAgentConversationRef"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "created_at_ms": {
+                    "format": "int64",
+                    "type": "integer"
+                  },
+                  "expires_at_ms": {
+                    "format": "int64",
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "native_detail_summary": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "outcome": {
+                    "$ref": "#/$defs/PermissionOutcome"
+                  },
+                  "parameters": {
+                    "items": {
+                      "$ref": "#/$defs/SafeParameterEntry"
+                    },
+                    "type": "array"
+                  },
+                  "permission_ref": {
+                    "type": "string"
+                  },
+                  "provider_id": {
+                    "type": "string"
+                  },
+                  "read_only_fallback": {
+                    "type": "boolean"
+                  },
+                  "resolved_choice_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "revision": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "runtime_generation": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "session_instance_id": {
+                    "type": "string"
+                  },
+                  "session_ref": {
+                    "$ref": "#/$defs/CodingAgentSessionRef"
+                  },
+                  "turn_ref": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/CodingAgentTurnRef"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "winner_request_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "permission_ref",
+                  "session_ref",
+                  "session_instance_id",
+                  "runtime_generation",
+                  "provider_id",
+                  "action_kind",
+                  "action_description",
+                  "parameters",
+                  "choices",
+                  "revision",
+                  "created_at_ms",
+                  "outcome",
+                  "read_only_fallback"
+                ],
+                "type": "object"
+              },
+              "PermissionsResponseV1": {
+                "additionalProperties": false,
+                "description": "`agent.coding-agent.permissions` / v1 response.",
+                "properties": {
+                  "contract_version": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "items": {
+                    "items": {
+                      "$ref": "#/$defs/PermissionRequest"
+                    },
+                    "type": "array"
+                  },
+                  "observed_at_ms": {
+                    "format": "int64",
+                    "type": "integer"
+                  },
+                  "revision": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "contract_version",
+                  "items",
+                  "revision",
+                  "observed_at_ms"
+                ],
+                "type": "object"
+              },
+              "SafeParameterEntry": {
+                "additionalProperties": false,
+                "description": "Safe, bounded key/value preview used for tool-call inputs and permission\naction parameters without exposing raw secrets or unbounded JSON blobs.",
+                "properties": {
+                  "key": {
+                    "type": "string"
+                  },
+                  "redacted": {
+                    "type": "boolean"
+                  },
+                  "truncated": {
+                    "type": "boolean"
+                  },
+                  "value_kind": {
+                    "$ref": "#/$defs/SafeValueKind"
+                  },
+                  "value_preview": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "key",
+                  "value_preview",
+                  "value_kind",
+                  "truncated",
+                  "redacted"
+                ],
+                "type": "object"
+              },
+              "SafeValueKind": {
+                "description": "Classification of a bounded, redacted parameter preview.",
+                "enum": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "path",
+                  "command",
+                  "list",
+                  "object_summary",
+                  "redacted"
+                ],
+                "type": "string"
+              },
+              "TurnRefProvenance": {
+                "description": "Whether a turn reference came directly from the provider or was derived.",
+                "enum": [
+                  "native",
+                  "derived"
+                ],
+                "type": "string"
+              }
+            },
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/PermissionsResponseV1"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "type": "object"
+          }
+        },
+        {
+          "name": "nession_coding_agent_permission_respond",
+          "provider": "nession-coding-agent",
+          "description": "Submit an explicit operator decision for one canonical pending Coding Agent permission request using the exact Session incarnation, permission_ref, revision, choice_id, and caller-supplied operation_request_id. Refuses stale, unauthorized, read-only fallback, conflicting, or invalid choices with zero raw terminal fallback. Exact same operation_request_id replays the recorded receipt.",
+          "input_schema": {
+            "$defs": {
+              "CodingAgentConversationRef": {
+                "additionalProperties": false,
+                "description": "Durable conversation address independent of Session runtime association.",
+                "properties": {
+                  "provider_conversation_id": {
+                    "type": "string"
+                  },
+                  "scope": {
+                    "$ref": "#/$defs/CodingAgentHistoryScope"
+                  }
+                },
+                "required": [
+                  "scope",
+                  "provider_conversation_id"
+                ],
+                "type": "object"
+              },
+              "CodingAgentHistoryScope": {
+                "additionalProperties": false,
+                "description": "Authorized provider history storage scope, independent of active runtime.",
+                "properties": {
+                  "agent_id": {
+                    "type": "string"
+                  },
+                  "provider_id": {
+                    "type": "string"
+                  },
+                  "storage_scope_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "agent_id",
+                  "provider_id",
+                  "storage_scope_id"
+                ],
+                "type": "object"
+              }
+            },
+            "additionalProperties": false,
+            "properties": {
+              "agent_id": {
+                "type": "string"
+              },
+              "choice_id": {
+                "type": "string"
+              },
+              "expected_conversation_ref": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CodingAgentConversationRef"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "expected_revision": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "expected_runtime_generation": {
+                "default": null,
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "expected_session_instance_id": {
+                "type": "string"
+              },
+              "expected_turn_ref": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "operation_request_id": {
+                "type": "string"
+              },
+              "permission_ref": {
+                "type": "string"
+              },
+              "provider_id": {
+                "type": "string"
+              },
+              "session": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "agent_id",
+              "session",
+              "expected_session_instance_id",
+              "provider_id",
+              "permission_ref",
+              "choice_id",
+              "operation_request_id",
+              "expected_revision"
+            ],
+            "type": "object"
+          },
+          "output_schema": {
+            "$defs": {
+              "CodingAgentConversationRef": {
+                "additionalProperties": false,
+                "description": "Durable conversation address independent of Session runtime association.",
+                "properties": {
+                  "provider_conversation_id": {
+                    "type": "string"
+                  },
+                  "scope": {
+                    "$ref": "#/$defs/CodingAgentHistoryScope"
+                  }
+                },
+                "required": [
+                  "scope",
+                  "provider_conversation_id"
+                ],
+                "type": "object"
+              },
+              "CodingAgentError": {
+                "additionalProperties": false,
+                "description": "Structured, credential-free refusal or execution error payload.",
+                "properties": {
+                  "actual_revision": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "code": {
+                    "$ref": "#/$defs/CodingAgentErrorCode"
+                  },
+                  "expected_revision": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "receipt_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "retryable": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message",
+                  "retryable"
+                ],
+                "type": "object"
+              },
+              "CodingAgentErrorCode": {
+                "description": "Canonical error classification for unified coding-agent operations (#5710).",
+                "enum": [
+                  "unsupported",
+                  "unavailable",
+                  "forbidden",
+                  "conflict",
+                  "stale_binding",
+                  "invalid_input",
+                  "indeterminate",
+                  "not_found",
+                  "stale_cursor",
+                  "expired"
+                ],
+                "type": "string"
+              },
+              "CodingAgentHistoryScope": {
+                "additionalProperties": false,
+                "description": "Authorized provider history storage scope, independent of active runtime.",
+                "properties": {
+                  "agent_id": {
+                    "type": "string"
+                  },
+                  "provider_id": {
+                    "type": "string"
+                  },
+                  "storage_scope_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "agent_id",
+                  "provider_id",
+                  "storage_scope_id"
+                ],
+                "type": "object"
+              },
+              "CodingAgentOperation": {
+                "description": "Canonical operation identifier across queries, commands, and subscriptions.",
+                "enum": [
+                  "providers",
+                  "status",
+                  "conversations",
+                  "messages",
+                  "changes",
+                  "permissions",
+                  "enter_new",
+                  "enter_resume",
+                  "submit_text",
+                  "submit_image",
+                  "submit_file",
+                  "cancel",
+                  "exit",
+                  "permission_respond",
+                  "receipt_lookup",
+                  "events_subscribe"
+                ],
+                "type": "string"
+              },
+              "CodingAgentSessionRef": {
+                "additionalProperties": false,
+                "description": "Session target scope, aligned with `#5707` and `#5709`.\n\nRuntime-bound queries and all mutations require `session_instance_id` via\nthe command envelope or `CodingAgentRuntimeRef` so recreated Sessions with\nthe same name are fenced fail-closed.",
+                "properties": {
+                  "agent_id": {
+                    "type": "string"
+                  },
+                  "session": {
+                    "type": "string"
+                  },
+                  "session_instance_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "agent_id",
+                  "session"
+                ],
+                "type": "object"
+              },
+              "CodingAgentTurnRef": {
+                "additionalProperties": false,
+                "description": "Optional turn reference with explicit provenance (never fabricated).",
+                "properties": {
+                  "provenance": {
+                    "$ref": "#/$defs/TurnRefProvenance"
+                  },
+                  "turn_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "turn_id",
+                  "provenance"
+                ],
+                "type": "object"
+              },
+              "CommandReceipt": {
+                "additionalProperties": false,
+                "description": "Durable command receipt separating transport ACK, native submission\nacceptance, and final execution outcome (#5710 SC-03).",
+                "properties": {
+                  "conversation_ref": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/CodingAgentConversationRef"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "error": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/CodingAgentError"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "execution_outcome": {
+                    "$ref": "#/$defs/ExecutionOutcome"
+                  },
+                  "idempotency_key": {
+                    "type": "string"
+                  },
+                  "native_submit": {
+                    "$ref": "#/$defs/NativeSubmitStatus"
+                  },
+                  "operation": {
+                    "$ref": "#/$defs/CodingAgentOperation"
+                  },
+                  "payload_fingerprint": {
+                    "type": "string"
+                  },
+                  "reconciled": {
+                    "type": "boolean"
+                  },
+                  "recorded_at_ms": {
+                    "format": "int64",
+                    "type": "integer"
+                  },
+                  "replayed": {
+                    "type": "boolean"
+                  },
+                  "request_id": {
+                    "type": "string"
+                  },
+                  "runtime_generation": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "session_instance_id": {
+                    "type": "string"
+                  },
+                  "session_ref": {
+                    "$ref": "#/$defs/CodingAgentSessionRef"
+                  },
+                  "transport_ack": {
+                    "$ref": "#/$defs/TransportAckStatus"
+                  }
+                },
+                "required": [
+                  "request_id",
+                  "idempotency_key",
+                  "payload_fingerprint",
+                  "operation",
+                  "session_ref",
+                  "session_instance_id",
+                  "transport_ack",
+                  "native_submit",
+                  "execution_outcome",
+                  "replayed",
+                  "reconciled",
+                  "recorded_at_ms"
+                ],
+                "type": "object"
+              },
+              "ExecutionOutcome": {
+                "description": "Stage 3 of a receipt: observed execution outcome.",
+                "enum": [
+                  "pending",
+                  "succeeded",
+                  "failed",
+                  "cancelled",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "NativeSubmitStatus": {
+                "description": "Stage 2 of a receipt: whether the native provider accepted the submission.",
+                "enum": [
+                  "not_applicable",
+                  "not_sent",
+                  "accepted",
+                  "rejected",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "PermissionChoice": {
+                "additionalProperties": false,
+                "description": "Exact provider-supported permission choice.",
+                "properties": {
+                  "choice_id": {
+                    "type": "string"
+                  },
+                  "decision_kind": {
+                    "$ref": "#/$defs/PermissionDecisionKind"
+                  },
+                  "is_destructive": {
+                    "type": "boolean"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "choice_id",
+                  "label",
+                  "decision_kind",
+                  "is_destructive"
+                ],
+                "type": "object"
+              },
+              "PermissionDecisionKind": {
+                "description": "Canonical classification of a provider-offered permission decision.",
+                "enum": [
+                  "allow_once",
+                  "allow_session",
+                  "allow_always",
+                  "deny",
+                  "abort",
+                  "other"
+                ],
+                "type": "string"
+              },
+              "PermissionOutcome": {
+                "description": "Outcome of a permission request.",
+                "enum": [
+                  "pending",
+                  "resolved",
+                  "expired",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "PermissionRequest": {
+                "additionalProperties": false,
+                "description": "Structured permission request fenced to exact Session/runtime/conversation/\nturn/revision references.\n\nProviders whose prompt shape cannot be safely mapped into `choices` set\n`read_only_fallback = true` and populate `native_detail_summary` so clients\ndisplay details read-only without synthesizing approval actions.",
+                "properties": {
+                  "action_description": {
+                    "type": "string"
+                  },
+                  "action_kind": {
+                    "type": "string"
+                  },
+                  "choices": {
+                    "items": {
+                      "$ref": "#/$defs/PermissionChoice"
+                    },
+                    "type": "array"
+                  },
+                  "conversation_ref": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/CodingAgentConversationRef"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "created_at_ms": {
+                    "format": "int64",
+                    "type": "integer"
+                  },
+                  "expires_at_ms": {
+                    "format": "int64",
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "native_detail_summary": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "outcome": {
+                    "$ref": "#/$defs/PermissionOutcome"
+                  },
+                  "parameters": {
+                    "items": {
+                      "$ref": "#/$defs/SafeParameterEntry"
+                    },
+                    "type": "array"
+                  },
+                  "permission_ref": {
+                    "type": "string"
+                  },
+                  "provider_id": {
+                    "type": "string"
+                  },
+                  "read_only_fallback": {
+                    "type": "boolean"
+                  },
+                  "resolved_choice_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "revision": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "runtime_generation": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "session_instance_id": {
+                    "type": "string"
+                  },
+                  "session_ref": {
+                    "$ref": "#/$defs/CodingAgentSessionRef"
+                  },
+                  "turn_ref": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/CodingAgentTurnRef"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "winner_request_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "permission_ref",
+                  "session_ref",
+                  "session_instance_id",
+                  "runtime_generation",
+                  "provider_id",
+                  "action_kind",
+                  "action_description",
+                  "parameters",
+                  "choices",
+                  "revision",
+                  "created_at_ms",
+                  "outcome",
+                  "read_only_fallback"
+                ],
+                "type": "object"
+              },
+              "PermissionRespondResponseV1": {
+                "additionalProperties": false,
+                "description": "`agent.coding-agent.permission.respond` / v1 response.",
+                "properties": {
+                  "already_resolved": {
+                    "type": "boolean"
+                  },
+                  "contract_version": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "error": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/CodingAgentError"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "permission": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/PermissionRequest"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "receipt": {
+                    "$ref": "#/$defs/CommandReceipt"
+                  }
+                },
+                "required": [
+                  "contract_version",
+                  "receipt",
+                  "already_resolved"
+                ],
+                "type": "object"
+              },
+              "SafeParameterEntry": {
+                "additionalProperties": false,
+                "description": "Safe, bounded key/value preview used for tool-call inputs and permission\naction parameters without exposing raw secrets or unbounded JSON blobs.",
+                "properties": {
+                  "key": {
+                    "type": "string"
+                  },
+                  "redacted": {
+                    "type": "boolean"
+                  },
+                  "truncated": {
+                    "type": "boolean"
+                  },
+                  "value_kind": {
+                    "$ref": "#/$defs/SafeValueKind"
+                  },
+                  "value_preview": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "key",
+                  "value_preview",
+                  "value_kind",
+                  "truncated",
+                  "redacted"
+                ],
+                "type": "object"
+              },
+              "SafeValueKind": {
+                "description": "Classification of a bounded, redacted parameter preview.",
+                "enum": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "path",
+                  "command",
+                  "list",
+                  "object_summary",
+                  "redacted"
+                ],
+                "type": "string"
+              },
+              "TransportAckStatus": {
+                "description": "Stage 1 of a receipt: transport admission/ACK before native invocation.",
+                "enum": [
+                  "admitted",
+                  "rejected"
+                ],
+                "type": "string"
+              },
+              "TurnRefProvenance": {
+                "description": "Whether a turn reference came directly from the provider or was derived.",
+                "enum": [
+                  "native",
+                  "derived"
+                ],
+                "type": "string"
+              }
+            },
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/PermissionRespondResponseV1"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "type": "object"
+          }
         }
       ]
     },

@@ -21,8 +21,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use nession_coding_agent::{
-    CancelOutcome, ConversationRef, Refusal, RuntimeActivity, SubmitOutcome,
+    CancelOutcome, ConversationRef, NativePermissionResponseOutcome, Refusal, RuntimeActivity,
+    SubmitOutcome,
 };
+use nession_protocol::contracts::coding_agent::{SafeParameterEntry, SafeValueKind};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
@@ -86,8 +88,11 @@ pub struct PermissionOption {
 pub struct PendingPermissionRequest {
     pub rpc_id: Value,
     pub method: String,
+    pub action_kind: String,
     pub summary: Option<String>,
+    pub parameters: Vec<SafeParameterEntry>,
     pub options: Vec<PermissionOption>,
+    pub created_at_ms: i64,
 }
 
 /// Explicit operator decision for a pending server-initiated permission request.
@@ -498,9 +503,10 @@ impl AcpClient {
                 "outcome": outcome,
             }
         });
-        self.write_frame(&reply)
-            .await
-            .map_err(|_| Refusal::Unavailable)?;
+        match self.write_frame(&reply).await {
+            Ok(()) => {}
+            Err(_) => return Err(Refusal::Unavailable),
+        }
 
         let mut resolved = false;
         {
@@ -522,6 +528,130 @@ impl AcpClient {
         }
         self.turn_notify.notify_waiters();
         Ok(())
+    }
+
+    /// Deliver an exact provider-advertised `choice_id` to a pending
+    /// `session/request_permission` request and verify readback (#5755).
+    ///
+    /// - Refuses unknown `choice_id` values with `Refusal::InvalidArgument`.
+    /// - Returns `Err(Refusal::Unavailable)` only when the frame could not be
+    ///   written at all (safe to retry before send).
+    /// - Returns `Ok(NativePermissionResponseOutcome::Unknown)` on partial
+    ///   write or EOF/disconnect before confirming provider health, so callers
+    ///   reconcile instead of faking success or auto-repeating.
+    pub async fn respond_permission_choice(
+        &self,
+        expected_rpc_id: &Value,
+        choice_id: &str,
+    ) -> Result<NativePermissionResponseOutcome, Refusal> {
+        if !self.is_alive() {
+            return Err(Refusal::Unavailable);
+        }
+        let pending = {
+            let t = self.turn.lock().await;
+            let Some(pending) = t.pending_permission.clone() else {
+                return Ok(NativePermissionResponseOutcome::AlreadyResolved);
+            };
+            if pending.rpc_id != *expected_rpc_id {
+                return Err(Refusal::Conflict);
+            }
+            pending
+        };
+        if !pending.options.iter().any(|o| o.option_id == choice_id) {
+            return Err(Refusal::InvalidArgument);
+        }
+
+        let reply = json!({
+            "jsonrpc": "2.0",
+            "id": pending.rpc_id,
+            "result": {
+                "outcome": {
+                    "outcome": "selected",
+                    "optionId": choice_id,
+                }
+            }
+        });
+        if let Err(wrote_partial) = self.write_frame(&reply).await {
+            return if wrote_partial {
+                Ok(NativePermissionResponseOutcome::Unknown {
+                    detail:
+                        "partial ACP permission reply write; outcome unknown pending reconciliation"
+                            .to_string(),
+                })
+            } else {
+                Err(Refusal::Unavailable)
+            };
+        }
+
+        // Bounded readback verification: wait briefly for provider reaction or
+        // EOF so a lost ACK / crash right after write reports `Unknown`.
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(250);
+        while tokio::time::Instant::now() < deadline {
+            if !self.is_alive() {
+                return Ok(NativePermissionResponseOutcome::Unknown {
+                    detail: "ACP connection closed before confirming permission response"
+                        .to_string(),
+                });
+            }
+            let notified = self.turn_notify.notified();
+            {
+                let t = self.turn.lock().await;
+                if t.activity == RuntimeActivity::Unknown {
+                    return Ok(NativePermissionResponseOutcome::Unknown {
+                        detail: "ACP runtime transitioned to unknown before confirming permission response"
+                            .to_string(),
+                    });
+                }
+                if t.pending_permission
+                    .as_ref()
+                    .is_none_or(|p| p.rpc_id != *expected_rpc_id)
+                {
+                    break;
+                }
+            }
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if tokio::time::timeout(remaining.min(Duration::from_millis(50)), notified)
+                .await
+                .is_ok()
+            {
+                if !self.is_alive() {
+                    return Ok(NativePermissionResponseOutcome::Unknown {
+                        detail: "ACP connection closed before confirming permission response"
+                            .to_string(),
+                    });
+                }
+                break;
+            }
+        }
+
+        if !self.is_alive() {
+            return Ok(NativePermissionResponseOutcome::Unknown {
+                detail: "ACP connection closed before confirming permission response".to_string(),
+            });
+        }
+
+        let mut resolved = false;
+        {
+            let mut t = self.turn.lock().await;
+            if t.pending_permission
+                .as_ref()
+                .is_some_and(|p| p.rpc_id == *expected_rpc_id)
+            {
+                t.pending_permission = None;
+                t.waiting_reason = None;
+                if t.activity == RuntimeActivity::Waiting {
+                    t.activity = RuntimeActivity::Busy;
+                }
+                resolved = true;
+            }
+        }
+        if resolved {
+            emit_acp_event(&self.observer, AcpTurnEvent::PermissionResolved);
+        }
+        self.turn_notify.notify_waiters();
+        Ok(NativePermissionResponseOutcome::Confirmed {
+            resolved_choice_id: choice_id.to_string(),
+        })
     }
 
     /// Create a new native ACP conversation via `session/new`.
@@ -1112,11 +1242,26 @@ async fn handle_incoming_message(
             })
             .and_then(Value::as_str)
             .map(|s| redact_secrets(s).chars().take(256).collect());
+        let action_kind = val
+            .get("params")
+            .and_then(|p| {
+                p.get("toolCall")
+                    .and_then(|tc| tc.get("kind").or_else(|| tc.get("name")))
+                    .or_else(|| p.get("kind"))
+            })
+            .and_then(Value::as_str)
+            .map(|s| redact_secrets(s).chars().take(64).collect::<String>())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| redact_secrets(method).chars().take(64).collect());
+        let parameters = extract_safe_permission_parameters(val.get("params"));
         let perm_req = PendingPermissionRequest {
             rpc_id: rpc_id_val.clone(),
             method: redact_secrets(method),
+            action_kind,
             summary,
+            parameters,
             options,
+            created_at_ms: chrono::Utc::now().timestamp_millis(),
         };
         t.waiting_reason = Some(reason);
         t.pending_permission = Some(perm_req.clone());
@@ -1184,6 +1329,85 @@ async fn finalize_prompt_response(
     };
     emit_acp_event(observer, emitted);
     turn_notify.notify_waiters();
+}
+
+fn extract_safe_permission_parameters(params: Option<&Value>) -> Vec<SafeParameterEntry> {
+    let mut out = Vec::new();
+    let Some(params) = params else {
+        return out;
+    };
+    let push_entry =
+        |out: &mut Vec<SafeParameterEntry>, key: &str, raw: &str, kind: SafeValueKind| {
+            if out.len() >= 12 {
+                return;
+            }
+            let redacted = redact_secrets(raw);
+            let was_redacted = redacted != raw;
+            let max_len = 256usize;
+            let truncated = redacted.chars().count() > max_len;
+            let value_preview: String = redacted.chars().take(max_len).collect();
+            out.push(SafeParameterEntry {
+                key: redact_secrets(key).chars().take(48).collect(),
+                value_preview,
+                value_kind: kind,
+                truncated,
+                redacted: was_redacted,
+            });
+        };
+
+    if let Some(tc) = params.get("toolCall") {
+        if let Some(name) = tc.get("name").and_then(Value::as_str) {
+            push_entry(&mut out, "tool", name, SafeValueKind::String);
+        }
+        if let Some(locations) = tc.get("locations").and_then(Value::as_array) {
+            for loc in locations.iter().take(4) {
+                if let Some(path) = loc.get("path").and_then(Value::as_str) {
+                    push_entry(&mut out, "path", path, SafeValueKind::Path);
+                }
+            }
+        }
+        if let Some(raw_input) = tc.get("rawInput").and_then(Value::as_object) {
+            for (k, v) in raw_input.iter().take(8) {
+                let kind = if k.to_ascii_lowercase().contains("path")
+                    || k.to_ascii_lowercase().contains("file")
+                {
+                    SafeValueKind::Path
+                } else if k.to_ascii_lowercase().contains("command")
+                    || k.to_ascii_lowercase().contains("cmd")
+                {
+                    SafeValueKind::Command
+                } else {
+                    match v {
+                        Value::Bool(_) => SafeValueKind::Boolean,
+                        Value::Number(_) => SafeValueKind::Number,
+                        Value::String(_) => SafeValueKind::String,
+                        _ => SafeValueKind::Redacted,
+                    }
+                };
+                let preview = match v {
+                    Value::String(s) => s.clone(),
+                    Value::Bool(b) => b.to_string(),
+                    Value::Number(n) => n.to_string(),
+                    _ => "[omitted]".to_string(),
+                };
+                if kind == SafeValueKind::Redacted {
+                    out.push(SafeParameterEntry {
+                        key: redact_secrets(k).chars().take(48).collect(),
+                        value_preview: "[redacted]".to_string(),
+                        value_kind: SafeValueKind::Redacted,
+                        truncated: false,
+                        redacted: true,
+                    });
+                } else {
+                    push_entry(&mut out, k, &preview, kind);
+                }
+            }
+        }
+    }
+    if let Some(path) = params.get("path").and_then(Value::as_str) {
+        push_entry(&mut out, "path", path, SafeValueKind::Path);
+    }
+    out
 }
 
 fn extract_session_id(resp: &Value) -> Result<String, Refusal> {

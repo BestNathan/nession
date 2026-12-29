@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { PanelLeftOpen } from 'lucide-react';
 import { useSessionAttention } from '@/product/session/hooks/sessionAttentionState';
-import { computeProjectAttentionCounts } from '@/product/session/model/sessionAttention';
+import {
+  computeProjectAttentionCounts,
+  type NeedsAttentionQueueItem,
+} from '@/product/session/model/sessionAttention';
 import { useSessionMetadata } from '@/product/session/hooks/useSessionMetadata';
 import { metadataDisplayTitle } from '@/product/session/model/sessionMetadata';
 import { cn } from '@/shared/lib/utils';
@@ -12,6 +15,8 @@ import { SessionDrawer } from '@/app/SessionDrawer';
 import { SidebarRail } from '@/app/patterns/SidebarRail';
 import { emptyProjectShell } from '@/product/project/types';
 import type { Surface } from '@/app/patterns/SessionHeader';
+import type { CapabilityFocus } from '@/app/workspace/workspaceContext';
+import { agentSupportsUnifiedCodingAgent } from '@/capabilities/coding-agent';
 import type { Session } from '@/types';
 import { useWebFilesNavigation } from './useWebFilesNavigation';
 
@@ -195,6 +200,15 @@ function CompactSidebar({
             onCloseDrawer();
             onConfigure(session);
           }}
+          onSelectAttention={
+            sidebarProps.onSelectAttention
+              ? (item) => {
+                  drawerDestination.current = 'work';
+                  onCloseDrawer();
+                  sidebarProps.onSelectAttention?.(item);
+                }
+              : undefined
+          }
         />
       }
     />
@@ -296,6 +310,72 @@ function WideSidebarColumn({
   );
 }
 
+function useAttentionFocusNavigation({
+  sidebarProps,
+  onSelect,
+  mainShared,
+}: Pick<WebLayoutProps, 'sidebarProps' | 'onSelect' | 'mainShared'>) {
+  const filesNavigation = useWebFilesNavigation(
+    mainShared.onToolChange,
+    mainShared.onSurfaceChange,
+  );
+  const [incomingAttentionFocus, setIncomingAttentionFocus] = useState<CapabilityFocus | undefined>();
+  const handleSelectAttention = (item: NeedsAttentionQueueItem) => {
+    sidebarProps.onSelectAttention?.(item);
+    onSelect(item.session);
+    const agent = sidebarProps.agents.find((a) => a.agent_id === item.session.agent_id);
+    if (item.primaryRequest.reason === 'approval' && agentSupportsUnifiedCodingAgent(agent)) {
+      setIncomingAttentionFocus({
+        capabilityId: 'coding-agent',
+        resourceId: item.primaryRequest.reference ?? item.primaryRequest.attention_ref,
+      });
+      mainShared.onToolChange('coding-agent');
+      mainShared.onSurfaceChange('workspace');
+    }
+  };
+  const effectiveIncomingFocus = incomingAttentionFocus ?? filesNavigation.incomingFileFocus;
+  const clearIncomingFocus = () => {
+    if (incomingAttentionFocus) {
+      setIncomingAttentionFocus(undefined);
+    } else {
+      filesNavigation.clearIncomingFileFocus();
+    }
+  };
+  return {
+    openFileFromTerminal: filesNavigation.openFileFromTerminal,
+    handleSelectAttention,
+    effectiveIncomingFocus,
+    clearIncomingFocus,
+  };
+}
+
+function MainOverlay({
+  agentDetail,
+  projectDetail,
+}: Pick<WebLayoutProps, 'agentDetail' | 'projectDetail'>) {
+  if (agentDetail) {
+    return (
+      <div
+        data-testid="web-agent-detail"
+        className="absolute inset-0 z-10 flex min-h-0 flex-col overflow-hidden bg-background"
+      >
+        {agentDetail}
+      </div>
+    );
+  }
+  if (projectDetail) {
+    return (
+      <div
+        data-testid="web-project-detail"
+        className="absolute inset-0 z-10 flex min-h-0 flex-col overflow-y-auto bg-background"
+      >
+        {projectDetail}
+      </div>
+    );
+  }
+  return null;
+}
+
 export function WebLayout(props: WebLayoutProps) {
   const {
     isWide,
@@ -335,10 +415,12 @@ export function WebLayout(props: WebLayoutProps) {
       }),
     [allSessions, openAttentionBySession, projectAttentionCounts],
   );
-  const filesNavigation = useWebFilesNavigation(
-    mainShared.onToolChange,
-    mainShared.onSurfaceChange,
-  );
+  const {
+    openFileFromTerminal,
+    handleSelectAttention,
+    effectiveIncomingFocus,
+    clearIncomingFocus,
+  } = useAttentionFocusNavigation({ sidebarProps, onSelect, mainShared });
   const projectShell = sidebarProps.projectShell ?? emptyProjectShell();
   const createDisabled = sidebarProps.agents.every(
     (agent) => agent.status !== 'online',
@@ -350,7 +432,10 @@ export function WebLayout(props: WebLayoutProps) {
         <WideSidebarColumn
           sidebarCollapsed={sidebarCollapsed}
           setSidebarCollapsed={setSidebarCollapsed}
-          sidebarProps={sidebarProps}
+          sidebarProps={{
+            ...sidebarProps,
+            onSelectAttention: handleSelectAttention,
+          }}
           onSelect={onSelect}
           selectedName={selectedName}
           projectShell={projectShell}
@@ -367,6 +452,7 @@ export function WebLayout(props: WebLayoutProps) {
             ...sidebarProps,
             searchInputRef: focus.searchInputRef,
             searchDisclosure,
+            onSelectAttention: handleSelectAttention,
           }}
           projectShell={projectShell}
           onSelect={onSelect}
@@ -393,25 +479,11 @@ export function WebLayout(props: WebLayoutProps) {
           surface={surface}
           onOpenDrawer={() => onBackToSessions?.()}
           terminal={terminal}
-          onOpenWorkspaceFile={filesNavigation.openFileFromTerminal}
-          incomingFocus={filesNavigation.incomingFileFocus}
-          onIncomingFocusApplied={filesNavigation.clearIncomingFileFocus}
+          onOpenWorkspaceFile={openFileFromTerminal}
+          incomingFocus={effectiveIncomingFocus}
+          onIncomingFocusApplied={clearIncomingFocus}
         />
-        {agentDetail ? (
-          <div
-            data-testid="web-agent-detail"
-            className="absolute inset-0 z-10 flex min-h-0 flex-col overflow-hidden bg-background"
-          >
-            {agentDetail}
-          </div>
-        ) : projectDetail ? (
-          <div
-            data-testid="web-project-detail"
-            className="absolute inset-0 z-10 flex min-h-0 flex-col overflow-y-auto bg-background"
-          >
-            {projectDetail}
-          </div>
-        ) : null}
+        <MainOverlay agentDetail={agentDetail} projectDetail={projectDetail} />
       </main>
     </div>
   );

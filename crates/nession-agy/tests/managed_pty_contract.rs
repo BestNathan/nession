@@ -49,6 +49,7 @@ struct FakePtyHostState {
     scope_revoked: bool,
     competing_tui: bool,
     last_pid: u32,
+    clear_screen_on_permission_key: bool,
 }
 
 struct FakePtyHost {
@@ -76,6 +77,7 @@ impl FakePtyHost {
                 scope_revoked: false,
                 competing_tui: false,
                 last_pid: 9000,
+                clear_screen_on_permission_key: false,
             }),
         }
     }
@@ -310,6 +312,11 @@ impl AgyHost for FakePtyHost {
         if let Some(SessionInputAction::Text { text }) = actions.first() {
             if text == "/exit" {
                 st.processes.retain(|p| p.process.pid != owned.pid);
+            } else if st.clear_screen_on_permission_key
+                && matches!(text.as_str(), "1" | "2" | "3")
+                && delivery == SessionInputDelivery::Applied
+            {
+                st.screen_bytes = b"> \n".to_vec();
             } else if delivery == SessionInputDelivery::Applied {
                 let mut content = fs::read_to_string(&st.hook_log).unwrap_or_default();
                 if let Ok(encoded) = serde_json::to_string(text) {
@@ -814,4 +821,265 @@ async fn sc02_indeterminate_partial_write_never_blind_replays_and_blocks_new_key
         Err(Refusal::Conflict)
     );
     assert_eq!(host.state.lock().await.writes.len(), 1);
+}
+
+#[tokio::test]
+async fn managed_pty_permission_workflow_registers_responds_and_enforces_fences() {
+    use nession_protocol::contracts::coding_agent::{
+        CodingAgentOperation, CodingAgentSessionRef, CommandEnvelope, PermissionOutcome,
+        PermissionRespondRequestV1, PermissionsRequestV1,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("antigravity-cli");
+    let cwd = dir.path().join("work");
+    let hook_log = dir.path().join("hooks.jsonl");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&cwd).unwrap();
+    fs::write(&hook_log, "").unwrap();
+
+    let host = Arc::new(FakePtyHost::new(root, cwd, hook_log));
+    let provider = Arc::new(AgyProvider::with_timeouts(host.clone(), test_timeouts()));
+    let service =
+        CodingAgentService::new("agent-1", vec![provider as Arc<dyn Provider>], host.clone())
+            .unwrap();
+
+    let session = SessionRef {
+        agent_id: "agent-1".into(),
+        session: "pty-perm".into(),
+    };
+    let auth = MutationAuthority {
+        caller: "agent-1",
+        session: &session,
+        instance: "inst-1",
+    };
+    let wire_session = CodingAgentSessionRef {
+        agent_id: "agent-1".into(),
+        session: "pty-perm".into(),
+        session_instance_id: Some("inst-1".into()),
+    };
+
+    let rt_ref = match service
+        .enter(
+            &auth,
+            &EnterTarget {
+                session: session.clone(),
+                expected_session_instance_id: "inst-1".into(),
+                provider_id: AGY_PROVIDER_ID.into(),
+                mode: EnterMode::New,
+                control_transport: None,
+            },
+            "req-enter-perm",
+        )
+        .await
+        .unwrap()
+    {
+        EnterOutcome::Entered { runtime_ref, .. } => *runtime_ref,
+        other => panic!("unexpected enter outcome: {other:?}"),
+    };
+
+    let _ = rt_ref;
+    let perm_req = PermissionsRequestV1 {
+        contract_version: 1,
+        agent_id: "agent-1".into(),
+        session_ref: wire_session.clone(),
+        provider_id: Some(AGY_PROVIDER_ID.into()),
+        runtime_generation: None,
+        conversation_ref: None,
+        include_resolved: true,
+    };
+    let make_env = |req_id: &str, perm_ref: &str, rev: Option<u64>| CommandEnvelope {
+        request_id: req_id.into(),
+        operation: CodingAgentOperation::PermissionRespond,
+        session_ref: wire_session.clone(),
+        expected_session_instance_id: "inst-1".into(),
+        provider_id: AGY_PROVIDER_ID.into(),
+        expected_runtime_generation: Some(1),
+        expected_conversation_ref: None,
+        expected_turn_ref: None,
+        expected_permission_ref: Some(perm_ref.into()),
+        expected_revision: rev,
+    };
+
+    // 1. Startup auth/trust prompts stay distinct and produce ZERO permission requests.
+    host.state.lock().await.screen_bytes = b"Do you trust this workspace?\nTrust".to_vec();
+    let startup = service
+        .permissions_v1(&perm_req, Some("inst-1"))
+        .await
+        .unwrap();
+    assert!(startup.items.is_empty());
+
+    // 2. Ambiguous prompt exposes read_only_fallback=true with empty choices and ZERO writes.
+    host.state.lock().await.screen_bytes = b"Approve this action? (y/n)".to_vec();
+    let ambig = service
+        .permissions_v1(&perm_req, Some("inst-1"))
+        .await
+        .unwrap();
+    assert_eq!(ambig.items.len(), 1);
+    assert!(ambig.items[0].read_only_fallback);
+    assert!(ambig.items[0].choices.is_empty());
+    let ambig_resp = service
+        .permission_respond_v1(
+            &auth,
+            &PermissionRespondRequestV1 {
+                contract_version: 1,
+                agent_id: "agent-1".into(),
+                envelope: make_env(
+                    "req-ambig",
+                    &ambig.items[0].permission_ref,
+                    Some(ambig.items[0].revision),
+                ),
+                permission_ref: ambig.items[0].permission_ref.clone(),
+                choice_id: "allow_once".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(ambig_resp.error.is_some());
+    assert!(host.state.lock().await.writes.is_empty());
+
+    // 3. Recognized prompt -> held lease refuses with ZERO writes.
+    {
+        let mut st = host.state.lock().await;
+        st.screen_bytes = b"Run cargo test\n[1] allow once  [2] deny".to_vec();
+        st.next_delivery = SessionInputDelivery::Refused;
+        st.clear_screen_on_permission_key = true;
+    }
+    let rec = service
+        .permissions_v1(&perm_req, Some("inst-1"))
+        .await
+        .unwrap();
+    let pending_item = rec
+        .items
+        .iter()
+        .find(|i| i.outcome == PermissionOutcome::Pending && !i.read_only_fallback)
+        .expect("recognized pending permission");
+    assert_eq!(pending_item.choices.len(), 2);
+
+    let lease_resp = service
+        .permission_respond_v1(
+            &auth,
+            &PermissionRespondRequestV1 {
+                contract_version: 1,
+                agent_id: "agent-1".into(),
+                envelope: make_env(
+                    "req-lease-held",
+                    &pending_item.permission_ref,
+                    Some(pending_item.revision),
+                ),
+                permission_ref: pending_item.permission_ref.clone(),
+                choice_id: "allow_once".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(lease_resp.error.is_some());
+    assert!(host.state.lock().await.writes.is_empty());
+
+    // 4. Fingerprint drift before reply refuses with ZERO writes.
+    {
+        let mut st = host.state.lock().await;
+        st.next_delivery = SessionInputDelivery::Applied;
+        st.screen_bytes = b"Run cargo clippy\n[1] allow once  [2] deny".to_vec();
+    }
+    let drift_resp = service
+        .permission_respond_v1(
+            &auth,
+            &PermissionRespondRequestV1 {
+                contract_version: 1,
+                agent_id: "agent-1".into(),
+                envelope: make_env(
+                    "req-fp-drift",
+                    &pending_item.permission_ref,
+                    Some(pending_item.revision),
+                ),
+                permission_ref: pending_item.permission_ref.clone(),
+                choice_id: "allow_once".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(drift_resp.error.is_some());
+    assert!(host.state.lock().await.writes.is_empty());
+
+    // 5. Re-query current prompt -> reply succeeds under lease and converges to Approved.
+    let refreshed = service
+        .permissions_v1(&perm_req, Some("inst-1"))
+        .await
+        .unwrap();
+    let current_item = refreshed
+        .items
+        .iter()
+        .find(|i| i.outcome == PermissionOutcome::Pending && !i.read_only_fallback)
+        .expect("refreshed recognized permission");
+    let ok_resp = service
+        .permission_respond_v1(
+            &auth,
+            &PermissionRespondRequestV1 {
+                contract_version: 1,
+                agent_id: "agent-1".into(),
+                envelope: make_env(
+                    "req-approve-pty",
+                    &current_item.permission_ref,
+                    Some(current_item.revision),
+                ),
+                permission_ref: current_item.permission_ref.clone(),
+                choice_id: "allow_once".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        ok_resp.error.is_none(),
+        "unexpected error: {:?}",
+        ok_resp.error
+    );
+    assert_eq!(
+        ok_resp.permission.as_ref().map(|p| p.outcome),
+        Some(PermissionOutcome::Resolved)
+    );
+    assert_eq!(
+        ok_resp
+            .permission
+            .as_ref()
+            .and_then(|p| p.resolved_choice_id.as_deref()),
+        Some("allow_once")
+    );
+    assert_eq!(host.state.lock().await.writes.len(), 1);
+    assert_eq!(
+        host.state.lock().await.writes[0][0],
+        SessionInputAction::Text { text: "1".into() }
+    );
+
+    // 6. External manual Terminal resolution clears a pending permission cleanly on next sync.
+    host.state.lock().await.screen_bytes = b"Run rm -rf target\n[1] allow once  [2] deny".to_vec();
+    let second = service
+        .permissions_v1(&perm_req, Some("inst-1"))
+        .await
+        .unwrap();
+    let second_ref = second
+        .items
+        .iter()
+        .find(|i| i.outcome == PermissionOutcome::Pending)
+        .expect("second pending permission")
+        .permission_ref
+        .clone();
+    host.state.lock().await.screen_bytes = b"> \n".to_vec();
+    let after_clear = service
+        .permissions_v1(
+            &PermissionsRequestV1 {
+                include_resolved: false,
+                ..perm_req
+            },
+            Some("inst-1"),
+        )
+        .await
+        .unwrap();
+    assert!(
+        after_clear
+            .items
+            .iter()
+            .all(|i| i.permission_ref != second_ref),
+        "externally resolved prompt must clear from pending permissions"
+    );
 }

@@ -17,11 +17,13 @@ function AttentionQueueRow({
   selected,
   experience,
   onSelect,
+  onSelectAttention,
 }: {
   item: NeedsAttentionQueueItem;
   selected: boolean;
   experience: 'web' | 'app';
   onSelect: (session: Session) => void;
+  onSelectAttention?: (item: NeedsAttentionQueueItem) => void;
 }) {
   const entry = useSessionMetadata(item.session.session_id);
   const displayTitle = metadataDisplayTitle(
@@ -50,7 +52,7 @@ function AttentionQueueRow({
       data-urgent={item.urgent ? 'true' : 'false'}
       data-acknowledged={item.allAcknowledged ? 'true' : 'false'}
       aria-current={selected ? 'true' : undefined}
-      onClick={() => onSelect(item.session)}
+      onClick={() => (onSelectAttention ? onSelectAttention(item) : onSelect(item.session))}
       className={cn(
         'flex w-full min-w-0 items-start gap-[var(--nession-shell-space-2)] rounded-[var(--nession-shell-session-row-radius)] px-[var(--nession-shell-space-2)] py-[var(--nession-shell-space-1)] text-left transition-colors',
         isApp
@@ -124,6 +126,7 @@ export function NeedsAttentionSection({
   experience,
   toggleRef,
   onSelect,
+  onSelectAttention,
 }: {
   visible: boolean;
   items: readonly NeedsAttentionQueueItem[];
@@ -134,11 +137,13 @@ export function NeedsAttentionSection({
   experience: 'web' | 'app';
   toggleRef?: RefObject<HTMLButtonElement | null>;
   onSelect: (session: Session) => void;
+  onSelectAttention?: (item: NeedsAttentionQueueItem) => void;
 }) {
   if (!visible) {
     return null;
   }
   const isApp = experience === 'app';
+  const totalRequests = items.reduce((sum, item) => sum + item.requestCount, 0);
 
   return (
     <section
@@ -170,6 +175,8 @@ export function NeedsAttentionSection({
         <span className="min-w-0 flex-1 truncate">Needs attention</span>
         <span
           data-testid="needs-attention-count"
+          data-session-count={items.length}
+          data-request-count={totalRequests}
           className={cn(
             'shrink-0 tabular-nums',
             items.length > 0 ? 'text-warning' : 'text-muted-foreground',
@@ -215,6 +222,7 @@ export function NeedsAttentionSection({
                 selected={selectedId === item.session.session_id}
                 experience={experience}
                 onSelect={onSelect}
+                onSelectAttention={onSelectAttention}
               />
             ))
           )}

@@ -33,11 +33,12 @@ use chrono::Utc;
 use nession_coding_agent::{
     Binding, CancelOutcome, CancelTarget, ConversationRef, DeliveryGuarantee, Discovery, EnterMode,
     EnterOutcome, EnterTarget, ExitOutcome, Freshness, GuardedRuntime, HistoryScope,
-    HistorySnapshot, MessageSnapshot, ObservationSource, ProcessPresence, Provider,
-    ProviderDescriptor, PtyScreenState, PtyTransport, RecoveryHint, Refusal, RuntimeActivity,
-    RuntimeControlMode, RuntimeControlOperation, RuntimeControlTransport, RuntimeObservation,
-    RuntimeRef, SessionRef, SubmitOutcome,
+    HistorySnapshot, MessageSnapshot, NativePermissionResponseOutcome, NativePermissionSnapshot,
+    ObservationSource, ProcessPresence, Provider, ProviderDescriptor, PtyScreenState, PtyTransport,
+    RecoveryHint, Refusal, RuntimeActivity, RuntimeControlMode, RuntimeControlOperation,
+    RuntimeControlTransport, RuntimeObservation, RuntimeRef, SessionRef, SubmitOutcome,
 };
+use nession_protocol::contracts::coding_agent::{PermissionChoice, PermissionDecisionKind};
 use nession_protocol::contracts::session::v1::{SessionInputAction, SessionInputDelivery};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -2767,5 +2768,188 @@ impl Provider for AgyProvider {
             }
             Err(other) => Err(other),
         }
+    }
+
+    async fn pending_permissions(
+        &self,
+        session: &SessionRef,
+    ) -> Result<Vec<NativePermissionSnapshot>, Refusal> {
+        enum PermissionSlot {
+            Acp(Arc<ManagedAcpRuntime>),
+            Pty(Arc<ManagedPtyRuntime>),
+        }
+
+        let slot = {
+            let guard = self.slots.lock().await;
+            match guard.get(&session.session) {
+                Some(SessionRuntimeSlot::ReadyAcp(rt))
+                    if rt.context.session == *session && rt.client.is_alive() =>
+                {
+                    PermissionSlot::Acp(Arc::clone(rt))
+                }
+                Some(SessionRuntimeSlot::ManagedPty(rt)) if rt.session == *session => {
+                    PermissionSlot::Pty(Arc::clone(rt))
+                }
+                _ => return Ok(Vec::new()),
+            }
+        };
+
+        let runtime = match slot {
+            PermissionSlot::Acp(rt) => rt,
+            PermissionSlot::Pty(rt) => {
+                if self.verify_managed_pty_live(&rt).await.is_err() {
+                    return Ok(Vec::new());
+                }
+                let target = GuardedRuntime {
+                    runtime_ref: rt.runtime_ref.clone(),
+                    expected_conversation_ref: rt.current_conv().await,
+                };
+                let driver = self.build_pty_driver(&rt, false)?;
+                let snap = driver
+                    .observe_permission_snapshot(&target, &rt.owned.pane_id, None)
+                    .await?;
+                return Ok(snap.into_iter().collect());
+            }
+        };
+
+        let live = runtime.client.live_state().await;
+        let Some(pending) = live.pending_permission else {
+            return Ok(Vec::new());
+        };
+        let rpc_id_json =
+            serde_json::to_string(&pending.rpc_id).map_err(|_| Refusal::BackendError)?;
+        let choices: Vec<PermissionChoice> = pending
+            .options
+            .iter()
+            .map(|opt| {
+                let kind_lower = opt.kind.as_deref().unwrap_or("").to_ascii_lowercase();
+                let id_lower = opt.option_id.to_ascii_lowercase();
+                let decision_kind = if kind_lower.contains("allow_always")
+                    || id_lower.contains("allow_always")
+                {
+                    PermissionDecisionKind::AllowAlways
+                } else if kind_lower.contains("allow_session") || id_lower.contains("allow_session")
+                {
+                    PermissionDecisionKind::AllowSession
+                } else if kind_lower.contains("allow") || id_lower.contains("allow") {
+                    PermissionDecisionKind::AllowOnce
+                } else if kind_lower.contains("abort") || id_lower.contains("abort") {
+                    PermissionDecisionKind::Abort
+                } else if kind_lower.contains("reject")
+                    || kind_lower.contains("deny")
+                    || id_lower.contains("reject")
+                    || id_lower.contains("deny")
+                {
+                    PermissionDecisionKind::Deny
+                } else {
+                    PermissionDecisionKind::Other
+                };
+                PermissionChoice {
+                    choice_id: opt.option_id.clone(),
+                    label: opt.name.clone().unwrap_or_else(|| opt.option_id.clone()),
+                    decision_kind,
+                    is_destructive: decision_kind == PermissionDecisionKind::AllowAlways,
+                }
+            })
+            .collect();
+        let has_choices = !choices.is_empty();
+        Ok(vec![NativePermissionSnapshot {
+            native_key: format!("acp:{rpc_id_json}"),
+            runtime_instance_id: runtime.runtime_ref.runtime_instance_id.clone(),
+            conversation_ref: Some(runtime.conversation_ref.clone()),
+            turn_ref: live.native_turn_ref,
+            action_kind: if has_choices {
+                pending.action_kind
+            } else {
+                "headless_permission_unavailable".to_string()
+            },
+            action_description: pending
+                .summary
+                .clone()
+                .unwrap_or_else(|| "AGY ACP permission required".to_string()),
+            parameters: pending.parameters,
+            choices,
+            created_at_ms: pending.created_at_ms,
+            expires_at_ms: None,
+            read_only_fallback: !has_choices,
+            native_detail_summary: if has_choices {
+                None
+            } else {
+                Some(
+                    "ACP permission request offered no structured choices and has no interactive terminal; cancel or recover."
+                        .to_string(),
+                )
+            },
+            has_interactive_terminal: false,
+        }])
+    }
+
+    async fn respond_permission(
+        &self,
+        target: &GuardedRuntime,
+        native_key: &str,
+        choice_id: &str,
+    ) -> Result<NativePermissionResponseOutcome, Refusal> {
+        if target.runtime_ref.provider_id != AGY_PROVIDER_ID {
+            return Err(Refusal::InvalidArgument);
+        }
+        if let Some(raw_rpc_id) = native_key.strip_prefix("acp:") {
+            let expected_rpc_id: Value =
+                serde_json::from_str(raw_rpc_id).map_err(|_| Refusal::InvalidArgument)?;
+            let session = &target.runtime_ref.target;
+            let runtime = {
+                let guard = self.slots.lock().await;
+                match guard.get(&session.session) {
+                    Some(SessionRuntimeSlot::ReadyAcp(rt)) => Arc::clone(rt),
+                    _ => return Err(Refusal::Unsupported),
+                }
+            };
+            if runtime.runtime_ref != target.runtime_ref {
+                return Err(Refusal::Conflict);
+            }
+            if target.expected_conversation_ref.as_ref() != Some(&runtime.conversation_ref) {
+                return Err(Refusal::Conflict);
+            }
+            return runtime
+                .client
+                .respond_permission_choice(&expected_rpc_id, choice_id)
+                .await;
+        }
+        if let Some(rest) = native_key.strip_prefix("pty:") {
+            let Some((pane_id, expected_fp)) = rest.split_once(':') else {
+                return Err(Refusal::InvalidArgument);
+            };
+            if pane_id.is_empty() || expected_fp.is_empty() {
+                return Err(Refusal::InvalidArgument);
+            }
+            let session = &target.runtime_ref.target;
+            let rt = {
+                let guard = self.slots.lock().await;
+                match guard.get(&session.session) {
+                    Some(SessionRuntimeSlot::ManagedPty(rt)) => Arc::clone(rt),
+                    _ => return Err(Refusal::Unsupported),
+                }
+            };
+            if rt.runtime_ref != target.runtime_ref || rt.owned.pane_id != pane_id {
+                return Err(Refusal::Conflict);
+            }
+            // Re-authorize scope and verify owned PTY identity before any write.
+            let _ = self.host.history_root(&rt.scope).await?;
+            let _ = self.verify_managed_pty_live(&rt).await?;
+            let expected_bound = rt.confirmed_conv.lock().await.clone();
+            if expected_bound.is_some()
+                && target.expected_conversation_ref.as_ref() != expected_bound.as_ref()
+            {
+                return Err(Refusal::Conflict);
+            }
+            if expected_bound.is_none() && target.expected_conversation_ref.is_some() {
+                return Err(Refusal::Conflict);
+            }
+            let driver = self.build_pty_driver(&rt, false)?;
+            return driver
+                .respond_permission_under_lease(target, pane_id, expected_fp, choice_id, None)
+                .await;
+        }
+        Err(Refusal::InvalidArgument)
     }
 }

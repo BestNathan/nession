@@ -114,6 +114,8 @@ function makeFakeBackend() {
   let epoch = 'ep-1';
   let requireReset = false;
   let failNextSubmit = false;
+  let failNextPermissionMode: 'none' | 'indeterminate' | 'throw' = 'none';
+  let lastPermissionReqId: string | null = null;
   let hasOlder = false;
   const historicRef = {
     scope: CONV_REF.scope,
@@ -223,6 +225,82 @@ function makeFakeBackend() {
     older_cursor: hasOlder ? 'older-cursor-1' : null,
     reset_reason: requireReset ? 'cursor_expired' : null,
   });
+
+  const makePermissionReceipt = (requestId: string, executionOutcome: string, extra: Record<string, unknown> = {}) => ({
+    request_id: requestId,
+    idempotency_key: 'perm-idem-1',
+    payload_fingerprint: 'fp',
+    operation: 'permission_respond',
+    session_ref: { agent_id: 'agent-1', session: 'claude-refactor', session_instance_id: 'inst-1' },
+    session_instance_id: 'inst-1',
+    transport_ack: 'admitted',
+    native_submit: executionOutcome === 'unknown' ? 'unknown' : 'accepted',
+    execution_outcome: executionOutcome,
+    replayed: false,
+    reconciled: false,
+    recorded_at_ms: 1000,
+    ...extra,
+  });
+
+  const handlePermissionRespond = (payload: Record<string, unknown> | undefined) => {
+    callCounts.permissionRespond += 1;
+    const env = payload?.envelope as { request_id?: string } | undefined;
+    lastPermissionReqId = env?.request_id ?? 'perm-req-1';
+    if (failNextPermissionMode === 'throw') {
+      failNextPermissionMode = 'none';
+      throw new Error('WebSocket disconnected during permission response');
+    }
+    if (failNextPermissionMode === 'indeterminate') {
+      failNextPermissionMode = 'none';
+      permissions = permissions.map((perm) => ({ ...perm, revision: perm.revision + 1, outcome: 'unknown' }));
+      return {
+        contract_version: 1,
+        already_resolved: false,
+        permission: permissions[0],
+        receipt: makePermissionReceipt(lastPermissionReqId, 'unknown'),
+        error: {
+          code: 'indeterminate',
+          message: 'Permission decision outcome is unknown; reconcile before retrying.',
+          retryable: false,
+          receipt_id: lastPermissionReqId,
+        },
+      };
+    }
+    permissions = permissions.map((perm) => ({ ...perm, revision: perm.revision + 1, outcome: 'resolved', resolved_choice_id: 'allow_once' }));
+    return {
+      contract_version: 1,
+      already_resolved: false,
+      permission: permissions[0],
+      receipt: makePermissionReceipt(lastPermissionReqId, 'succeeded'),
+    };
+  };
+
+  const handleReceiptLookup = (payload: Record<string, unknown> | undefined) => {
+    callCounts.receipt += 1;
+    const reqId = String(payload?.operation_request_id ?? 'req-1');
+    if (lastPermissionReqId && reqId === lastPermissionReqId) {
+      permissions = permissions.map((perm) => ({ ...perm, revision: perm.revision + 1, outcome: 'resolved', resolved_choice_id: 'allow_once' }));
+      return { contract_version: 1, found: true, receipt: makePermissionReceipt(reqId, 'succeeded', { reconciled: true }) };
+    }
+    return {
+      contract_version: 1,
+      found: true,
+      receipt: {
+        request_id: 'req-1',
+        idempotency_key: 'idem-1',
+        payload_fingerprint: 'fp',
+        operation: 'submit_text',
+        session_ref: { agent_id: 'agent-1', session: 'claude-refactor', session_instance_id: 'inst-1' },
+        session_instance_id: 'inst-1',
+        transport_ack: 'admitted',
+        native_submit: 'accepted',
+        execution_outcome: 'pending',
+        replayed: false,
+        reconciled: true,
+        recorded_at_ms: 1000,
+      },
+    };
+  };
 
   const surface: PluginSurface = {
     get connectionState() {
@@ -394,53 +472,10 @@ function makeFakeBackend() {
         } as T;
       }
       if (wire === permissionRespondV1.WIRE) {
-        callCounts.permissionRespond += 1;
-        permissions = permissions.map((perm) => ({
-          ...perm,
-          revision: perm.revision + 1,
-          outcome: 'resolved',
-          resolved_choice_id: 'allow_once',
-        }));
-        return {
-          contract_version: 1,
-          already_resolved: false,
-          permission: permissions[0],
-          receipt: {
-            request_id: 'perm-req-1',
-            idempotency_key: 'perm-idem-1',
-            payload_fingerprint: 'fp',
-            operation: 'permission_respond',
-            session_ref: { agent_id: 'agent-1', session: 'claude-refactor', session_instance_id: 'inst-1' },
-            session_instance_id: 'inst-1',
-            transport_ack: 'admitted',
-            native_submit: 'accepted',
-            execution_outcome: 'succeeded',
-            replayed: false,
-            reconciled: false,
-            recorded_at_ms: 1000,
-          },
-        } as T;
+        return handlePermissionRespond(payload) as T;
       }
       if (wire === receiptV1.WIRE) {
-        callCounts.receipt += 1;
-        return {
-          contract_version: 1,
-          found: true,
-          receipt: {
-            request_id: 'req-1',
-            idempotency_key: 'idem-1',
-            payload_fingerprint: 'fp',
-            operation: 'submit_text',
-            session_ref: { agent_id: 'agent-1', session: 'claude-refactor', session_instance_id: 'inst-1' },
-            session_instance_id: 'inst-1',
-            transport_ack: 'admitted',
-            native_submit: 'accepted',
-            execution_outcome: 'pending',
-            replayed: false,
-            reconciled: true,
-            recorded_at_ms: 1000,
-          },
-        } as T;
+        return handleReceiptLookup(payload) as T;
       }
       throw new Error(`Unhandled wire: ${wire}`);
     },
@@ -503,6 +538,12 @@ function makeFakeBackend() {
     },
     failNextSubmitWithDisconnect() {
       failNextSubmit = true;
+    },
+    failNextPermissionIndeterminate() {
+      failNextPermissionMode = 'indeterminate';
+    },
+    failNextPermissionThrow() {
+      failNextPermissionMode = 'throw';
     },
     triggerEpochReset() {
       epoch = 'ep-2';
@@ -780,6 +821,212 @@ describe('NativeCodingAgentWorkspace integration', () => {
         expect(backend.callCounts.receipt).toBeGreaterThanOrEqual(1);
       });
       expect(backend.callCounts.submit).toBe(1);
+    } finally {
+      backend.uninstall();
+    }
+  });
+
+  it('focuses targeted permission card and hides Return to Terminal for headless unavailable fallback (#5755)', async () => {
+    const backend = makeFakeBackend();
+    backend.setPermission({
+      permission_ref: 'perm-headless-5755',
+      session_ref: { agent_id: 'agent-1', session: 'claude-refactor', session_instance_id: 'inst-1' },
+      session_instance_id: 'inst-1',
+      runtime_generation: 1,
+      conversation_ref: CONV_REF,
+      provider_id: 'agy',
+      action_kind: 'headless_permission_unavailable',
+      action_description: 'Permission approval unavailable for headless runtime',
+      parameters: [
+        {
+          key: 'path',
+          value_preview: '/Users/dev/very/long/path/to/a/file/that/must/wrap/cleanly.rs',
+          value_kind: 'path',
+          truncated: false,
+          redacted: false,
+        },
+      ],
+      choices: [],
+      revision: 1,
+      created_at_ms: 1000,
+      outcome: 'pending',
+      read_only_fallback: true,
+      native_detail_summary: 'No interactive terminal attached.',
+    });
+    const onFocusConsumed = vi.fn();
+    try {
+      render(
+        <NativeCodingAgentWorkspace
+          ctx={{
+            ...makeCtx('web'),
+            focus: { capabilityId: 'coding-agent', resourceId: 'perm-headless-5755' },
+            onFocusConsumed,
+            onReturnToTerminal: vi.fn(),
+          }}
+        />,
+      );
+      const card = await screen.findByTestId('native-permission-card');
+      expect(card).toHaveAttribute('data-permission-ref', 'perm-headless-5755');
+      expect(screen.queryByTestId('native-permission-return-terminal')).not.toBeInTheDocument();
+      expect(screen.getByTestId('native-permission-readonly-note')).toHaveTextContent(
+        'No interactive terminal',
+      );
+      await waitFor(() => {
+        expect(onFocusConsumed).toHaveBeenCalledTimes(1);
+      });
+    } finally {
+      backend.uninstall();
+    }
+  });
+
+  it('reconciles indeterminate permission responses without re-sending and supports cancel recovery (#5755)', async () => {
+    const backend = makeFakeBackend();
+    backend.failNextPermissionIndeterminate();
+    backend.setPermission({
+      permission_ref: 'perm-indet-5755',
+      session_ref: { agent_id: 'agent-1', session: 'claude-refactor', session_instance_id: 'inst-1' },
+      session_instance_id: 'inst-1',
+      runtime_generation: 1,
+      conversation_ref: CONV_REF,
+      provider_id: 'agy',
+      action_kind: 'command',
+      action_description: 'Run targeted check',
+      parameters: [{ key: 'command', value_preview: 'cargo check', value_kind: 'command', truncated: false, redacted: false }],
+      choices: [
+        { choice_id: 'allow_once', label: 'Allow once', decision_kind: 'allow_once', is_destructive: false },
+        { choice_id: 'deny', label: 'Deny', decision_kind: 'deny', is_destructive: false },
+      ],
+      revision: 1,
+      created_at_ms: 1000,
+      outcome: 'pending',
+      read_only_fallback: false,
+    });
+    try {
+      render(<NativeCodingAgentWorkspace ctx={makeCtx('web')} />);
+      const allowBtn = await screen.findByTestId('native-permission-choice-allow_once');
+      fireEvent.click(allowBtn);
+      await waitFor(() => {
+        expect(screen.getByTestId('native-permission-status')).toHaveTextContent('Outcome unknown');
+        expect(screen.getByTestId('native-permission-unknown-note')).toBeInTheDocument();
+      });
+      const reconcileBtn = screen.getByTestId('native-permission-reconcile');
+      fireEvent.click(reconcileBtn);
+      await waitFor(() => {
+        expect(screen.getByTestId('native-permission-status')).toHaveTextContent('Resolved');
+      });
+      expect(backend.callCounts.permissionRespond).toBe(1);
+      expect(backend.callCounts.receipt).toBeGreaterThanOrEqual(1);
+    } finally {
+      backend.uninstall();
+    }
+  });
+
+  it('shows Terminal return for read-only fallback, Cancel turn for headless unavailable, and Refresh when blocked (#5755)', async () => {
+    const backend = makeFakeBackend();
+    const onReturnToTerminal = vi.fn();
+    backend.setPermission({
+      permission_ref: 'perm-pty-fb-5755',
+      session_ref: { agent_id: 'agent-1', session: 'claude-refactor', session_instance_id: 'inst-1' },
+      session_instance_id: 'inst-1',
+      runtime_generation: 1,
+      conversation_ref: CONV_REF,
+      provider_id: 'codex',
+      action_kind: 'native_terminal_prompt',
+      action_description: 'Resolve in terminal',
+      parameters: [{ key: 'path', value_preview: '/tmp/a/b/c.rs', value_kind: 'path', truncated: false, redacted: false }],
+      choices: [],
+      revision: 1,
+      created_at_ms: 1000,
+      outcome: 'pending',
+      read_only_fallback: true,
+    });
+    try {
+      const { unmount } = render(<NativeCodingAgentWorkspace ctx={makeCtx('web', onReturnToTerminal)} />);
+      const termBtn = await screen.findByTestId('native-permission-return-terminal');
+      fireEvent.click(termBtn);
+      expect(onReturnToTerminal).toHaveBeenCalledTimes(1);
+      const detailsToggle = screen.getByText(/Details/i);
+      fireEvent.click(detailsToggle);
+      unmount();
+      clearNativeWorkspaceCache();
+
+      backend.setPermission({
+        permission_ref: 'perm-headless-cancel-5755',
+        session_ref: { agent_id: 'agent-1', session: 'claude-refactor', session_instance_id: 'inst-1' },
+        session_instance_id: 'inst-1',
+        runtime_generation: 1,
+        conversation_ref: CONV_REF,
+        provider_id: 'agy',
+        action_kind: 'headless_permission_unavailable',
+        action_description: 'No terminal attached',
+        parameters: [],
+        choices: [],
+        revision: 1,
+        created_at_ms: 1000,
+        outcome: 'pending',
+        read_only_fallback: true,
+      });
+      const first = render(<NativeCodingAgentWorkspace ctx={makeCtx('web', onReturnToTerminal)} />);
+      const cancelBtn = await screen.findByTestId('native-permission-cancel-turn');
+      fireEvent.click(cancelBtn);
+      await waitFor(() => {
+        expect(backend.callCounts.cancel).toBe(1);
+      });
+      first.unmount();
+      clearNativeWorkspaceCache();
+
+      backend.revokeControl();
+      backend.setPermission({
+        permission_ref: 'perm-blocked-5755',
+        session_ref: { agent_id: 'agent-1', session: 'claude-refactor', session_instance_id: 'inst-1' },
+        session_instance_id: 'inst-1',
+        runtime_generation: 1,
+        conversation_ref: CONV_REF,
+        provider_id: 'claude-code',
+        action_kind: 'command',
+        action_description: 'Blocked command approval',
+        parameters: [],
+        choices: [{ choice_id: 'allow_once', label: 'Allow once', decision_kind: 'allow_once', is_destructive: false }],
+        revision: 1,
+        created_at_ms: 1000,
+        outcome: 'pending',
+        read_only_fallback: false,
+      });
+      render(<NativeCodingAgentWorkspace ctx={makeCtx('web', onReturnToTerminal)} />);
+      const refreshBtn = await screen.findByTestId('native-permission-refresh');
+      fireEvent.click(refreshBtn);
+    } finally {
+      backend.uninstall();
+    }
+  });
+
+  it('marks permission unknown when respond transport throws (#5755)', async () => {
+    const backend = makeFakeBackend();
+    backend.failNextPermissionThrow();
+    backend.setPermission({
+      permission_ref: 'perm-throw-5755',
+      session_ref: { agent_id: 'agent-1', session: 'claude-refactor', session_instance_id: 'inst-1' },
+      session_instance_id: 'inst-1',
+      runtime_generation: 1,
+      conversation_ref: CONV_REF,
+      provider_id: 'agy',
+      action_kind: 'command',
+      action_description: 'Thrown response test',
+      parameters: [],
+      choices: [{ choice_id: 'allow_once', label: 'Allow once', decision_kind: 'allow_once', is_destructive: false }],
+      revision: 1,
+      created_at_ms: 1000,
+      outcome: 'pending',
+      read_only_fallback: false,
+    });
+    try {
+      render(<NativeCodingAgentWorkspace ctx={makeCtx('web')} />);
+      const allowBtn = await screen.findByTestId('native-permission-choice-allow_once');
+      fireEvent.click(allowBtn);
+      await waitFor(() => {
+        expect(screen.getByTestId('native-permission-status')).toHaveTextContent('Outcome unknown');
+      });
+      expect(backend.callCounts.permissionRespond).toBe(1);
     } finally {
       backend.uninstall();
     }

@@ -3,21 +3,46 @@ import { describe, expect, it, vi } from 'vitest';
 import { AppLayout } from '@/app/experiences/app/AppLayout';
 import { EDGE_PLATFORM_GUARD_PX } from '@/app/experiences/app/gesture';
 import type { DomainState } from '@/product/session/model/domainState';
-import type { WorkspaceDepthControl } from '@/app/workspace/workspaceContext';
+import type { CapabilityFocus, WorkspaceDepthControl } from '@/app/workspace/workspaceContext';
+import type { NeedsAttentionQueueItem } from '@/product/session/model/sessionAttention';
 import type { Agent, Session } from '@/types';
 
 /**
  * The depth control the Workspace layer hands its capability. Captured through a
  * stubbed shell so a test can declare a push the way `FilesAppLayout` does.
  */
-const captured = vi.hoisted(() => ({ depth: null as WorkspaceDepthControl | null }));
+const captured = vi.hoisted(() => ({
+  depth: null as WorkspaceDepthControl | null,
+  focus: undefined as CapabilityFocus | undefined,
+  onFocusConsumed: undefined as (() => void) | undefined,
+  onSelectAttention: undefined as ((item: NeedsAttentionQueueItem) => void) | undefined,
+}));
 
 vi.mock('@/app/workspace/WorkspaceShell', () => ({
-  WorkspaceShell: ({ depth }: { depth?: WorkspaceDepthControl }) => {
+  WorkspaceShell: ({
+    depth,
+    ctx,
+  }: {
+    depth?: WorkspaceDepthControl;
+    ctx?: { focus?: CapabilityFocus; onFocusConsumed?: () => void };
+  }) => {
     captured.depth = depth ?? null;
+    captured.focus = ctx?.focus;
+    captured.onFocusConsumed = ctx?.onFocusConsumed;
     // Shell chrome, deliberately: the suppression is not about work surfaces —
     // it holds for chrome too, which is where the pre-#1081 route lived.
     return <div data-testid="stub-page-header" />;
+  },
+}));
+
+vi.mock('@/app/experiences/app/AppSessionsSurface', () => ({
+  AppSessionsSurface: ({
+    onSelectAttention,
+  }: {
+    onSelectAttention?: (item: NeedsAttentionQueueItem) => void;
+  }) => {
+    captured.onSelectAttention = onSelectAttention;
+    return <div data-testid="stub-sessions" />;
   },
 }));
 
@@ -148,5 +173,123 @@ describe('AppLayout — a pushed Workspace detail silences the shell pager (#108
     swipeRight(screen.getByTestId('stub-page-header'));
 
     expect(onLayerChange).toHaveBeenCalledWith('terminal');
+  });
+
+  it('routes approval attention items directly to coding-agent workspace focus and clears after apply (#5755)', () => {
+    const onLayerChange = vi.fn();
+    const onLayerSelect = vi.fn();
+    const onToolChange = vi.fn();
+    const unifiedAgent: Agent = {
+      ...agent,
+      protocols: {
+        provider: 'a1',
+        protocols: {
+          'agent.coding-agent.status': {
+            versions: [1, 2],
+            wire: ['agent.coding-agent.status.v2'],
+          },
+        },
+      },
+    };
+    const layoutProps = (layer: 'sessions' | 'workspace') => ({
+      layer,
+      onLayerChange,
+      sidebarProps: {
+        agents: [unifiedAgent],
+        filteredSessions: [sess],
+        totalSessionCount: 1,
+        staleAgents: [],
+        selectedId: sess.session_id,
+        clientSessionId: 'client-1',
+        connectionStatus: 'connected' as const,
+        domain,
+        loadingSessions: false,
+        searchQuery: '',
+        setSearchQuery: vi.fn(),
+        statusFilter: 'all' as const,
+        setStatusFilter: vi.fn(),
+        sortField: 'name' as const,
+        sortDirection: 'desc' as const,
+        toggleSort: vi.fn(),
+        isSearchActive: false,
+        onCreate: vi.fn(),
+        onRefresh: vi.fn(),
+        onConfigure: vi.fn(),
+        onKill: vi.fn(),
+      },
+      onLayerSelect,
+      mainShared: {
+        selectedSession: sess,
+        selectedAgent: unifiedAgent,
+        agents: [unifiedAgent],
+        domain,
+        tool: 'files' as const,
+        fileOps: null,
+        onSurfaceChange: vi.fn(),
+        onToolChange,
+      },
+      workspaceAvailable: true,
+    });
+    const { rerender } = render(<AppLayout {...layoutProps('sessions')} />);
+
+    const baseRequest = {
+      attention_ref: 'agy:perm:perm-1',
+      agent_id: 'a1',
+      session_id: sess.session_id,
+      instance_id: 'inst-1',
+      source: { kind: 'provider' as const, provider_id: 'agy', provenance: 'native' as const },
+      severity: 'urgent' as const,
+      title: 'Permission required',
+      summary: 'Allow write',
+      reference: 'perm-1',
+      revision: 1,
+      created_at_ms: 1000,
+      updated_at_ms: 1000,
+      status: 'pending' as const,
+    };
+    const makeItem = (reason: 'approval' | 'input', urgent: boolean): NeedsAttentionQueueItem => ({
+      session: sess,
+      agentLabel: 'devbox-01',
+      projectLabel: null,
+      status: {
+        lifecycle: 'active',
+        connectivity: 'online',
+        execution: 'waiting',
+        provider: 'agy',
+        providerLabel: 'Antigravity CLI',
+        openRequests: [{ ...baseRequest, reason }],
+        precedence: 'attention',
+      },
+      primaryRequest: { ...baseRequest, reason },
+      openRequests: [{ ...baseRequest, reason }],
+      requestCount: 1,
+      urgent,
+      oldestCreatedAtMs: 1000,
+      allAcknowledged: false,
+    });
+
+    act(() => {
+      captured.onSelectAttention?.(makeItem('approval', true));
+    });
+    expect(onLayerSelect).toHaveBeenCalledWith(sess);
+    expect(onToolChange).toHaveBeenCalledWith('coding-agent');
+    expect(onLayerChange).toHaveBeenCalledWith('workspace');
+
+    rerender(<AppLayout {...layoutProps('workspace')} />);
+    expect(captured.focus).toEqual({ capabilityId: 'coding-agent', resourceId: 'perm-1' });
+
+    act(() => {
+      captured.onFocusConsumed?.();
+    });
+    expect(captured.focus).toBeUndefined();
+
+    onToolChange.mockClear();
+    onLayerChange.mockClear();
+    rerender(<AppLayout {...layoutProps('sessions')} />);
+    act(() => {
+      captured.onSelectAttention?.(makeItem('input', false));
+    });
+    expect(onToolChange).not.toHaveBeenCalled();
+    expect(onLayerChange).not.toHaveBeenCalled();
   });
 });

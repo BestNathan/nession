@@ -10,6 +10,8 @@ import type { Surface } from '@/app/patterns/SessionHeader';
 import type { CapabilityId } from '@/product/capability';
 import type { FileOps } from '@/capabilities/files';
 import type { Agent, Session } from '@/types';
+import { agentSupportsUnifiedCodingAgent } from '@/capabilities/coding-agent';
+import type { NeedsAttentionQueueItem } from '@/product/session/model/sessionAttention';
 import type {
   CapabilityFocus,
   WorkspaceStackReport,
@@ -127,6 +129,25 @@ export function AppLayout(props: {
     [mainShared, onLayerChange],
   );
 
+  const handleSelectAttention = useCallback(
+    (item: NeedsAttentionQueueItem) => {
+      onLayerSelect(item.session);
+      const agent = mainShared.agents.find((a) => a.agent_id === item.session.agent_id);
+      if (
+        item.primaryRequest.reason === 'approval' &&
+        agentSupportsUnifiedCodingAgent(agent)
+      ) {
+        setIncomingWorkspaceFocus({
+          capabilityId: 'coding-agent',
+          resourceId: item.primaryRequest.reference ?? item.primaryRequest.attention_ref,
+        });
+        mainShared.onToolChange('coding-agent');
+        onLayerChange('workspace');
+      }
+    },
+    [onLayerSelect, mainShared, onLayerChange],
+  );
+
   return (
     <div
       ref={frameRef}
@@ -141,7 +162,11 @@ export function AppLayout(props: {
         sessions={
           agentDetail ?? projectDetail ?? (
             <div className="flex h-full min-h-0 flex-col">
-              <AppSessionsSurface {...sidebarProps} onSelect={onLayerSelect} />
+              <AppSessionsSurface
+                {...sidebarProps}
+                onSelect={onLayerSelect}
+                onSelectAttention={handleSelectAttention}
+              />
             </div>
           )
         }

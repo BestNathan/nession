@@ -10,6 +10,79 @@ import {
 } from '@/product/session/model/sessionAttention';
 import type { Agent, Session } from '@/types';
 
+type OpenAttentionRequest = NonNullable<
+  ReturnType<typeof sortAttentionRequestsForSession>[number]
+>;
+
+function AttentionRequestRow({
+  req,
+  isAcked,
+  isApp,
+  onOpenPermission,
+  onAcknowledge,
+}: {
+  req: OpenAttentionRequest;
+  isAcked: boolean;
+  isApp: boolean;
+  onOpenPermission?: (request: OpenAttentionRequest) => void;
+  onAcknowledge: (request: OpenAttentionRequest) => void;
+}) {
+  const reasonLabel = ATTENTION_REASON_LABELS[req.reason] ?? 'Attention required';
+  const ageLabel = formatRelativeTime(new Date(req.created_at_ms).toISOString());
+  const buttonHeight = isApp
+    ? 'min-h-[length:var(--nession-control-md)]'
+    : 'h-[length:var(--nession-control-sm)]';
+
+  return (
+    <div
+      data-testid="session-attention-request"
+      data-attention-ref={req.attention_ref}
+      className="flex items-start justify-between gap-[var(--nession-shell-space-2)] rounded-[var(--nession-radius-control)] border bg-background px-[var(--nession-shell-space-2)] py-[var(--nession-shell-space-1)]"
+    >
+      <div className="flex min-w-0 flex-1 flex-col">
+        <span className={cn('truncate', chromeSansRole('secondary'))}>
+          {req.severity === 'urgent' ? 'Urgent · ' : ''}
+          {req.title || reasonLabel}
+        </span>
+        <span className={cn('text-muted-foreground', chromeSansRole('caption'))}>
+          {reasonLabel} · {ageLabel} ·{' '}
+          {isAcked ? 'Acknowledged · still pending' : 'Pending'}
+        </span>
+        {req.summary ? (
+          <p className={cn('mt-[var(--nession-shell-space-1)] text-muted-foreground', chromeSansRole('metadata'))}>
+            {req.summary}
+          </p>
+        ) : null}
+      </div>
+      <div className="flex shrink-0 flex-wrap items-center gap-[var(--nession-shell-space-1)]">
+        {onOpenPermission && req.reason === 'approval' ? (
+          <Button
+            type="button"
+            variant="default"
+            size="sm"
+            data-testid={`attention-review-${req.attention_ref}`}
+            onClick={() => onOpenPermission(req)}
+            className={cn('shrink-0', buttonHeight, chromeSansRole('metadata'))}
+          >
+            Review
+          </Button>
+        ) : null}
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          data-testid={`attention-ack-${req.attention_ref}`}
+          disabled={isAcked}
+          onClick={() => onAcknowledge(req)}
+          className={cn('shrink-0', buttonHeight, chromeSansRole('metadata'))}
+        >
+          {isAcked ? 'Acknowledged' : 'Acknowledge'}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 /**
  * Non-blocking contextual strip rendered above the mounted Terminal when the
  * focused Session incarnation has open attention requests (#5658 SC-03, SC-04).
@@ -22,10 +95,12 @@ export function SessionAttentionBanner({
   session,
   agent,
   experience = 'web',
+  onOpenPermission,
 }: {
   session: Session | null;
   agent: Agent | undefined;
   experience?: 'web' | 'app';
+  onOpenPermission?: (request: OpenAttentionRequest) => void;
 }) {
   const {
     openAttentionBySession,
@@ -81,59 +156,21 @@ export function SessionAttentionBanner({
       </div>
 
       <div className="flex max-h-[var(--nession-shell-agents-panel-max-height)] flex-col gap-[var(--nession-shell-space-1)] overflow-y-auto">
-        {openRequests.map((req) => {
-          const isAcked =
-            req.status === 'acknowledged' ||
-            acknowledgedRefs.has(`${req.instance_id}:${req.attention_ref}`);
-          const reasonLabel =
-            ATTENTION_REASON_LABELS[req.reason] ?? 'Attention required';
-          const ageLabel = formatRelativeTime(
-            new Date(req.created_at_ms).toISOString(),
-          );
-          return (
-            <div
-              key={`${req.instance_id}:${req.attention_ref}`}
-              data-testid="session-attention-request"
-              data-attention-ref={req.attention_ref}
-              className="flex items-start justify-between gap-[var(--nession-shell-space-2)] rounded-[var(--nession-radius-control)] border bg-background px-[var(--nession-shell-space-2)] py-[var(--nession-shell-space-1)]"
-            >
-              <div className="flex min-w-0 flex-1 flex-col">
-                <span className={cn('truncate', chromeSansRole('secondary'))}>
-                  {req.severity === 'urgent' ? 'Urgent · ' : ''}
-                  {req.title || reasonLabel}
-                </span>
-                <span className={cn('text-muted-foreground', chromeSansRole('caption'))}>
-                  {reasonLabel} · {ageLabel} ·{' '}
-                  {isAcked ? 'Acknowledged · still pending' : 'Pending'}
-                </span>
-                {req.summary ? (
-                  <p className={cn('mt-[var(--nession-shell-space-1)] text-muted-foreground', chromeSansRole('metadata'))}>
-                    {req.summary}
-                  </p>
-                ) : null}
-              </div>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                data-testid={`attention-ack-${req.attention_ref}`}
-                disabled={isAcked}
-                onClick={() => {
-                  void acknowledgeRequest(req);
-                }}
-                className={cn(
-                  'shrink-0',
-                  isApp
-                    ? 'min-h-[length:var(--nession-control-md)]'
-                    : 'h-[length:var(--nession-control-sm)]',
-                  chromeSansRole('metadata'),
-                )}
-              >
-                {isAcked ? 'Acknowledged' : 'Acknowledge'}
-              </Button>
-            </div>
-          );
-        })}
+        {openRequests.map((req) => (
+          <AttentionRequestRow
+            key={`${req.instance_id}:${req.attention_ref}`}
+            req={req}
+            isAcked={
+              req.status === 'acknowledged' ||
+              acknowledgedRefs.has(`${req.instance_id}:${req.attention_ref}`)
+            }
+            isApp={isApp}
+            onOpenPermission={onOpenPermission}
+            onAcknowledge={(target) => {
+              void acknowledgeRequest(target);
+            }}
+          />
+        ))}
       </div>
     </section>
   );

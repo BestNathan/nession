@@ -499,7 +499,7 @@ impl Endpoint for ServiceEndpoint {
         &self,
         request: PermissionsRequestV1,
     ) -> Result<PermissionsResponseV1, Refusal> {
-        self.0.permissions_v1(&request, Some("inst-1"))
+        self.0.permissions_v1(&request, Some("inst-1")).await
     }
 
     async fn enter_v2(&self, request: EnterRequestV2) -> Result<EnterResponseV2, Refusal> {
@@ -1485,4 +1485,404 @@ async fn dispatch_all_13_unified_units_capabilities_fencing_receipts_and_permiss
         },
         EnterModeV2::New,
     );
+}
+
+#[tokio::test]
+async fn unified_native_permission_lifecycle_cas_replay_unknown_and_supersession() {
+    use crate::{DeliveryGuarantee, NativePermissionResponseOutcome, NativePermissionSnapshot};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex as StdMutex;
+
+    struct PermStubProvider {
+        obs: StdMutex<Discovery>,
+        pending: StdMutex<Vec<NativePermissionSnapshot>>,
+        respond_mode: StdMutex<NativePermissionResponseOutcome>,
+        respond_calls: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl Provider for PermStubProvider {
+        fn descriptor(&self) -> ProviderDescriptor {
+            ProviderDescriptor {
+                provider_id: "agy".into(),
+                display_name: "Antigravity CLI".into(),
+            }
+        }
+        async fn status(&self, _: &SessionRef) -> Result<Discovery, Refusal> {
+            Ok(self.obs.lock().unwrap().clone())
+        }
+        async fn enter(&self, _: &EnterTarget) -> Result<EnterOutcome, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+        async fn submit(&self, _: &GuardedRuntime, _: &str) -> SubmitOutcome {
+            SubmitOutcome::RefusedBeforeSend {
+                reason: Refusal::Unsupported,
+            }
+        }
+        async fn cancel(&self, _: &CancelTarget) -> Result<CancelOutcome, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+        async fn exit(&self, _: &GuardedRuntime) -> Result<ExitOutcome, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+        async fn conversations(&self, _: &HistoryScope) -> Result<HistorySnapshot, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+        async fn messages(&self, _: &ConversationRef) -> Result<MessageSnapshot, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+        async fn pending_permissions(
+            &self,
+            _: &SessionRef,
+        ) -> Result<Vec<NativePermissionSnapshot>, Refusal> {
+            Ok(self.pending.lock().unwrap().clone())
+        }
+        async fn respond_permission(
+            &self,
+            _: &GuardedRuntime,
+            _native_key: &str,
+            choice_id: &str,
+        ) -> Result<NativePermissionResponseOutcome, Refusal> {
+            self.respond_calls.fetch_add(1, Ordering::SeqCst);
+            let mode = self.respond_mode.lock().unwrap().clone();
+            if matches!(mode, NativePermissionResponseOutcome::Confirmed { .. }) {
+                self.pending.lock().unwrap().clear();
+                return Ok(NativePermissionResponseOutcome::Confirmed {
+                    resolved_choice_id: choice_id.to_string(),
+                });
+            }
+            Ok(mode)
+        }
+    }
+
+    let make_obs = |activity: RuntimeActivity, waiting_reason: Option<&str>| Discovery::Present {
+        observation: Box::new(RuntimeObservation {
+            runtime_ref: RuntimeRef {
+                target: SessionRef {
+                    agent_id: "agent-a".into(),
+                    session: "work".into(),
+                },
+                session_instance_id: "inst-1".into(),
+                runtime_instance_id: "rt-1".into(),
+                provider_id: "agy".into(),
+            },
+            process: ProcessPresence::Running,
+            activity,
+            waiting_reason: waiting_reason.map(str::to_string),
+            native_turn_ref: Some("turn-1".into()),
+            binding: Binding::Verified {
+                conversation_ref: ConversationRef {
+                    scope: HistoryScope {
+                        agent_id: "agent-a".into(),
+                        provider_id: "agy".into(),
+                        storage_scope_id: "scope-1".into(),
+                    },
+                    provider_conversation_id: "conv-1".into(),
+                },
+            },
+            observed_at: chrono::Utc::now(),
+            source: ObservationSource::Provider,
+            freshness: Freshness::Current,
+            control_mode: Some(RuntimeControlMode::NativeManaged),
+            recovery_hint: waiting_reason.map(|_| RecoveryHint::ResolvePermission),
+            control_transport: Some(RuntimeControlTransport::NativeAcp),
+            delivery_guarantee: Some(DeliveryGuarantee::NativeRpcAck),
+            binding_reason: None,
+            last_verified_conversation_ref: None,
+        }),
+    };
+
+    let stub = Arc::new(PermStubProvider {
+        obs: StdMutex::new(make_obs(
+            RuntimeActivity::Waiting,
+            Some("permission_required"),
+        )),
+        pending: StdMutex::new(Vec::new()),
+        respond_mode: StdMutex::new(NativePermissionResponseOutcome::Confirmed {
+            resolved_choice_id: "allow_once".into(),
+        }),
+        respond_calls: AtomicUsize::new(0),
+    });
+    let receipts = Arc::new(ReceiptStore::in_memory());
+    let service = Arc::new(
+        CodingAgentService::with_receipt_store(
+            "agent-a",
+            vec![stub.clone() as Arc<dyn Provider>],
+            Arc::new(FixedScopeResolver),
+            receipts,
+        )
+        .unwrap(),
+    );
+    let session = SessionRef {
+        agent_id: "agent-a".into(),
+        session: "work".into(),
+    };
+    let auth = MutationAuthority {
+        caller: "operator-1",
+        session: &session,
+        instance: "inst-1",
+    };
+
+    // 1. Headless waiting without structured options -> honest headless fallback.
+    let fb_list = service
+        .permissions_v1(
+            &PermissionsRequestV1 {
+                contract_version: 1,
+                agent_id: "agent-a".into(),
+                session_ref: CodingAgentSessionRef {
+                    agent_id: "agent-a".into(),
+                    session: "work".into(),
+                    session_instance_id: Some("inst-1".into()),
+                },
+                provider_id: Some("agy".into()),
+                runtime_generation: None,
+                conversation_ref: None,
+                include_resolved: false,
+            },
+            Some("inst-1"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(fb_list.items.len(), 1);
+    assert!(fb_list.items[0].read_only_fallback);
+    assert_eq!(
+        fb_list.items[0].action_kind,
+        "headless_permission_unavailable"
+    );
+
+    // 2. Structured request supersedes matching fallback; two distinct requests remain distinct.
+    *stub.pending.lock().unwrap() = vec![
+        NativePermissionSnapshot {
+            native_key: "acp:1".into(),
+            runtime_instance_id: "rt-1".into(),
+            conversation_ref: None,
+            turn_ref: Some("turn-1".into()),
+            action_kind: "execute".into(),
+            action_description: "Run cargo check".into(),
+            parameters: Vec::new(),
+            choices: vec![
+                PermissionChoice {
+                    choice_id: "allow_once".into(),
+                    label: "Allow once".into(),
+                    decision_kind: PermissionDecisionKind::AllowOnce,
+                    is_destructive: false,
+                },
+                PermissionChoice {
+                    choice_id: "deny".into(),
+                    label: "Deny".into(),
+                    decision_kind: PermissionDecisionKind::Deny,
+                    is_destructive: false,
+                },
+            ],
+            created_at_ms: 1000,
+            expires_at_ms: None,
+            read_only_fallback: false,
+            native_detail_summary: None,
+            has_interactive_terminal: false,
+        },
+        NativePermissionSnapshot {
+            native_key: "acp:2".into(),
+            runtime_instance_id: "rt-1".into(),
+            conversation_ref: None,
+            turn_ref: Some("turn-1".into()),
+            action_kind: "write_file".into(),
+            action_description: "Edit config".into(),
+            parameters: Vec::new(),
+            choices: vec![PermissionChoice {
+                choice_id: "deny".into(),
+                label: "Deny".into(),
+                decision_kind: PermissionDecisionKind::Deny,
+                is_destructive: false,
+            }],
+            created_at_ms: 1001,
+            expires_at_ms: None,
+            read_only_fallback: false,
+            native_detail_summary: None,
+            has_interactive_terminal: false,
+        },
+    ];
+
+    let list = service
+        .permissions_v1(
+            &PermissionsRequestV1 {
+                contract_version: 1,
+                agent_id: "agent-a".into(),
+                session_ref: CodingAgentSessionRef {
+                    agent_id: "agent-a".into(),
+                    session: "work".into(),
+                    session_instance_id: Some("inst-1".into()),
+                },
+                provider_id: Some("agy".into()),
+                runtime_generation: None,
+                conversation_ref: None,
+                include_resolved: false,
+            },
+            Some("inst-1"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(list.items.len(), 2);
+    assert!(list.items.iter().all(|p| !p.read_only_fallback));
+    let perm1 = list
+        .items
+        .iter()
+        .find(|p| p.action_kind == "execute")
+        .unwrap()
+        .clone();
+    let perm2 = list
+        .items
+        .iter()
+        .find(|p| p.action_kind == "write_file")
+        .unwrap()
+        .clone();
+
+    // 3. Invalid choice -> refused with zero provider calls.
+    let bad = service
+        .permission_respond_v1(
+            &auth,
+            &PermissionRespondRequestV1 {
+                contract_version: 1,
+                agent_id: "agent-a".into(),
+                envelope: make_envelope(
+                    "bad-choice",
+                    CodingAgentOperation::PermissionRespond,
+                    "agy",
+                    Some(perm1.runtime_generation),
+                    None,
+                    Some(perm1.revision),
+                ),
+                permission_ref: perm1.permission_ref.clone(),
+                choice_id: "invented_always".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        bad.error.as_ref().unwrap().code,
+        CodingAgentErrorCode::InvalidInput
+    );
+    assert_eq!(stub.respond_calls.load(Ordering::SeqCst), 0);
+
+    // 4. Winner responds once -> confirmed; replay returns same receipt with zero second write;
+    //    conflicting payload on same request_id refuses; loser with different request_id conflicts.
+    let win_req = PermissionRespondRequestV1 {
+        contract_version: 1,
+        agent_id: "agent-a".into(),
+        envelope: make_envelope(
+            "win-1",
+            CodingAgentOperation::PermissionRespond,
+            "agy",
+            Some(perm1.runtime_generation),
+            None,
+            Some(perm1.revision),
+        ),
+        permission_ref: perm1.permission_ref.clone(),
+        choice_id: "allow_once".into(),
+    };
+    let win = service
+        .permission_respond_v1(&auth, &win_req)
+        .await
+        .unwrap();
+    assert!(win.error.is_none());
+    assert_eq!(stub.respond_calls.load(Ordering::SeqCst), 1);
+
+    let replay = service
+        .permission_respond_v1(&auth, &win_req)
+        .await
+        .unwrap();
+    assert!(replay.receipt.replayed);
+    assert!(replay.error.is_none());
+    assert_eq!(stub.respond_calls.load(Ordering::SeqCst), 1);
+
+    let mut conflict_fp = win_req.clone();
+    conflict_fp.choice_id = "deny".into();
+    let bad_fp = service
+        .permission_respond_v1(&auth, &conflict_fp)
+        .await
+        .unwrap();
+    assert_eq!(
+        bad_fp.error.as_ref().unwrap().code,
+        CodingAgentErrorCode::Conflict
+    );
+    assert_eq!(stub.respond_calls.load(Ordering::SeqCst), 1);
+
+    // 5. Unknown/lost-ACK leaves permission Unknown and blocks retries until reconciled.
+    *stub.pending.lock().unwrap() = vec![NativePermissionSnapshot {
+        native_key: "acp:2".into(),
+        runtime_instance_id: "rt-1".into(),
+        conversation_ref: None,
+        turn_ref: Some("turn-1".into()),
+        action_kind: "write_file".into(),
+        action_description: "Edit config".into(),
+        parameters: Vec::new(),
+        choices: vec![PermissionChoice {
+            choice_id: "deny".into(),
+            label: "Deny".into(),
+            decision_kind: PermissionDecisionKind::Deny,
+            is_destructive: false,
+        }],
+        created_at_ms: 1001,
+        expires_at_ms: None,
+        read_only_fallback: false,
+        native_detail_summary: None,
+        has_interactive_terminal: false,
+    }];
+    *stub.respond_mode.lock().unwrap() = NativePermissionResponseOutcome::Unknown {
+        detail: "connection dropped after reply".into(),
+    };
+    let unk = service
+        .permission_respond_v1(
+            &auth,
+            &PermissionRespondRequestV1 {
+                contract_version: 1,
+                agent_id: "agent-a".into(),
+                envelope: make_envelope(
+                    "unk-2",
+                    CodingAgentOperation::PermissionRespond,
+                    "agy",
+                    Some(perm2.runtime_generation),
+                    None,
+                    Some(perm2.revision),
+                ),
+                permission_ref: perm2.permission_ref.clone(),
+                choice_id: "deny".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        unk.error.as_ref().unwrap().code,
+        CodingAgentErrorCode::Indeterminate
+    );
+    assert_eq!(
+        unk.permission.as_ref().unwrap().outcome,
+        PermissionOutcome::Unknown
+    );
+    assert_eq!(unk.receipt.execution_outcome, ExecutionOutcome::Unknown);
+
+    let retry_after_unk = service
+        .permission_respond_v1(
+            &auth,
+            &PermissionRespondRequestV1 {
+                contract_version: 1,
+                agent_id: "agent-a".into(),
+                envelope: make_envelope(
+                    "unk-2-retry",
+                    CodingAgentOperation::PermissionRespond,
+                    "agy",
+                    Some(perm2.runtime_generation),
+                    None,
+                    Some(perm2.revision + 1),
+                ),
+                permission_ref: perm2.permission_ref.clone(),
+                choice_id: "deny".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        retry_after_unk.error.as_ref().unwrap().code,
+        CodingAgentErrorCode::Indeterminate
+    );
+    assert_eq!(stub.respond_calls.load(Ordering::SeqCst), 2);
 }

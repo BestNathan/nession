@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 22,
-    "entries": 2362,
-    "references": 1501,
+    "entries": 2363,
+    "references": 1504,
     "unresolved": 0
   },
   "crates": [
@@ -85,7 +85,7 @@
       "file": "crates/nession-agent/src/coding_agent_observer.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1190
+      "line": 1308
     },
     {
       "file": "crates/nession-agent/src/coding_agent_pty.rs",
@@ -97,7 +97,7 @@
       "file": "crates/nession-agent/src/coding_agent.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1031
+      "line": 1059
     },
     {
       "file": "crates/nession-agent/src/config.rs",
@@ -373,7 +373,7 @@
       "file": "crates/nession-agent/src/session/events.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1690
+      "line": 1808
     },
     {
       "file": "crates/nession-agent/src/session/identity.rs",
@@ -604,6 +604,12 @@
       "line": 1
     },
     {
+      "file": "crates/nession-agent/tests/coding_agent_permission_workflow.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 1
+    },
+    {
       "file": "crates/nession-agent/tests/coding_agent_unified_protocol_native.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
@@ -769,7 +775,7 @@
       "file": "crates/nession-agy/src/pty.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 518
+      "line": 885
     },
     {
       "file": "crates/nession-agy/src/restart_state.rs",
@@ -1783,13 +1789,13 @@
       "file": "crates/nession-coding-agent/src/model.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 468
+      "line": 506
     },
     {
       "file": "crates/nession-coding-agent/src/pty.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 427
+      "line": 444
     },
     {
       "file": "crates/nession-coding-agent/src/skill_assets.rs",
@@ -2515,7 +2521,7 @@
       "file": "crates/nession-mcp/src/annotations.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 96
+      "line": 98
     },
     {
       "file": "crates/nession-mcp/src/canonical.rs",
@@ -13969,6 +13975,33 @@
       "effect": "execute",
       "disposition": "test-runtime-root",
       "reference": "let validate = tokio::process::Command::new(&agy_bin)",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-agent/tests/coding_agent_permission_workflow.rs",
+      "line": 68,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let copy = std::process::Command::new(\"cp\")",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-agent/tests/coding_agent_permission_workflow.rs",
+      "line": 73,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "test-runtime-root",
+      "reference": "let _ = std::fs::remove_file(&src);",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-agent/tests/coding_agent_permission_workflow.rs",
+      "line": 293,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let client = StreamJsonClient::spawn(",
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {

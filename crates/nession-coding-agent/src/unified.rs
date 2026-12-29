@@ -406,6 +406,20 @@ pub fn receipt_record_to_command_receipt(
                     .with_receipt_id(record.operation_request_id.clone()),
                 ),
             ),
+            ReceiptOutcome::PermissionRespond(Ok(outcome)) if outcome.indeterminate => (
+                TransportAckStatus::Admitted,
+                NativeSubmitStatus::Unknown,
+                ExecutionOutcome::Unknown,
+                None,
+                Some(
+                    CodingAgentError::new(
+                        CodingAgentErrorCode::Indeterminate,
+                        "permission response outcome is indeterminate pending reconciliation",
+                        false,
+                    )
+                    .with_receipt_id(record.operation_request_id.clone()),
+                ),
+            ),
             ReceiptOutcome::PermissionRespond(Ok(_)) => (
                 TransportAckStatus::Admitted,
                 NativeSubmitStatus::Accepted,
@@ -1262,12 +1276,35 @@ pub async fn derive_capabilities(
             cap.reason_detail =
                 Some("unresolved indeterminate receipt requires reconciliation".into());
         } else if base_readiness == RuntimeReadiness::WaitingInput
-            && obs_opt.is_some_and(|o| {
+            && (obs_opt.is_some_and(|o| {
                 to_wire_waiting_reason(o.waiting_reason.as_deref(), o.recovery_hint)
                     == Some(WaitingReason::Permission)
-            })
+            }) || active_permission.is_some_and(|p| {
+                matches!(
+                    p.outcome,
+                    PermissionOutcome::Pending | PermissionOutcome::Unknown
+                )
+            }))
         {
             cap.reason_code = CapabilityReasonCode::RuntimeWaitingPermission;
+        } else if active_permission.is_some_and(|p| {
+            matches!(
+                p.outcome,
+                PermissionOutcome::Pending | PermissionOutcome::Unknown
+            )
+        }) && cap.availability
+            == nession_protocol::contracts::coding_agent::CapabilityAvailability::Available
+        {
+            cap.availability =
+                nession_protocol::contracts::coding_agent::CapabilityAvailability::Blocked;
+            cap.reason_code = CapabilityReasonCode::RuntimeWaitingPermission;
+            cap.reason_detail = Some(
+                if active_permission.is_some_and(|p| p.outcome == PermissionOutcome::Unknown) {
+                    "permission decision outcome is unknown; reconcile before submitting".into()
+                } else {
+                    "waiting for a permission decision".into()
+                },
+            );
         }
         caps.push(cap);
     }
@@ -1355,19 +1392,42 @@ pub async fn derive_capabilities(
     // PermissionRespond
     let perm_cap = match active_permission {
         Some(perm) if perm.outcome == PermissionOutcome::Pending && !perm.read_only_fallback => {
-            make(
+            if base_readiness == RuntimeReadiness::ObserveOnly {
+                make(
+                    CodingAgentOperation::PermissionRespond,
+                    RuntimeReadiness::ObserveOnly,
+                    ProviderAffordance::ObservedUnsupported,
+                    Some("observe-only runtime: respond directly in the terminal"),
+                )
+            } else {
+                make(
+                    CodingAgentOperation::PermissionRespond,
+                    RuntimeReadiness::Ready,
+                    ProviderAffordance::ObservedSupported,
+                    None,
+                )
+            }
+        }
+        Some(perm) if perm.outcome == PermissionOutcome::Unknown => {
+            let mut cap = make(
                 CodingAgentOperation::PermissionRespond,
-                RuntimeReadiness::Ready,
+                RuntimeReadiness::WaitingInput,
                 ProviderAffordance::ObservedSupported,
-                None,
-            )
+                Some("permission response outcome is unknown; reconcile before retrying"),
+            );
+            cap.availability =
+                nession_protocol::contracts::coding_agent::CapabilityAvailability::Blocked;
+            cap.reason_code = CapabilityReasonCode::PendingIndeterminateReceipt;
+            cap
         }
         Some(perm) if perm.outcome == PermissionOutcome::Pending && perm.read_only_fallback => {
             make(
                 CodingAgentOperation::PermissionRespond,
                 RuntimeReadiness::WaitingInput,
                 ProviderAffordance::ObservedUnsupported,
-                Some("permission prompt is read-only fallback; respond in native terminal"),
+                Some(perm.native_detail_summary.as_deref().unwrap_or(
+                    "permission prompt is read-only fallback; respond in native terminal",
+                )),
             )
         }
         _ => {

@@ -105,6 +105,7 @@ export interface SidebarProps {
   refreshingAgents?: boolean;
   onRefreshAgents?: () => void;
   onSelect: (session: Session) => void;
+  onSelectAttention?: (item: import('@/product/session/model/sessionAttention').NeedsAttentionQueueItem) => void;
   onConfigure: (session: Session) => void;
   onKill: (session: Session) => void;
   onViewDetails?: (session: Session) => void;
@@ -992,6 +993,7 @@ export function Sidebar(props: SidebarProps) {
         experience="web"
         toggleRef={props.attentionToggleRef}
         onSelect={props.onSelect}
+        onSelectAttention={props.onSelectAttention}
       />
       <SessionListHeader
         searchOpen={search.searchOpen}

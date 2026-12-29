@@ -3,7 +3,8 @@ use async_trait::async_trait;
 use crate::{
     CancelOutcome, CancelTarget, Completeness, ConversationRef, ConversationSummary, Discovery,
     EnterOutcome, EnterTarget, ExitOutcome, GuardedRuntime, HistoryScope, MessageRecord,
-    ProviderDescriptor, Refusal, RuntimeObservation, SessionRef, SubmitOutcome,
+    NativePermissionResponseOutcome, NativePermissionSnapshot, ProviderDescriptor, Refusal,
+    RuntimeObservation, SessionRef, SubmitOutcome,
 };
 
 /// Provider-neutral runtime control operations evaluated at the service
@@ -89,5 +90,32 @@ pub trait Provider: Send + Sync {
         Ok(crate::read_pagination::canonical_messages_from_legacy(
             legacy,
         ))
+    }
+
+    /// Observe all live provider-owned pending permission requests for
+    /// `session` (#5755).
+    ///
+    /// Default implementation returns an empty list so providers without
+    /// structured or terminal permission inspection remain compatible.
+    async fn pending_permissions(
+        &self,
+        _session: &SessionRef,
+    ) -> Result<Vec<NativePermissionSnapshot>, Refusal> {
+        Ok(Vec::new())
+    }
+
+    /// Deliver an explicit operator decision to a provider-owned permission
+    /// request identified by its opaque Agent-internal `native_key` (#5755).
+    ///
+    /// Implementations must validate `target` runtime/conversation fencing,
+    /// refuse unknown `choice_id` values, verify readback, and never
+    /// auto-approve or silently fall back to raw terminal writes.
+    async fn respond_permission(
+        &self,
+        _target: &GuardedRuntime,
+        _native_key: &str,
+        _choice_id: &str,
+    ) -> Result<NativePermissionResponseOutcome, Refusal> {
+        Err(Refusal::Unsupported)
     }
 }
