@@ -60,7 +60,7 @@
     "__snapshots__/fixture-visual.spec.ts/web-claude-code-view-tabs-configuration-linux.png": "837384141f756523fbca326117295c503ded69b4",
     "__snapshots__/fixture-visual.spec.ts/web-claude-code-view-tabs-linux.png": "593003fe477b580b81d4d78d60196480f077c60b",
     "__snapshots__/fixture-visual.spec.ts/web-compact-terminal-linux.png": "c477be67df5b677767fd74554e7ed6f746bd6cbc",
-    "__snapshots__/fixture-visual.spec.ts/web-compact-workspace-linux.png": "d720a65f478f1a65e70e071102f9a3812d620407",
+    "__snapshots__/fixture-visual.spec.ts/web-compact-workspace-linux.png": "052e7139ed05f9ae13468493341e0a52f3d23195",
     "__snapshots__/fixture-visual.spec.ts/web-env-edit-dirty-linux.png": "0c97a0625bd37845900e4a07fc501c9f0813d2c2",
     "__snapshots__/fixture-visual.spec.ts/web-env-profile-linux.png": "ba8043bb3ee425b731f2aa0c11829d6d2e511780",
     "__snapshots__/fixture-visual.spec.ts/web-env-save-impact-linux.png": "8745440134a9ec57fbaf140ed48cbe3333769226",
@@ -78,8 +78,8 @@
     "__snapshots__/fixture-visual.spec.ts/app-claude-code-browse-linux.png": "3bc3e0f5e949885591dc36b9935d6608e0a62511"
   },
   "baseline_set_updated": {
-    "requirement": 2541,
-    "reason": "Updated web-compact-workspace-linux.png and its Git blob pin from E2E run 52494390982 (43/44 passed; diff verified limited to the added Work button in the Workspace CapabilityCapsule rail for #2541). All 49 unrelated baselines remain byte-identical.",
+    "requirement": 5770,
+    "reason": "Updated web-compact-workspace-linux.png and its Git blob pin from E2E run 52525375549 (260/261 passed; diff verified limited to the added Workers button in the Workspace CapabilityCapsule rail for #5770). All other baselines remain byte-identical.",
     "date": "2026-12-29"
   }
 }
