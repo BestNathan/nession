@@ -18,6 +18,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { changedPaths, digest } from './impact.mjs';
+import { planE2eScope } from './scope-e2e.mjs';
 import { planRustScope } from './scope-rust.mjs';
 import { planWebScope } from './scope-web.mjs';
 
@@ -131,8 +132,12 @@ export function planExecutionScopes({
     web = FULL_WEB(`web-scope-error:${String(error.message || error).slice(0, 120)}`);
   }
 
-  // PR 3 wires declarative `gates/lib/scope-e2e.mjs` here.
-  const e2e = FULL_E2E('e2e-scoper-not-enabled');
+  let e2e;
+  try {
+    e2e = planE2eScope({ sourceRoot, paths: orderedPaths });
+  } catch (error) {
+    e2e = FULL_E2E(`e2e-scope-error:${String(error.message || error).slice(0, 120)}`);
+  }
 
   const topMode = (rust.mode === 'full' && web.mode === 'full' && e2e.mode === 'full')
     ? 'full'

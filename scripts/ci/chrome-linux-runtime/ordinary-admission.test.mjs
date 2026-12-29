@@ -175,6 +175,8 @@ function makeAdmissionRepoFixture(t) {
     'gates/lib/scope.mjs',
     'gates/lib/scope-rust.mjs',
     'gates/lib/scope-web.mjs',
+    'gates/lib/scope-e2e.mjs',
+    'scripts/e2e-full-applicability.mjs',
     'gates/lib/common.sh',
     'gates/run',
     '.github/workflows/ci-quality.yml',

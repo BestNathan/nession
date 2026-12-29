@@ -238,11 +238,13 @@ function policyFixture(t) {
   for (const dir of ['scripts/ci','scripts/evidence','gates/lib']) {
     fs.mkdirSync(path.join(source,dir),{recursive:true});
     for (const filename of fs.readdirSync(path.join(root,dir))) {
-      if (/^(quality-.*\.(mjs|sh)|reader\.mjs|common\.sh|catalog\.mjs|impact\.mjs|scope(-rust|-web)?\.mjs)$/.test(filename)) {
+      if (/^(quality-.*\.(mjs|sh)|reader\.mjs|common\.sh|catalog\.mjs|impact\.mjs|scope(-rust|-web|-e2e)?\.mjs)$/.test(filename)) {
         fs.copyFileSync(path.join(root,dir,filename),path.join(source,dir,filename));
       }
     }
   }
+  fs.mkdirSync(path.join(source,'scripts'),{recursive:true});
+  fs.copyFileSync(path.join(root,'scripts/e2e-full-applicability.mjs'),path.join(source,'scripts/e2e-full-applicability.mjs'));
   fs.copyFileSync(path.join(root,'gates/run'),path.join(source,'gates/run'));
   return {source,write,commit};
 }

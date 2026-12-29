@@ -455,10 +455,14 @@ fn nession_mcp_bin() -> &'static Path {
             "nession-mcp"
         };
         let exe = std::env::current_exe().expect("current_exe");
-        for dir in exe.ancestors().skip(1) {
-            let candidate = dir.join(exe_name);
-            if candidate.is_file() {
-                return candidate;
+        // When NESSION_MCP_APPS_DIR is set, always rebuild so a stale cached
+        // binary cannot be reused without the current packaged MCP Apps bundle.
+        if std::env::var_os("NESSION_MCP_APPS_DIR").is_none() {
+            for dir in exe.ancestors().skip(1) {
+                let candidate = dir.join(exe_name);
+                if candidate.is_file() {
+                    return candidate;
+                }
             }
         }
         let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
