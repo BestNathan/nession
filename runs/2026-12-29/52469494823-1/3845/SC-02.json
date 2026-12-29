@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "02e19ec25420462e647fb9223eeb35cec36db85c1fa06dc938e4a64f3fdba7c8",
+  "run_id": 52469494823,
+  "run_attempt": 1,
+  "issue": 3845,
+  "criterion": "SC-02",
+  "criterion_text": "On the authorized staging proof lane, a real registered **Reviewer** executes the authenticated exact-PR-SHA admission via host Node, reads with only authorized tools, and emits the existing source-bound verdict/result plus canonical telemetry; unknown/wrong target and unauthorized write/shell tools are rejected.",
+  "stage": "post-merge",
+  "target_sha": "ee61013bea961b528039c87863eaa5039e8527e0",
+  "contract_sha256": "b436b8e4ed0a2bf50a0bec477b79d37d40969e3a68cac843cfebaf9674df1058",
+  "case_revision": "ee61013bea961b528039c87863eaa5039e8527e0",
+  "case_tree_sha": "a7266fdc569cd304e8b684c1d2717d172a739cab",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-29T07:06:14.356Z",
+  "finished_at": "2026-12-29T07:06:24.795Z",
+  "duration_ms": 10438,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Real registered review-qwen-01 executed authenticated exact-PR-SHA admissions on host Node.js with zero Docker steps, used only Read/Grep tools, emitted verified source-bound Store results and canonical telemetry on PR #5483; exact-SHA selftests confirm wrong targets and unauthorized write/shell tools are rejected.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "Agent / Review 50071010765/1 (job 154366769878, headA b3b505c6601db6e79d1888d30825de4df2d3de5f) and 50073907659/1 (job 154376949623, headB 1e79dc35a2008ad0e7f9f3cffa5786647ffaef5b) executed directly on Node.js with zero Docker steps"
+        },
+        {
+          "type": "store",
+          "value": "agent-store state v29 commits verified review-qwen-01 results changes_requested (50071010765) and approved (50073907659) on PR #5483 with acceptance_result=null"
+        },
+        {
+          "type": "metrics",
+          "value": "canonical agent-review telemetry records tools={\"Grep\":3,\"Read\":2} (67117 tokens) and {\"Grep\":2,\"Read\":1} (22081 tokens); strictly Read/Grep"
+        },
+        {
+          "type": "runtime",
+          "value": "exact-SHA selftests passed at ee61013bea961b528039c87863eaa5039e8527e0: development-isolation, review-worker, qwen-pr-admission, review-slice"
+        }
+      ],
+      "duration_ms": 3856,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 52469494823,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "ee61013bea961b528039c87863eaa5039e8527e0",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/52469494823",
+    "record_path": "runs/2026-12-29/52469494823-1/3845/SC-02.json",
+    "source_result_sha256": "47d31b6e826593b4eb4795ff7f7380750491d47af7192e7c708b985b17e10b42"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-52469494823-1",
+    "sha256": "47d31b6e826593b4eb4795ff7f7380750491d47af7192e7c708b985b17e10b42",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/52469494823",
+    "durability": "time-limited; object archival not configured"
+  }
+}

@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "35e9e874b8a91186e049dbe19e3268a22c2b9aa891b18c46a6257826628da670",
+  "run_id": 52469494823,
+  "run_attempt": 1,
+  "issue": 3845,
+  "criterion": "SC-03",
+  "criterion_text": "On the authorized staging proof lane, a real Qwen **Developer** runs directly under Node, produces a bounded verified edit and encrypted native checkpoint, and restores that same native Session in a distinct authenticated Run; Store Ingest/Publisher provenance and artifacts remain unchanged. Historical Cursor native state is either compatibly read or explicitly rejected without false resume success.",
+  "stage": "post-merge",
+  "target_sha": "ee61013bea961b528039c87863eaa5039e8527e0",
+  "contract_sha256": "b436b8e4ed0a2bf50a0bec477b79d37d40969e3a68cac843cfebaf9674df1058",
+  "case_revision": "ee61013bea961b528039c87863eaa5039e8527e0",
+  "case_tree_sha": "bbfd38910035a7167d156cb1e2643c36ef110440",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-29T07:06:24.796Z",
+  "finished_at": "2026-12-29T07:06:37.680Z",
+  "duration_ms": 12885,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Real dev-qwen-01 executed directly on host Node.js (zero Docker) across two distinct authenticated Runs, producing bounded edits and AES-256-GCM checkpoints v1/v2 bound to node-24 harness_digest while restoring the identical native Session UUID; Store Ingest/Publisher provenance and non-force PR #5483 update remained intact, and exact-SHA selftests reject incompatible legacy Docker/Cursor resumes.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "Agent / Development 50067859263/1 (job 154355511563) and distinct Run 50072227879/1 (qwen-restore 154370805580, qwen-developer 154371097901) ran directly on Node.js with zero Docker steps"
+        },
+        {
+          "type": "store",
+          "value": "encrypted checkpoints v1 (1ddb1ccca8d45fc487c7ce9f7eccc80917f86500) and v2 (5320a27ee497efc99399f8f35082cb061a012a36) share session_id 513c3537-4167-45a1-97fd-787b23a26c2e and node-24 harness_digest 9b6bc1866b5c0893091883839d7654c74a87614ee606b14c60e5a9949cf07bfc; write-ahead intents bind Publisher 50068379457 and 50072815751 to non-force PR #5483 commits"
+        },
+        {
+          "type": "metrics",
+          "value": "canonical agent-develop telemetry records dev-qwen-01/qwen3.7-plus tools {\"Edit\":1,\"Read\":1} (33810 tokens) and {\"Edit\":1,\"Grep\":2,\"Read\":2} (108201 tokens) with identical native Session UUID"
+        },
+        {
+          "type": "runtime",
+          "value": "exact-SHA selftests passed at ee61013bea961b528039c87863eaa5039e8527e0: development-isolation, qwen-developer-policy, qwen-development-resume, qwen-development-commit, development-resume"
+        }
+      ],
+      "duration_ms": 6341,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 52469494823,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "ee61013bea961b528039c87863eaa5039e8527e0",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/52469494823",
+    "record_path": "runs/2026-12-29/52469494823-1/3845/SC-03.json",
+    "source_result_sha256": "88f811441a767e0e4d6f41876608ae1373b2c6c069c62362dd1bd552260c5f3d"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-52469494823-1",
+    "sha256": "88f811441a767e0e4d6f41876608ae1373b2c6c069c62362dd1bd552260c5f3d",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/52469494823",
+    "durability": "time-limited; object archival not configured"
+  }
+}
