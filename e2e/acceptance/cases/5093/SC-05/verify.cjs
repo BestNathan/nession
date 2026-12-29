@@ -8,7 +8,7 @@ run(({ evidence }) => {
   const sha = targetSha();
   const test = 'standalone::coding_agent_routes_share_one_admission_and_receipt';
   const env = isolatedTmuxEnv('nession-5093-sc05');
-  assertRan(crateTests('nession-mcp', ['--locked', '--test', 'integration', test], 900_000, env), [test]);
+  assertRan(crateTests('nession-workspace-tests', ['--locked', '--test', 'integration', test], 900_000, env), [test]);
   evidence.push({
     type: 'runtime',
     value: 'Exact merged SHA ' + sha + ' passed ' + test +

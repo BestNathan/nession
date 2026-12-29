@@ -10,7 +10,7 @@ run(({ evidence }) => {
   const sha = targetSha();
   const committed = crateTests(
     'nession-agent',
-    ['--lib', 'initial_metadata_is'],
+    ['--test', 'tmux_runtime', 'initial_metadata_is'],
     300000,
     isolatedTmuxEnv('nession-4081-sc02-owner'),
   );
@@ -20,7 +20,7 @@ run(({ evidence }) => {
   ]);
   const empty = crateTests(
     'nession-agent',
-    ['--lib', 'create_without_initial_metadata_still_starts_at_revision_zero'],
+    ['--test', 'tmux_runtime', 'create_without_initial_metadata_still_starts_at_revision_zero'],
     300000,
     isolatedTmuxEnv('nession-4081-sc02-empty'),
   );

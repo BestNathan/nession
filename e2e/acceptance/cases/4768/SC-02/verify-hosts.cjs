@@ -14,8 +14,7 @@ run(({ evidence }) => {
   const sha = targetSha();
   const env = { ...isolatedTmuxEnv('nession-4768-sc02'), RUST_TEST_THREADS: '1' };
 
-  const hosts = crateTests(
-    'nession-mcp',
+  const hosts = crateTests('nession-workspace-tests',
     ['--test', 'integration', 'standalone::all_three_hosts_publish_the_registered_capability_skill'],
     900000,
     env,

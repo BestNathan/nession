@@ -23,8 +23,7 @@ run(({ evidence }) => {
     'stale_agents_remain_truthful_on_an_empty_or_incomplete_view',
   ]);
 
-  const runtime = crateTests(
-    'nession-mcp',
+  const runtime = crateTests('nession-workspace-tests',
     [
       '--test',
       'integration',

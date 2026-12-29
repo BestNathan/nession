@@ -23,8 +23,7 @@ run(({ evidence }) => {
     'tools::nession_server_list_agents::tests::an_unexpected_argument_is_refused',
   ]);
 
-  const catalog = crateTests(
-    'nession-mcp',
+  const catalog = crateTests('nession-workspace-tests',
     ['--test', 'integration', 'standalone::all_three_hosts_share_one_tool_catalog'],
     900000,
     env,

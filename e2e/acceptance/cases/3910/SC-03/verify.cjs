@@ -25,8 +25,7 @@ run(({ evidence }) => {
     'an_unavailable_server_leaves_metadata_omitted_instead_of_guessing',
   ]);
 
-  const runtime = crateTests(
-    'nession-mcp',
+  const runtime = crateTests('nession-workspace-tests',
     [
       '--test',
       'integration',

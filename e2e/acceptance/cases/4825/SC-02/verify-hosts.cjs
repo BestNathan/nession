@@ -49,8 +49,7 @@ run(({ evidence }) => {
     'server::command_broker::tests::a_capability_generation_without_a_connection_is_refused',
   ]);
 
-  const hosts = crateTests(
-    'nession-mcp',
+  const hosts = crateTests('nession-workspace-tests',
     ['--test', 'integration', 'standalone::extension_tool_routes_to_the_named_agent_across_hosts'],
     540_000,
     env,

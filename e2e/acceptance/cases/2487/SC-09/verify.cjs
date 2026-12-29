@@ -81,7 +81,7 @@ run(({ evidence }) => {
   // this create. A real 80x24 PTY client stays attached to an anchor Session
   // while the Agent creates a 96-column one; the target must read 96x24.
   const attachedElsewhere = cargoTests(
-    ['--lib',
+    ['--test', 'tmux_runtime',
       'tmux::manager::window_size_lock_tests::' +
       'a_client_attached_elsewhere_cannot_size_a_new_session'],
     300000,

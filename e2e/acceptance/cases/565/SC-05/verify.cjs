@@ -5,8 +5,7 @@ const { run, targetSha, crateTests, assertRan, isolatedTmuxEnv } = require('../.
 
 run(({ evidence }) => {
   const sha = targetSha();
-  const out = crateTests(
-    'nession-mcp',
+  const out = crateTests('nession-workspace-tests',
     ['--test', 'integration', 'standalone::all_three_hosts_share_one_tool_catalog'],
     900000,
     isolatedTmuxEnv('nession-565-sc05'),

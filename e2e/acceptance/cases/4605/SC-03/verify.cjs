@@ -17,7 +17,7 @@ run(({ evidence }) => {
   // and their own bounded waits are unchanged.
   const out = crateTests(
     'nession-agent',
-    ['--lib', 'tmux::env::tests::zsh_session_isolation_'],
+    ['--test', 'tmux_runtime', 'tmux::env::tests::zsh_session_isolation_'],
     900000,
     isolatedTmuxEnv('nession-4605-sc03'),
   );

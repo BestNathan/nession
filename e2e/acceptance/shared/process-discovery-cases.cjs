@@ -15,13 +15,19 @@ const {
 
 const ROOT = path.resolve(__dirname, '../../..');
 
-/** Run the process-discovery unit tests and require every named test ran. */
+/** Run the process-discovery unit and real-tmux integration tests and require every named test ran. */
 function runProcessDiscoveryTests(names) {
-  const output = checked(
+  const unitOutput = checked(
     'cargo',
     ['test', '-p', 'nession-agent', '--lib', 'session::process_discovery', '--', '--nocapture'],
     600000,
   );
+  const tmuxOutput = checked(
+    'cargo',
+    ['test', '-p', 'nession-agent', '--test', 'tmux_runtime', 'session::process_discovery', '--', '--nocapture'],
+    600000,
+  );
+  const output = unitOutput + '\n' + tmuxOutput;
   assertRan(output, names);
   return output;
 }

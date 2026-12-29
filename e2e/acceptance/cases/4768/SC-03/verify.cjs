@@ -13,8 +13,7 @@ run(({ evidence }) => {
   const sha = targetSha();
   const env = { ...isolatedTmuxEnv('nession-4768-sc03'), RUST_TEST_THREADS: '1' };
 
-  const lifecycle = crateTests(
-    'nession-mcp',
+  const lifecycle = crateTests('nession-workspace-tests',
     ['--test', 'integration', 'standalone::conflicting_capability_versions_withhold_only_the_skill'],
     900000,
     env,
@@ -23,8 +22,7 @@ run(({ evidence }) => {
     'standalone::conflicting_capability_versions_withhold_only_the_skill',
   ]);
 
-  const dedupe = crateTests(
-    'nession-mcp',
+  const dedupe = crateTests('nession-workspace-tests',
     ['--test', 'integration', 'standalone::identical_packages_from_two_agents_publish_one_skill'],
     900000,
     env,
@@ -33,8 +31,7 @@ run(({ evidence }) => {
     'standalone::identical_packages_from_two_agents_publish_one_skill',
   ]);
 
-  const retention = crateTests(
-    'nession-mcp',
+  const retention = crateTests('nession-workspace-tests',
     ['--test', 'integration', 'standalone::an_offline_contributor_keeps_its_verified_skill'],
     900000,
     env,
@@ -43,8 +40,7 @@ run(({ evidence }) => {
     'standalone::an_offline_contributor_keeps_its_verified_skill',
   ]);
 
-  const revocation = crateTests(
-    'nession-mcp',
+  const revocation = crateTests('nession-workspace-tests',
     ['--test', 'integration', 'standalone::deleting_an_offline_contributor_revokes_its_skill'],
     900000,
     env,
@@ -53,8 +49,7 @@ run(({ evidence }) => {
     'standalone::deleting_an_offline_contributor_revokes_its_skill',
   ]);
 
-  const refresh = crateTests(
-    'nession-mcp',
+  const refresh = crateTests('nession-workspace-tests',
     ['--test', 'integration', 'standalone::a_running_standalone_host_drops_a_revoked_capability_skill'],
     900000,
     env,

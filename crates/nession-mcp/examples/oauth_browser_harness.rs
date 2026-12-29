@@ -21,13 +21,13 @@ use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use tokio::net::TcpListener;
 
-use nession_common::TokenVerifier;
 use nession_mcp::auth::{AccessTokenSigner, StaticRootLoginResolver};
 use nession_mcp::oauth::client::{validate_client_id_url, validate_client_metadata};
 use nession_mcp::oauth::{
     ClientMetadata, ClientMetadataError, ClientMetadataFetcher, IssuerUri, OAuthServer,
     OAuthServerConfig, OAuthState, OAuthStateConfig, ValidatedClient,
 };
+use nession_protocol::TokenVerifier;
 
 struct HarnessCimdFetcher {
     clients: HashMap<String, ClientMetadata>,

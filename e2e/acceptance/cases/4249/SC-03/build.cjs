@@ -21,7 +21,7 @@ if (!capabilities.backend || !capabilities.erofs) {
     const sha = targetSha();
     checked(
       'cargo',
-      ['test', '-p', 'nession-agent', '--test', 'toolchain_chain', '--no-run'],
+      ['test', '-p', 'nession-workspace-tests', '--test', 'toolchain_chain', '--no-run'],
       110000,
     );
     evidence.push({

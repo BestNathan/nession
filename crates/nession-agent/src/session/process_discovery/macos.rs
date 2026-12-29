@@ -88,8 +88,8 @@ pub(super) fn details(pid: u32) -> ProcessDetails {
 /// libproc interface for the same living process identity and compares the
 /// converted MiB value. Test-only: production reads the table once per
 /// snapshot.
-#[cfg(test)]
-pub(super) fn resident_bytes(pid: u32) -> Option<u64> {
+#[doc(hidden)]
+pub fn resident_bytes(pid: u32) -> Option<u64> {
     rusage(pid).ok().map(|info| info.ri_resident_size)
 }
 

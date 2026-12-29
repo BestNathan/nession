@@ -5,7 +5,7 @@ run(({ evidence }) => {
   const sha = targetSha();
   const intProof = 'timer_execution::timer_3809_sc03_two_agent_partition_epoch_fencing_leases_and_stale_session';
   const out = checked('cargo', [
-    'test', '-p', 'nession-server', '--test', 'integration', intProof, '--', '--exact',
+    'test', '-p', 'nession-workspace-tests', '--test', 'integration', intProof, '--', '--exact',
   ], 600000, { CARGO_BUILD_JOBS: '2' });
   assertRan(out, [intProof]);
   evidence.push({

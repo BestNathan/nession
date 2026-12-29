@@ -13,8 +13,9 @@ const TESTS = [
 
 run(({ evidence }) => {
   const sha = targetSha();
-  const output = cargoTests(['--lib', 'session::activity::'], 110000);
-  assertRan(output, TESTS);
+  const unitOut = cargoTests(['--lib', 'session::activity::'], 110000);
+  const tmuxOut = cargoTests(['--test', 'tmux_runtime', 'session::activity::'], 110000);
+  assertRan(unitOut + '\n' + tmuxOut, TESTS);
   evidence.push({
     type: 'runtime',
     value:

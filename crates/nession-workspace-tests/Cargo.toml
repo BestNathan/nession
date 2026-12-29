@@ -1,0 +1,64 @@
+[package]
+name = "nession-workspace-tests"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+# Dedicated leaf crate for cross-crate integration tests (#5777 M5b).
+#
+# Zero workspace crate may depend on this crate. Moving multi-crate integration
+# tests here breaks the workspace dev-dependency cycles among `nession-agent`,
+# `nession-server`, `nession-mcp`, and `nession-client` so impact-scoped Rust
+# Gate runs stay strictly bounded.
+
+[dependencies]
+
+[dev-dependencies]
+nession-agent = { path = "../nession-agent" }
+nession-agy = { path = "../nession-agy" }
+nession-client = { path = "../nession-client" }
+nession-coding-agent = { path = "../nession-coding-agent" }
+nession-common = { path = "../nession-common" }
+nession-erofs = { path = "../nession-erofs", features = ["catalog", "cache", "mount", "registry-service"] }
+nession-mcp = { path = "../nession-mcp", features = ["remote"] }
+nession-protocol = { path = "../nession-protocol", features = ["schema"] }
+nession-runtime = { path = "../nession-runtime" }
+nession-sandbox = { path = "../nession-sandbox" }
+nession-server = { path = "../nession-server" }
+nession-telemetry = { path = "../nession-telemetry" }
+nession-tmux = { path = "../nession-tmux" }
+
+anyhow.workspace = true
+async-trait.workspace = true
+axum.workspace = true
+base64.workspace = true
+bytes = "1"
+chrono.workspace = true
+futures-util.workspace = true
+http = "1.5"
+opentelemetry-proto.workspace = true
+prost.workspace = true
+rand.workspace = true
+rmcp = { version = "3.9.0", default-features = false, features = [
+    "server",
+    "transport-streamable-http-server",
+    "client",
+    "transport-streamable-http-client-reqwest",
+] }
+sea-orm.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile = "3"
+tokio = { workspace = true, features = ["full", "test-util"] }
+tokio-util = { version = "0.7", features = ["io", "rt"] }
+tokio-tungstenite.workspace = true
+toml.workspace = true
+tower = { version = "0.5", features = ["util"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

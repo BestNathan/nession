@@ -15,8 +15,7 @@ run(({ evidence }) => {
     'the_retired_camel_case_request_spelling_is_refused',
   ]);
 
-  const p2p = crateTests(
-    'nession-agent',
+  const p2p = crateTests('nession-workspace-tests',
     ['--test', 'integration', 'full_chain::test_client_connects_to_agent_via_p2p'],
     600_000,
   );

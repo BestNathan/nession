@@ -26,6 +26,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {analyzeCargoStructuredReport, parseCargoStructuredReport} from './collect-repo-health.mjs';
+import {loadCargoWorkspaceGraph, verifyWorkspaceGraphAcyclic} from '../gates/lib/scope-rust.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SUITE_PATH = path.join(ROOT, 'gates/suites/quality-rust.gates');
@@ -479,6 +480,15 @@ function validateGateScripts() {
   }
 }
 
+function validateAcyclicWorkspace() {
+  const graph = loadCargoWorkspaceGraph(ROOT);
+  const result = verifyWorkspaceGraphAcyclic(graph.packages);
+  if (!result.acyclic) {
+    const sample = result.cycles.slice(0, 5).map(c => c.join(' -> ')).join('; ');
+    fail(`workspace dependency/dev-dependency graph contains cycle(s): ${sample}`);
+  }
+}
+
 function validateContract() {
   const workspace = loadWorkspace();
   const suite = parseSuite(fs.readFileSync(SUITE_PATH, 'utf8'));
@@ -486,6 +496,7 @@ function validateContract() {
   validateGateScripts();
   const skips = coverageTestSkips(fs.readFileSync(COVERAGE_PATH, 'utf8'));
   validateExclusions(workspace);
+  validateAcyclicWorkspace();
   for (const mode of ['unit', 'integration']) {
     const args = routeArgs(workspace, mode);
     const inventory = buildInventory(workspace, mode, args, skips);
@@ -494,7 +505,7 @@ function validateContract() {
   console.log(`✓ rust test route contract: ${workspace.packages.length} packages, ` +
     `${allTestTargets(workspace, 'unit').length} unit target(s), ` +
     `${allTestTargets(workspace, 'integration').length} integration target(s), ` +
-    `${skips.length} declared coverage test skip(s)`);
+    `${skips.length} declared coverage test skip(s), acyclic workspace graph`);
 }
 
 function expectRejected(label, action) {
@@ -662,6 +673,16 @@ function selftest() {
       fail(`unexpected scoped unit invocation: ${JSON.stringify(scopedUnit)}`);
     }
     console.log('  ✓ scoped package/target route contract validates exact equality and rejects omissions');
+
+    expectRejected('a cyclic workspace dev-dependency graph', () => {
+      const check = verifyWorkspaceGraphAcyclic([
+        { name: 'crate-a', normDeps: [], devDeps: ['crate-b'] },
+        { name: 'crate-b', normDeps: [], devDeps: ['crate-a'] },
+      ]);
+      if (!check.acyclic) {
+        fail(`workspace dependency/dev-dependency graph contains cycle(s): ${check.cycles[0].join(' -> ')}`);
+      }
+    });
   } finally {
     fs.rmSync(tmp, {recursive: true, force: true});
   }

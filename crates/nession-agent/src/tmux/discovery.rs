@@ -1702,26 +1702,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_operation_fence_uses_the_admission_exclusion_rule() {
-        // A CI run root is itself a reserved Test Runtime path, so a fixture
-        // created under it looks foreign to the raw mandatory fence. The
-        // policy that admitted the fixture through its namespace is the same
-        // policy an admitted-external operation must consult; re-running only
-        // the raw fence there would refuse the fixture on CI while passing on
-        // a developer machine (#4601).
-        let (_dir, root) = fixture();
-        let reserved = root.join("nession-test-runtime.operation-fence");
-        std::fs::create_dir_all(&reserved).expect("reserved dir");
-        let socket = reserved.join("tmux.sock");
-        assert_eq!(
-            policy(None, &[]).exclusion_reason(&socket),
-            Some(ExclusionReason::TestRun)
-        );
-        let admitted = policy(None, &[]).with_fixture_namespace(reserved);
-        assert_eq!(admitted.exclusion_reason(&socket), None);
-    }
-
-    #[tokio::test]
     async fn aliases_of_one_instance_are_deduplicated_with_a_primary_preference() {
         let (_dir, root) = fixture();
         let primary = root.join("primary.sock");

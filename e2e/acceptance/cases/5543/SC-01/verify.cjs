@@ -5,7 +5,7 @@ run(({ evidence }) => {
   const sha = targetSha();
   const proof = 'standalone::coding_agent_routes_share_one_admission_and_receipt';
   const output = checked('cargo', [
-    'test', '-p', 'nession-mcp', '--test', 'integration', proof, '--', '--exact',
+    'test', '-p', 'nession-workspace-tests', '--test', 'integration', proof, '--', '--exact',
   ], 900000, isolatedTmuxEnv('nession-5543-sc01'));
   assertRan(output, [proof]);
   evidence.push({

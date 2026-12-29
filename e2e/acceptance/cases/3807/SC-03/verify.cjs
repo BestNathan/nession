@@ -15,7 +15,7 @@ run(({ evidence }) => {
   ], 600000, { CARGO_BUILD_JOBS: '2' });
   assertRan(aOut, [agentProof]);
   const iOut = checked('cargo', [
-    'test', '-p', 'nession-server', '--test', 'integration', intProof, '--', '--exact',
+    'test', '-p', 'nession-workspace-tests', '--test', 'integration', intProof, '--', '--exact',
   ], 600000, { CARGO_BUILD_JOBS: '2' });
   assertRan(iOut, [intProof]);
   evidence.push({

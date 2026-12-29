@@ -13,7 +13,8 @@ pub mod execution;
 /// and the two are deliberately separate modules — one is what a peer may make
 /// this agent *do*, the other is what this agent *says* about itself.
 pub mod outbox;
-mod server_client;
+#[doc(hidden)]
+pub mod server_client;
 /// The "Server's view may be stale" intent (`#2976`): marked by a reconnect or
 /// a refused session-state publish, cleared by the watcher only after a full
 /// snapshot was accepted. Its generation keeps an older attempt from clearing a

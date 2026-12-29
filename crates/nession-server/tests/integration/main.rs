@@ -16,16 +16,9 @@ mod mcp_release;
 mod offline_grace;
 mod probe_sweep;
 mod registry_boundary;
-mod relay;
 mod runtime_telemetry;
-mod sandbox_policy_defaults;
 mod session_command;
-mod session_events_system;
 mod session_registry;
-mod telemetry_capability;
-mod timer_definitions;
-mod timer_execution;
-mod timer_session_executor;
 mod websocket;
 
 // ── Shared helpers ───────────────────────────────────────────────────────────

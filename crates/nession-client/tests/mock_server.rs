@@ -2206,3 +2206,380 @@ async fn coding_agent_v5710_units_roundtrip_wire_and_payloads() {
 
     server.unwrap();
 }
+
+#[tokio::test]
+async fn agent_connection_session_and_metadata_units_round_trip() {
+    use nession_client::AgentConnection;
+    use nession_protocol::contracts::session::v1::{
+        SessionCaptureMode, SessionInputAction, SessionMetadataPatch, SessionMetadataPatchPayload,
+    };
+
+    let (listener, url) = bind().await.unwrap();
+    let server = tokio::spawn(async move {
+        let mut ws = accept(&listener).await.unwrap();
+        let auth = next_request(&mut ws).await.unwrap();
+        assert_eq!(auth["msg_type"], "client.auth");
+        async fn reply_ok(ws: &mut ServerSocket, req: Value, payload: Value) {
+            let reply = Message::new("ok", req["id"].as_str().unwrap(), 0, payload);
+            ws.send(WsMessage::Text(serde_json::to_string(&reply).unwrap()))
+                .await
+                .unwrap();
+        }
+        reply_ok(
+            &mut ws,
+            auth,
+            json!({
+                "status": "success",
+                "message": "ok",
+                "client_id": "c-1",
+                "capabilities": ["session.scoped_id.v1"],
+            }),
+        )
+        .await;
+
+        let r = next_request(&mut ws).await.unwrap();
+        assert_eq!(r["msg_type"], "agent.session.list");
+        reply_ok(&mut ws, r, json!({ "sessions": [] })).await;
+
+        let r = next_request(&mut ws).await.unwrap();
+        assert_eq!(r["msg_type"], "agent.session.metadata.get");
+        reply_ok(
+            &mut ws,
+            r,
+            json!({ "success": true, "instance_id": "i1", "metadata": { "revision": 0, "tags": [] } }),
+        )
+        .await;
+
+        let r = next_request(&mut ws).await.unwrap();
+        assert_eq!(r["msg_type"], "agent.session.metadata.patch");
+        reply_ok(
+            &mut ws,
+            r,
+            json!({ "success": true, "instance_id": "i1", "metadata": { "revision": 1, "tags": [] } }),
+        )
+        .await;
+
+        let r = next_request(&mut ws).await.unwrap();
+        assert_eq!(r["msg_type"], "agent.mcp.tool.call");
+        reply_ok(
+            &mut ws,
+            r,
+            json!({ "success": true, "result": { "ok": true } }),
+        )
+        .await;
+
+        let r = next_request(&mut ws).await.unwrap();
+        assert_eq!(r["msg_type"], "agent.session.create");
+        reply_ok(
+            &mut ws,
+            r,
+            json!({ "name": "s1", "warnings": [], "instance_id": "i1" }),
+        )
+        .await;
+
+        let r = next_request(&mut ws).await.unwrap();
+        assert_eq!(r["msg_type"], "agent.session.kill");
+        reply_ok(&mut ws, r, json!({ "name": "s1" })).await;
+
+        let r = next_request(&mut ws).await.unwrap();
+        assert_eq!(r["msg_type"], "agent.session.capture");
+        reply_ok(
+            &mut ws,
+            r,
+            json!({
+                "name": "s1",
+                "instance_id": "i1",
+                "snapshot_id": "snap-1",
+                "captured_at": "2026-01-01T00:00:00Z",
+                "mode": "text",
+                "rows": 24,
+                "cols": 80,
+                "cursor": { "row": 0, "col": 0, "known": true },
+                "history_lines_returned": 0,
+                "history_truncated": false,
+                "alt_screen": false,
+            }),
+        )
+        .await;
+
+        let r = next_request(&mut ws).await.unwrap();
+        assert_eq!(r["msg_type"], "agent.session.input");
+        reply_ok(
+            &mut ws,
+            r,
+            json!({
+                "name": "s1",
+                "instance_id": "i1",
+                "operation_id": "op-1",
+                "delivery": "applied",
+                "applied_actions": 1,
+                "applied_bytes": 2,
+            }),
+        )
+        .await;
+    });
+
+    let mut agent = AgentConnection::connect(&url, "tok").await.unwrap();
+    assert!(agent.supports_scoped_session_id());
+    assert_eq!(agent.negotiated_capabilities(), &["session.scoped_id.v1"]);
+    assert!(agent.list_sessions().await.unwrap().sessions.is_empty());
+    let _ = agent.get_session_metadata("s1").await.unwrap();
+    let _ = agent
+        .patch_session_metadata(SessionMetadataPatchPayload {
+            name: "s1".into(),
+            expected_instance_id: "i1".into(),
+            expected_revision: 0,
+            patch: SessionMetadataPatch::default(),
+        })
+        .await
+        .unwrap();
+    let _ = agent.call_mcp_tool("a1", "tool", json!({})).await.unwrap();
+    let _ = agent
+        .create_session("s1", Some("/tmp"), None, None)
+        .await
+        .unwrap();
+    let _ = agent.kill_session("s1", Some("i1")).await.unwrap();
+    let _ = agent
+        .capture_session("s1", "i1", SessionCaptureMode::Text, 10)
+        .await
+        .unwrap();
+    let _ = agent
+        .input_session(
+            "s1",
+            "i1",
+            vec![SessionInputAction::Text { text: "hi".into() }],
+            false,
+        )
+        .await
+        .unwrap();
+    agent.close().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn client_connection_env_project_agent_session_and_mcp_units_round_trip() {
+    use nession_protocol::contracts::env::v1::{
+        ClientEnvDeletePayload, ClientEnvGetPayload, ClientEnvWritePayload, EnvSource,
+    };
+    use nession_protocol::contracts::project::v1::ProjectGetPayload;
+    use nession_protocol::contracts::session::v1::{
+        ClientSessionCapturePayload, ClientSessionEnvBindingGetPayload,
+        ClientSessionEnvBindingReapplyPayload, ClientSessionEnvBindingSetPayload,
+        ClientSessionInputPayload, SessionCaptureMode, SessionInputAction, SessionMetadataPatch,
+        WebSessionMetadataPatchPayload,
+    };
+
+    let (listener, url) = bind().await.unwrap();
+    let server = tokio::spawn(async move {
+        let mut ws = accept(&listener).await.unwrap();
+        handshake(&mut ws).await.unwrap();
+
+        let cases: Vec<(&str, Value)> = vec![
+            ("server.env.list", json!({ "files": [] })),
+            (
+                "server.env.get",
+                json!({ "status": "ok", "source": "server", "name": "a.env", "content": "" }),
+            ),
+            (
+                "server.env.write",
+                json!({ "status": "ok", "source": "server", "name": "a.env", "content_hash": "h" }),
+            ),
+            (
+                "server.env.delete",
+                json!({ "status": "ok", "source": "server", "name": "a.env" }),
+            ),
+            (
+                "server.session.env.binding.get",
+                json!({ "status": "ok", "session_id": "a:s", "revision": 0, "profiles": [], "convergence": "converged" }),
+            ),
+            (
+                "server.session.env.binding.set",
+                json!({ "status": "ok", "session_id": "a:s", "revision": 1, "profiles": [], "convergence": "converged" }),
+            ),
+            (
+                "server.session.env.binding.reapply",
+                json!({ "status": "ok", "session_id": "a:s", "revision": 2, "profiles": [], "convergence": "converged" }),
+            ),
+            (
+                "server.session.list",
+                json!({ "sessions": [], "stale_agents": [] }),
+            ),
+            (
+                "server.session.list",
+                json!({ "sessions": [], "stale_agents": [] }),
+            ),
+            (
+                "server.session.metadata.get",
+                json!({ "status": "ok", "session_name": "s", "instance_id": "i", "metadata": { "revision": 0, "tags": [] } }),
+            ),
+            (
+                "server.session.metadata.patch",
+                json!({ "status": "ok", "session_name": "s", "instance_id": "i", "metadata": { "revision": 1, "tags": [] } }),
+            ),
+            ("server.project.list", json!({ "projects": [] })),
+            (
+                "server.project.get",
+                json!({ "status": "ok", "project": { "id": "p", "name": "p", "locations": [] } }),
+            ),
+            (
+                "server.info",
+                json!({ "version": "1.8.0", "uptime_secs": 1, "agent_count": 0, "session_count": 0 }),
+            ),
+            (
+                "server.session.capture",
+                json!({ "status": "ok", "session_name": "s", "instance_id": "i", "mode": "text", "text": "", "screen_rows": 24, "screen_cols": 80, "history_lines": 0, "truncated": false, "alt_screen": false }),
+            ),
+            (
+                "server.session.input",
+                json!({ "status": "ok", "session_name": "s", "instance_id": "i", "operation_id": "op", "delivery": "sent", "applied_actions": 1, "applied_bytes": 1 }),
+            ),
+            (
+                "server.session.capture-preview",
+                json!({ "status": "ok", "content": "" }),
+            ),
+            (
+                "server.agent.rename",
+                json!({ "status": "ok", "agent_id": "a" }),
+            ),
+            (
+                "server.agent.delete",
+                json!({ "status": "error", "code": "disabled", "message": "disabled" }),
+            ),
+            (
+                "server.agent.get",
+                json!({ "status": "not_found", "agent_id": "a" }),
+            ),
+            (
+                "server.agent.remove.preview",
+                json!({ "status": "not_found", "agent_id": "a" }),
+            ),
+            (
+                "server.agent.remove",
+                json!({ "status": "not_found", "agent_id": "a" }),
+            ),
+            (
+                "server.agent.reenroll",
+                json!({ "status": "not_found", "agent_id": "a" }),
+            ),
+            (
+                "server.mcp.tools.list",
+                json!({ "revision": 1, "tools": [] }),
+            ),
+            (
+                "server.mcp.skill.get",
+                json!({ "status": "not_found", "message": "missing" }),
+            ),
+            (
+                "agent.mcp.skill.fetch",
+                json!({ "status": "not_found", "message": "missing" }),
+            ),
+            (
+                "server.mcp.tool.call",
+                json!({ "status": "ok", "result": {} }),
+            ),
+        ];
+
+        for (expected_wire, payload) in cases {
+            let req = next_request(&mut ws).await.unwrap();
+            assert_eq!(req["msg_type"], expected_wire);
+            answer(&mut ws, &req, payload).await.unwrap();
+        }
+    });
+
+    let cfg = ClientConfig::new(url, "tok").with_scoped_session_id();
+    let mut client = ClientConnection::connect(cfg).await.unwrap();
+    let _ = client.negotiated_capabilities();
+    let _ = client.supports_scoped_session_id();
+    let _ = client.env_list().await;
+    let _ = client
+        .env_get(ClientEnvGetPayload {
+            source: EnvSource::Server,
+            agent_id: None,
+            name: "a.env".into(),
+        })
+        .await;
+    let _ = client
+        .env_write(ClientEnvWritePayload {
+            source: EnvSource::Server,
+            agent_id: None,
+            name: "a.env".into(),
+            content: String::new(),
+            overwrite: true,
+            force: false,
+        })
+        .await;
+    let _ = client
+        .env_delete(ClientEnvDeletePayload {
+            source: EnvSource::Server,
+            agent_id: None,
+            name: "a.env".into(),
+            force: false,
+        })
+        .await;
+    let _ = client
+        .session_env_binding_get(ClientSessionEnvBindingGetPayload {
+            session_id: "a:s".into(),
+        })
+        .await;
+    let _ = client
+        .session_env_binding_set(ClientSessionEnvBindingSetPayload {
+            session_id: "a:s".into(),
+            profiles: vec![],
+            expected_revision: None,
+        })
+        .await;
+    let _ = client
+        .session_env_binding_reapply(ClientSessionEnvBindingReapplyPayload {
+            session_id: "a:s".into(),
+            expected_revision: None,
+        })
+        .await;
+    let _ = client.list_sessions(Some("a")).await;
+    let _ = client.observe_sessions("a").await;
+    let _ = client.get_session_metadata("a:s").await;
+    let _ = client
+        .patch_session_metadata(WebSessionMetadataPatchPayload {
+            session_id: "a:s".into(),
+            expected_instance_id: "i".into(),
+            expected_revision: 0,
+            patch: SessionMetadataPatch::default(),
+        })
+        .await;
+    let _ = client.project_list().await;
+    let _ = client
+        .project_get(ProjectGetPayload {
+            project_id: "p".into(),
+        })
+        .await;
+    let _ = client.get_server_info().await;
+    let _ = client
+        .capture_session(ClientSessionCapturePayload {
+            session_id: "a:s".into(),
+            expected_instance_id: "i".into(),
+            mode: SessionCaptureMode::Text,
+            history_lines: 0,
+        })
+        .await;
+    let _ = client
+        .input_session(ClientSessionInputPayload {
+            session_id: "a:s".into(),
+            expected_instance_id: "i".into(),
+            actions: vec![SessionInputAction::Text { text: "x".into() }],
+            take_control: false,
+        })
+        .await;
+    let _ = client.capture_session_preview("a:s", 10).await;
+    let _ = client.rename_agent("a", Some("A")).await;
+    let _ = client.delete_agent("a").await;
+    let _ = client.get_agent("a").await;
+    let _ = client.preview_remove_agent("a").await;
+    let _ = client.remove_agent("a", 1, 1, "k").await;
+    let _ = client.reenroll_agent("a").await;
+    let _ = client.list_mcp_tools().await;
+    let _ = client.get_mcp_skill("o", "r", "1.0", "sha256:0").await;
+    let _ = client
+        .fetch_mcp_skill("a", "o", "r", "1.0", "sha256:0")
+        .await;
+    let _ = client.call_mcp_tool("a", "t", json!({})).await;
+    server.await.unwrap();
+}

@@ -29,8 +29,7 @@ run(({ evidence }) => {
     'mcp::embedded_mcp_terminates_a_session_and_then_refuses_it',
   ]);
 
-  const standalone = crateTests(
-    'nession-mcp',
+  const standalone = crateTests('nession-workspace-tests',
     ['--test', 'integration', 'standalone::standalone_routes_agent_session_tools_through_the_server'],
     900000,
     env,

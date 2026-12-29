@@ -18,7 +18,7 @@ run(({ evidence }) => {
   const sha = targetSha();
   const version = tmuxVersion();
 
-  const store = cargoTests(['--lib', 'session::metadata::tests'], 300_000, tmuxEnv);
+  const store = cargoTests(['--test', 'tmux_runtime', 'session::metadata::tests'], 300_000, tmuxEnv);
   assertRan(store, [
     'session::metadata::tests::legacy_metadata_is_absent_until_the_first_save',
     'session::metadata::tests::metadata_persists_across_a_store_restart',

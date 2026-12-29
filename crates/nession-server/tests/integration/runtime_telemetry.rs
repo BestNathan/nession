@@ -27,7 +27,189 @@ use tokio::sync::oneshot;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
-use super::relay::{msg, send_and_recv, wait_for_discovered_session};
+fn msg(msg_type: &str, id: &str, payload: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({
+        "msg_type": msg_type,
+        "id": id,
+        "timestamp": super::current_timestamp(),
+        "payload": payload,
+    })
+}
+
+async fn send_and_recv(
+    sink: &mut futures_util::stream::SplitSink<Client, WsMessage>,
+    stream: &mut futures_util::stream::SplitStream<Client>,
+    request: &serde_json::Value,
+) -> anyhow::Result<serde_json::Value> {
+    let request_id = request["id"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("request has no string id"))?
+        .to_string();
+    sink.send(WsMessage::Text(request.to_string())).await?;
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            panic!("timeout waiting for response to {request_id}");
+        }
+        match tokio::time::timeout(Duration::from_secs(2), stream.next()).await {
+            Ok(Some(Ok(WsMessage::Text(text)))) => {
+                let parsed: serde_json::Value = serde_json::from_str(&text)?;
+                if parsed.get("id").and_then(serde_json::Value::as_str) == Some(request_id.as_str())
+                {
+                    return Ok(parsed);
+                }
+            }
+            Ok(Some(Ok(_))) => continue,
+            Ok(Some(Err(e))) => panic!("WS error: {e}"),
+            Ok(None) => panic!("stream closed"),
+            Err(_timeout) => continue,
+        }
+    }
+}
+
+async fn wait_for_discovered_session(
+    sink: &mut futures_util::stream::SplitSink<Client, WsMessage>,
+    stream: &mut futures_util::stream::SplitStream<Client>,
+    agent_id: &str,
+    expected_session_id: &str,
+    budget: Duration,
+    watcher_state: &str,
+) -> anyhow::Result<()> {
+    let deadline = tokio::time::Instant::now() + budget;
+    let mut attempts = 0_u32;
+    let mut observed: Vec<String> = Vec::new();
+    let mut stale_agents: Vec<String> = Vec::new();
+    let mut last_error = String::from("no discovery reply received");
+    let mut agent_registration = String::from("not queried");
+
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            anyhow::bail!(
+                "session discovery deadline exceeded for {expected_session_id} \
+                 (agent={agent_id}, attempts={attempts}, observed_sessions={observed:?}, \
+                 stale_agents={stale_agents:?}, agent_registration={agent_registration}, \
+                 watcher_state={watcher_state}, last_response={last_error})"
+            );
+        }
+        attempts += 1;
+        if attempts == 1 || attempts.is_multiple_of(5) {
+            let registration_request = msg(
+                "server.agent.list",
+                &format!("discovery-agents-{attempts}"),
+                serde_json::json!({}),
+            );
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            match tokio::time::timeout(
+                remaining.min(Duration::from_secs(3)),
+                send_and_recv(sink, stream, &registration_request),
+            )
+            .await
+            {
+                Ok(Ok(reply)) => {
+                    let agents_list = reply
+                        .pointer("/payload/agents")
+                        .and_then(serde_json::Value::as_array);
+                    if let Some(agents) = agents_list {
+                        let registered_agent = agents.iter().find(|agent| {
+                            agent.get("agent_id").and_then(serde_json::Value::as_str)
+                                == Some(agent_id)
+                        });
+                        if let Some(agent) = registered_agent {
+                            agent_registration = format!(
+                                "status={}, session_count={}, active_sessions={}, heartbeat={}",
+                                agent.get("status").unwrap_or(&serde_json::Value::Null),
+                                agent
+                                    .get("session_count")
+                                    .unwrap_or(&serde_json::Value::Null),
+                                agent
+                                    .get("active_sessions")
+                                    .unwrap_or(&serde_json::Value::Null),
+                                agent
+                                    .get("last_heartbeat")
+                                    .unwrap_or(&serde_json::Value::Null),
+                            );
+                        } else {
+                            agent_registration = "not registered".to_string();
+                        }
+                    } else {
+                        agent_registration = format!(
+                            "invalid agent list reply: {}",
+                            reply.get("payload").unwrap_or(&serde_json::Value::Null)
+                        );
+                    }
+                }
+                Ok(Err(error)) => agent_registration = format!("query failed: {error}"),
+                Err(_) => agent_registration = "query timed out".to_string(),
+            }
+        }
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            continue;
+        }
+        let request = msg(
+            "server.session.list",
+            &format!("discovery-{attempts}"),
+            serde_json::json!({ "agent_id": agent_id }),
+        );
+        match tokio::time::timeout(
+            remaining.min(Duration::from_secs(3)),
+            send_and_recv(sink, stream, &request),
+        )
+        .await
+        {
+            Ok(Ok(reply)) => {
+                if let Some(sessions) = reply
+                    .pointer("/payload/sessions")
+                    .and_then(serde_json::Value::as_array)
+                {
+                    observed = sessions
+                        .iter()
+                        .filter_map(|s| {
+                            s.get("session_id")
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::to_string)
+                        })
+                        .collect();
+                    stale_agents = reply
+                        .pointer("/payload/stale_agents")
+                        .and_then(serde_json::Value::as_array)
+                        .map(|agents| {
+                            agents
+                                .iter()
+                                .filter_map(|id| id.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if observed.iter().any(|id| id == expected_session_id) {
+                        return Ok(());
+                    }
+                    last_error = format!(
+                        "registry returned {} session(s), target not yet visible",
+                        observed.len()
+                    );
+                } else {
+                    last_error = format!(
+                        "session.list reply missing sessions array: status={:?}",
+                        reply
+                            .pointer("/payload/status")
+                            .and_then(serde_json::Value::as_str)
+                    );
+                }
+            }
+            Ok(Err(error)) => last_error = error.to_string(),
+            Err(_) => last_error = "session.list response timed out".to_string(),
+        }
+        tokio::time::sleep(
+            deadline
+                .saturating_duration_since(tokio::time::Instant::now())
+                .min(Duration::from_millis(150)),
+        )
+        .await;
+    }
+}
 
 type Client = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
@@ -422,9 +604,13 @@ fn ensure_agent_binary(server_bin: &std::path::Path) -> PathBuf {
         .parent()
         .and_then(|p| p.parent())
         .unwrap_or(&manifest_dir);
-    let status = Command::new("cargo") // not-tmux: builds nession-agent binary if absent on fresh CI runner
-        .args(["build", "--bin", "nession-agent"])
-        .current_dir(workspace_root)
+    let mut cmd = Command::new("cargo"); // not-tmux: builds nession-agent binary if absent on fresh CI runner
+    cmd.args(["build", "--bin", "nession-agent"])
+        .current_dir(workspace_root);
+    if let Some(target_dir) = server_bin.parent().and_then(|p| p.parent()) {
+        cmd.arg("--target-dir").arg(target_dir);
+    }
+    let status = cmd
         .status()
         .expect("invoke cargo build --bin nession-agent");
     assert!(status.success(), "cargo build --bin nession-agent failed");

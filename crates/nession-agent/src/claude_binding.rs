@@ -61,7 +61,8 @@ pub(crate) fn file_for(session_name: &str, instance_id: &str) -> Option<PathBuf>
 ///
 /// The production root is the Agent's state directory; tests own a temporary
 /// root so they exercise the real derivation without touching it.
-pub(crate) fn file_for_in(root: &Path, session_name: &str, instance_id: &str) -> PathBuf {
+#[doc(hidden)]
+pub fn file_for_in(root: &Path, session_name: &str, instance_id: &str) -> PathBuf {
     root.join(binding_filename_for_instance(session_name, instance_id))
 }
 
@@ -80,7 +81,8 @@ pub(crate) fn history_file_for(session_name: &str, instance_id: &str) -> Option<
 }
 
 /// [`history_file_for`] under an explicit root, for tests.
-pub(crate) fn history_file_for_in(root: &Path, session_name: &str, instance_id: &str) -> PathBuf {
+#[doc(hidden)]
+pub fn history_file_for_in(root: &Path, session_name: &str, instance_id: &str) -> PathBuf {
     root.join(history_filename_for_instance(session_name, instance_id))
 }
 
@@ -101,7 +103,8 @@ pub(crate) fn legacy_file_for(session_name: &str) -> Option<PathBuf> {
 }
 
 /// [`legacy_file_for`] under an explicit root, for tests.
-pub(crate) fn legacy_file_for_in(root: &Path, session_name: &str) -> PathBuf {
+#[doc(hidden)]
+pub fn legacy_file_for_in(root: &Path, session_name: &str) -> PathBuf {
     root.join(binding_filename(session_name))
 }
 

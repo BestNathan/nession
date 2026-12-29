@@ -10,7 +10,7 @@ run(({ evidence }) => {
   const sha = targetSha();
   const out = crateTests(
     'nession-agent',
-    ['--lib', 'metadata'],
+    ['--test', 'tmux_runtime', 'metadata'],
     300000,
     isolatedTmuxEnv('nession-4081-sc03-owner'),
   );

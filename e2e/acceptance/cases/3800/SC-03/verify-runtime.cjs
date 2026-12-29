@@ -17,7 +17,7 @@ run(({ evidence }) => {
   const sha = targetSha();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nession-3800-sc03-'));
   try {
-    const output = cargoTests(['--lib', 'session::activity::runtime_tests::'], 90000, {
+    const output = cargoTests(['--test', 'tmux_runtime', 'session::activity::runtime_tests::'], 90000, {
       NESSION_TMUX_SOCKET: path.join(dir, 'tmux.sock'),
     });
     assertRan(output, TESTS);

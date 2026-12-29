@@ -26,8 +26,7 @@ run(({ evidence }) => {
     'sc06_mcp_tool_provider_enforces_target_isolation_and_publishes_one_product_skill',
   ]);
 
-  const mcpRouting = crateTests(
-    'nession-mcp',
+  const mcpRouting = crateTests('nession-workspace-tests',
     ['--test', 'integration', 'standalone::extension_tool_routes_to_the_named_agent_across_hosts'],
     900_000,
     env,
@@ -36,8 +35,7 @@ run(({ evidence }) => {
     'standalone::extension_tool_routes_to_the_named_agent_across_hosts',
   ]);
 
-  const mcpSkills = crateTests(
-    'nession-mcp',
+  const mcpSkills = crateTests('nession-workspace-tests',
     ['--test', 'integration', 'standalone::all_three_hosts_publish_the_registered_capability_skill'],
     900_000,
     env,

@@ -22,6 +22,7 @@ members = [
     "crates/nession-cli",
     "crates/nession-client",
     "crates/nession-persistence-probes",
+    "crates/nession-workspace-tests",
 ]
 resolver = "2"
 

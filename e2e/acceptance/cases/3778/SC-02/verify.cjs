@@ -16,8 +16,7 @@ run(({ evidence }) => {
   // notifications/tools/list_changed and a new `_meta` catalog revision;
   // repeated lists, tool calls and a Session create leave the generation
   // unchanged. A stateless modern client sees the same revision.
-  const live = crateTests(
-    'nession-mcp',
+  const live = crateTests('nession-workspace-tests',
     ['--test', 'integration', 'standalone::catalog_revision_and_list_changed_are_explicit_and_runtime_state_does_not_churn'],
     900000,
     env,

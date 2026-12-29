@@ -12,7 +12,7 @@ run(({ evidence }) => {
   checked('tmux', ['-V'], 5000);
   const out = crateTests(
     'nession-agent',
-    ['--lib', 'tmux::env::tests::env_baseline_sc03_'],
+    ['--test', 'tmux_runtime', 'tmux::env::tests::env_baseline_sc03_'],
     900000,
     isolatedTmuxEnv('nession-4800-sc03'),
   );

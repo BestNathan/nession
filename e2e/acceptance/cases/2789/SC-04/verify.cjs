@@ -16,8 +16,9 @@ run(({ evidence }) => {
   const sha = targetSha();
   const version = tmuxVersion();
 
-  const store = cargoTests(['--lib', 'session::metadata::tests'], 300_000, tmuxEnv);
-  assertRan(store, [
+  const unitStore = cargoTests(['--lib', 'session::metadata::tests'], 300_000, tmuxEnv);
+  const tmuxStore = cargoTests(['--test', 'tmux_runtime', 'session::metadata::tests'], 300_000, tmuxEnv);
+  assertRan(unitStore + '\n' + tmuxStore, [
     'session::metadata::tests::a_recreated_session_of_the_same_name_does_not_inherit_metadata',
     'session::metadata::tests::legacy_metadata_is_absent_until_the_first_save',
     'session::metadata::tests::a_missing_session_is_not_found_and_a_broken_tmux_is_unavailable',

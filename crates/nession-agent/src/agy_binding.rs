@@ -13,7 +13,8 @@ use nession_agy::binding::{history_filename_for_instance, AGY_BINDING_HISTORY_EN
 use nession_common::paths::agent_agy_bindings_dir;
 
 /// The instance-fenced JSONL file path for `session_name`'s AGY hook history.
-pub(crate) fn history_file_for(session_name: &str, instance_id: &str) -> Option<PathBuf> {
+#[doc(hidden)]
+pub fn history_file_for(session_name: &str, instance_id: &str) -> Option<PathBuf> {
     Some(
         agent_agy_bindings_dir()
             .ok()?
