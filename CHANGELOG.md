@@ -2158,3 +2158,17 @@
 - Categories: git, github, architecture, ownership, protocol, security, read-only, web, mutation, concurrency, safety, performance, telemetry, freshness
 - Reason: Add incoming cross-link to Work V1 pure-reference multi-source Work capability and Session bindings (#2541, PR #5774), which reuses nession-github read-only Issue endpoints and live Git remote scoping
 - Source: https://github.com/BestNathan/nession/issues/2541
+
+## 2026-12-29T14:06:28Z | create | Worker reusable execution configuration templates and Work prompt augmentation
+- Path: topics/engineering/worker-reusable-execution-configuration-templates-and-work-prompt-augmentation.md
+- Topic: engineering
+- Categories: architecture, protocol, server, web, agent, storage, security
+- Reason: Record #5770 (PR #5779, main 77e21a30f66a6cf610179ca4fa159ae6074bc07a): Server-owned Worker V1 blueprints (worker-<uuid>) with CAS revision, optional Project|Direct targeting, ENV-owned model/account boundaries (#170), canonical PromptComposer with pure-reference #2541 Work context augmentation, unified WorkerLauncher, m023_workers non-cascading persistence, and Web/App Workers + WorkBindingsSection dispatch integration
+- Source: https://github.com/BestNathan/nession/issues/5770
+
+## 2026-12-29T14:06:28Z | update | Project declaration and Workspace location ownership
+- Path: topics/engineering/project-declaration-and-workspace-location-ownership.md
+- Topic: engineering
+- Categories: architecture, project, workspace, session, ownership, server, protocol
+- Reason: Add incoming cross-link to Worker reusable execution configuration templates and Work prompt augmentation (#5770, PR #5779), which optionally references a Project declaration and inherits #3649 ENV defaults
+- Source: https://github.com/BestNathan/nession/issues/5770
