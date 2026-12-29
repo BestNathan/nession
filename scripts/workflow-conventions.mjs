@@ -70,6 +70,7 @@ export const CATALOG = [
   ['e2e-full-failure-ingest', 'e2e-full-failure-ingest.yml', 'E2E Full Failure Intake', 'e2e-full-failure-ingest.yml', 'E2E / Full Failure Intake', 'e2e'],
   ['e2e-failure-dispatch-request', 'e2e-failure-dispatch-request.yml', 'E2E / Failure Dispatch Request', 'e2e-failure-dispatch-request.yml', 'E2E / Failure Dispatch Request', 'e2e'],
   ['ci-quality', 'quality.yml', 'Quality Gate', 'ci-quality.yml', 'CI / Quality Gate', 'ci'],
+  ['ci-full-sweep', 'ci-full-sweep.yml', 'CI / Quality Full Sweep', 'ci-full-sweep.yml', 'CI / Quality Full Sweep', 'ci'],
   ['ci-quality-policy-preflight', 'ci-quality-policy-preflight.yml', 'CI / Quality Policy Preflight', 'ci-quality-policy-preflight.yml', 'CI / Quality Policy Preflight', 'ci'],
   ['ci-toolchain-candidate', 'ci-toolchain-candidate.yml', 'CI / Toolchain Candidate', 'ci-toolchain-candidate.yml', 'CI / Toolchain Candidate', 'ci'],
   ['ci-base-candidate', 'ci-base-candidate.yml', 'CI / Base Candidate', 'ci-base-candidate.yml', 'CI / Base Candidate', 'ci'],

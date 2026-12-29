@@ -1,4 +1,5 @@
 # gate-system
 # Gate IDs only. Not wired into current hooks/workflows yet.
 gate-runtime-contract
+gate-scope-contract
 gate-router-contract

@@ -100,6 +100,9 @@ export function evaluateApplicability(key, sample, targetSha, options = {}) {
   if (!sample || !SHA40.test(sample.source_sha ?? '')) {
     return { state: 'unavailable', reason: 'no_sample' };
   }
+  if (sample.scope !== 'full' || (sample.execution_scope !== undefined && sample.execution_scope !== 'full')) {
+    return { state: 'unavailable', reason: 'no_sample' };
+  }
   if (!SHA40.test(targetSha ?? '')) {
     return { state: 'unknown', reason: 'missing_tree' };
   }
@@ -195,6 +198,7 @@ function isAggregatableSample(sample, expectedKey) {
   if (sample.gate_id !== expectedKey) return false;
   if (sample.completeness !== 'complete') return false;
   if (sample.scope !== 'full') return false;
+  if (sample.execution_scope !== undefined && sample.execution_scope !== 'full') return false;
   if (sample.reused_from != null) return false;
   if (!['success', 'failure'].includes(sample.outcome)) return false;
   if (!SHA40.test(sample.source_sha ?? '')) return false;

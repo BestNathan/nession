@@ -3,8 +3,11 @@
 // with no unstaged/untracked changes, and pre-push runs directly in the clean
 // current worktree matching HEAD without creating temporary clones.
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { planFromTree, repositoryGit, stagedRange } from './impact.mjs';
+import { changedPaths, planFromTree, repositoryGit, stagedRange } from './impact.mjs';
+import { planExecutionScopes } from './scope.mjs';
 
 const root = process.cwd();
 const stage = process.argv[2];
@@ -150,10 +153,37 @@ function pushPlans(records) {
   }
 
   let decisionsMap = null;
+  let scopeInitialized = false;
+  let scopeBase = null;
+  let scopePaths = null;
+  let scopeDiffStatus = 'unverified';
+  let scopeEmptyIntegration = false;
   const include = (base, head) => {
-    const {decisions, selectedIds} = plan(base, head);
+    const {decisions, selectedIds, diff} = plan(base, head);
     if (!decisionsMap) decisionsMap = new Map(decisions.map(({id}) => [id, false]));
     for (const id of selectedIds) decisionsMap.set(id, true);
+    if (diff.status !== 'verified') {
+      scopeInitialized = true;
+      scopeDiffStatus = 'unverified';
+      scopePaths = null;
+      return;
+    }
+    try {
+      const rangePaths = changedPaths(root, base, head);
+      if (!scopeInitialized) {
+        scopeInitialized = true;
+        scopeBase = base;
+        scopePaths = rangePaths;
+        scopeDiffStatus = 'verified';
+      } else if (scopeDiffStatus === 'verified') {
+        scopePaths = [...new Set([...(scopePaths ?? []), ...rangePaths])].sort();
+      }
+      if (decisions.some(d => d.reason === 'empty-integration-policy')) scopeEmptyIntegration = true;
+    } catch {
+      scopeInitialized = true;
+      scopeDiffStatus = 'unverified';
+      scopePaths = null;
+    }
   };
 
   for (const {localRef, head, remoteOid} of parsed) {
@@ -171,11 +201,21 @@ function pushPlans(records) {
   const contentIds = [...decisionsMap]
     .filter(([id, required]) => required && id !== workspaceGate)
     .map(([id]) => id);
-  return {head: currentHead, contentIds, bindings};
+  const executionScopes = planExecutionScopes({
+    sourceRoot: root,
+    base: scopeBase,
+    head: currentHead,
+    paths: scopePaths,
+    diffStatus: scopeDiffStatus,
+    emptyIntegration: scopeEmptyIntegration,
+    forceFull: process.env.NESSION_GATE_SCOPE_MODE === 'full',
+    forceReason: process.env.NESSION_GATE_SCOPE_MODE === 'full' ? 'env-override-full' : null,
+  });
+  return {head: currentHead, contentIds, bindings, executionScopes};
 }
 
 function pushed() {
-  const {head, contentIds, bindings} = pushPlans(fs.readFileSync(0, 'utf8'));
+  const {head, contentIds, bindings, executionScopes} = pushPlans(fs.readFileSync(0, 'utf8'));
   verifyPushSources(bindings);
 
   const workspaceStatus = run(root, [workspaceGate]);
@@ -199,11 +239,21 @@ function pushed() {
   verifyState('pre-check');
   let status = 0;
   if (contentIds.length) {
-    console.error('Pre-push ' + head + ': verifying ' + contentIds.length + ' content Gates directly in current worktree');
-    const contentEnv = cleanHookEnv();
-    if (!contentEnv.CARGO_INCREMENTAL) delete contentEnv.CARGO_INCREMENTAL;
-    contentEnv.CARGO_INCREMENTAL ??= '0';
-    status = run(root, contentIds, contentEnv);
+    const scopeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nession-gate-scope-'));
+    const scopeFile = path.join(scopeDir, 'scope.json');
+    try {
+      fs.writeFileSync(scopeFile, JSON.stringify(executionScopes) + '\n', {mode: 0o600});
+      console.error('Pre-push ' + head + ': verifying ' + contentIds.length +
+        ' content Gates directly in current worktree (scope=' + executionScopes.mode +
+        ', reason=' + executionScopes.reason + ')');
+      const contentEnv = cleanHookEnv();
+      if (!contentEnv.CARGO_INCREMENTAL) delete contentEnv.CARGO_INCREMENTAL;
+      contentEnv.CARGO_INCREMENTAL ??= '0';
+      contentEnv.NESSION_GATE_SCOPE_FILE = scopeFile;
+      status = run(root, contentIds, contentEnv);
+    } finally {
+      fs.rmSync(scopeDir, {recursive: true, force: true});
+    }
   }
   verifyState('post-check');
   return status;

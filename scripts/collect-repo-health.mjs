@@ -408,17 +408,32 @@ function bounded(path, max = 128 * 1024 * 1024) {
   return b;
 }
 
+function parseScopeMeta() {
+  const rawScope = process.env.NESSION_HEALTH_EXECUTION_SCOPE;
+  const execution_scope = rawScope === 'scoped' ? 'scoped' : 'full';
+  const rawDigest = process.env.NESSION_HEALTH_SCOPE_DIGEST ?? '';
+  const scope_digest = /^[a-f0-9]{64}$/.test(rawDigest) ? rawDigest : null;
+  const rawSummary = process.env.NESSION_HEALTH_SCOPE_SUMMARY ?? '';
+  const scope_summary = rawSummary ? rawSummary.slice(0, 200) : null;
+  return { execution_scope, scope_digest, scope_summary };
+}
+
 function emit(key, report, inventory, rc, out) {
   assert.ok(KEYS.includes(key) && key !== 'e2e-playwright');
   const source_sha = gitSha();
   const run_id = Number(process.env.GITHUB_RUN_ID);
   const run_attempt = Number(process.env.GITHUB_RUN_ATTEMPT);
   assert.ok(SHA.test(source_sha) && positive(run_id) && positive(run_attempt));
+  const { execution_scope, scope_digest, scope_summary } = parseScopeMeta();
+  const isScopedEmpty = execution_scope === 'scoped' && process.env.NESSION_HEALTH_SCOPE_EMPTY === '1';
   const result = {
     schema_version: 1,
     repository: REPO,
     gate_id: key,
-    scope: 'full',
+    scope: execution_scope,
+    execution_scope,
+    scope_digest,
+    scope_summary,
     source_sha,
     run_id,
     run_attempt,
@@ -430,7 +445,10 @@ function emit(key, report, inventory, rc, out) {
   };
   let rustDiagnostic = null;
   try {
-    if (key.startsWith('rust-test-')) {
+    if (isScopedEmpty) {
+      result.completeness = 'scoped_empty';
+      result.report_digest = hash(JSON.stringify({ gate_id: key, execution_scope, scope_digest, scope_summary, empty: true }));
+    } else if (key.startsWith('rust-test-')) {
       const inv = JSON.parse(bounded(inventory, 1024 * 1024));
       assert.equal(inv.mode, key === 'rust-test-unit' ? 'unit' : 'integration');
       assert.ok(existsSync(report) && statSync(report).isDirectory(), 'missing structured Rust report directory');
@@ -448,8 +466,14 @@ function emit(key, report, inventory, rc, out) {
     } else if (key === 'rust-coverage') {
       assert.ok(rc === 0 || rc === 1);
       const bytes = bounded(report);
+      const thresholds = rustThresholds();
+      const parsedCov = execution_scope === 'scoped'
+        ? parseRustCoverage(JSON.parse(bytes), Object.fromEntries(
+            Object.entries(thresholds).filter(([crate]) =>
+              (JSON.parse(bytes)?.data?.[0]?.files ?? []).some(f => String(f.filename ?? '').replaceAll('\\', '/').includes(`/crates/${crate}/`)))))
+        : parseRustCoverage(JSON.parse(bytes), thresholds);
       result.value = {
-        ...parseRustCoverage(JSON.parse(bytes), rustThresholds()),
+        ...parsedCov,
         definition: hash(readFileSync('scripts/check-coverage.sh')),
       };
       result.report_digest = hash(bytes);
@@ -460,8 +484,12 @@ function emit(key, report, inventory, rc, out) {
       result.value = { lines: lineCounts(l?.covered, l?.total), definition: hash(readFileSync('web/vite.config.ts')) };
       result.report_digest = hash(bytes);
     }
-    result.completeness = 'complete';
-    assert.ok(validSample(result, key), 'invalid normalized measurement');
+    if (!isScopedEmpty) {
+      result.completeness = 'complete';
+      if (execution_scope === 'full') {
+        assert.ok(validSample(result, key), 'invalid normalized measurement');
+      }
+    }
   } catch (error) {
     result.value = null;
     result.report_digest = null;
@@ -475,6 +503,7 @@ function emit(key, report, inventory, rc, out) {
 
 export function validSample(s, key) {
   if (!s || s.schema_version !== 1 || s.repository !== REPO || s.gate_id !== key || s.scope !== 'full' ||
+     (s.execution_scope !== undefined && s.execution_scope !== 'full') ||
      !SHA.test(s.source_sha ?? '') || !positive(s.run_id) || !positive(s.run_attempt) || !timestamp(s.measured_at) ||
      !['success', 'failure'].includes(s.outcome) || s.completeness !== 'complete' ||
      !/^[a-f0-9]{64}$/.test(s.report_digest ?? '')) return false;
@@ -527,6 +556,9 @@ export function canonicalSample(s, key) {
     repository: REPO,
     gate_id: key,
     scope: 'full',
+    execution_scope: 'full',
+    ...(typeof s.scope_digest === 'string' && /^[a-f0-9]{64}$/.test(s.scope_digest) ? { scope_digest: s.scope_digest } : {}),
+    ...(typeof s.scope_summary === 'string' && s.scope_summary.length ? { scope_summary: s.scope_summary.slice(0, 200) } : {}),
     source_sha: s.source_sha,
     workflow_id: s.workflow_id,
     run_id: s.run_id,
@@ -890,6 +922,12 @@ function selfTest() {
       { state: 'unchanged', reason: 'inputs_unchanged' });
     assert.deepEqual(evaluateApplicability('e2e-playwright', baseE2eSample, cRust, { sourceRepo: repo }),
       { state: 'changed', reason: 'inputs_changed' });
+    assert.deepEqual(evaluateApplicability('rust-test-unit',
+      { ...baseRustSample, scope: 'scoped', execution_scope: 'scoped' }, cBase, { sourceRepo: repo }),
+      { state: 'unavailable', reason: 'no_sample' });
+    assert.deepEqual(evaluateApplicability('rust-test-unit',
+      { ...baseRustSample, execution_scope: 'scoped' }, cBase, { sourceRepo: repo }),
+      { state: 'unavailable', reason: 'no_sample' });
 
     // Age is independent of applicability: doc-only change is `unchanged` yet overdue after 48h!
     const mergedDocs = mergeHealth(
@@ -916,6 +954,24 @@ function selfTest() {
     assert.equal(mergeHealth(old, { 'rust-test-unit': { sample: { ...sample, repository: 'foreign/repo' } } }, shaB, isAncestor)['rust-test-unit'].sample.run_id, 1);
     assert.equal(mergeHealth(old, { 'rust-test-unit': { sample: { ...sample, source_sha: 'f'.repeat(40) } } }, shaB, isAncestor)['rust-test-unit'].sample.source_sha, shaA);
     assert.equal(mergeHealth({}, { 'rust-test-unit': { sample: { ...sample, secret: 'do not publish' } } }, shaA, isAncestor)['rust-test-unit'].sample.secret, undefined);
+
+    // Scoped samples must NEVER pass validSample or overwrite full baselines (#5777 SC-01)
+    const scopedSample = {
+      ...sample,
+      source_sha: shaB,
+      run_id: 99,
+      scope: 'scoped',
+      execution_scope: 'scoped',
+      scope_digest: 'e'.repeat(64),
+      scope_summary: 'packages:nession-cli',
+      value: execution(2, 0, 0),
+    };
+    assert.equal(validSample(scopedSample, 'rust-test-unit'), false);
+    assert.equal(validSample({ ...sample, execution_scope: 'scoped' }, 'rust-test-unit'), false);
+    const afterScoped = mergeHealth(old, { 'rust-test-unit': { sample: scopedSample } }, shaB, isAncestor);
+    assert.equal(afterScoped['rust-test-unit'].sample.run_id, 1);
+    assert.equal(afterScoped['rust-test-unit'].sample.value.total, 10);
+    assert.equal(afterScoped['rust-test-unit'].sample.execution_scope, 'full');
 
     console.log('Repository health report and latest snapshot self-tests passed');
   } finally {

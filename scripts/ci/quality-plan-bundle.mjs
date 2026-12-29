@@ -75,6 +75,21 @@ export function inspectBundle(root, revision) {
       'missing output contract module');
     objects.outputSchema=objects.planner.filter(entry=>entry.file==='scripts/ci/quality-plan.mjs');
   }
+  const scopeFiles=['gates/lib/scope.mjs','gates/lib/scope-rust.mjs','gates/lib/scope-web.mjs'];
+  const scopeEntries=git(root,'ls-tree',revision,'--',...scopeFiles).split('\n').filter(Boolean);
+  if (scopeEntries.length) {
+    objects.scopeSelector=scopeFiles.map(file=>{
+      const row=scopeEntries.find(entry=>entry.split('\t')[1]===file);
+      assert.ok(row,'missing scopeSelector component '+file);
+      const [mode,type,oid]=row.split('\t')[0].split(' ');
+      assert.equal(type,'blob','special scopeSelector component '+file);
+      assert.equal(mode,'100644','unexpected mode for '+file);
+      return {file,mode,oid};
+    });
+  } else {
+    assert.ok(!git(root,'show',revision+':scripts/ci/quality-plan.mjs').includes('gates/lib/scope.mjs'),
+      'missing execution scope planner module');
+  }
   const outputs=inspectRouting(git(root,'show',revision+':'+workflow));
   const manifest={schemaVersion:1,revision,tree:git(root,'rev-parse',revision+'^{tree}'),objects,outputs};
   return {...manifest,manifestDigest:digest(manifest)};

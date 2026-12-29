@@ -46,7 +46,34 @@ gate_check() {
   gate_require_command tmux "Install tmux; coverage executes the Rust tests." || return $?
   source "${GATE_DIR}/../../scripts/repository-health-gate.sh"
   export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
-  gate_run_invariant repository_health_run "$GATE_ID" ./scripts/check-coverage.sh
+  local scope_mode="full" scope_reason="no-scope" scope_empty="false" scope_digest="" scope_summary="full"
+  local -a cov_crates=()
+  if command -v node >/dev/null 2>&1; then
+    local scope_json scope_meta
+    scope_json="$(node "${GATE_DIR}/../lib/scope.mjs" resolve --gate "$GATE_ID" --repo-root "$PWD")" || return $?
+    scope_meta="$(node -e 'const s=JSON.parse(process.argv[1]); console.log([s.mode,s.reason,String(!!s.empty),s.scopeDigest||"",s.summary||""].join("\t"));' "$scope_json")" || return $?
+    IFS=$'\t' read -r scope_mode scope_reason scope_empty scope_digest scope_summary <<< "$scope_meta"
+    if [ "$scope_mode" = "scoped" ] && [ "$scope_empty" != "true" ]; then
+      local crate
+      while IFS= read -r crate; do
+        [ -n "$crate" ] && cov_crates[${#cov_crates[@]}]="$crate"
+      done < <(node -e 'const s=JSON.parse(process.argv[1]); for (const c of s.packages||[]) console.log(c);' "$scope_json")
+    fi
+  fi
+  export NESSION_HEALTH_EXECUTION_SCOPE="$scope_mode"
+  export NESSION_HEALTH_SCOPE_DIGEST="$scope_digest"
+  export NESSION_HEALTH_SCOPE_SUMMARY="$scope_summary"
+  if [ "$scope_mode" = "scoped" ]; then
+    if [ "$scope_empty" = "true" ] || [ "${#cov_crates[@]}" -eq 0 ]; then
+      printf 'GATE_SCOPE_RECEIPT_V1 {"gateId":"%s","mode":"scoped","status":"scoped_no_threshold_crates","reason":"%s","scopeDigest":"%s"}\n' "$GATE_ID" "$scope_reason" "$scope_digest"
+      repository_health_emit_empty "$GATE_ID"
+      return 0
+    fi
+    printf 'GATE_SCOPE_RECEIPT_V1 {"gateId":"%s","mode":"scoped","status":"running","reason":"%s","scopeDigest":"%s","summary":"%s"}\n' "$GATE_ID" "$scope_reason" "$scope_digest" "$scope_summary"
+    gate_run_invariant repository_health_run "$GATE_ID" ./scripts/check-coverage.sh "${cov_crates[@]}"
+  else
+    gate_run_invariant repository_health_run "$GATE_ID" ./scripts/check-coverage.sh
+  fi
 }
 
 gate_main "$@"

@@ -457,6 +457,12 @@ jobs:
         with:
           name: quality-impact-${{ github.run_id }}-${{ needs.scope.outputs.plan_attempt }}
           path: ${{ runner.temp }}/quality-plan
+      - name: Download exact-source execution scope plan
+        uses: actions/download-artifact@v4
+        if: github.event_name != 'workflow_dispatch' && matrix.kind == 'gate' && contains(fromJSON('["rust-clippy","rust-test-unit","rust-test-integration","rust-coverage","web-eslint","web-test-unit","web-test-integration","web-coverage"]'), matrix.id)
+        with:
+          name: quality-impact-${{ github.run_id }}-${{ needs.scope.outputs.plan_attempt }}
+          path: ${{ runner.temp }}/quality-scope
       - name: Execute Gate ${{ matrix.id }}
         if: matrix.kind == 'gate'
         env:
@@ -468,6 +474,7 @@ jobs:
           QUALITY_PLAN_ATTEMPT: ${{ needs.scope.outputs.plan_attempt }}
           QUALITY_NATIVE_RECEIPT_FILE: ${{ format('{0}/chrome-native-receipt.log', runner.temp) }}
           QUALITY_PLAN_FILE: ${{ github.event_name == 'workflow_dispatch' && format('{0}/chrome-extension-plan/chrome-extension-plan.json', runner.temp) || format('{0}/quality-plan/quality-impact.json', runner.temp) }}
+          NESSION_GATE_SCOPE_FILE: ${{ format('{0}/quality-scope/quality-impact.json', runner.temp) }}
           GH_TOKEN: ${{ matrix.id == 'chrome-native-linux' && contains(matrix.requires, 'native-chrome-linux') && github.token || '' }}
           QUALITY_BASE_SHA: ${{ needs.scope.outputs.base }}
           QUALITY_HEAD_SHA: ${{ needs.scope.outputs.head }}
@@ -613,6 +620,9 @@ jobs:
       - name: Execute Gate build-cache-verifier
         if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'build-cache-verifier') }}
         run: trusted/scripts/ci/quality-lightweight.sh execute build-cache-verifier
+      - name: Execute Gate chrome-native-observer-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'chrome-native-observer-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute chrome-native-observer-selftest
       - name: Execute Gate ci-pr-routing-selftest
         if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'ci-pr-routing-selftest') }}
         run: trusted/scripts/ci/quality-lightweight.sh execute ci-pr-routing-selftest
@@ -685,6 +695,9 @@ jobs:
       - name: Execute Gate evidence-architecture
         if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'evidence-architecture') }}
         run: trusted/scripts/ci/quality-lightweight.sh execute evidence-architecture
+      - name: Execute Gate gate-architecture
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'gate-architecture') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute gate-architecture
       - name: Execute Gate gate-consumer-parity
         if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'gate-consumer-parity') }}
         run: trusted/scripts/ci/quality-lightweight.sh execute gate-consumer-parity
@@ -694,6 +707,9 @@ jobs:
       - name: Execute Gate gate-runtime-contract
         if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'gate-runtime-contract') }}
         run: trusted/scripts/ci/quality-lightweight.sh execute gate-runtime-contract
+      - name: Execute Gate gate-scope-contract
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'gate-scope-contract') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute gate-scope-contract
       - name: Execute Gate ghcr-gitops-separation
         if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'ghcr-gitops-separation') }}
         run: trusted/scripts/ci/quality-lightweight.sh execute ghcr-gitops-separation
@@ -769,9 +785,18 @@ jobs:
       - name: Execute Gate mcp-standalone-image-selftest
         if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'mcp-standalone-image-selftest') }}
         run: trusted/scripts/ci/quality-lightweight.sh execute mcp-standalone-image-selftest
+      - name: Execute Gate mcp-tool-compatibility
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'mcp-tool-compatibility') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute mcp-tool-compatibility
+      - name: Execute Gate mcp-tool-compatibility-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'mcp-tool-compatibility-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute mcp-tool-compatibility-selftest
       - name: Execute Gate merge-conflict-resolution-probe
         if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'merge-conflict-resolution-probe') }}
         run: trusted/scripts/ci/quality-lightweight.sh execute merge-conflict-resolution-probe
+      - name: Execute Gate pages-native-offline
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'pages-native-offline') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute pages-native-offline
       - name: Execute Gate parallel-gateway-contract
         if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'parallel-gateway-contract') }}
         run: trusted/scripts/ci/quality-lightweight.sh execute parallel-gateway-contract
@@ -856,9 +881,6 @@ jobs:
       - name: Execute Gate trusted-case-discovery-selftest
         if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'trusted-case-discovery-selftest') }}
         run: trusted/scripts/ci/quality-lightweight.sh execute trusted-case-discovery-selftest
-      - name: Execute Gate web-build-artifact-selftest
-        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'web-build-artifact-selftest') }}
-        run: trusted/scripts/ci/quality-lightweight.sh execute web-build-artifact-selftest
       - name: Execute Gate websocket-route-inventory
         if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'websocket-route-inventory') }}
         run: trusted/scripts/ci/quality-lightweight.sh execute websocket-route-inventory

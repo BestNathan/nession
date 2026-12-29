@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {changedPaths,digest,planFromTree,repositoryGit} from '../../gates/lib/impact.mjs';
+import {planExecutionScopes} from '../../gates/lib/scope.mjs';
 import {changedPolicyDefinitions,comparePolicies,loadQualityPolicy,inlineObligations,qualifyPlans,workflow} from './quality-impact.mjs';
 import {approvedGroupSteps,scheduleGateJobs} from './quality-execution.mjs';
 import {qualityProfiles} from './quality-scope.mjs';
@@ -73,6 +74,16 @@ export function planFromRevisions({policyRoot,sourceRoot,policySha,base,head,rep
   const matrix = scheduleGateJobs(groups,registered,approvedGroupSteps(dispatch));
   assert.ok(matrix.include.length<=256,'plan exceeds GitHub matrix capacity');
   const emptyIntegration = baseline.decisions.some(d=>d.reason==='empty-integration-policy');
+  const executionScopes = planExecutionScopes({
+    sourceRoot,
+    base,
+    head,
+    paths,
+    diffStatus: 'verified',
+    emptyIntegration,
+    forceFull: definitions.has(workflow),
+    forceReason: definitions.has(workflow) ? 'quality-dispatch-change' : null,
+  });
   const producers = producerScope(paths,emptyIntegration);
   const selected = groups.flatMap(g=>g.ids.map(id=>({id,requires:g.requires,decision:'required'})));
   const flags = qualityFlags(selected,producers.flags);
@@ -80,7 +91,8 @@ export function planFromRevisions({policyRoot,sourceRoot,policySha,base,head,rep
   const inline = inlineObligations(flags,event,exists);
   const report = {schemaVersion:1,enforcement:'atomic',repo,event,runId,attempt,base,head,policySha,
     ...(baselinePolicy && {baselinePolicy}),
-    baseline,candidate,comparison,selectedIds,groups,matrix,producerDecisions:producers.decisions,flags,inline};
+    baseline,candidate,comparison,selectedIds,groups,matrix,producerDecisions:producers.decisions,flags,inline,
+    executionScopes,scopeDigest:executionScopes.scopeDigest};
   return {...report,reportDigest:digest(report)};
 }
 

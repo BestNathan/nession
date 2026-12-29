@@ -1,0 +1,431 @@
+// Deterministic contract tests for unified Level-2 execution scoping (#5777).
+// Covers:
+// - M1: scope.mjs digest sealing, HEAD binding, CI envelope verification,
+//       env override, missing/corrupt/tampered fail-closed fallbacks, empty-net
+//       two-parent merge fallback, global planner fallback.
+// - M2/M4: scope-web.mjs static reverse-import graph, alias/barrel/CSS/vi.mock,
+//          comment stripping preserving strings, dynamic import fail-closed,
+//          cross-language protocol contracts -> web/src/generated/**,
+//          W-A coverageInclude + exclude filtering, test-only import seeding,
+//          live web/src sanity.
+// - M3: scope-rust.mjs transitive norm/build + 1-hop dev closure vs symmetric
+//       cycle blowup, Cargo.toml base+head union, integration target-only
+//       precision with scoped_empty unit route, explicit embedded asset mapping,
+//       unmapped asset fail-closed, global fallbacks, acyclicity checker.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { digest } from './impact.mjs';
+import {
+  planExecutionScopes,
+  resolveGateScope,
+  verifyExecutionScopes,
+} from './scope.mjs';
+import {
+  buildWebImportGraph,
+  extractWebSpecifiers,
+  planWebScope,
+  stripComments,
+} from './scope-web.mjs';
+import {
+  computeRustClosure,
+  parseCargoTomlDeps,
+  planRustScope,
+  verifyWorkspaceGraphAcyclic,
+} from './scope-rust.mjs';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const SHA_A = 'a'.repeat(40);
+const SHA_B = 'b'.repeat(40);
+
+function writeFiles(root, files) {
+  for (const [rel, content] of Object.entries(files)) {
+    const full = path.join(root, rel);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, content);
+  }
+}
+
+function makeTempDir(prefix) {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+// ── M1: scope.mjs unified planner & verifier ──────────────────────────────────
+
+test('scope: direct invocation without scope file fails closed to full', () => {
+  const verified = verifyExecutionScopes(null, { expectedHead: SHA_B });
+  assert.equal(verified.valid, false);
+  assert.equal(verified.mode, 'full');
+  assert.equal(verified.reason, 'no-scope-file');
+  const resolved = resolveGateScope('rust-test-unit', verified);
+  assert.equal(resolved.mode, 'full');
+  assert.equal(resolved.empty, false);
+});
+
+test('scope: NESSION_GATE_SCOPE_MODE=full forces full even with valid scoped file', () => {
+  const tmp = makeTempDir('nession-scope-m1-');
+  try {
+    const scope = planExecutionScopes({
+      sourceRoot: tmp,
+      base: SHA_A,
+      head: SHA_B,
+      paths: ['docs/readme.md'],
+    });
+    assert.equal(scope.mode, 'scoped');
+    const verified = verifyExecutionScopes(JSON.stringify(scope), {
+      expectedHead: SHA_B,
+      forceFullEnv: 'full',
+    });
+    assert.equal(verified.valid, true);
+    assert.equal(verified.mode, 'full');
+    assert.equal(verified.reason, 'env-override-full');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('scope: rejects corrupt JSON, tampered digest, and HEAD mismatch', () => {
+  const tmp = makeTempDir('nession-scope-tamper-');
+  try {
+    const scope = planExecutionScopes({
+      sourceRoot: tmp,
+      base: SHA_A,
+      head: SHA_B,
+      paths: ['docs/a.md'],
+    });
+    // Corrupt JSON
+    const corrupt = verifyExecutionScopes('{not-json', { expectedHead: SHA_B });
+    assert.equal(corrupt.mode, 'full');
+    assert.equal(corrupt.reason, 'corrupt-scope-file');
+
+    // Tampered payload
+    const tampered = { ...scope, reason: 'forged' };
+    const badDigest = verifyExecutionScopes(JSON.stringify(tampered), { expectedHead: SHA_B });
+    assert.equal(badDigest.mode, 'full');
+    assert.equal(badDigest.reason, 'scope-digest-mismatch');
+
+    // HEAD mismatch
+    const wrongHead = verifyExecutionScopes(JSON.stringify(scope), { expectedHead: SHA_A });
+    assert.equal(wrongHead.mode, 'full');
+    assert.equal(wrongHead.reason, 'head-mismatch');
+
+    // Valid CI envelope check
+    const envelopePayload = {
+      schemaVersion: 1,
+      head: SHA_B,
+      executionScopes: scope,
+      scopeDigest: scope.scopeDigest,
+    };
+    const envelope = { ...envelopePayload, reportDigest: digest(envelopePayload) };
+    const okEnv = verifyExecutionScopes(JSON.stringify(envelope), { expectedHead: SHA_B });
+    assert.equal(okEnv.valid, true);
+    assert.equal(okEnv.mode, 'scoped');
+
+    // Tampered CI envelope
+    const badEnv = { ...envelope, head: SHA_A };
+    assert.equal(verifyExecutionScopes(JSON.stringify(badEnv), { expectedHead: SHA_A }).mode, 'full');
+    assert.equal(verifyExecutionScopes(JSON.stringify(badEnv), { expectedHead: SHA_A }).reason, 'report-digest-mismatch');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('scope: unverified diff, empty-integration merge, and planner change force full', () => {
+  const tmp = makeTempDir('nession-scope-fallback-');
+  try {
+    const unverified = planExecutionScopes({
+      sourceRoot: tmp,
+      base: SHA_A,
+      head: SHA_B,
+      paths: null,
+      diffStatus: 'unverified',
+    });
+    assert.equal(unverified.mode, 'full');
+    assert.equal(unverified.reason, 'unverified-diff');
+
+    const emptyInt = planExecutionScopes({
+      sourceRoot: tmp,
+      base: SHA_A,
+      head: SHA_B,
+      paths: [],
+      emptyIntegration: true,
+    });
+    assert.equal(emptyInt.mode, 'full');
+    assert.equal(emptyInt.reason, 'empty-integration-policy');
+
+    const plannerMod = planExecutionScopes({
+      sourceRoot: tmp,
+      base: SHA_A,
+      head: SHA_B,
+      paths: ['gates/lib/scope.mjs'],
+    });
+    assert.equal(plannerMod.mode, 'full');
+    assert.match(plannerMod.reason, /^global-scope-planner-change:/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// ── M2/M4: scope-web.mjs static graph & W-A coverage ──────────────────────────
+
+test('scope-web: strips comments while preserving string literals', () => {
+  const src = `
+    /* import(module singleton in index.ts) */
+    // import(anotherDynamicExpr)
+    export const label = "http://example.com /* not a comment */";
+    import { foo } from '@/shared/foo';
+  `;
+  const cleaned = stripComments(src);
+  assert.ok(!cleaned.includes('singleton'));
+  assert.ok(!cleaned.includes('anotherDynamicExpr'));
+  assert.ok(cleaned.includes('http://example.com /* not a comment */'));
+  const parsed = extractWebSpecifiers(src, 'web/src/a.ts');
+  assert.equal(parsed.hasDynamicImport, false);
+  assert.deepEqual(parsed.specifiers, ['@/shared/foo']);
+});
+
+test('scope-web: resolves aliases, barrels, vi.mock, protocol trigger, and W-A excludes', () => {
+  const tmp = makeTempDir('nession-scope-web-');
+  try {
+    writeFiles(tmp, {
+      'web/tsconfig.json': JSON.stringify({
+        compilerOptions: { paths: { '@/*': ['src/*'] } },
+      }),
+      'web/vite.config.ts': `
+        export default {
+          test: {
+            coverage: {
+              include: ['src/**/*.{ts,tsx}'],
+              exclude: ['src/App.tsx', 'src/test/**'],
+            },
+          },
+        };
+      `,
+      'web/src/shared/leaf.ts': 'export const leaf = 1;\n',
+      'web/src/shared/index.ts': "export { leaf } from './leaf';\n",
+      'web/src/shared/consumer.ts': "import { leaf } from '@/shared';\nexport const val = leaf + 1;\n",
+      'web/src/shared/unrelated.ts': 'export const unrelated = 99;\n',
+      'web/src/shared/__tests__/unit/consumer.test.ts':
+        "import { val } from '@/shared/consumer';\nexport const t = val;\n",
+      'web/src/shared/__tests__/integration/consumer.test.tsx':
+        "vi.mock('@/shared/leaf', () => ({ leaf: 2 }));\n",
+      'web/src/shared/__tests__/unit/unrelated.test.ts':
+        "import { unrelated } from '@/shared/unrelated';\nexport const u = unrelated;\n",
+      'web/src/generated/protocol/ping/v1.ts': 'export type Ping = { ok: boolean };\n',
+      'web/src/App.tsx': "import { val } from '@/shared/consumer';\nexport const App = () => val;\n",
+      'web/src/features/dyn.ts': "export const load = (p: string) => import(p);\n",
+      'web/src/features/broken.ts': "import './does-not-exist';\n",
+      'web/src/features/untested.ts': 'export const untested = () => 42;\n',
+    });
+
+    // Editing leaf.ts reaches index.ts, consumer.ts, unit + integration tests, and App.tsx
+    // (App.tsx is excluded from coverageInclude via vite.config.ts!)
+    const scoped = planWebScope({ sourceRoot: tmp, paths: ['web/src/shared/leaf.ts'] });
+    assert.equal(scoped.mode, 'scoped');
+    assert.deepEqual(scoped.unitTestFiles, ['src/shared/__tests__/unit/consumer.test.ts']);
+    assert.deepEqual(scoped.integrationTestFiles, ['src/shared/__tests__/integration/consumer.test.tsx']);
+    assert.deepEqual(scoped.coverageInclude, [
+      'src/shared/consumer.ts',
+      'src/shared/index.ts',
+      'src/shared/leaf.ts',
+    ]);
+    assert.ok(!scoped.coverageInclude.includes('src/App.tsx'));
+    assert.ok(!scoped.coverageInclude.includes('src/shared/unrelated.ts'));
+
+    // Untested production file: unit/int tests empty, but web-coverage MUST NOT be empty!
+    const untested = planWebScope({ sourceRoot: tmp, paths: ['web/src/features/untested.ts'] });
+    assert.equal(untested.mode, 'scoped');
+    assert.deepEqual(untested.unitTestFiles, []);
+    assert.deepEqual(untested.integrationTestFiles, []);
+    assert.deepEqual(untested.coverageInclude, ['src/features/untested.ts']);
+    const scopeObj = planExecutionScopes({
+      sourceRoot: tmp, base: SHA_A, head: SHA_B, paths: ['web/src/features/untested.ts'],
+    });
+    const covResolved = resolveGateScope('web-coverage', verifyExecutionScopes(scopeObj, { expectedHead: SHA_B }));
+    assert.equal(covResolved.mode, 'scoped');
+    assert.equal(covResolved.empty, false);
+    assert.deepEqual(covResolved.coverageInclude, ['src/features/untested.ts']);
+
+    // Protocol contract edit seeds web/src/generated/**
+    const proto = planWebScope({ sourceRoot: tmp, paths: ['crates/nession-protocol/src/contracts/ping.rs'] });
+    assert.equal(proto.mode, 'scoped');
+    assert.equal(proto.reason, 'protocol-contracts-reverse-closure');
+    assert.deepEqual(proto.coverageInclude, ['src/generated/protocol/ping/v1.ts']);
+
+    // Dynamic import in affected graph fails closed to full
+    const dyn = planWebScope({ sourceRoot: tmp, paths: ['web/src/features/dyn.ts'] });
+    assert.equal(dyn.mode, 'full');
+    assert.match(dyn.reason, /dynamic-import-in-affected-graph/);
+
+    // Unresolved local import fails closed to full
+    const broken = planWebScope({ sourceRoot: tmp, paths: ['web/src/features/broken.ts'] });
+    assert.equal(broken.mode, 'full');
+    assert.match(broken.reason, /unresolved-local-import/);
+
+    // Global config change fails closed to full
+    const globalCfg = planWebScope({ sourceRoot: tmp, paths: ['web/vite.config.ts'] });
+    assert.equal(globalCfg.mode, 'full');
+    assert.match(globalCfg.reason, /global-web-input/);
+
+    // ESLint config change only forces eslintMode=full without forcing Vitest full
+    const eslintCfg = planWebScope({ sourceRoot: tmp, paths: ['web/eslint.config.js'] });
+    assert.equal(eslintCfg.eslintMode, 'full');
+    assert.match(eslintCfg.eslintReason, /global-eslint-input/);
+
+    // Deleted non-test source fails closed to full
+    const deleted = planWebScope({ sourceRoot: tmp, paths: ['web/src/shared/deleted.ts'] });
+    assert.equal(deleted.mode, 'full');
+    assert.match(deleted.reason, /deleted-web-source/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('scope-web: live web/src graph strips JSDoc import(...) comments cleanly', () => {
+  const graph = buildWebImportGraph(REPO_ROOT);
+  assert.ok(graph.files.length > 500);
+  // None of the 4 plugin files whose JSDoc comments contain `import(...)` should be flagged dynamic.
+  for (const file of [
+    'web/src/capabilities/env/EnvPlugin.ts',
+    'web/src/platform/server/ServerPlugin.ts',
+    'web/src/product/agent/AgentsPlugin.ts',
+    'web/src/product/session/SessionsPlugin.ts',
+  ]) {
+    if (graph.fileSet.has(file)) {
+      assert.equal(graph.dynamicImports.has(file), false, `${file} comment triggered false dynamic import`);
+    }
+  }
+});
+
+// ── M3: scope-rust.mjs closure, target precision, asset map, acyclicity ───────
+
+function fixtureWorkspace() {
+  const packages = [
+    {
+      name: 'core', relDir: 'crates/core', normDeps: [], devDeps: [],
+      targets: [{ name: 'core', kind: ['lib'], test: true, relSrcPath: 'src/lib.rs' }],
+    },
+    {
+      name: 'agent', relDir: 'crates/agent', normDeps: ['core'], devDeps: ['server'],
+      targets: [
+        { name: 'agent', kind: ['lib'], test: true, relSrcPath: 'src/lib.rs' },
+        { name: 'custom_it', kind: ['test'], test: true, relSrcPath: 'tests/custom_it.rs' },
+      ],
+    },
+    {
+      name: 'server', relDir: 'crates/server', normDeps: ['core'], devDeps: ['agent'],
+      targets: [{ name: 'server', kind: ['lib'], test: true, relSrcPath: 'src/lib.rs' }],
+    },
+    {
+      name: 'client', relDir: 'crates/client', normDeps: ['core'], devDeps: ['agent', 'server'],
+      targets: [{ name: 'client', kind: ['lib'], test: true, relSrcPath: 'src/lib.rs' }],
+    },
+    {
+      name: 'mcp', relDir: 'crates/mcp', normDeps: ['client'], devDeps: ['agent', 'server'],
+      targets: [{ name: 'mcp', kind: ['lib'], test: true, relSrcPath: 'src/lib.rs' }],
+    },
+    {
+      name: 'leaf-cli', relDir: 'crates/leaf-cli', normDeps: ['agent', 'server'], devDeps: [],
+      targets: [{ name: 'leaf-cli', kind: ['bin'], test: true, relSrcPath: 'src/main.rs' }],
+    },
+  ];
+  return {
+    packages,
+    byDir: new Map(packages.map(p => [p.relDir, p])),
+    byName: new Map(packages.map(p => [p.name, p])),
+  };
+}
+
+test('scope-rust: transitive norm/build + strictly 1-hop dev closure avoids cycle blowup', () => {
+  const ws = fixtureWorkspace();
+  // Editing `server`: norm rev = {server, leaf-cli}; 1-hop dev rev of {server, leaf-cli} = {agent, client, mcp}.
+  const res = computeRustClosure(ws.packages, ['server']);
+  assert.deepEqual(res.normClosure, ['leaf-cli', 'server']);
+  assert.deepEqual(res.packages, ['agent', 'client', 'leaf-cli', 'mcp', 'server']);
+
+  // Editing `leaf-cli`: no reverse deps at all -> blast radius 1!
+  const leaf = computeRustClosure(ws.packages, ['leaf-cli']);
+  assert.deepEqual(leaf.packages, ['leaf-cli']);
+});
+
+test('scope-rust: integration target-only edit routes unit to scoped_empty and exact --test target', () => {
+  const ws = fixtureWorkspace();
+  const plan = planRustScope({
+    sourceRoot: REPO_ROOT,
+    paths: ['crates/agent/tests/custom_it.rs'],
+    workspaceGraph: ws,
+    thresholdCrates: ['agent', 'server'],
+  });
+  assert.equal(plan.mode, 'scoped');
+  assert.equal(plan.reason, 'integration-target-only');
+  assert.equal(plan.targetOnly, true);
+  assert.equal(plan.unitEmpty, true);
+  assert.deepEqual(plan.clippyPackages, ['agent']);
+  assert.deepEqual(plan.unitPackages, []);
+  assert.equal(plan.integrationMode, 'targets');
+  assert.deepEqual(plan.integrationTargets, [{ package: 'agent', target: 'custom_it' }]);
+  assert.deepEqual(plan.coverageCrates, ['agent']);
+});
+
+test('scope-rust: parses Cargo.toml deps, maps embedded assets, fails closed on globals', () => {
+  const parsed = parseCargoTomlDeps(`
+    [dependencies]
+    nession-protocol = { path = "../nession-protocol" }
+    my-alias = { package = "nession-common", path = "../nession-common" }
+    [dev-dependencies]
+    nession-server = { path = "../nession-server" }
+  `, new Set(['nession-protocol', 'nession-common', 'nession-server']));
+  assert.deepEqual(parsed.normDeps, ['nession-common', 'nession-protocol']);
+  assert.deepEqual(parsed.devDeps, ['nession-server']);
+
+  const ws = {
+    packages: [
+      {
+        name: 'nession-mcp', relDir: 'crates/nession-mcp', normDeps: [], devDeps: [],
+        targets: [{ name: 'nession-mcp', kind: ['lib'], test: true, relSrcPath: 'src/lib.rs' }],
+      },
+    ],
+    byDir: new Map([['crates/nession-mcp', {
+      name: 'nession-mcp', relDir: 'crates/nession-mcp', normDeps: [], devDeps: [],
+      targets: [{ name: 'nession-mcp', kind: ['lib'], test: true, relSrcPath: 'src/lib.rs' }],
+    }]]),
+    byName: new Map(),
+  };
+  const asset = planRustScope({
+    sourceRoot: REPO_ROOT,
+    paths: ['skills/nession/SKILL.md'],
+    workspaceGraph: ws,
+    thresholdCrates: [],
+  });
+  assert.equal(asset.mode, 'scoped');
+  assert.deepEqual(asset.changedCrates, ['nession-mcp']);
+  assert.deepEqual(asset.coverageCrates, []);
+
+  // Global Cargo.lock forces full
+  const lock = planRustScope({
+    sourceRoot: REPO_ROOT,
+    paths: ['Cargo.lock'],
+    workspaceGraph: ws,
+    thresholdCrates: [],
+  });
+  assert.equal(lock.mode, 'full');
+  assert.match(lock.reason, /global-rust-input:Cargo\.lock/);
+});
+
+test('scope-rust: verifyWorkspaceGraphAcyclic detects dev cycles and accepts DAG', () => {
+  const cyclic = verifyWorkspaceGraphAcyclic(fixtureWorkspace().packages);
+  assert.equal(cyclic.acyclic, false);
+  assert.ok(cyclic.cycles.length > 0);
+
+  const dag = verifyWorkspaceGraphAcyclic([
+    { name: 'core', normDeps: [], devDeps: [] },
+    { name: 'agent', normDeps: ['core'], devDeps: [] },
+    { name: 'server', normDeps: ['core'], devDeps: [] },
+    { name: 'workspace-tests', normDeps: [], devDeps: ['agent', 'server'] },
+  ]);
+  assert.equal(dag.acyclic, true);
+  assert.deepEqual(dag.cycles, []);
+});
