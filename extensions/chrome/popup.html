@@ -38,6 +38,19 @@
         <input id="default-profile" type="checkbox">
         <span>Default profile for browser tasks</span>
       </label>
+      <label class="checkbox-row" for="domain-allowlist-enabled">
+        <input id="domain-allowlist-enabled" type="checkbox">
+        <span>Restrict to allowed domains</span>
+      </label>
+      <div id="domain-allowlist-section" class="domain-allowlist" hidden>
+        <p class="muted">Domains match themselves and all subdomains. IP addresses match exactly.</p>
+        <form id="domain-add-form" class="domain-add-row">
+          <input id="domain-input" type="text" placeholder="github.com" autocomplete="off" maxlength="256">
+          <button id="domain-add-btn" type="submit">Add</button>
+        </form>
+        <p id="domain-empty" class="muted" hidden>No allowed domains yet. All remote background navigation is blocked until you add one.</p>
+        <ul id="domain-list" class="domain-list"></ul>
+      </div>
       <p id="remote-status" class="muted" role="status"></p>
     </div>
     <div class="actions">

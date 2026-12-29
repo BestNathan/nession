@@ -38,6 +38,9 @@ struct FakeExtensionBridge {
     screenshot_count: AtomicUsize,
     origin: String,
     url: String,
+    open_final_url: std::sync::Mutex<Option<(String, String)>>,
+    navigate_final_url: std::sync::Mutex<Option<(String, String)>>,
+    closed_owned_tabs: std::sync::Mutex<Vec<Uuid>>,
 }
 
 impl FakeExtensionBridge {
@@ -47,6 +50,9 @@ impl FakeExtensionBridge {
             screenshot_count: AtomicUsize::new(0),
             origin: origin.to_owned(),
             url: url.to_owned(),
+            open_final_url: std::sync::Mutex::new(None),
+            navigate_final_url: std::sync::Mutex::new(None),
+            closed_owned_tabs: std::sync::Mutex::new(Vec::new()),
         }
     }
 }
@@ -55,20 +61,32 @@ impl FakeExtensionBridge {
 impl ExternalCommandBridge for FakeExtensionBridge {
     async fn execute(&self, command: ExternalTabCommand) -> Result<ExternalTabReply, Fault> {
         match command {
-            ExternalTabCommand::OpenOwnedTab {
-                url,
-                allowed_origin,
-                ..
-            } => Ok(ExternalTabReply::OwnedTabOpened {
-                url,
-                origin: allowed_origin,
-                title: "Owned Background Tab".into(),
-            }),
-            ExternalTabCommand::CloseOwnedTab { .. } => {
-                Ok(ExternalTabReply::OwnedTabClosed { closed: true })
+            ExternalTabCommand::OpenOwnedTab { url, .. } => {
+                if let Some((final_url, final_origin)) = self
+                    .open_final_url
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone()
+                {
+                    return Ok(ExternalTabReply::OwnedTabOpened {
+                        url: final_url,
+                        origin: final_origin,
+                        title: "Redirected Owned Tab".into(),
+                    });
+                }
+                let origin = nession_chrome::adapter::origin_from_url(&url);
+                Ok(ExternalTabReply::OwnedTabOpened {
+                    url,
+                    origin,
+                    title: "Owned Background Tab".into(),
+                })
             }
-            ExternalTabCommand::RevokeOriginTabs { .. } => {
-                Ok(ExternalTabReply::OriginTabsRevoked { detached_count: 1 })
+            ExternalTabCommand::CloseOwnedTab { local_id } => {
+                self.closed_owned_tabs
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(local_id);
+                Ok(ExternalTabReply::OwnedTabClosed { closed: true })
             }
             ExternalTabCommand::TabActivate { .. } => Ok(ExternalTabReply::TabActivated {
                 url: self.url.clone(),
@@ -76,9 +94,22 @@ impl ExternalCommandBridge for FakeExtensionBridge {
                 title: "Fixture Page".into(),
             }),
             ExternalTabCommand::Navigate { url, .. } => {
+                if let Some((final_url, final_origin)) = self
+                    .navigate_final_url
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone()
+                {
+                    return Ok(ExternalTabReply::Action(AdapterActionOutcome {
+                        url: final_url,
+                        origin: final_origin,
+                        navigated: true,
+                    }));
+                }
+                let origin = nession_chrome::adapter::origin_from_url(&url);
                 Ok(ExternalTabReply::Action(AdapterActionOutcome {
                     url,
-                    origin: self.origin.clone(),
+                    origin,
                     navigated: true,
                 }))
             }
@@ -758,7 +789,7 @@ async fn sc05_mcp_catalog_stability_annotations_native_image_and_redaction() {
     let (_dir, manager, _bridge, _attachment, chrome_id, instance_id, tab_id) =
         setup_external(ChromeTabAccess::Interactive).await.unwrap();
 
-    // 1. Canonical catalog matches published descriptors (23 tools)
+    // 1. Canonical catalog matches published descriptors (24 active tools, 1 retired)
     let inventory: nession_mcp::OwnerContractsDocument = serde_json::from_str(include_str!(
         "../../nession-mcp/catalog/mcp-owner-contracts.v1.json"
     ))
@@ -769,7 +800,8 @@ async fn sc05_mcp_catalog_stability_annotations_native_image_and_redaction() {
         .find(|entry| entry.owner_id == nession_chrome::tools::OWNER)
         .expect("chrome owner must exist in mcp-owner-contracts.v1.json");
     assert_eq!(owner.tools, nession_chrome::tools::published_descriptors());
-    assert_eq!(owner.tools.len(), 25);
+    assert_eq!(owner.tools.len(), 24);
+    assert_eq!(owner.retired_tools, vec!["nession_chrome_auth_request"]);
 
     // 2. Catalog stability across online -> offline transitions
     let provider = ChromeTools(Arc::clone(&manager));
@@ -779,7 +811,7 @@ async fn sc05_mcp_catalog_stability_annotations_native_image_and_redaction() {
         .into_iter()
         .map(|t| t.name().to_owned())
         .collect();
-    assert_eq!(online_names.len(), 25);
+    assert_eq!(online_names.len(), 24);
 
     // 3. nession_chrome_screenshot emits native ToolContent::Image with NO image_b64 in structuredContent
     let shot_tool = provider
@@ -1817,29 +1849,30 @@ async fn paired_extension_element_ref_bounds_and_negative_cases_5522() {
 }
 
 #[tokio::test]
-async fn chrome_remote_auth_owned_tab_lifecycle_and_fencing_5712() {
-    use nession_chrome::auth::ExternalRemoteControlCapabilities;
-    use nession_chrome::model::{ChromeAuthDecision, ChromeAuthScope, ChromeTabOwnership};
+async fn chrome_remote_access_toggle_and_domain_allowlist_5767() {
+    use nession_chrome::auth::{ExternalRemoteControlCapabilities, OWNED_TAB_LIMIT};
+    use nession_chrome::model::{ChromeLeaseHolderKind, ChromeTabOwnership};
     use nession_common::extension::AgentExtension;
 
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     std::fs::set_permissions(&root, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
     let manager = ChromeManager::open(
-        "agent-5712".into(),
+        "agent-5767".into(),
         ExtensionContext::new("chrome", root),
         None,
     )
     .await
     .unwrap();
     let profile_id = Uuid::new_v4();
-    let bridge: Arc<dyn ExternalCommandBridge> = Arc::new(FakeExtensionBridge::new(
-        "https://fixture.example",
-        "https://fixture.example/home",
+    let fake_bridge = Arc::new(FakeExtensionBridge::new(
+        "https://github.com",
+        "https://github.com/home",
     ));
+    let bridge: Arc<dyn ExternalCommandBridge> = fake_bridge.clone();
     let attachment = manager
         .attach_external_with_bridge(
-            "agent-5712",
+            "agent-5767",
             profile_id,
             "Daily Chrome",
             Arc::clone(&bridge),
@@ -1850,24 +1883,23 @@ async fn chrome_remote_auth_owned_tab_lifecycle_and_fencing_5712() {
     let instance_id = attachment.instance_id.to_string();
     let ext = ChromeExtension(Arc::clone(&manager));
 
-    // 1. Default attached legacy/unconfigured client fails closed as unsupported.
+    // 1. Default attached unconfigured client fails closed as unsupported.
     let unsup = ext
         .handle_command(
             "chrome.tab-open",
             json!({
-                "agent_id": "agent-5712",
+                "agent_id": "agent-5767",
                 "chrome_id": chrome_id,
                 "expected_instance_id": instance_id,
-                "url": "https://fixture.example/home",
-                "activate": false,
-                "authenticated_principal": "owner-1"
+                "url": "https://github.com/home",
+                "activate": false
             }),
         )
         .await
         .unwrap();
     assert_eq!(unsup["outcome"], "unsupported");
 
-    // 2. Supported client with missing Chrome permission returns local_setup_required.
+    // 2. Missing Chrome permissions fails closed as local_setup_required.
     manager
         .update_external_capabilities(
             &attachment,
@@ -1876,22 +1908,21 @@ async fn chrome_remote_auth_owned_tab_lifecycle_and_fencing_5712() {
                 opt_in_enabled: true,
                 chrome_permissions_ready: false,
                 default_profile: true,
+                domain_allowlist_enabled: false,
+                allowed_domains: Vec::new(),
             },
         )
         .await
         .unwrap();
     let setup = ext
         .handle_command(
-            "chrome.auth-request",
+            "chrome.tab-open",
             json!({
-                "agent_id": "agent-5712",
+                "agent_id": "agent-5767",
                 "chrome_id": chrome_id,
                 "expected_instance_id": instance_id,
-                "origin": "https://fixture.example",
-                "purpose": "Read PR checks",
-                "scope": "read_and_navigate",
-                "task_id": "task-5712",
-                "authenticated_principal": "owner-1"
+                "url": "https://github.com/home",
+                "activate": false
             }),
         )
         .await
@@ -1899,7 +1930,8 @@ async fn chrome_remote_auth_owned_tab_lifecycle_and_fencing_5712() {
     assert_eq!(setup["outcome"], "permission_denied");
     assert_eq!(setup["error"], "local_setup_required");
 
-    // 3. Ready profile: request -> missing approval blocks tab-open -> human decide -> tab-open succeeds.
+    // 3. opt_in_enabled=true, allowlist OFF: direct tab-open works without approval round-trip,
+    // stays inactive, allows cross-origin navigate, and forbids bad schemes/userinfo.
     manager
         .update_external_capabilities(
             &attachment,
@@ -1908,191 +1940,240 @@ async fn chrome_remote_auth_owned_tab_lifecycle_and_fencing_5712() {
                 opt_in_enabled: true,
                 chrome_permissions_ready: true,
                 default_profile: true,
+                domain_allowlist_enabled: false,
+                allowed_domains: Vec::new(),
             },
         )
         .await
         .unwrap();
-    let unauth_open = manager
-        .tab_open_authorized(
+    let tab = manager
+        .tab_open(&chrome_id, &instance_id, "https://any.example/start", true)
+        .await
+        .unwrap();
+    assert!(!tab.active, "owned tab must always open inactive");
+    assert_eq!(tab.tab_ownership, ChromeTabOwnership::Owned);
+    assert_eq!(tab.origin, "https://any.example");
+
+    for bad_url in [
+        "chrome://settings",
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "data:text/html,hi",
+        "about:blank",
+        "https://user:pass@example.com/secret",
+    ] {
+        let err = manager
+            .tab_open(&chrome_id, &instance_id, bad_url, false)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.code,
+            ChromeOutcomeCode::PermissionDenied,
+            "url={bad_url}"
+        );
+    }
+
+    let lease = manager
+        .lease_acquire(
             &chrome_id,
             &instance_id,
-            "https://fixture.example/home",
+            &tab.handle.tab_id,
+            "agent-5767",
+            ChromeLeaseHolderKind::Agent,
+            Some(60_000),
             false,
-            None,
-            Some("task-5712"),
-            Some("owner-1"),
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(unauth_open.code, ChromeOutcomeCode::PermissionDenied);
-
-    let req = ext
-        .handle_command(
-            "chrome.auth-request",
-            json!({
-                "agent_id": "agent-5712",
-                "chrome_id": chrome_id,
-                "expected_instance_id": instance_id,
-                "origin": "https://fixture.example",
-                "purpose": "Read PR checks",
-                "scope": "read_and_navigate",
-                "task_id": "task-5712",
-                "authenticated_principal": "owner-1"
-            }),
         )
         .await
         .unwrap();
-    assert_eq!(req["outcome"], "ok");
-    let auth_request_id = req["request"]["auth_request_id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let nonce = req["request"]["nonce"].as_str().unwrap().to_owned();
-
-    // Missing authenticated_principal must be denied.
-    let no_actor = ext
-        .handle_command(
-            "chrome.auth-decide",
-            json!({
-                "agent_id": "agent-5712",
-                "chrome_id": chrome_id,
-                "expected_instance_id": instance_id,
-                "auth_request_id": auth_request_id,
-                "nonce": nonce,
-                "origin": "https://fixture.example",
-                "scope": "read_and_navigate",
-                "decision": "always_allow"
-            }),
-        )
-        .await
-        .unwrap();
-    assert_eq!(no_actor["outcome"], "permission_denied");
-
-    // Authenticated owner approves AlwaysAllow.
-    let decided = manager
-        .auth_decide(
-            "owner-1",
-            &auth_request_id,
-            &nonce,
+    let nav = manager
+        .navigate(
             &chrome_id,
             &instance_id,
-            "https://fixture.example",
-            ChromeAuthScope::ReadAndNavigate,
-            ChromeAuthDecision::AlwaysAllow,
-            Some("idem-5712".into()),
+            &tab.handle.tab_id,
+            tab.document_epoch,
+            &lease.lease_id,
+            lease.lease_generation,
+            "https://other.example/page",
             None,
-            Some("trusted".into()),
         )
         .await
         .unwrap();
-    assert_eq!(
-        decided.status,
-        nession_chrome::model::ChromeAuthRequestStatus::AllowedPersistent
+    assert_eq!(nav.origin, "https://other.example");
+
+    // 4. Enable allowlist: previously opened disallowed tab is immediately detached.
+    manager
+        .patch_external_capabilities(
+            &attachment,
+            None,
+            None,
+            None,
+            Some(true),
+            Some(vec!["GitHub.com".into(), "127.0.0.1".into()]),
+        )
+        .await
+        .unwrap();
+    let (_, tabs_after_tighten) = manager.tabs(&chrome_id, &instance_id).await.unwrap();
+    assert!(
+        tabs_after_tighten.is_empty(),
+        "disallowed owned tab must detach"
     );
 
-    // Open owned inactive background tab (even if caller passes activate=true, owned tab stays inactive).
-    let tab = manager
-        .tab_open_authorized(
+    // Allowed domain, subdomain, and exact IP succeed; lookalike/disallowed fail closed.
+    let gh_tab = manager
+        .tab_open(&chrome_id, &instance_id, "https://api.github.com/v1", false)
+        .await
+        .unwrap();
+    assert_eq!(gh_tab.origin, "https://api.github.com");
+
+    let blocked = manager
+        .tab_open(
             &chrome_id,
             &instance_id,
-            "https://fixture.example/home",
-            true,
-            Some(&auth_request_id),
-            Some("task-5712"),
-            Some("owner-1"),
+            "https://notgithub.com/phish",
+            false,
         )
         .await
-        .unwrap();
-    assert!(!tab.active, "external owned tab must stay inactive");
-    assert_eq!(tab.tab_ownership, ChromeTabOwnership::Owned);
+        .unwrap_err();
+    assert_eq!(blocked.code, ChromeOutcomeCode::PermissionDenied);
+    assert_eq!(blocked.message, "chrome_domain_not_allowed");
 
-    // Reconnect bumps generation and preserves durable AlwaysAllow policy.
-    let reattached = manager
-        .attach_external_with_bridge(
-            "agent-5712",
-            profile_id,
-            "Daily Chrome",
-            Arc::clone(&bridge),
+    let blocked_suffix = manager
+        .tab_open(
+            &chrome_id,
+            &instance_id,
+            "https://github.com.evil.com",
+            false,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(blocked_suffix.message, "chrome_domain_not_allowed");
+
+    // Post-open redirect to disallowed host closes the tab and fails closed.
+    *fake_bridge.open_final_url.lock().unwrap() = Some((
+        "https://blocked.example/landed".into(),
+        "https://blocked.example".into(),
+    ));
+    let redir_err = manager
+        .tab_open(&chrome_id, &instance_id, "https://github.com/redir", false)
+        .await
+        .unwrap_err();
+    assert_eq!(redir_err.message, "chrome_domain_not_allowed");
+    assert_eq!(fake_bridge.closed_owned_tabs.lock().unwrap().len(), 1);
+    *fake_bridge.open_final_url.lock().unwrap() = None;
+
+    // Disallowed navigate fails closed with chrome_domain_not_allowed.
+    let gh_lease = manager
+        .lease_acquire(
+            &chrome_id,
+            &instance_id,
+            &gh_tab.handle.tab_id,
+            "agent-5767",
+            ChromeLeaseHolderKind::Agent,
+            Some(60_000),
+            false,
         )
         .await
         .unwrap();
+    let nav_blocked = manager
+        .navigate(
+            &chrome_id,
+            &instance_id,
+            &gh_tab.handle.tab_id,
+            gh_tab.document_epoch,
+            &gh_lease.lease_id,
+            gh_lease.lease_generation,
+            "https://evil.example/",
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(nav_blocked.message, "chrome_domain_not_allowed");
+
+    // Disallowed redirect during navigate revokes and removes the owned tab.
+    *fake_bridge.navigate_final_url.lock().unwrap() = Some((
+        "https://evil.example/302".into(),
+        "https://evil.example".into(),
+    ));
+    let nav_redir_err = manager
+        .navigate(
+            &chrome_id,
+            &instance_id,
+            &gh_tab.handle.tab_id,
+            gh_tab.document_epoch,
+            &gh_lease.lease_id,
+            gh_lease.lease_generation,
+            "https://github.com/redirect",
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(nav_redir_err.message, "chrome_domain_not_allowed");
+    *fake_bridge.navigate_final_url.lock().unwrap() = None;
+    let (_, after_redir) = manager.tabs(&chrome_id, &instance_id).await.unwrap();
+    assert!(after_redir.is_empty());
+
+    // 5. Enforce OWNED_TAB_LIMIT = 8 concurrent owned tabs.
+    for i in 0..OWNED_TAB_LIMIT {
+        manager
+            .tab_open(
+                &chrome_id,
+                &instance_id,
+                &format!("https://github.com/tab-{i}"),
+                false,
+            )
+            .await
+            .unwrap();
+    }
+    let over_limit = manager
+        .tab_open(
+            &chrome_id,
+            &instance_id,
+            "https://github.com/tab-overflow",
+            false,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(over_limit.code, ChromeOutcomeCode::QuotaExceeded);
+    assert_eq!(over_limit.message, "chrome_tab_limit_reached");
+
+    // Verify status projects allowlist and owned tab count.
+    let status = ext
+        .handle_command(
+            "chrome.auth-status",
+            json!({
+                "agent_id": "agent-5767",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(status["outcome"], "ok");
+    assert_eq!(status["remote_control"]["domain_allowlist_enabled"], true);
+    assert_eq!(
+        status["remote_control"]["allowed_domains"],
+        json!(["github.com", "127.0.0.1"])
+    );
+    assert_eq!(status["remote_control"]["owned_tab_count"], OWNED_TAB_LIMIT);
+
+    // Turning opt_in_enabled OFF immediately detaches all owned tabs.
     manager
-        .update_external_capabilities(
-            &reattached,
-            ExternalRemoteControlCapabilities {
-                supported: true,
-                opt_in_enabled: true,
-                chrome_permissions_ready: true,
-                default_profile: true,
-            },
-        )
+        .patch_external_capabilities(&attachment, Some(false), None, None, None, None)
         .await
         .unwrap();
-    let new_inst = reattached.instance_id.to_string();
-    assert_ne!(new_inst, instance_id);
-    let tab2 = manager
-        .tab_open_authorized(
-            &chrome_id,
-            &new_inst,
-            "https://fixture.example/after-reconnect",
-            false,
-            None,
-            Some("task-after-reconnect"),
-            Some("owner-1"),
-        )
-        .await
-        .unwrap();
-    assert_eq!(tab2.tab_ownership, ChromeTabOwnership::Owned);
+    let (_, after_off) = manager.tabs(&chrome_id, &instance_id).await.unwrap();
+    assert!(after_off.is_empty());
 
-    // Cross-origin open denied.
-    let xo_err = manager
-        .tab_open_authorized(
-            &chrome_id,
-            &new_inst,
-            "https://other.example/secret",
-            false,
-            None,
-            Some("task-after-reconnect"),
-            Some("owner-1"),
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(xo_err.code, ChromeOutcomeCode::PermissionDenied);
-
-    // Revoke immediately detaches owned tab and blocks new opens.
-    let (_rev, detached) = manager
-        .auth_revoke(
-            "owner-1",
-            &chrome_id,
-            Some(&new_inst),
-            Some("https://fixture.example"),
-            Some("done"),
-        )
-        .await
-        .unwrap();
-    assert_eq!(detached, 1);
-    let after_revoke = manager
-        .tab_open_authorized(
-            &chrome_id,
-            &new_inst,
-            "https://fixture.example/blocked",
-            false,
-            None,
-            Some("task-after-revoke"),
-            Some("owner-1"),
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(after_revoke.code, ChromeOutcomeCode::PermissionDenied);
-
-    // Verify MCP catalog exposes NO approval or revoke tools.
+    // Verify MCP catalog exposes chrome_auth_status and ZERO request/decide/approve/revoke tools.
     let tool_names: Vec<String> = nession_chrome::tools::published_descriptors()
         .into_iter()
         .map(|d| d.name)
         .collect();
     assert!(tool_names.contains(&"nession_chrome_auth_status".to_string()));
-    assert!(tool_names.contains(&"nession_chrome_auth_request".to_string()));
-    assert!(!tool_names
-        .iter()
-        .any(|n| n.contains("decide") || n.contains("approve") || n.contains("revoke")));
+    assert!(!tool_names.iter().any(|n| {
+        n.contains("auth_request")
+            || n.contains("decide")
+            || n.contains("approve")
+            || n.contains("revoke")
+    }));
 }

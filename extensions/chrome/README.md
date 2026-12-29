@@ -65,13 +65,22 @@ manifest keeps only `activeTab`, `debugger`, `nativeMessaging`, and `storage`
 Under **Remote access** in the paired popup, users can explicitly opt in to
 **Allow AI to use this browser remotely** (default off) and optionally mark
 the profile as **Default profile for browser tasks**. When enabled and Chrome
-permissions are ready, the Agent may open bounded inactive background tabs
-(`active: false`, max 8) only after human-authenticated origin approval; CDP
-`Page.frameNavigated` detects cross-origin drift and detaches immediately.
-Turning remote access off immediately detaches owned background tabs without
-affecting manual tab sharing. The bridge carries pairing, authenticated
-inventory, capability state, and unpairing messages. Page actions and streams
-belong to their separate contracts.
+permissions are ready, the Agent may directly open bounded inactive background
+tabs (`active: false`, max 8) for valid `http`/`https` URLs without secondary
+per-origin remote approval (#5767). An optional **Restrict to allowed domains**
+toggle (default off = all valid `http`/`https` domains allowed) lets you add
+or remove normalized domains (matching each domain and all `*.domain`
+subdomains on strict dot boundaries) or IP literals (exact match only).
+Allowlist settings persist in `chrome.storage.local`, sync to the local Agent,
+and are enforced fail-closed (`chrome_domain_not_allowed`) on both the Agent
+and extension during `tab_open`, `navigate`, and redirects (detaching
+immediately on disallowed redirect). Forbidden schemes (`chrome://`, `file://`,
+`javascript:`, `data:`, `about:blank`) and URL userinfo credentials remain
+strictly denied. Turning remote access off immediately detaches owned
+background tabs without affecting manual tab sharing. The bridge carries
+pairing, authenticated inventory, capability and allowlist state, and
+unpairing messages. Page actions and streams belong to their separate
+contracts.
 
 The bridge verifies the launch origin, checks the private Unix endpoint and
 kernel peer UID, and exchanges at most one reply per request. The Agent
