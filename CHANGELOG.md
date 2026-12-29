@@ -2109,3 +2109,10 @@
 - Categories: architecture, protocol, agent, session, ownership, integration, web
 - Reason: Record #5755 (PR #5757, main eb1e82123c7f960c84669d1d9607218aa7d76a87): unified native permission approval workflow across AGY ACP and Managed PTY, PermissionArbiter single-winner CAS, Attention dedupe and exact-card routing, interactive vs headless fallback separation, and scoped MCP permission query/respond tools
 - Source: https://github.com/BestNathan/nession/issues/5755
+
+## 2026-12-29T05:58:30Z | update | Local Rust build cache and per-worktree target disk bounds
+- Path: topics/engineering/local-rust-build-cache-and-per-worktree-target-disk-bounds.md
+- Topic: engineering
+- Categories: architecture, build-cache, gates, rust, worktree
+- Reason: Record #5762 (PR #5765, main b8f4ecf172d9bca2b11c6683a0915739df691031): controlled 3-repeat cross-worktree sccache benchmark receipts (9791b4185a), durable short $socket_dir/tmp daemon TMPDIR fix, 25G default cache budget, check-coverage.sh CARGO_INCREMENTAL=0 default, read-only status utilization/stale-socket/hit-rate observability, and linked-worktree SessionStart opt-in (M1–M5; M6 deferred)
+- Source: https://github.com/BestNathan/nession/issues/5762
