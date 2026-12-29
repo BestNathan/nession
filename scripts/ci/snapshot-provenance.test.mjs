@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -555,4 +555,20 @@ exit 91
   const valid = attempt(sharedIdentity);
   assert.equal(valid.status, 91);
   assert.match(valid.stderr, /mutation fixture: .*\/environments\/staging-01\/shared-rwx/);
+});
+
+test('non-root snapshot build installs corepack pnpm shim into a writable /tmp dir', () => {
+  const script = readFileSync(new URL('./snapshot-build.sh', import.meta.url), 'utf8');
+  assert.doesNotMatch(script, /corepack enable pnpm\s*;/);
+  const match = script.match(/corepack enable pnpm --install-directory (\/tmp\/[A-Za-z0-9._-]+);/);
+  assert.ok(match, 'snapshot-build.sh must pass --install-directory /tmp/... to corepack enable pnpm');
+  const binDir = match[1];
+  assert.ok(
+    script.includes(`mkdir -p ${binDir};`),
+    `snapshot-build.sh must create ${binDir} before enabling corepack`,
+  );
+  assert.ok(
+    script.includes(`export PATH="${binDir}:$PATH";`),
+    `snapshot-build.sh must prepend ${binDir} to PATH`,
+  );
 });

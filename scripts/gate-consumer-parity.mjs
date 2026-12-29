@@ -48,6 +48,7 @@ const required = [
     wf('e2e-tests'),
     [
       "./gates/run design-system-browser",
+      "./gates/run e2e-visual-scoped",
       "./gates/run e2e-playwright"
     ]
   ],
