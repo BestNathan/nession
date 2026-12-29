@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "a02258ba9fb6c4d0dda12b79d1a3d4005c3e1559f8ae4fb965161b855fd2a8e8",
+  "run_id": 52578633611,
+  "run_attempt": 1,
+  "issue": 5777,
+  "criterion": "SC-07",
+  "criterion_text": "Authenticated `CI / Quality Gate` runs on `main` (and PRs) execute and record exact `executionScopes` (`scoped` for targeted changes, `full` on fallback triggers), while pre-release `release.gates` and the scheduled daily Full Sweep enforce `NESSION_GATE_SCOPE_MODE=full` and refresh Repository Health full baselines.",
+  "stage": "post-merge",
+  "target_sha": "e2024ec8f1485d18bbe838b4c54d3a2386ae2583",
+  "contract_sha256": "055de089fe81e16b1ac8979830e8df5efa8e1ce111701b81882e548f10ab8cf6",
+  "case_revision": "e2024ec8f1485d18bbe838b4c54d3a2386ae2583",
+  "case_tree_sha": "6909e26bf033ba69077d9e78bc34152e3eee264a",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Error",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-29T17:52:22.567Z",
+  "finished_at": "2026-12-29T17:52:37.734Z",
+  "duration_ms": 15167,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Error",
+      "summary": "Unexpected token '}', \"}\" is not valid JSON",
+      "evidence": [],
+      "duration_ms": 7884,
+      "exit_code": 0,
+      "infrastructure_error": "invalid-result"
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 52578633611,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "e2024ec8f1485d18bbe838b4c54d3a2386ae2583",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/52578633611",
+    "record_path": "runs/2026-12-29/52578633611-1/5777/SC-07.json",
+    "source_result_sha256": "814abb3b4e42fca20d043edf6d4a614ad0a5e4093847e9919fd400f967b7c88c"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-52578633611-1",
+    "sha256": "814abb3b4e42fca20d043edf6d4a614ad0a5e4093847e9919fd400f967b7c88c",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/52578633611",
+    "durability": "time-limited; object archival not configured"
+  }
+}
