@@ -1691,6 +1691,8 @@ pub(crate) struct P2pRequest<'a> {
     /// The verified server registry for scoped attach (#4601).
     #[cfg(unix)]
     discovery: Option<&'a Arc<crate::tmux::discovery::TmuxServerRegistry>>,
+    /// Whether the authenticated peer negotiated `session.scoped_id.v1` (#4832).
+    scoped_session_id_capable: bool,
 }
 
 impl P2pRequest<'_> {
@@ -1703,31 +1705,44 @@ impl P2pRequest<'_> {
         // Only a value that decodes as the scoped form is routed as one. A
         // legacy tmux name may legally begin with `s1_`; it must keep
         // resolving as a primary name (#4601, review P2-6).
-        #[cfg(unix)]
         if matches!(
             nession_protocol::contracts::session::v1::decode_session_id(requested),
             Ok(nession_protocol::contracts::session::v1::DecodedSessionId::Scoped(_))
         ) {
-            let Some(discovery) = self.discovery else {
+            if !self.scoped_session_id_capable {
                 return Err(
-                    "scoped Session attach is unavailable because discovery is disabled"
-                        .to_string(),
+                    nession_protocol::contracts::session::v1::scoped_session_capability_refusal_message(
+                        requested,
+                    ),
                 );
-            };
-            let target = crate::tmux::external::resolve(discovery, self.agent_id, requested)
-                .await
-                .map_err(|error| format!("{error:#}"))?;
-            return Ok(AttachTarget {
-                key: requested.to_string(),
-                // Exact native target: the display name is a label and may be
-                // reused by a replacement between resolution and use.
-                native_name: target.native_session_id,
-                tmux: crate::tmux::ops::TmuxDep::injected(crate::tmux::cmd::TmuxCmd::bare(
-                    "tmux",
-                    target.socket,
-                )),
-                external: true,
-            });
+            }
+            #[cfg(unix)]
+            {
+                let Some(discovery) = self.discovery else {
+                    return Err(
+                        "scoped Session attach is unavailable because discovery is disabled"
+                            .to_string(),
+                    );
+                };
+                let target = crate::tmux::external::resolve(discovery, self.agent_id, requested)
+                    .await
+                    .map_err(|error| format!("{error:#}"))?;
+                return Ok(AttachTarget {
+                    key: requested.to_string(),
+                    // Exact native target: the display name is a label and may be
+                    // reused by a replacement between resolution and use.
+                    native_name: target.native_session_id,
+                    tmux: crate::tmux::ops::TmuxDep::injected(crate::tmux::cmd::TmuxCmd::bare(
+                        "tmux",
+                        target.socket,
+                    )),
+                    external: true,
+                });
+            }
+            #[cfg(not(unix))]
+            {
+                return Err("scoped Session commands are unavailable on this platform".to_string());
+            }
         }
         Ok(AttachTarget {
             key: requested.to_string(),
@@ -1874,6 +1889,7 @@ impl Connection {
                     status: "failed".to_string(),
                     message: "authentication failed".to_string(),
                     client_id: None,
+                    capabilities: Vec::new(),
                 },
             ))
             .unwrap_or_default());
@@ -1881,8 +1897,17 @@ impl Connection {
         let client_id = payload
             .client_id
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let capabilities = nession_protocol::contracts::session::v1::negotiated_client_capabilities(
+            &payload.capabilities,
+        );
+        let scoped_session_id_capable =
+            nession_protocol::contracts::session::v1::supports_scoped_session_id(&capabilities);
         info!(addr = %self.addr, client = %client_id, "peer-to-peer connection authenticated");
-        Ok(AuthContext { client_id })
+        Ok(AuthContext {
+            client_id,
+            capabilities,
+            scoped_session_id_capable,
+        })
     }
 }
 
@@ -2004,6 +2029,7 @@ impl Frame {
                             status: "success".to_string(),
                             message: "ok".to_string(),
                             client_id: Some(context.client_id.clone()),
+                            capabilities: context.capabilities.clone(),
                         },
                     ))
                     .unwrap_or_default(),
@@ -2084,6 +2110,12 @@ impl Frame {
         // Everything an arm needs to read, borrowed once. Before this the arms
         // named the locals directly, which is how the handler grew a closure
         // per arm to reach `id`; the struct is the same borrows with names.
+        let scoped_session_id_capable = connection
+            .authority
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(|auth| auth.scoped_session_id_capable))
+            .unwrap_or(false);
         let ctx = P2pRequest {
             id: &id,
             tmux: &connection.tmux,
@@ -2105,6 +2137,7 @@ impl Frame {
             session_created: connection.session_created.as_ref(),
             #[cfg(unix)]
             discovery: connection.discovery.as_ref(),
+            scoped_session_id_capable,
         };
 
         let reply = dispatch_p2p(ctx, &msg_type, payload).await;
@@ -2352,6 +2385,39 @@ p2p_routes! { ctx, msg_type, payload_value;
             "agent.session.list" => "agent.session.list" => 1 => P2pAccess::Authenticated => Query => { match ctx.tmux.list_sessions().await {
                 Ok(mut sessions_list) => {
                     attach_session_summaries(ctx.session_metadata, &mut sessions_list).await;
+                    #[cfg(unix)]
+                    if ctx.scoped_session_id_capable {
+                        if let Some(discovery) = ctx.discovery {
+                            let mut cursor = 0usize;
+                            let pass = crate::tmux::external::list_all_bounded(
+                                discovery,
+                                ctx.agent_id,
+                                &mut cursor,
+                            )
+                            .await;
+                            for (_, listed) in pass.results {
+                                if let Ok(rows) = listed {
+                                    for ext in rows {
+                                        sessions_list.push(crate::tmux::manager::SessionInfo {
+                                            name: ext.name,
+                                            created_at: ext.created_at,
+                                            window_count: ext.window_count,
+                                            attached_clients: ext.attached_clients,
+                                            width: ext.width,
+                                            height: ext.height,
+                                            foreground_command: ext.foreground_command,
+                                            working_dir: ext.working_dir,
+                                            instance_id: Some(ext.session_instance_id),
+                                            server_instance_id: Some(ext.server_instance_id),
+                                            native_session_id: Some(ext.native_session_id),
+                                            metadata: None,
+                                            parent: None,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
                     let payload = SessionListResponse {
                         sessions: sessions_list,
                         // The agent answers from its own tmux, so nothing is
@@ -2541,6 +2607,57 @@ p2p_routes! { ctx, msg_type, payload_value;
                     Ok(p) => p,
                     Err(e) => return ctx.err("parse_error", &e.to_string()),
                 };
+                // A scoped id names an admitted external server/incarnation
+                // (#4601/#4832): undeclared consumers receive a typed refusal,
+                // and declared consumers must supply the matching incarnation.
+                if let Ok(nession_protocol::contracts::session::v1::DecodedSessionId::Scoped(
+                    identity,
+                )) = nession_protocol::contracts::session::v1::decode_session_id(&payload.name)
+                {
+                    if !ctx.scoped_session_id_capable {
+                        return ctx.err(
+                            nession_protocol::contracts::session::v1::SCOPED_SESSION_CAPABILITY_REQUIRED_CODE,
+                            &nession_protocol::contracts::session::v1::scoped_session_capability_refusal_message(&payload.name),
+                        );
+                    }
+                    if payload.expected_instance_id.as_deref()
+                        != Some(identity.session_instance_id.as_str())
+                    {
+                        return ctx.err(
+                            "conflict",
+                            "scoped Session kill requires matching expected_instance_id",
+                        );
+                    }
+                    #[cfg(unix)]
+                    let result = match ctx.discovery {
+                        None => Err(anyhow::anyhow!(
+                            "scoped Session commands are unavailable because discovery is disabled"
+                        )),
+                        Some(discovery) => {
+                            crate::tmux::external::kill(discovery, ctx.agent_id, &payload.name)
+                                .await
+                                .map(|_| ())
+                        }
+                    };
+                    #[cfg(not(unix))]
+                    let result: anyhow::Result<()> = Err(anyhow::anyhow!(
+                        "scoped Session commands are unavailable on this platform"
+                    ));
+                    return match result {
+                        Ok(()) => {
+                            ctx.sessions
+                                .retire_session(
+                                    &payload.name,
+                                    "the session was killed; create or attach a new one",
+                                )
+                                .await;
+                            let resp = SessionKillResponse { name: payload.name };
+                            serde_json::to_string(&make_response(ctx.id, msg_types::OK, resp))
+                                .unwrap_or_default()
+                        }
+                        Err(e) => ctx.err("kill_failed", &format!("{e:#}")),
+                    };
+                }
                 // #4302: the guarded check and the kill run in this one keyed
                 // lane work item, serialized against a same-name create, so a
                 // stale caller cannot terminate a replacement incarnation.
@@ -2754,7 +2871,21 @@ p2p_routes! { ctx, msg_type, payload_value;
                 // any state is touched; a legacy name keeps the primary.
                 let target = match ctx.resolve_attach_target(&payload.session_name).await {
                     Ok(target) => target,
-                    Err(error) => return ctx.err("attach_refused", &error),
+                    Err(error) => {
+                        let code = if !ctx.scoped_session_id_capable
+                            && matches!(
+                                nession_protocol::contracts::session::v1::decode_session_id(
+                                    &payload.session_name
+                                ),
+                                Ok(nession_protocol::contracts::session::v1::DecodedSessionId::Scoped(_))
+                            )
+                        {
+                            nession_protocol::contracts::session::v1::SCOPED_SESSION_CAPABILITY_REQUIRED_CODE
+                        } else {
+                            "attach_refused"
+                        };
+                        return ctx.err(code, &error);
+                    }
                 };
                 let session_name = target.key.clone();
                 let native_name = target.native_name.clone();
@@ -3529,7 +3660,7 @@ p2p_routes! { ctx, msg_type, payload_value;
             "client.sessions.list" => "client.sessions.list" => 1 => P2pAccess::Authenticated => Query => { match ctx.tmux.list_sessions().await {
                 Ok(mut sessions_list) => {
                     attach_session_summaries(ctx.session_metadata, &mut sessions_list).await;
-                    let sessions: Vec<WebSessionInfo> = sessions_list
+                    let mut sessions: Vec<WebSessionInfo> = sessions_list
                         .into_iter()
                         .map(|s| {
                             let session_id = format!("{}:{}", ctx.agent_id, s.name);
@@ -3576,6 +3707,48 @@ p2p_routes! { ctx, msg_type, payload_value;
                             }
                         })
                         .collect();
+                    #[cfg(unix)]
+                    if ctx.scoped_session_id_capable {
+                        if let Some(discovery) = ctx.discovery {
+                            let mut cursor = 0usize;
+                            let pass = crate::tmux::external::list_all_bounded(
+                                discovery,
+                                ctx.agent_id,
+                                &mut cursor,
+                            )
+                            .await;
+                            for (_, listed) in pass.results {
+                                if let Ok(rows) = listed {
+                                    for ext in rows {
+                                        sessions.push(WebSessionInfo {
+                                            session_id: ext.session_id,
+                                            agent_id: ctx.agent_id.to_string(),
+                                            session_name: ext.name,
+                                            status: if ext.attached_clients > 0 {
+                                                "active".to_string()
+                                            } else {
+                                                "detached".to_string()
+                                            },
+                                            window_count: ext.window_count,
+                                            attached_clients: ext.attached_clients,
+                                            foreground_command: ext.foreground_command,
+                                            working_dir: ext.working_dir,
+                                            instance_id: Some(ext.session_instance_id),
+                                            server_instance_id: Some(ext.server_instance_id),
+                                            native_session_id: Some(ext.native_session_id),
+                                            parent: None,
+                                            metadata: None,
+                                            coding_agent_binding: None,
+                                            project_id: None,
+                                            project_revision: None,
+                                            activity: None,
+                                            last_activity: chrono::Utc::now().to_rfc3339(),
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
                     let resp = WebSessionsListResponse {
                         sessions,
                         // Nothing to be stale about: this agent answers from
@@ -3602,6 +3775,12 @@ p2p_routes! { ctx, msg_type, payload_value;
                     ),
                     Ok(nession_protocol::contracts::session::v1::DecodedSessionId::Scoped(_))
                 ) {
+                    if !ctx.scoped_session_id_capable {
+                        return ctx.err(
+                            nession_protocol::contracts::session::v1::SCOPED_SESSION_CAPABILITY_REQUIRED_CODE,
+                            &nession_protocol::contracts::session::v1::scoped_session_capability_refusal_message(&payload.session_id),
+                        );
+                    }
                     payload.session_id.clone()
                 } else {
                     legacy_session_target(&payload.session_id).unwrap_or_default()
@@ -3781,6 +3960,22 @@ p2p_routes! { ctx, msg_type, payload_value;
                     ),
                     Ok(nession_protocol::contracts::session::v1::DecodedSessionId::Scoped(_))
                 ) {
+                    if !ctx.scoped_session_id_capable {
+                        let resp = WebSessionKillResponse {
+                            success: false,
+                            error: Some(
+                                nession_protocol::contracts::session::v1::scoped_session_capability_refusal_message(
+                                    &payload.session_id,
+                                ),
+                            ),
+                            error_kind: Some(
+                                nession_protocol::contracts::session::v1::SCOPED_SESSION_CAPABILITY_REQUIRED_CODE
+                                    .to_string(),
+                            ),
+                        };
+                        return serde_json::to_string(&make_response(ctx.id, msg_types::OK, resp))
+                            .unwrap_or_default();
+                    }
                     #[cfg(unix)]
                     let result = match ctx.discovery {
                         None => Err(anyhow::anyhow!(
@@ -6737,6 +6932,7 @@ mod tests {
             ClientAuthPayload {
                 auth_token: token.into(),
                 client_id: client_id.map(str::to_string),
+                capabilities: Vec::new(),
             },
         );
         let response: Message<AuthResponsePayload> = send_and_receive(sink, stream, &request).await;
@@ -6844,6 +7040,7 @@ mod tests {
             ClientAuthPayload {
                 auth_token: token.into(),
                 client_id: None,
+                capabilities: Vec::new(),
             },
         );
         let response: Message<AuthResponsePayload> =
@@ -8464,6 +8661,7 @@ mod tests {
         let auth_payload = ClientAuthPayload {
             auth_token: TEST_AGENT_TOKEN.into(),
             client_id: Some("my-client-id".to_string()),
+            capabilities: Vec::new(),
         };
         let req = new_message(msg_types::CLIENT_AUTH, auth_payload);
         let resp: Message<AuthResponsePayload> =
@@ -8484,6 +8682,7 @@ mod tests {
         let auth_payload = ClientAuthPayload {
             auth_token: TEST_AGENT_TOKEN.into(),
             client_id: None, // server should generate one
+            capabilities: Vec::new(),
         };
         let req = new_message(msg_types::CLIENT_AUTH, auth_payload);
         let resp: Message<AuthResponsePayload> =
@@ -8914,6 +9113,7 @@ mod tests {
                 session_created: None,
                 #[cfg(unix)]
                 discovery: None,
+                scoped_session_id_capable: false,
             };
             dispatch_p2p(ctx, msg_types::TERMINAL_RESIZE, payload).await
         });
@@ -9270,6 +9470,7 @@ mod tests {
             ClientAuthPayload {
                 auth_token: TEST_AGENT_TOKEN.into(),
                 client_id: Some("a-new-identity".to_string()),
+                capabilities: Vec::new(),
             },
         );
         let refused: Message<ErrorPayload> = send_and_receive(&mut sink, &mut stream, &req).await;
@@ -9612,6 +9813,7 @@ mod tests {
             ClientAuthPayload {
                 auth_token: OTHER_AGENT_TOKEN.into(),
                 client_id: None,
+                capabilities: Vec::new(),
             },
         );
         let response: Message<AuthResponsePayload> =

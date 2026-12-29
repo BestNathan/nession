@@ -82,7 +82,7 @@ async function waitFor(check, label, timeoutMs = 30_000) {
     });
     await waitForAgentOnline(stack, AGENT_ID);
     server = await openFrames(stack.serverUrl);
-    const auth = await authenticateServer(server, SERVER_TOKEN);
+    const auth = await authenticateServer(server, SERVER_TOKEN, ['session.scoped_id.v1']);
     assert.equal(auth.status, 'success');
 
     const sessions = async () => {
@@ -125,7 +125,7 @@ async function waitFor(check, label, timeoutMs = 30_000) {
     const attachScoped = async (row) => {
       const info = await attachInfo(row);
       const agent = await openFrames(info.agent_address);
-      const agentAuth = await authenticateAgent(agent, info.agent_token);
+      const agentAuth = await authenticateAgent(agent, info.agent_token, 'case-client', ['session.scoped_id.v1']);
       assert.equal(agentAuth.payload.status, 'success');
       const attached = await agent.request(
         'agent.attach',
@@ -214,7 +214,7 @@ async function waitFor(check, label, timeoutMs = 30_000) {
     // An externally owned Session refuses environment adoption on attach.
     {
       const envAttach = await openFrames(attachedB.info.agent_address);
-      await authenticateAgent(envAttach, attachedB.info.agent_token);
+      await authenticateAgent(envAttach, attachedB.info.agent_token, 'case-client', ['session.scoped_id.v1']);
       const refused = await envAttach.request(
         'agent.attach',
         {
@@ -269,7 +269,7 @@ async function waitFor(check, label, timeoutMs = 30_000) {
     // server.
     startTmuxServer(targetSocket, 'work', 'bash');
     const stale = await openFrames(attachedA.info.agent_address);
-    await authenticateAgent(stale, attachedA.info.agent_token);
+    await authenticateAgent(stale, attachedA.info.agent_token, 'case-client', ['session.scoped_id.v1']);
     const staleAttach = await stale.request(
       'agent.attach',
       {

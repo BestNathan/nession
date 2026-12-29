@@ -878,7 +878,11 @@ describe('SessionRuntime', () => {
     expect(lastWs().url).toBe('ws://a/ws');
     const auth = sentFrames().filter((frame) => frame.msg_type === 'client.auth');
     expect(auth).toHaveLength(1);
-    expect(auth[0].payload).toMatchObject({ auth_token: 'tok', client_id: 'unit-client' });
+    expect(auth[0].payload).toMatchObject({
+      auth_token: 'tok',
+      client_id: 'unit-client',
+      capabilities: ['session.scoped_id.v1'],
+    });
     rt.dispose();
   });
 

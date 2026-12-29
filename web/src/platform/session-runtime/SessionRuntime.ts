@@ -322,6 +322,7 @@ function p2pClientAuthHandshake(
     .request<AuthResponsePayload>(CLIENT_AUTH_WIRE, {
       auth_token: agentToken,
       client_id: getOrCreateClientId(),
+      capabilities: ['session.scoped_id.v1'],
     }, { timeoutMs })
     .then((res) => {
       if (res.status !== 'success') {

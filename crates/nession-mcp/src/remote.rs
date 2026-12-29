@@ -394,6 +394,7 @@ async fn connect_server(
         server_url: endpoint.to_string(),
         auth_token: auth_token.to_string(),
         request_timeout,
+        capabilities: Vec::new(),
     };
     tokio::time::timeout(CONNECT_TIMEOUT, ClientConnection::connect(config))
         .await
@@ -427,9 +428,29 @@ async fn list_server_sessions(
         .map_err(map_client_error)?
     {
         ServerSessionListReply::Listed(listed) => Ok(listed),
-        ServerSessionListReply::Refused(SessionRefusal { status, message }) => {
-            Err(refusal_error(status, message))
-        }
+        ServerSessionListReply::Refused(SessionRefusal {
+            status,
+            message,
+            error_kind,
+        }) => Err(refusal_error_with_kind(status, message, error_kind)),
+    }
+}
+
+fn refusal_error_with_kind(
+    status: String,
+    message: String,
+    error_kind: Option<String>,
+) -> ToolError {
+    if error_kind.as_deref()
+        == Some(nession_protocol::contracts::session::v1::SCOPED_SESSION_CAPABILITY_REQUIRED_CODE)
+    {
+        ToolError::with_reason(
+            crate::error::ToolErrorKind::Unsupported,
+            nession_protocol::contracts::session::v1::SCOPED_SESSION_CAPABILITY_REQUIRED_CODE,
+            message,
+        )
+    } else {
+        refusal_error(status, message)
     }
 }
 
@@ -610,9 +631,11 @@ impl NodeBackend for ServerRoutedNodeBackend {
                     "the Server does not support read-only live Session observation",
                 ))
             }
-            ServerSessionListReply::Refused(SessionRefusal { status, message }) => {
-                return Err(refusal_error(status, message))
-            }
+            ServerSessionListReply::Refused(SessionRefusal {
+                status,
+                message,
+                error_kind,
+            }) => return Err(refusal_error_with_kind(status, message, error_kind)),
         };
         Ok(SessionListOutput::from_web_sessions(
             &listed.sessions,

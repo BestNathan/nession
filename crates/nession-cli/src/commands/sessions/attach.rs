@@ -4,12 +4,15 @@
 //! guarding and the relay begin all live here; the shared `nession-client`
 //! boundary stays the transport owner.
 
-use crate::connection::connect;
+use crate::connection::connect_with_scoped_session_id;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use nession_client::{AttachMode, ClientConnection, RelayBeginOptions, RelayBeginReceiptOutcome};
-use nession_protocol::contracts::session::v1::ClientSessionAttachReply;
+use nession_protocol::contracts::session::v1::{
+    decode_session_id, scoped_session_capability_refusal_message, ClientSessionAttachReply,
+    DecodedSessionId, CAPABILITY_SCOPED_SESSION_ID, SCOPED_SESSION_CAPABILITY_REQUIRED_CODE,
+};
 
 use crate::terminal::attach::{
     confirm_p2p_attach, validate_relay_receipt, AttachReceipt, AttachState,
@@ -116,11 +119,18 @@ fn redact_credential(text: &str) -> String {
 /// composite the request already carried.
 fn attach_session_name(session_id: &str, reply_name: Option<&str>) -> String {
     reply_name.map(str::to_string).unwrap_or_else(|| {
-        session_id
-            .split(':')
-            .nth(1)
-            .unwrap_or(session_id)
-            .to_string()
+        if matches!(
+            decode_session_id(session_id),
+            Ok(DecodedSessionId::Scoped(_))
+        ) {
+            session_id.to_string()
+        } else {
+            session_id
+                .split(':')
+                .nth(1)
+                .unwrap_or(session_id)
+                .to_string()
+        }
     })
 }
 
@@ -152,6 +162,17 @@ pub async fn resolve_attach_route(
     cols: u16,
     rows: u16,
 ) -> Result<AttachRoute> {
+    let is_scoped = matches!(
+        decode_session_id(session_id),
+        Ok(DecodedSessionId::Scoped(_))
+    );
+    if is_scoped && !client.supports_scoped_session_id() {
+        anyhow::bail!(
+            "{}: {}",
+            SCOPED_SESSION_CAPABILITY_REQUIRED_CODE,
+            scoped_session_capability_refusal_message(session_id)
+        );
+    }
     if policy == AttachPolicy::Relay {
         return enter_relay(client, session_id, cols, rows, None).await;
     }
@@ -235,11 +256,24 @@ pub async fn resolve_attach_route(
                 // search for every place a socket was opened.
                 match tokio::time::timeout(
                     P2P_CONNECT_TIMEOUT,
-                    nession_client::P2pConnection::connect(url, agent_token),
+                    nession_client::P2pConnection::connect_with_capabilities(
+                        url,
+                        agent_token,
+                        vec![CAPABILITY_SCOPED_SESSION_ID.to_string()],
+                    ),
                 )
                 .await
                 {
                     Ok(Ok(connection)) => {
+                        if is_scoped && !connection.supports_scoped_session_id() {
+                            let reason = format!(
+                                "{SCOPED_SESSION_CAPABILITY_REQUIRED_CODE}: {}",
+                                scoped_session_capability_refusal_message(session_id)
+                            );
+                            println!("  ...failed: {reason}");
+                            failures.push(format!("{url}: {reason}"));
+                            continue;
+                        }
                         return Ok(AttachRoute {
                             transport: crate::terminal::raw::WebSocketTransport::new(
                                 connection.into_stream(),
@@ -424,7 +458,7 @@ pub async fn run(
     let size = TtySize::validate(cols, rows)?;
 
     let mut _state = AttachState::Resolving;
-    let client = connect(server_url, auth_token).await?;
+    let client = connect_with_scoped_session_id(server_url, auth_token).await?;
     println!(
         "Requesting to attach to session '{session_id}' (mode: {})...",
         policy.as_str()
@@ -624,7 +658,12 @@ async fn attach_and_run(
             }
 
             let (m_cols, m_rows) = RawTerminal::size().unwrap_or((cols, rows));
-            let client = match connect(&pinned.server_url, &pinned.auth_token).await {
+            let client = match connect_with_scoped_session_id(
+                &pinned.server_url,
+                &pinned.auth_token,
+            )
+            .await
+            {
                 Ok(c) => c,
                 Err(err) => {
                     let _ = stdout

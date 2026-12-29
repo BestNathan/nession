@@ -10,6 +10,31 @@ fn an_absent_token_is_an_empty_string_not_a_missing_field() {
     let msg: ClientAuthPayload = serde_json::from_value(serde_json::json!({})).unwrap();
     assert_eq!(msg.auth_token.as_str(), "");
     assert!(msg.client_id.is_none());
+    assert!(msg.capabilities.is_empty());
+}
+
+#[test]
+fn an_absent_capabilities_list_omits_the_key_and_preserves_declared_values() {
+    let legacy = ClientAuthPayload {
+        auth_token: "tok".into(),
+        client_id: None,
+        capabilities: Vec::new(),
+    };
+    let json = serde_json::to_value(&legacy).unwrap();
+    assert!(json.get("capabilities").is_none());
+
+    let declared = ClientAuthPayload {
+        auth_token: "tok".into(),
+        client_id: Some("c-1".to_string()),
+        capabilities: vec!["session.scoped_id.v1".to_string()],
+    };
+    let encoded = serde_json::to_value(&declared).unwrap();
+    assert_eq!(
+        encoded["capabilities"],
+        serde_json::json!(["session.scoped_id.v1"])
+    );
+    let back: ClientAuthPayload = serde_json::from_value(encoded).unwrap();
+    assert_eq!(back.capabilities, vec!["session.scoped_id.v1"]);
 }
 
 #[test]
@@ -29,6 +54,7 @@ fn an_absent_client_id_omits_the_key_rather_than_faking_a_value() {
         status: "failed".to_string(),
         message: "Invalid auth token".to_string(),
         client_id: None,
+        capabilities: Vec::new(),
     };
     let json = serde_json::to_value(&msg).unwrap();
     assert!(
@@ -36,14 +62,17 @@ fn an_absent_client_id_omits_the_key_rather_than_faking_a_value() {
         "an absent client id must omit the key, not send a null or an empty \
          string a consumer would have to know to distrust: {json}"
     );
+    assert!(json.get("capabilities").is_none());
 
     // The branch that genuinely has one still carries it.
     let some = AuthResponsePayload {
         status: "ok".to_string(),
         message: "welcome".to_string(),
         client_id: Some("c-1".to_string()),
+        capabilities: vec!["session.scoped_id.v1".to_string()],
     };
     let back: AuthResponsePayload =
         serde_json::from_value(serde_json::to_value(&some).unwrap()).unwrap();
     assert_eq!(back.client_id.as_deref(), Some("c-1"));
+    assert_eq!(back.capabilities, vec!["session.scoped_id.v1"]);
 }

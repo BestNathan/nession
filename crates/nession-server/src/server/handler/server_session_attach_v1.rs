@@ -45,8 +45,31 @@ impl ConnectionHandler {
         // Validate the id shape through the one codec before any lookup: a
         // bare name is not an id, and a malformed scoped id must not be looked
         // up as if it were a name (#4601).
-        if let Err(error) = nession_protocol::contracts::session::v1::decode_session_id(session_id)
+        let decoded = match nession_protocol::contracts::session::v1::decode_session_id(session_id)
         {
+            Ok(decoded) => decoded,
+            Err(error) => {
+                return Ok(HandlerAction::Reply(Some(WsFrame::Text(
+                    json!({
+                        "msg_type": "server.session.attach",
+                        "id": msg.id,
+                        "timestamp": current_timestamp(),
+                        "payload": {
+                            "status": "error",
+                            "message": format!(
+                                "Invalid session_id format. Expected 'agent_id:session_name': {error}"
+                            )
+                        }
+                    })
+                    .to_string(),
+                ))));
+            }
+        };
+        let requested_scoped = matches!(
+            decoded,
+            nession_protocol::contracts::session::v1::DecodedSessionId::Scoped(_)
+        );
+        if requested_scoped && !self.scoped_session_id_capable {
             return Ok(HandlerAction::Reply(Some(WsFrame::Text(
                 json!({
                     "msg_type": "server.session.attach",
@@ -54,9 +77,8 @@ impl ConnectionHandler {
                     "timestamp": current_timestamp(),
                     "payload": {
                         "status": "error",
-                        "message": format!(
-                            "Invalid session_id format. Expected 'agent_id:session_name': {error}"
-                        )
+                        "error_kind": nession_protocol::contracts::session::v1::SCOPED_SESSION_CAPABILITY_REQUIRED_CODE,
+                        "message": nession_protocol::contracts::session::v1::scoped_session_capability_refusal_message(session_id)
                     }
                 })
                 .to_string(),
@@ -81,6 +103,21 @@ impl ConnectionHandler {
                 .to_string(),
             ))));
         };
+        if session.server_instance_id.is_some() && !self.scoped_session_id_capable {
+            return Ok(HandlerAction::Reply(Some(WsFrame::Text(
+                json!({
+                    "msg_type": "server.session.attach",
+                    "id": msg.id,
+                    "timestamp": current_timestamp(),
+                    "payload": {
+                        "status": "error",
+                        "error_kind": nession_protocol::contracts::session::v1::SCOPED_SESSION_CAPABILITY_REQUIRED_CODE,
+                        "message": nession_protocol::contracts::session::v1::scoped_session_capability_refusal_message(session_id)
+                    }
+                })
+                .to_string(),
+            ))));
+        }
         let agent_id = session.agent_id.clone();
         let (session_name, agent_route) = if session.server_instance_id.is_some() {
             // The Agent resolves the opaque id to the verified server/native

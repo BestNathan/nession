@@ -2034,6 +2034,11 @@ pub struct SessionRefusal {
     /// a wire that does not exist.
     pub status: String,
     pub message: String,
+    /// Optional stable machine-readable refusal classification (#4832), such
+    /// as `scoped_session_capability_required`. Absent on legacy refusals so
+    /// existing wire shapes stay byte-identical.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<String>,
 }
 
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
@@ -3871,6 +3876,41 @@ pub const SESSION_ROUTE_WIRE_VERSION: u32 = 1;
 /// Prefix that distinguishes a scoped Session id from the legacy
 /// `agent_id:session_name` form.
 pub const SCOPED_SESSION_ID_PREFIX: &str = "s1_";
+
+/// Client handshake capability declaring support for opaque `s1_…` scoped
+/// Session identities (#4832).
+pub const CAPABILITY_SCOPED_SESSION_ID: &str = "session.scoped_id.v1";
+
+/// Typed refusal code emitted when an undeclared consumer attempts to address
+/// a scoped external Session id (#4832).
+pub const SCOPED_SESSION_CAPABILITY_REQUIRED_CODE: &str = "scoped_session_capability_required";
+
+/// Whether a capability list includes [`CAPABILITY_SCOPED_SESSION_ID`].
+pub fn supports_scoped_session_id(capabilities: &[String]) -> bool {
+    capabilities
+        .iter()
+        .any(|cap| cap == CAPABILITY_SCOPED_SESSION_ID)
+}
+
+/// Canonical capability negotiation for client auth handshakes (#4832).
+///
+/// Unknown future capability strings are ignored rather than echoed so a
+/// consumer can tell exactly which capabilities the endpoint enforces.
+pub fn negotiated_client_capabilities(requested: &[String]) -> Vec<String> {
+    if supports_scoped_session_id(requested) {
+        vec![CAPABILITY_SCOPED_SESSION_ID.to_string()]
+    } else {
+        Vec::new()
+    }
+}
+
+/// Actionable typed refusal sentence for an undeclared scoped Session request.
+pub fn scoped_session_capability_refusal_message(session_id: &str) -> String {
+    format!(
+        "scoped Session '{session_id}' requires client capability '{CAPABILITY_SCOPED_SESSION_ID}' \
+         to be declared during authentication"
+    )
+}
 
 /// Maximum length of an agent id or Session name carried by a route.
 pub const SESSION_ROUTE_NAME_MAX: u64 = 1024;

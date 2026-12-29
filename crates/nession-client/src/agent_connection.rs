@@ -33,7 +33,8 @@ use nession_protocol::Message;
 use serde_json::Value;
 
 use crate::connection::{
-    authenticate_agent, open_ws, request_envelope, WsStream, DEFAULT_REQUEST_TIMEOUT,
+    authenticate_agent_with_capabilities, open_ws, request_envelope, WsStream,
+    DEFAULT_REQUEST_TIMEOUT,
 };
 use crate::error::ClientError;
 use crate::unit::proto_msg;
@@ -54,15 +55,48 @@ const INPUT_TIMEOUT: Duration = Duration::from_secs(35);
 pub struct AgentConnection {
     ws: WsStream,
     seq: u64,
+    negotiated_capabilities: Vec<String>,
 }
 
 impl AgentConnection {
     /// Dial an Agent's management socket with its durable Agent Token.
     pub async fn connect(endpoint: &str, agent_token: &str) -> Result<Self, ClientError> {
+        Self::connect_with_capabilities(endpoint, agent_token, Vec::new()).await
+    }
+
+    /// Dial an Agent's management socket declaring explicit client capabilities (#4832).
+    pub async fn connect_with_capabilities(
+        endpoint: &str,
+        agent_token: &str,
+        capabilities: Vec<String>,
+    ) -> Result<Self, ClientError> {
         let mut ws = open_ws(endpoint).await?;
         let mut seq = 0;
-        authenticate_agent(&mut ws, &mut seq, agent_token, None).await?;
-        Ok(Self { ws, seq })
+        let reply = authenticate_agent_with_capabilities(
+            &mut ws,
+            &mut seq,
+            agent_token,
+            None,
+            capabilities,
+        )
+        .await?;
+        Ok(Self {
+            ws,
+            seq,
+            negotiated_capabilities: reply.capabilities,
+        })
+    }
+
+    /// Capabilities negotiated with the Agent during `client.auth` (#4832).
+    pub fn negotiated_capabilities(&self) -> &[String] {
+        &self.negotiated_capabilities
+    }
+
+    /// Whether the Agent negotiated `session.scoped_id.v1` (#4832).
+    pub fn supports_scoped_session_id(&self) -> bool {
+        nession_protocol::contracts::session::v1::supports_scoped_session_id(
+            &self.negotiated_capabilities,
+        )
     }
 
     /// Send one unit and return its delivered payload.

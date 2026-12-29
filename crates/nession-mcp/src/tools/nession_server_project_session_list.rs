@@ -138,7 +138,13 @@ impl ToolHandler for NessionServerProjectSessionList {
         let sessions: Vec<ProjectSessionSummary> = listed
             .sessions
             .iter()
-            .filter(|session| session.project_id.as_deref() == Some(arguments.project_id.as_str()))
+            .filter(|session| {
+                session.server_instance_id.is_none()
+                    && !nession_protocol::contracts::session::v1::is_scoped_session_id(
+                        &session.session_id,
+                    )
+                    && session.project_id.as_deref() == Some(arguments.project_id.as_str())
+            })
             .map(ProjectSessionSummary::from_web_session)
             .collect();
         reply_value(&ProjectSessionListOutput {

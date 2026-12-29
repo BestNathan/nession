@@ -2150,3 +2150,46 @@ fn session_event_subscription_ack_and_sse_frames_round_trip_and_reject_server_ow
         "session.event.checkpoint"
     );
 }
+
+#[test]
+fn scoped_session_capability_negotiation_and_refusal_error_kind_round_trip() {
+    assert!(!supports_scoped_session_id(&[]));
+    assert!(negotiated_client_capabilities(&[]).is_empty());
+    assert!(negotiated_client_capabilities(&["future.cap.v9".to_string()]).is_empty());
+
+    let requested = vec![
+        "future.cap.v9".to_string(),
+        CAPABILITY_SCOPED_SESSION_ID.to_string(),
+        CAPABILITY_SCOPED_SESSION_ID.to_string(),
+    ];
+    assert!(supports_scoped_session_id(&requested));
+    assert_eq!(
+        negotiated_client_capabilities(&requested),
+        vec![CAPABILITY_SCOPED_SESSION_ID.to_string()]
+    );
+
+    let legacy_refusal: SessionRefusal = serde_json::from_value(serde_json::json!({
+        "status": "error",
+        "message": "Not found"
+    }))
+    .expect("legacy refusal decodes");
+    assert!(legacy_refusal.error_kind.is_none());
+    let legacy_json = serde_json::to_value(&legacy_refusal).expect("serialize legacy refusal");
+    assert!(legacy_json.get("error_kind").is_none());
+
+    let typed_refusal = SessionRefusal {
+        status: "error".to_string(),
+        message: scoped_session_capability_refusal_message("s1_example"),
+        error_kind: Some(SCOPED_SESSION_CAPABILITY_REQUIRED_CODE.to_string()),
+    };
+    let typed_json = serde_json::to_value(&typed_refusal).expect("serialize typed refusal");
+    assert_eq!(
+        typed_json["error_kind"],
+        SCOPED_SESSION_CAPABILITY_REQUIRED_CODE
+    );
+    let back: SessionRefusal = serde_json::from_value(typed_json).expect("decode typed refusal");
+    assert_eq!(
+        back.error_kind.as_deref(),
+        Some(SCOPED_SESSION_CAPABILITY_REQUIRED_CODE)
+    );
+}

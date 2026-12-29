@@ -116,6 +116,7 @@ impl ToolHandler for NessionAgentGetSessionMetadata {
         let arguments: Arguments = parse_arguments(arguments)?;
         non_empty(&arguments.agent_id, "agent_id")?;
         non_empty(&arguments.name, "name")?;
+        crate::tool::reject_undeclared_scoped_session_id(&arguments.name)?;
         let reply = context
             .node
             .get_session_metadata(&arguments.agent_id, &arguments.name)

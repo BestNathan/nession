@@ -109,6 +109,9 @@ describe('useAppConnection', () => {
     const frame = authRequestOf(socket);
     expect(frame.msg_type).toBe('server.auth');
     expect((frame.payload as { auth_token: string }).auth_token).toBe('stored-token');
+    expect((frame.payload as { capabilities?: string[] }).capabilities).toEqual([
+      'session.scoped_id.v1',
+    ]);
     const clientId = (frame.payload as { client_id: string }).client_id;
     expect(clientId).toBeTruthy();
     expect(localStorage.getItem('nessioclientid')).toBe(clientId);

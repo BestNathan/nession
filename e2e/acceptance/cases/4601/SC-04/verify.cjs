@@ -81,7 +81,7 @@ async function waitFor(check, label, timeoutMs = 30_000) {
     });
     await waitForAgentOnline(stack, AGENT_ID);
     server = await openFrames(stack.serverUrl);
-    const auth = await authenticateServer(server, SERVER_TOKEN);
+    const auth = await authenticateServer(server, SERVER_TOKEN, ['session.scoped_id.v1']);
     assert.equal(auth.status, 'success');
 
     const sessions = async () => {
@@ -124,7 +124,7 @@ async function waitFor(check, label, timeoutMs = 30_000) {
       const info = await attachInfo(row);
       assert.equal(info.session_name, row.session_id, 'the Agent route is the opaque id');
       const agent = await openFrames(info.agent_address);
-      const agentAuth = await authenticateAgent(agent, info.agent_token);
+      const agentAuth = await authenticateAgent(agent, info.agent_token, 'case-client', ['session.scoped_id.v1']);
       assert.equal(agentAuth.payload.status, 'success');
       const attached = await agent.request(
         'agent.attach',

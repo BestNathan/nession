@@ -120,6 +120,12 @@ pub struct TmuxDiscoveryConfig {
     pub probe_timeout_ms: u64,
     /// Deadline for one discovery pass.
     pub scan_budget_ms: u64,
+    /// Global deadline for one admitted-external inventory pass (#4832).
+    ///
+    /// When omitted, defaults to `scan_budget_ms` so existing configs inherit
+    /// a single finite ceiling without a breaking migration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inventory_budget_ms: Option<u64>,
 }
 
 impl Default for TmuxDiscoveryConfig {
@@ -137,6 +143,7 @@ impl Default for TmuxDiscoveryConfig {
             max_concurrent_probes: 4,
             probe_timeout_ms: 2_000,
             scan_budget_ms: 10_000,
+            inventory_budget_ms: None,
         }
     }
 }
@@ -211,6 +218,16 @@ impl TmuxDiscoveryConfig {
         }
         if self.probe_timeout_ms > self.scan_budget_ms {
             anyhow::bail!("tmux.discovery.probe_timeout_ms must not exceed scan_budget_ms");
+        }
+        if let Some(inventory_budget_ms) = self.inventory_budget_ms {
+            if !(100..=300_000).contains(&inventory_budget_ms) {
+                anyhow::bail!("tmux.discovery.inventory_budget_ms must be between 100 and 300000");
+            }
+            if self.probe_timeout_ms > inventory_budget_ms {
+                anyhow::bail!(
+                    "tmux.discovery.probe_timeout_ms must not exceed inventory_budget_ms"
+                );
+            }
         }
         Ok(())
     }
@@ -1270,7 +1287,31 @@ enabled = false
         assert_eq!(discovery.max_concurrent_probes, 4);
         assert_eq!(discovery.probe_timeout_ms, 2_000);
         assert_eq!(discovery.scan_budget_ms, 10_000);
+        assert_eq!(discovery.inventory_budget_ms, None);
         discovery.validate().expect("defaults must be valid");
+    }
+
+    #[test]
+    fn tmux_discovery_validates_explicit_inventory_budget() {
+        let mut config = AgentConfig::default();
+        config.tmux.discovery.probe_timeout_ms = 500;
+        config.tmux.discovery.inventory_budget_ms = Some(2_000);
+        config
+            .validate()
+            .expect("explicit inventory_budget_ms >= probe_timeout_ms is valid");
+
+        let mut too_small = AgentConfig::default();
+        too_small.tmux.discovery.inventory_budget_ms = Some(50);
+        assert!(too_small.validate().is_err());
+
+        let mut too_large = AgentConfig::default();
+        too_large.tmux.discovery.inventory_budget_ms = Some(300_001);
+        assert!(too_large.validate().is_err());
+
+        let mut below_probe = AgentConfig::default();
+        below_probe.tmux.discovery.probe_timeout_ms = 2_000;
+        below_probe.tmux.discovery.inventory_budget_ms = Some(1_000);
+        assert!(below_probe.validate().is_err());
     }
 
     #[test]

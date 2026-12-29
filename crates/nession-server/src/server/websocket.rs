@@ -3318,6 +3318,24 @@ where
     // The Agent Token is the relay leg's real authentication (#3440): the
     // Server holds it from the Agent's registration and presents it here, not
     // in the URL.
+    let relay_is_scoped = matches!(
+        nession_protocol::contracts::session::v1::decode_session_id(session_name),
+        Ok(nession_protocol::contracts::session::v1::DecodedSessionId::Scoped(_))
+    );
+    let mut auth_payload = serde_json::json!({
+        "auth_token": agent_token,
+        "client_id": client_id,
+    });
+    if relay_is_scoped {
+        if let Some(object) = auth_payload.as_object_mut() {
+            object.insert(
+                "capabilities".to_string(),
+                serde_json::json!([
+                    nession_protocol::contracts::session::v1::CAPABILITY_SCOPED_SESSION_ID
+                ]),
+            );
+        }
+    }
     let auth_id = uuid::Uuid::new_v4().to_string();
     let auth_msg = serde_json::json!({
         "msg_type": "client.auth",
@@ -3326,7 +3344,7 @@ where
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs(),
-        "payload": { "auth_token": agent_token, "client_id": client_id },
+        "payload": auth_payload,
     });
     agent_write
         .send_bounded(WsFrame::Text(auth_msg.to_string()), RELAY_WRITE_DEADLINE)
@@ -3608,6 +3626,20 @@ where
             // (#3440). Sending detach on an unauthenticated socket would be the
             // silent second path this design exists to remove.
             let auth_id = uuid::Uuid::new_v4().to_string();
+            let mut detach_auth_payload = serde_json::json!({
+                "auth_token": agent_token,
+                "client_id": client_id,
+            });
+            if relay_is_scoped {
+                if let Some(object) = detach_auth_payload.as_object_mut() {
+                    object.insert(
+                        "capabilities".to_string(),
+                        serde_json::json!([
+                            nession_protocol::contracts::session::v1::CAPABILITY_SCOPED_SESSION_ID
+                        ]),
+                    );
+                }
+            }
             let auth_msg = serde_json::json!({
                 "msg_type": "client.auth",
                 "id": auth_id.clone(),
@@ -3615,7 +3647,7 @@ where
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_secs(),
-                "payload": { "auth_token": agent_token, "client_id": client_id },
+                "payload": detach_auth_payload,
             });
             let mut authenticated = false;
             if matches!(
