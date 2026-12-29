@@ -34,6 +34,7 @@ import { PROJECT_CAPABILITY_ID } from '@/capabilities/project';
 import { SessionAttentionBanner } from '@/app/patterns/SessionAttentionBanner';
 import { agentSupportsUnifiedCodingAgent } from '@/capabilities/coding-agent';
 import type { SessionProjectContext } from '@/product/project/types';
+import type { WorkRuntimeBridge } from '@/capabilities/work';
 import type { Agent, Session } from '@/types';
 
 export interface ShellMainProps {
@@ -104,6 +105,8 @@ export interface ShellMainProps {
   onOpenWorkspaceFile?: (path: string, line?: number, column?: number) => void;
   /** Focused Session's Project context and actions (#3082). */
   sessionProject?: SessionProjectContext;
+  /** Layer-safe runtime bridge for Work V1 (#2541). */
+  workRuntime?: WorkRuntimeBridge;
   /**
    * Whether this App Terminal layer is the one the user is currently in
    * (#3523). The Experience's keyboard-avoidance scrollport releases a focused
@@ -219,6 +222,7 @@ function NoSessionWorkArea({
   onFocusConsumed,
   openWorktreeSession,
   sessionProject,
+  workRuntime,
   onCreate,
   onOpenDrawer,
 }: {
@@ -236,6 +240,7 @@ function NoSessionWorkArea({
   onFocusConsumed: (() => void) | undefined;
   openWorktreeSession: ShellMainProps['onOpenWorktreeSession'];
   sessionProject: SessionProjectContext | undefined;
+  workRuntime: WorkRuntimeBridge | undefined;
   onCreate: () => void;
   onOpenDrawer?: () => void;
 }) {
@@ -259,6 +264,7 @@ function NoSessionWorkArea({
         openWorktreeSession={openWorktreeSession}
         focusedProject={sessionProject?.focusedProject}
         sessionProject={sessionProject}
+        workRuntime={workRuntime}
       />
     );
   }
@@ -528,6 +534,7 @@ export function ShellMain(props: ShellMainProps) {
     onWorkspaceFocus,
     onOpenWorkspaceFile,
     sessionProject,
+    workRuntime,
     keyboardAvoidanceActive = true,
   } = props;
   const hasSession = selectedSession !== null && domain !== null;
@@ -565,6 +572,7 @@ export function ShellMain(props: ShellMainProps) {
             experience={experience} facts={facts} onSurfaceChange={onSurfaceChange} onToolChange={openTool}
             onWorkspaceDepthChange={onWorkspaceDepthChange} focus={focus} onFocusConsumed={consumeFocus}
             openWorktreeSession={onOpenWorktreeSession} sessionProject={sessionProject}
+            workRuntime={workRuntime}
             onCreate={() => onCreate?.()} onOpenDrawer={onOpenDrawer}
           />
         ) : (
@@ -607,6 +615,7 @@ export function ShellMain(props: ShellMainProps) {
                 onStackChange={onWorkspaceStackChange} focus={focus} onFocusConsumed={consumeFocus}
                 openWorktreeSession={onOpenWorktreeSession} focusedProject={sessionProject?.focusedProject}
                 sessionProject={sessionProject}
+                workRuntime={workRuntime}
               />
             ) : null}
           </>

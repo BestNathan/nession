@@ -8,6 +8,7 @@ import type { CapabilityFacts, CapabilityId } from '@/product/capability';
 import type { DomainState } from '@/product/session/model/domainState';
 import type { Agent, Session } from '@/types';
 import type { FocusedProject, SessionProjectContext } from '@/product/project/types';
+import type { WorkRuntimeBridge } from '@/capabilities/work';
 import { AppPageHeader } from '@/app/patterns/AppPageHeader';
 import type { Surface } from '@/app/patterns/SessionHeader';
 import { SurfaceDestinationAction } from '@/product/workspace/patterns/SurfaceDestinationAction';
@@ -63,6 +64,8 @@ export interface WorkspacePanelProps {
   /** Focused Session's Project resolution and actions (#3082). */
   focusedProject?: FocusedProject;
   sessionProject?: SessionProjectContext;
+  /** Layer-safe runtime bridge for Work V1 (#2541). */
+  workRuntime?: WorkRuntimeBridge;
 }
 
 /** The Web's one surface-leave destination action, when a Session exists. */
@@ -119,6 +122,7 @@ export function WorkspacePanel({
   openWorktreeSession,
   focusedProject,
   sessionProject,
+  workRuntime,
 }: WorkspacePanelProps) {
   // The pushed depth, the contextual header actions and the recorded forward
   // destination are one capability-stamped state machine; the hook owns their
@@ -154,8 +158,9 @@ export function WorkspacePanel({
       activeCapabilityId: tool,
       sessionProject,
       onReturnToTerminal: selectedSession !== null ? () => onSurfaceChange('terminal') : undefined,
+      workRuntime,
     }),
-    [selectedSession, selectedAgent, agents, domain, fileOps, experience, onToolChange, onSurfaceChange, facts, focus, onFocusConsumed, openWorktreeSession, focusedProject, tool, sessionProject],
+    [selectedSession, selectedAgent, agents, domain, fileOps, experience, onToolChange, onSurfaceChange, facts, focus, onFocusConsumed, openWorktreeSession, focusedProject, tool, sessionProject, workRuntime],
   );
 
   // The header names the capability the user opened. Names live in the

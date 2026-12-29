@@ -29,6 +29,8 @@ import { claudeCodeApi } from '@/capabilities/claude-code';
 import { commandsApi } from '@/capabilities/commands';
 import { sandboxApi } from '@/capabilities/sandbox';
 import { timersApi } from '@/capabilities/timers';
+import { workApi, type WorkRuntimeBridge } from '@/capabilities/work';
+import { createFixtureWorkEnvironment } from './fixtureWork';
 import { envApi } from '@/capabilities/env';
 import { gitApi, githubApi } from '@/capabilities/git';
 import { fixtureAgySurface } from './fixtureAgy';
@@ -233,6 +235,7 @@ function fixtureAppMainShared({
   setSurface,
   setTool,
   sessionProject,
+  workRuntime,
   onCreate,
 }: {
   selectedSession: Session | null;
@@ -243,11 +246,13 @@ function fixtureAppMainShared({
   setSurface: (surface: Surface) => void;
   setTool: (tool: CapabilityId) => void;
   sessionProject?: SessionProjectContext;
+  workRuntime?: WorkRuntimeBridge;
   onCreate: () => void;
 }) {
   return {
     selectedSession,
     sessionProject,
+    workRuntime,
     selectedAgent,
     agents,
     domain,
@@ -490,6 +495,49 @@ function useFixtureCodingAgentInstall(search: string, agents: Agent[]): boolean 
   return ready;
 }
 
+function useFixtureWorkBridge(
+  search: string,
+  tool: CapabilityId,
+  baseAgents: Agent[],
+  sessions: Session[],
+) {
+  const requested = new URLSearchParams(search).get('capability');
+  const [workEnv, setWorkEnv] = useState<ReturnType<typeof createFixtureWorkEnvironment> | null>(null);
+  useEffect(() => {
+    if (tool !== 'work' && requested !== 'work') {
+      setWorkEnv(null);
+      return undefined;
+    }
+    const env = createFixtureWorkEnvironment(search, baseAgents, sessions);
+    const uninstall = workApi.install(env.surface);
+    setWorkEnv(env);
+    return () => {
+      uninstall();
+      setWorkEnv(null);
+    };
+  }, [baseAgents, requested, search, sessions, tool]);
+  return workEnv?.runtime;
+}
+
+function initialFixtureSurface(search: string, aiScenario: string | null): Surface {
+  const param = new URLSearchParams(search).get('surface');
+  if (param === 'workspace' || param === 'terminal') {
+    return param;
+  }
+  const capability = new URLSearchParams(search).get('capability');
+  return aiScenario || capability === 'work' ? 'workspace' : 'terminal';
+}
+
+function initialFixtureTool(search: string, codingAgent: boolean, aiScenario: string | null): CapabilityId {
+  if (codingAgent) {
+    return 'coding-agent';
+  }
+  if (aiScenario) {
+    return 'ai';
+  }
+  return new URLSearchParams(search).get('capability') === 'work' ? 'work' : 'files';
+}
+
 export function FixtureApp() {
   const search = useLocation().search;
   const projectLayer = useFixtureProjectShell(search);
@@ -500,16 +548,8 @@ export function FixtureApp() {
 
   const codingAgent = fixtureCodingAgentEnabled(search);
   const aiScenario = fixtureAiScenario(search);
-  const [surface, setSurface] = useState<Surface>(() => {
-    const param = new URLSearchParams(search).get('surface');
-    if (param === 'workspace' || param === 'terminal') {
-      return param;
-    }
-    return aiScenario ? 'workspace' : 'terminal';
-  });
-  const [tool, setTool] = useState<CapabilityId>(
-    codingAgent ? 'coding-agent' : aiScenario ? 'ai' : 'files',
-  );
+  const [surface, setSurface] = useState<Surface>(() => initialFixtureSurface(search, aiScenario));
+  const [tool, setTool] = useState<CapabilityId>(() => initialFixtureTool(search, codingAgent, aiScenario));
   const { searchQuery, setSearchQuery, statusFilter, setStatusFilter, sortField, sortDirection, toggleSort, isSearchActive } = useDashboardFilter();
 
   const baseStaleAgents = fixtureStaleAgents(search);
@@ -558,57 +598,37 @@ export function FixtureApp() {
     onCreate: () => setCreateOpen(true),
     onConfigure: () => setAttachIntent('configure'),
   });
-  const mainShared = fixtureAppMainShared({ selectedSession, selectedAgent, agents, domain, tool, setSurface, setTool, sessionProject, onCreate: () => setCreateOpen(true) });
+  const workRuntime = useFixtureWorkBridge(search, tool, baseAgents, sessions);
+  const mainShared = fixtureAppMainShared({
+    selectedSession,
+    selectedAgent,
+    agents,
+    domain,
+    tool,
+    setSurface,
+    setTool,
+    sessionProject,
+    workRuntime,
+    onCreate: () => setCreateOpen(true),
+  });
   const { layer, onLayerChange, onLayerSelect, workspaceAvailable } = useAppLayer({
     selectedId, surface, active: true, onSurfaceChange: setSurface,
     onSelect: (session) => { projectLayer.projectShell.onClose(); agentLifecycle?.agentShell.onCloseDetails(); setSelectedId(session.session_id); },
   });
   const appAgentDetail = buildFixtureAppAgentDetail({ agentLifecycle, agents, sessions, staleAgents });
+  const projectDetailNode = projectLayer.projectShell.selectedProjectId ? (
+    <FixtureAppProjectDetail shell={projectLayer.projectShell} agents={agents} />
+  ) : null;
+  const terminalNode = (chrome: TerminalChrome) => (
+    <FixtureTerminal chrome={chrome} experience="app" inputDrop={fixtureInputDrop(search)} historyDegraded={historyDegraded} terminalControl={terminalControl} clipboardNotice={clipboardNotice} />
+  );
   if (!codingAgentReady) { return null; }
 
   return (
     <FixtureSessionAttentionProvider search={search}>
-      <div
-        data-testid="shell"
-        data-sf-design="polish"
-        data-experience="app"
-        className="shell flex h-dvh flex-col bg-background"
-      >
-      <AppLayout
-        layer={layer}
-        onLayerChange={onLayerChange}
-        sidebarProps={sidebarProps}
-        onLayerSelect={onLayerSelect}
-        mainShared={mainShared}
-        workspaceAvailable={workspaceAvailable}
-        projectDetail={
-          projectLayer.projectShell.selectedProjectId ? (
-            <FixtureAppProjectDetail shell={projectLayer.projectShell} agents={agents} />
-          ) : null
-        }
-        agentDetail={appAgentDetail}
-        terminal={(chrome: TerminalChrome) => (
-          <FixtureTerminal
-            chrome={chrome}
-            experience="app"
-            inputDrop={fixtureInputDrop(search)}
-            historyDegraded={historyDegraded}
-            terminalControl={terminalControl}
-            clipboardNotice={clipboardNotice}
-          />
-        )}
-      />
-      <FixtureAppDialogs
-        sessionDetails={sessionDetails}
-        projectBinding={projectBinding}
-        projectLayer={projectLayer}
-        agents={agents}
-        selectedSession={selectedSession}
-        attachIntent={operationsReady ? attachIntent : null}
-        onAttachClose={() => setAttachIntent(null)}
-        createOpen={operationsReady && createOpen}
-        onCreateClose={() => setCreateOpen(false)}
-      />
+      <div data-testid="shell" data-sf-design="polish" data-experience="app" className="shell flex h-dvh flex-col bg-background">
+        <AppLayout layer={layer} onLayerChange={onLayerChange} sidebarProps={sidebarProps} onLayerSelect={onLayerSelect} mainShared={mainShared} workspaceAvailable={workspaceAvailable} projectDetail={projectDetailNode} agentDetail={appAgentDetail} terminal={terminalNode} />
+        <FixtureAppDialogs sessionDetails={sessionDetails} projectBinding={projectBinding} projectLayer={projectLayer} agents={agents} selectedSession={selectedSession} attachIntent={operationsReady ? attachIntent : null} onAttachClose={() => setAttachIntent(null)} createOpen={operationsReady && createOpen} onCreateClose={() => setCreateOpen(false)} />
       </div>
     </FixtureSessionAttentionProvider>
   );
