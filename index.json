@@ -219,7 +219,7 @@
       },
       {
         "title": "Nession Agent-owned Chrome runtime and attachment generations",
-        "description": "Managed Chrome profile ownership, opaque Agent-scoped generations, authorized external attachment boundary, and opt-in browser-level remote authorization with inactive owned background tabs",
+        "description": "Managed Chrome profile ownership, opaque Agent-scoped generations, authorized external attachment boundary, and extension-owned remote access toggle with optional domain allowlist and inactive owned background tabs",
         "path": "topics/engineering/nession-agent-owned-chrome-runtime-and-attachment-generations.md",
         "status": "verified",
         "categories": [
@@ -229,7 +229,7 @@
           "lifecycle",
           "ownership"
         ],
-        "updated_at": "2026-12-26T17:18:19Z"
+        "updated_at": "2026-12-29T08:55:23Z"
       },
       {
         "title": "Nession canonical hostname migration and cert-manager TLS consumption",
@@ -300,7 +300,7 @@
           "integration",
           "ownership"
         ],
-        "updated_at": "2026-12-26T17:18:19Z"
+        "updated_at": "2026-12-29T08:55:23Z"
       },
       {
         "title": "Nession MCP capability Skill publication and cross-host distribution",
@@ -648,7 +648,7 @@
           "ownership",
           "protocol"
         ],
-        "updated_at": "2026-12-26T17:18:19Z"
+        "updated_at": "2026-12-29T08:55:23Z"
       },
       {
         "title": "Files capability identity, creation context and safe mutation ownership",

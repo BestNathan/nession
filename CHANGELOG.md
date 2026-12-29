@@ -2123,3 +2123,24 @@
 - Categories: agent, architecture, protocol, session, identity, ownership, security, web
 - Reason: Record #5769 (PR #5775, main aed140c235a185da742ca453e36e85799bd0426c): align AGY 1.6.x transcript and conversation metadata mapping with canonical Coding Agent read model (positional MODEL|GENERIC ToolResult pairing, double-JSON args unwrapping, USER_INPUT/SYSTEM_MESSAGE/CHECKPOINT/ERROR_MESSAGE/thinking 1=B/2=B/3=B decisions, cache/conversation_metadata.json + local-to-UTC CLI MODIFIED fusion, 512 KiB bounded semantic parse ceiling, KNOWN_TRAJECTORY_KEYS parity, and V3 ToolCall SafeParameterEntry expansion)
 - Source: https://github.com/BestNathan/nession/issues/5769
+
+## 2026-12-29T08:55:23Z | update | Nession Agent-owned Chrome runtime and attachment generations
+- Path: topics/engineering/nession-agent-owned-chrome-runtime-and-attachment-generations.md
+- Topic: engineering
+- Categories: architecture, browser, agent, lifecycle, ownership
+- Reason: Record #5767 (PR #5776, main 339949b6b0a85c627b21176a8a32a1108c3e52ed): extension-owned remote-access toggle directly authorizes inactive background owned tabs (max 8), optional subdomain-matching domain allowlist enforced fail-closed on Agent and Extension, retired secondary per-origin approval RPCs and remote-auth.json, and removed relay.rs browser_client_id principal stamping
+- Source: https://github.com/BestNathan/nession/issues/5767
+
+## 2026-12-29T08:55:23Z | update | Chrome Workspace application and shared remote page control
+- Path: topics/web/chrome-workspace-application-and-shared-remote-page-control.md
+- Topic: web
+- Categories: web, app, browser, workspace, ownership, protocol
+- Reason: Record #5767 (PR #5776, main 339949b6b0a85c627b21176a8a32a1108c3e52ed): simplify ChromeAuthPanel and read-only chrome-auth MCP App to display readiness, default_profile, owned_tab_count, and domain allowlist state/entries while retiring pending approval queues and Allow once/Always allow/Deny/Revoke controls
+- Source: https://github.com/BestNathan/nession/issues/5767
+
+## 2026-12-29T08:55:23Z | update | Nession MCP access layer semantic tool ownership and protocol versions
+- Path: topics/engineering/nession-mcp-access-layer-semantic-tool-ownership-and-protocol-versions.md
+- Topic: engineering
+- Categories: architecture, protocol, agent, integration, ownership
+- Reason: Record #5767 (PR #5776, main 339949b6b0a85c627b21176a8a32a1108c3e52ed): retire nession_chrome_auth_request as a tombstone (24 active Chrome tools, 63 dynamic total in standalone discovery), remove obsolete relay.rs principal stamping, and simplify ui://nession/chrome-auth.html to read-only status plus allowlist view
+- Source: https://github.com/BestNathan/nession/issues/5767
