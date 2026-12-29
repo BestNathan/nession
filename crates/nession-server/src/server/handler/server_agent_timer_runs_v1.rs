@@ -30,6 +30,8 @@ impl ConnectionHandler {
         match timer_svc.record_agent_runs(&agent_id, &payload.runs).await {
             Ok(accepted) => {
                 for run in &accepted {
+                    self.record_timer_run_provenance_if_present(&agent_id, run)
+                        .await;
                     self.web_client_registry.broadcast_timers_changed(
                         &run.timer_id,
                         Some(&agent_id),

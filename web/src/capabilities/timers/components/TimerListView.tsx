@@ -6,8 +6,8 @@ import { chromeLabelRole, chromeMonoRole, chromeSansRole } from '@/shared/typogr
 import type { TimerSummary } from '../TimerPlugin';
 import {
   deriveTimerStatus,
+  executionLineageSummary,
   formatScheduleLabel,
-  parseSessionExecutorConfig,
   type TimerFilterMode,
 } from '../model';
 
@@ -34,12 +34,11 @@ function TimerListRow({
   onSelect: (timerId: string) => void;
 }) {
   const { timer, assignment } = entry;
-  const cfg = parseSessionExecutorConfig(timer.executor.config);
   const ownerLabel = timer.owner.kind === 'project' ? timer.owner.project_id : timer.owner.owner_id;
   const agentId = assignment?.agent_id ?? 'unassigned';
   const online = assignment ? isAgentOnline(assignment.agent_id) : false;
   const st = deriveTimerStatus(timer, assignment, online);
-  const modeText = cfg?.mode === 'existing_session' ? 'Existing Session' : 'New Session';
+  const lineage = executionLineageSummary(timer, assignment);
   const toneClass =
     st.tone === 'danger'
       ? 'border-destructive/40 bg-destructive/10 text-destructive'
@@ -58,8 +57,7 @@ function TimerListRow({
         <div className="flex min-w-0 flex-1 flex-col gap-[var(--nession-shell-space-1)]">
           <span className={cn('truncate text-foreground', chromeSansRole('secondary'))}>{timer.name}</span>
           <span className={cn('truncate text-muted-foreground', chromeSansRole('caption'))}>
-            {ownerLabel} · session v{timer.executor.executor_version} · {modeText}
-            {cfg?.provider_id ? ` (${cfg.provider_id})` : ''}
+            {ownerLabel} · {timer.executor.executor_type} v{timer.executor.executor_version} · {lineage}
           </span>
         </div>
         <div className="flex shrink-0 flex-col items-end gap-[var(--nession-shell-space-1)]">
@@ -68,7 +66,11 @@ function TimerListRow({
         </div>
         <span
           data-testid={`timer-status-${timer.timer_id}`}
-          className={cn('shrink-0 rounded-[var(--nession-radius-control)] border px-[var(--nession-shell-space-2)] py-[var(--nession-shell-space-1)]', chromeLabelRole('metadata'), toneClass)}
+          className={cn(
+            'shrink-0 rounded-[var(--nession-radius-control)] border px-[var(--nession-shell-space-2)] py-[var(--nession-shell-space-1)]',
+            chromeLabelRole('metadata'),
+            toneClass,
+          )}
         >
           {st.label}
         </span>
@@ -97,7 +99,7 @@ export function TimerListView({
         <div className="flex min-w-0 flex-col gap-[var(--nession-shell-space-1)]">
           <h2 className={cn('text-foreground', chromeSansRole('primary'))}>Timers</h2>
           <p className={cn('text-muted-foreground', chromeSansRole('caption'))}>
-            Server-owned schedules bound to versioned <code>session v1</code> Executor. No script editor in P0.
+            Server-owned schedules bound to <code>worker_execution</code> or <code>session_submit_execution</code>.
           </p>
         </div>
         <Button type="button" size="sm" data-testid="timer-create-button" onClick={() => onCreate()}>
@@ -126,17 +128,27 @@ export function TimerListView({
           aria-label="Filter Timers"
           value={filter}
           onChange={(event) => onFilterChange(event.target.value as TimerFilterMode)}
-          className={cn('rounded-[var(--nession-radius-control)] border border-input bg-background px-[var(--nession-shell-space-2)] py-[var(--nession-shell-space-2)] text-foreground', chromeSansRole('caption'))}
+          className={cn(
+            'rounded-[var(--nession-radius-control)] border border-input bg-background px-[var(--nession-shell-space-2)] py-[var(--nession-shell-space-2)] text-foreground',
+            chromeSansRole('caption'),
+          )}
         >
           <option value="all">All timers</option>
-          <option value="existing_session">Existing Session</option>
-          <option value="new_session">New Session</option>
+          <option value="worker_execution">Worker Execution</option>
+          <option value="session_submit_execution">Session Submit Execution</option>
           <option value="pending">Pending</option>
         </select>
       </div>
 
       {error ? (
-        <div role="alert" data-testid="timer-list-error" className={cn('rounded-[var(--nession-radius-surface)] border border-destructive/40 bg-destructive/10 p-[var(--nession-shell-space-3)] text-destructive', chromeSansRole('caption'))}>
+        <div
+          role="alert"
+          data-testid="timer-list-error"
+          className={cn(
+            'rounded-[var(--nession-radius-surface)] border border-destructive/40 bg-destructive/10 p-[var(--nession-shell-space-3)] text-destructive',
+            chromeSansRole('caption'),
+          )}
+        >
           {error}
         </div>
       ) : null}
@@ -146,9 +158,16 @@ export function TimerListView({
           Loading Timers…
         </div>
       ) : timers.length === 0 ? (
-        <div data-testid={hasQuery ? 'timer-search-empty' : 'timer-empty-state'} className="flex flex-col items-center gap-[var(--nession-shell-space-2)] rounded-[var(--nession-radius-surface)] border border-dashed border-border px-[var(--nession-shell-space-4)] py-[var(--nession-shell-space-5)] text-center">
-          <p className={cn('text-foreground', chromeSansRole('secondary'))}>{hasQuery ? 'No timers match your search' : 'Create a Timer'}</p>
-          <p className={cn('text-muted-foreground', chromeSansRole('caption'))}>{hasQuery ? 'Change your search or clear the filter.' : 'Bind a versioned session v1 Executor and assign an Agent.'}</p>
+        <div
+          data-testid={hasQuery ? 'timer-search-empty' : 'timer-empty-state'}
+          className="flex flex-col items-center gap-[var(--nession-shell-space-2)] rounded-[var(--nession-radius-surface)] border border-dashed border-border px-[var(--nession-shell-space-4)] py-[var(--nession-shell-space-5)] text-center"
+        >
+          <p className={cn('text-foreground', chromeSansRole('secondary'))}>
+            {hasQuery ? 'No timers match your search' : 'Create a Timer'}
+          </p>
+          <p className={cn('text-muted-foreground', chromeSansRole('caption'))}>
+            {hasQuery ? 'Change your search or clear the filter.' : 'Choose a Worker template or pin a live Session.'}
+          </p>
         </div>
       ) : (
         <ul data-testid="timer-resource-list" className="flex min-w-0 flex-col gap-[var(--nession-shell-space-2)]">

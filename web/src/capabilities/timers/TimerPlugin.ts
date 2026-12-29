@@ -9,6 +9,11 @@ import {
 } from '@/generated/protocol/core/server-timer-cancel-run/v1';
 import {
   WIRE as CREATE_WIRE,
+  type SessionCleanupPolicy,
+  type SessionExecutorConfig,
+  type SessionExecutorMode,
+  type SessionPermissionScope,
+  type SessionSubmitExecutionConfig,
   type TimerCreatePayload,
   type TimerDefinition,
   type TimerDeploymentStatus,
@@ -22,10 +27,14 @@ import {
   type TimerRunStatus,
   type TimerSchedule,
   type TimerSessionCleanupStatus,
-  type SessionCleanupPolicy,
-  type SessionExecutorConfig,
-  type SessionExecutorMode,
-  type SessionPermissionScope,
+  type WorkerCleanupPolicy,
+  type WorkerExecutionConfig,
+  type WorkerLaunchMode,
+  type WorkerPermissionScope,
+  type WorkerProviderId,
+  type WorkerVersionMode,
+  type WorkerWorkRef,
+  type WorkerWorkRefKind,
 } from '@/generated/protocol/core/server-timer-create/v1';
 import {
   WIRE as DELETE_WIRE,
@@ -59,6 +68,11 @@ import {
   WIRE as UPDATE_WIRE,
   type TimerUpdatePayload,
 } from '@/generated/protocol/core/server-timer-update/v1';
+import {
+  WIRE as WORKER_LIST_WIRE,
+  type WorkerDefinition,
+  type WorkerListResponsePayload,
+} from '@/generated/protocol/core/server-worker-list/v1';
 import type { PluginSurface, TransportPlugin } from '@/platform/socket/types';
 
 export const TIMERS_CHANGED_WIRE = 'server.timers.changed';
@@ -68,6 +82,7 @@ export type {
   SessionExecutorConfig,
   SessionExecutorMode,
   SessionPermissionScope,
+  SessionSubmitExecutionConfig,
   TimerAssignment,
   TimerAssignmentsResponsePayload,
   TimerCancelRunResponsePayload,
@@ -93,13 +108,25 @@ export type {
   TimerSummary,
   TimerTriggerNowResponsePayload,
   TimerUpdatePayload,
+  WorkerCleanupPolicy,
+  WorkerDefinition,
+  WorkerExecutionConfig,
+  WorkerLaunchMode,
+  WorkerListResponsePayload,
+  WorkerPermissionScope,
+  WorkerProviderId,
+  WorkerVersionMode,
+  WorkerWorkRef,
+  WorkerWorkRefKind,
 };
 
 /**
  * Server-owned Timer definitions, assignments, run history, manual trigger,
- * cancel, and atomic `keep_session` detach (#3810 / #5675).
+ * cancel, atomic `keep_session` detach, and read-only Worker listing for
+ * `worker_execution` binding (#3810 / #5675 / #5771).
  *
- * Transport plugin only — zero presence policy or UI concerns live here.
+ * Transport plugin only — zero presence policy, sibling capability imports, or
+ * UI concerns live here.
  */
 export class TimerPlugin implements TransportPlugin {
   readonly name = 'timers';
@@ -122,6 +149,10 @@ export class TimerPlugin implements TransportPlugin {
       include_deleted: false,
       ...payload,
     });
+  }
+
+  async listWorkers(): Promise<WorkerListResponsePayload> {
+    return this.requireConnection().request<WorkerListResponsePayload>(WORKER_LIST_WIRE, {});
   }
 
   async get(timerId: string): Promise<TimerGetResponsePayload> {

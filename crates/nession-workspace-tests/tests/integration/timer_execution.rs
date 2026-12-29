@@ -307,6 +307,7 @@ fn build_desired(
         agent_id: agent_id.into(),
         epoch,
         lease,
+        materialized: None,
     }
 }
 

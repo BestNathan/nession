@@ -19,10 +19,16 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use nession_coding_agent::protocol::cancel::v1::CancelArguments;
 use nession_coding_agent::protocol::enter::v1::{EnterAction, EnterArguments};
+use nession_coding_agent::protocol::status::v1::StatusArguments;
 use nession_coding_agent::protocol::submit::v1::SubmitArguments;
 use nession_coding_agent::{
-    CancelOutcome, ConversationRef, Endpoint, EnterOutcome, Refusal, SubmitOutcome,
+    Binding, CancelOutcome, ConversationRef, Discovery, Endpoint, EnterOutcome, Refusal,
+    RuntimeActivity, RuntimeControlMode, RuntimeControlTransport, SubmitOutcome,
 };
+use nession_protocol::contracts::env::v1::EnvSnapshot;
+use nession_protocol::contracts::sandbox::v1::SandboxPolicy;
+use nession_protocol::contracts::session::events_v1::{SessionEventDetail, SessionEventType};
+use nession_protocol::contracts::session::v1::SessionInitialMetadata;
 use nession_protocol::contracts::timer::v1::{
     supported_provider_capabilities, validate_session_executor_config, SessionCleanupPolicy,
     SessionExecutorConfig, SessionExecutorMode, SessionOrigin, SessionPermissionScope,
@@ -30,6 +36,8 @@ use nession_protocol::contracts::timer::v1::{
     TimerSessionCleanupStatus, TimerSessionProvenance, SESSION_EXECUTOR_PERMISSION,
     SESSION_EXECUTOR_TYPE, SESSION_EXECUTOR_VERSION,
 };
+use nession_protocol::contracts::worker::prompt_composer::ResolvedWorkContext;
+use nession_protocol::contracts::worker::v1::{WorkerLaunchMode, WorkerWorkRef};
 use serde_json::{json, Value};
 
 use super::executor::{
@@ -39,13 +47,17 @@ use super::executor::{
     ExecutorValidationContext, TimerExecutorHandler,
 };
 use crate::coding_agent::CodingAgentEndpoint;
-use crate::session::events::SessionEventOutbox;
-use crate::tmux::manager::SessionManager;
+use crate::session::events::{LocalSessionEventPoll, SessionEventOutbox};
+use crate::session::metadata::SessionMetadataStore;
+use crate::tmux::env::profiles_from_snapshots;
+use crate::tmux::manager::{InitialSessionMetadata, SessionBindingInput, SessionManager};
 
 /// Observed live metadata for an existing or newly created Session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionInspection {
     pub instance_id: String,
+    /// Real Coding Agent runtime incarnation (distinct from tmux `instance_id`, #5771).
+    pub runtime_instance_id: Option<String>,
     pub provider_id: Option<String>,
     pub conversation_id: Option<String>,
     pub busy: bool,
@@ -60,14 +72,23 @@ pub struct SessionInspection {
 pub struct ManagedSessionCreateRequest {
     pub session_name: String,
     pub project_id: String,
+    /// Real absolute working directory (#5771 — never hardcoded `"."`).
+    pub working_dir: String,
+    pub env_snapshots: Vec<EnvSnapshot>,
+    pub sandbox_policy: Option<SandboxPolicy>,
     pub workspace_template: Option<String>,
     pub provider_id: String,
+    pub launch_mode: WorkerLaunchMode,
     pub model: Option<String>,
     pub account_ref: Option<String>,
     pub env_profile: Option<String>,
     pub sandbox_profile: Option<String>,
     pub permission_scope: SessionPermissionScope,
     pub provenance: TimerSessionProvenance,
+    pub worker_id: Option<String>,
+    pub worker_revision: Option<u64>,
+    pub worker_name: Option<String>,
+    pub work_ref: Option<WorkerWorkRef>,
 }
 
 /// Result of submitting a prompt to a Coding Agent inside a Session.
@@ -173,7 +194,27 @@ pub trait SessionRuntimeAdapter: Send + Sync {
         instance_id: &str,
         provider_id: &str,
         operation_request_id: &str,
+        control_transport: Option<RuntimeControlTransport>,
     ) -> Result<(String, Option<String>), String>;
+
+    /// Capture the current `#5581` event cursor before submitting a prompt so
+    /// subsequent `poll_session_events` calls observe only events for this run.
+    fn current_event_cursor(&self) -> Option<String> {
+        None
+    }
+
+    /// Resolve ephemeral live Work context when a scheduled/offline trigger
+    /// arrives without a Server-supplied `resolved_work_context` (#5771).
+    async fn resolve_work_context(
+        &self,
+        work_ref: &WorkerWorkRef,
+        _working_dir: &str,
+    ) -> Result<ResolvedWorkContext, String> {
+        Err(format!(
+            "cannot resolve work_ref `{}` without live Server context",
+            work_ref.canonical_string()
+        ))
+    }
 
     #[allow(clippy::too_many_arguments)]
     async fn submit_prompt(
@@ -227,8 +268,9 @@ pub trait SessionRuntimeAdapter: Send + Sync {
 pub struct LiveSessionRuntimeAdapter {
     tmux: Arc<SessionManager>,
     coding_agent: Arc<CodingAgentEndpoint>,
-    #[allow(dead_code)]
     event_outbox: Arc<SessionEventOutbox>,
+    session_metadata: Option<Arc<SessionMetadataStore>>,
+    terminal_cols: u16,
 }
 
 impl LiveSessionRuntimeAdapter {
@@ -241,31 +283,117 @@ impl LiveSessionRuntimeAdapter {
             tmux,
             coding_agent,
             event_outbox,
+            session_metadata: None,
+            terminal_cols: 120,
         }
     }
+
+    pub fn with_session_metadata(mut self, store: Arc<SessionMetadataStore>) -> Self {
+        self.session_metadata = Some(store);
+        self
+    }
+
+    pub fn with_terminal_cols(mut self, cols: u16) -> Self {
+        self.terminal_cols = cols.max(40);
+        self
+    }
+}
+
+fn is_human_blocking_waiting_reason(reason: Option<&str>) -> bool {
+    reason.is_some_and(|r| {
+        r == "permission_required" || r == "user_input_required" || r.starts_with("startup_")
+    })
 }
 
 #[async_trait]
 impl SessionRuntimeAdapter for LiveSessionRuntimeAdapter {
     async fn inspect_session(
         &self,
-        _agent_id: &str,
+        agent_id: &str,
         session_name: &str,
     ) -> Result<SessionInspection, String> {
-        let instance_id = self
+        let observed = self
             .tmux
-            .session_instance_id(session_name)
+            .tmux_dep()
+            .ops()
+            .list_sessions_observing()
             .await
-            .map_err(|e| format!("session `{session_name}` unavailable: {e}"))?;
+            .map_err(|e| format!("failed to list tmux sessions: {e}"))?
+            .into_iter()
+            .find(|s| s.name == session_name)
+            .ok_or_else(|| format!("session `{session_name}` not found"))?;
+        let instance_id = observed
+            .instance_id
+            .ok_or_else(|| format!("session `{session_name}` has no instance_id"))?;
+
+        let mut runtime_instance_id = None;
+        let mut provider_id = None;
+        let mut conversation_id = None;
+        let mut busy = false;
+        let mut manually_controlled = observed.attached_clients > 0;
+        let mut open_attention_reason = None;
+        let mut active_dependent_work = false;
+        let mut history_persisted = false;
+
+        if let Ok(statuses) = self
+            .coding_agent
+            .status(StatusArguments {
+                agent_id: agent_id.to_string(),
+                session: session_name.to_string(),
+                provider_id: None,
+            })
+            .await
+        {
+            for st in statuses {
+                if let Discovery::Present { observation } = st.discovery {
+                    runtime_instance_id = Some(observation.runtime_ref.runtime_instance_id);
+                    provider_id = Some(st.provider_id);
+                    history_persisted = matches!(observation.binding, Binding::Verified { .. });
+                    conversation_id = match observation.binding {
+                        Binding::Verified { conversation_ref } => {
+                            Some(conversation_ref.provider_conversation_id)
+                        }
+                        _ => None,
+                    };
+                    if matches!(
+                        observation.activity,
+                        RuntimeActivity::Busy | RuntimeActivity::Waiting
+                    ) {
+                        busy = true;
+                        active_dependent_work = true;
+                    }
+                    if matches!(
+                        observation.control_mode,
+                        Some(RuntimeControlMode::ObservationOnly)
+                    ) || matches!(
+                        observation.control_transport,
+                        Some(
+                            RuntimeControlTransport::ObservedPty
+                                | RuntimeControlTransport::ObservationOnly
+                        )
+                    ) {
+                        manually_controlled = true;
+                    }
+                    if observation.activity == RuntimeActivity::Waiting
+                        && is_human_blocking_waiting_reason(observation.waiting_reason.as_deref())
+                    {
+                        open_attention_reason = observation.waiting_reason;
+                    }
+                    break;
+                }
+            }
+        }
+
         Ok(SessionInspection {
             instance_id,
-            provider_id: None,
-            conversation_id: None,
-            busy: false,
-            manually_controlled: false,
-            open_attention_reason: None,
-            active_dependent_work: false,
-            history_persisted: true,
+            runtime_instance_id,
+            provider_id,
+            conversation_id,
+            busy,
+            manually_controlled,
+            open_attention_reason,
+            active_dependent_work,
+            history_persisted,
         })
     }
 
@@ -289,14 +417,96 @@ impl SessionRuntimeAdapter for LiveSessionRuntimeAdapter {
         req: &ManagedSessionCreateRequest,
     ) -> Result<String, String> {
         let session_name = req.session_name.clone();
-        self.tmux
-            .create_session(&session_name, 120, 40, ".", &[])
+        let working_dir = SessionManager::validate_initial_working_dir(&req.working_dir)
+            .map_err(|e| format!("invalid working_dir `{}`: {e}", req.working_dir))?;
+        let profiles = profiles_from_snapshots(&req.env_snapshots, "timer");
+        let binding = if req.env_snapshots.is_empty() {
+            None
+        } else {
+            Some(SessionBindingInput {
+                revision: 1,
+                profiles: &profiles,
+                snapshots: &req.env_snapshots,
+            })
+        };
+        let initial_meta_owned = SessionInitialMetadata {
+            title: Some(
+                req.worker_name
+                    .clone()
+                    .unwrap_or_else(|| format!("Timer {}", req.provenance.timer_id)),
+            ),
+            description: Some(match (req.worker_id.as_deref(), req.worker_revision) {
+                (Some(wid), Some(rev)) => {
+                    format!(
+                        "Timer {} · Worker {wid}@r{rev} · run {}",
+                        req.provenance.timer_id, req.provenance.run_id
+                    )
+                }
+                _ => format!(
+                    "Timer {} · run {}",
+                    req.provenance.timer_id, req.provenance.run_id
+                ),
+            }),
+            tags: {
+                let mut tags = vec!["timer".to_string(), req.provider_id.clone()];
+                if req.worker_id.is_some() {
+                    tags.push("worker".to_string());
+                }
+                tags
+            },
+        };
+        let normalized_meta = initial_meta_owned.normalized().ok();
+        let initial_ref = self
+            .session_metadata
+            .as_ref()
+            .zip(normalized_meta.as_ref())
+            .map(|(store, metadata)| InitialSessionMetadata {
+                store: store.as_ref(),
+                metadata,
+            });
+        let outcome = self
+            .tmux
+            .create_session_with_options(
+                &session_name,
+                self.terminal_cols,
+                40,
+                &working_dir,
+                binding,
+                req.sandbox_policy.as_ref(),
+                initial_ref.as_ref(),
+                None,
+            )
             .await
             .map_err(|e| format!("failed to create managed session `{session_name}`: {e}"))?;
-        self.tmux
-            .session_instance_id(&session_name)
-            .await
-            .map_err(|e| format!("failed to read managed session instance id: {e}"))
+        let instance_id = match outcome.instance_id {
+            Some(iid) => iid,
+            None => self
+                .tmux
+                .session_instance_id(&session_name)
+                .await
+                .map_err(|e| format!("failed to read managed session instance id: {e}"))?,
+        };
+        let ops = self.tmux.tmux_dep().ops();
+        let _ = ops
+            .set_option(&session_name, "@nession_origin", "timer")
+            .await;
+        let _ = ops
+            .set_option(&session_name, "@nession_timer_id", &req.provenance.timer_id)
+            .await;
+        let _ = ops
+            .set_option(&session_name, "@nession_run_id", &req.provenance.run_id)
+            .await;
+        if let Some(wid) = req.worker_id.as_deref() {
+            let _ = ops
+                .set_option(&session_name, "@nession_worker_id", wid)
+                .await;
+        }
+        if let Some(rev) = req.worker_revision {
+            let _ = ops
+                .set_option(&session_name, "@nession_worker_revision", &rev.to_string())
+                .await;
+        }
+        Ok(instance_id)
     }
 
     async fn enter_provider(
@@ -306,6 +516,7 @@ impl SessionRuntimeAdapter for LiveSessionRuntimeAdapter {
         instance_id: &str,
         provider_id: &str,
         operation_request_id: &str,
+        control_transport: Option<RuntimeControlTransport>,
     ) -> Result<(String, Option<String>), String> {
         let args = EnterArguments {
             agent_id: agent_id.to_string(),
@@ -315,7 +526,7 @@ impl SessionRuntimeAdapter for LiveSessionRuntimeAdapter {
             mode: EnterAction::New,
             conversation_ref: None,
             operation_request_id: operation_request_id.to_string(),
-            control_transport: None,
+            control_transport,
         };
         match self.coding_agent.enter(args).await {
             Ok(EnterOutcome::Entered {
@@ -328,6 +539,10 @@ impl SessionRuntimeAdapter for LiveSessionRuntimeAdapter {
             Ok(other) => Err(format!("provider enter did not succeed: {other:?}")),
             Err(refusal) => Err(format!("provider enter refused: {}", refusal.code())),
         }
+    }
+
+    fn current_event_cursor(&self) -> Option<String> {
+        Some(self.event_outbox.latest_sequence().to_string())
     }
 
     async fn submit_prompt(
@@ -391,26 +606,137 @@ impl SessionRuntimeAdapter for LiveSessionRuntimeAdapter {
 
     async fn poll_session_events(
         &self,
-        _session_name: &str,
-        _instance_id: &str,
-        _cursor: Option<&str>,
+        session_name: &str,
+        instance_id: &str,
+        cursor: Option<&str>,
     ) -> Result<SessionEventPollResult, String> {
-        // Authoritative event replay travels through Server `#5581` EventService;
-        // when no local cursor feed is attached, trigger honest snapshot fallback.
-        Ok(SessionEventPollResult::CursorExpired)
+        let parsed_cursor = cursor.and_then(|raw| raw.parse::<u64>().ok());
+        match self
+            .event_outbox
+            .poll_session_events(session_name, instance_id, parsed_cursor)
+        {
+            LocalSessionEventPoll::CursorExpired => Ok(SessionEventPollResult::CursorExpired),
+            LocalSessionEventPoll::Events {
+                events,
+                next_sequence,
+            } => {
+                let mapped = events
+                    .into_iter()
+                    .map(|ev| match (ev.event_type, ev.detail) {
+                        (
+                            SessionEventType::ExecutionSubmitted
+                            | SessionEventType::ExecutionStarted,
+                            _,
+                        ) => ObservedSessionEvent::ExecutionRunning {
+                            native_turn_ref: ev.execution_ref,
+                        },
+                        (
+                            SessionEventType::ExecutionCompleted,
+                            SessionEventDetail::Execution { reason, .. },
+                        ) => ObservedSessionEvent::ExecutionCompleted {
+                            result_ref: ev.execution_ref,
+                            business_outcome: reason,
+                        },
+                        (SessionEventType::ExecutionCompleted, _) => {
+                            ObservedSessionEvent::ExecutionCompleted {
+                                result_ref: ev.execution_ref,
+                                business_outcome: None,
+                            }
+                        }
+                        (
+                            SessionEventType::ExecutionFailed
+                            | SessionEventType::ExecutionInterrupted,
+                            SessionEventDetail::Execution { reason, .. },
+                        ) => ObservedSessionEvent::ExecutionFailed {
+                            reason: reason.unwrap_or_else(|| "execution failed".into()),
+                        },
+                        (
+                            SessionEventType::ExecutionFailed
+                            | SessionEventType::ExecutionInterrupted,
+                            _,
+                        ) => ObservedSessionEvent::ExecutionFailed {
+                            reason: "execution failed or interrupted".into(),
+                        },
+                        (
+                            SessionEventType::AttentionRequired,
+                            SessionEventDetail::AttentionRequired { title, summary, .. },
+                        ) => ObservedSessionEvent::AttentionRequired {
+                            reason: format!("{title}: {summary}"),
+                        },
+                        (SessionEventType::AttentionRequired, _) => {
+                            ObservedSessionEvent::AttentionRequired {
+                                reason: "attention required".into(),
+                            }
+                        }
+                        (SessionEventType::AttentionResolved, _) => {
+                            ObservedSessionEvent::AttentionResolved
+                        }
+                        (
+                            SessionEventType::SessionTerminated,
+                            SessionEventDetail::Lifecycle { reason, .. },
+                        ) => ObservedSessionEvent::SessionTerminated {
+                            reason: reason.unwrap_or_else(|| "session terminated".into()),
+                        },
+                        (SessionEventType::SessionTerminated, _) => {
+                            ObservedSessionEvent::SessionTerminated {
+                                reason: "session terminated".into(),
+                            }
+                        }
+                        _ => ObservedSessionEvent::QuietTerminal,
+                    })
+                    .collect();
+                Ok(SessionEventPollResult::Events {
+                    events: mapped,
+                    next_cursor: next_sequence.to_string(),
+                })
+            }
+        }
     }
 
     async fn snapshot_session_state(
         &self,
-        _agent_id: &str,
+        agent_id: &str,
         session_name: &str,
         instance_id: &str,
         _native_turn_ref: Option<&str>,
     ) -> Result<SessionSnapshotState, String> {
         match self.tmux.session_instance_id(session_name).await {
-            Ok(actual) if actual == instance_id => Ok(SessionSnapshotState::Unknown {
-                reason: "awaiting authoritative #5581 execution event (never inferred from quiet terminal)".into(),
-            }),
+            Ok(actual) if actual == instance_id => {
+                if let Ok(statuses) = self
+                    .coding_agent
+                    .status(StatusArguments {
+                        agent_id: agent_id.to_string(),
+                        session: session_name.to_string(),
+                        provider_id: None,
+                    })
+                    .await
+                {
+                    for st in statuses {
+                        if let Discovery::Present { observation } = st.discovery {
+                            return Ok(match observation.activity {
+                                RuntimeActivity::Busy => SessionSnapshotState::Running,
+                                RuntimeActivity::Waiting
+                                    if is_human_blocking_waiting_reason(
+                                        observation.waiting_reason.as_deref(),
+                                    ) =>
+                                {
+                                    SessionSnapshotState::WaitingAttention {
+                                        reason: observation
+                                            .waiting_reason
+                                            .unwrap_or_else(|| "waiting for input".into()),
+                                    }
+                                }
+                                _ => SessionSnapshotState::Unknown {
+                                    reason: "awaiting authoritative #5581 execution event (never inferred from quiet terminal)".into(),
+                                },
+                            });
+                        }
+                    }
+                }
+                Ok(SessionSnapshotState::Unknown {
+                    reason: "awaiting authoritative #5581 execution event (never inferred from quiet terminal)".into(),
+                })
+            }
             Ok(_) => Ok(SessionSnapshotState::Failed {
                 reason: "managed session instance was replaced".into(),
             }),
@@ -1018,13 +1344,18 @@ impl SessionExecutor {
             ExecutorError::blocked("unable to resolve provider_id for existing session")
         })?;
 
+        let runtime_instance_id = insp.runtime_instance_id.ok_or_else(|| {
+            ExecutorError::blocked(format!(
+                "target Session `{target_session}` has no active Coding Agent runtime_instance_id"
+            ))
+        })?;
         let submit = self
             .adapter
             .submit_prompt(
                 &ctx.agent_id,
                 &target_session,
                 &insp.instance_id,
-                &insp.instance_id,
+                &runtime_instance_id,
                 &provider_id,
                 cfg.expected_conversation_id.as_deref(),
                 &cfg.prompt,
@@ -1047,7 +1378,7 @@ impl SessionExecutor {
                             agent_id: ctx.agent_id.clone(),
                             session_name: target_session.clone(),
                             session_instance_id: insp.instance_id.clone(),
-                            runtime_instance_id: insp.instance_id.clone(),
+                            runtime_instance_id: runtime_instance_id.clone(),
                             provider_id: provider_id.clone(),
                             mode: SessionExecutorMode::ExistingSession,
                             cleanup_policy: SessionCleanupPolicy::RetainAlways,
@@ -1062,6 +1393,7 @@ impl SessionExecutor {
                     session_meta: Some(ExecutorSessionMeta {
                         session_name: Some(target_session),
                         session_instance_id: Some(insp.instance_id),
+                        runtime_instance_id: Some(runtime_instance_id),
                         provider_id: Some(provider_id),
                         conversation_id: conv,
                         native_turn_ref,
@@ -1078,6 +1410,7 @@ impl SessionExecutor {
                     session_meta: Some(ExecutorSessionMeta {
                         session_name: Some(target_session),
                         session_instance_id: Some(insp.instance_id),
+                        runtime_instance_id: Some(runtime_instance_id),
                         provider_id: Some(provider_id),
                         conversation_id: insp.conversation_id,
                         cleanup_status: Some(TimerSessionCleanupStatus::NotApplicable),
@@ -1119,14 +1452,24 @@ impl SessionExecutor {
             .create_managed_session(&ManagedSessionCreateRequest {
                 session_name: session_name.clone(),
                 project_id,
+                working_dir: std::env::current_dir()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_else(|_| "/tmp".into()),
+                env_snapshots: Vec::new(),
+                sandbox_policy: None,
                 workspace_template: cfg.workspace_template,
                 provider_id: provider_id.clone(),
+                launch_mode: WorkerLaunchMode::ManagedAcp,
                 model: cfg.model,
                 account_ref: cfg.account_ref,
                 env_profile: cfg.env_profile,
                 sandbox_profile: cfg.sandbox_profile,
                 permission_scope: cfg.permission_scope,
                 provenance,
+                worker_id: None,
+                worker_revision: None,
+                worker_name: None,
+                work_ref: None,
             })
             .await
             .map_err(ExecutorError::failed)?;
@@ -1139,6 +1482,7 @@ impl SessionExecutor {
                 &instance_id,
                 &provider_id,
                 &format!("enter-{}", ctx.run_id),
+                None,
             )
             .await
             .map_err(ExecutorError::failed)?;
@@ -1313,6 +1657,7 @@ mod tests {
                 req.session_name.clone(),
                 SessionInspection {
                     instance_id: inst.clone(),
+                    runtime_instance_id: Some(format!("rt-{inst}")),
                     provider_id: Some(req.provider_id.clone()),
                     conversation_id: Some("conv-new".into()),
                     busy: false,
@@ -1332,6 +1677,7 @@ mod tests {
             instance_id: &str,
             _provider_id: &str,
             _operation_request_id: &str,
+            _control_transport: Option<RuntimeControlTransport>,
         ) -> Result<(String, Option<String>), String> {
             Ok((format!("rt-{instance_id}"), Some("conv-new".into())))
         }
@@ -1418,6 +1764,8 @@ mod tests {
             config,
             granted_permissions: vec![SESSION_EXECUTOR_PERMISSION.into()],
             fencing_token: "agent-a:1:1".into(),
+            materialized: None,
+            resolved_work_context: None,
         }
     }
 
@@ -1428,6 +1776,7 @@ mod tests {
             "sess-a".into(),
             SessionInspection {
                 instance_id: "inst-live".into(),
+                runtime_instance_id: Some("rt-live".into()),
                 provider_id: Some("claude-code".into()),
                 conversation_id: Some("conv-1".into()),
                 busy: false,
@@ -1530,6 +1879,7 @@ mod tests {
                 event_cursor: None,
                 session_name: Some("timer-run-1".into()),
                 session_instance_id: Some("inst-run-1".into()),
+                runtime_instance_id: Some("rt-inst-run-1".into()),
                 provider_id: Some("claude-code".into()),
                 native_turn_ref: Some("turn-1".into()),
             })
@@ -1552,6 +1902,7 @@ mod tests {
                 event_cursor: Some("expired".into()),
                 session_name: Some("timer-run-1".into()),
                 session_instance_id: Some("inst-run-1".into()),
+                runtime_instance_id: Some("rt-inst-run-1".into()),
                 provider_id: Some("claude-code".into()),
                 native_turn_ref: Some("turn-1".into()),
             })

@@ -33,10 +33,15 @@ export type TimerMissingTargetPolicy = "block" | "fail";
 export type TimerExecutionPolicy = { connectivity_mode: TimerConnectivityMode, overlap: TimerOverlapPolicy, timeout_seconds: number, max_retries: number, missed_slot: TimerMissedSlotPolicy, missing_target: TimerMissingTargetPolicy, };
 export type TimerDeploymentStatus = "pending" | "ready" | "degraded" | "blocked" | "disabled" | "tombstoned" | "unknown";
 export type TimerDefinition = { timer_id: string, owner: TimerOwner, name: string, description?: string | null, schedule: TimerSchedule, executor: TimerExecutorBinding, placement_policy: TimerPlacementPolicy, execution_policy: TimerExecutionPolicy, enabled: boolean, revision: number, deleted_at_ms?: number | null, created_at_ms: number, updated_at_ms: number, };
-export type TimerAssignment = { timer_id: string, agent_id: string, epoch: number, desired_revision: number, applied_revision?: number | null, deployment_status: TimerDeploymentStatus, provider_kind?: string | null, next_due_at_ms?: number | null, observed_at_ms?: number | null, last_error?: string | null, last_run_id?: string | null, last_run_status?: TimerRunStatus | null, last_run_at_ms?: number | null, last_run_error?: string | null, updated_at_ms: number, };
+export type TimerAssignment = { timer_id: string, agent_id: string, epoch: number, desired_revision: number, applied_revision?: number | null, deployment_status: TimerDeploymentStatus, provider_kind?: string | null, next_due_at_ms?: number | null, observed_at_ms?: number | null, last_error?: string | null, last_run_id?: string | null, last_run_status?: TimerRunStatus | null, last_run_at_ms?: number | null, last_run_error?: string | null, materialized_worker_id?: string | null, materialized_worker_revision?: number | null, materialized_working_dir?: string | null, materialized_provider_id?: string | null, materialized_launch_mode?: string | null, materialized_cleanup_policy?: string | null, materialized_env_files?: Array<string>, updated_at_ms: number, };
 export type TimerTombstone = { timer_id: string, epoch: number, revision: number, deleted_at_ms: number, };
 export type TimerObservedEntry = { timer_id: string, epoch: number, applied_revision: number, deployment_status: TimerDeploymentStatus, provider_kind?: string | null, next_due_at_ms?: number | null, observed_at_ms: number, last_error?: string | null, tombstoned: boolean, };
-export type TimerDesiredItem = { definition: TimerDefinition, agent_id: string, epoch: number, lease?: TimerExecutionLease | null, };
+export type TimerDesiredItem = { definition: TimerDefinition, agent_id: string, epoch: number, lease?: TimerExecutionLease | null, 
+/**
+ * Server pre-materialized execution snapshot (#5771), persisted `0600`
+ * on the Agent for offline autonomy and pinned-revision lineage.
+ */
+materialized?: MaterializedExecution | null, };
 export type TimerProviderAvailability = "available" | "unsupported" | "denied" | "degraded";
 export type TimerSchedulerProviderInfo = { provider_kind: string, availability: TimerProviderAvailability, reason?: string | null, supported_schedules: Array<string>, survives_agent_restart: boolean, survives_reboot: boolean, timezone_dst_semantics: string, missed_trigger_semantics: string, permissions_required: string, user_manager_active: boolean, linger_enabled?: boolean | null, domain?: string | null, };
 export type TimerExecutorSideEffect = "read_only" | "mutating" | "external";
@@ -58,7 +63,34 @@ export type TimerRunRecord = { run_id: string, timer_id: string, agent_id: strin
  * Always `false`: Timer Run Manager never claims exactly-once external
  * execution across crashes or ambiguous exits.
  */
-exactly_once_guaranteed: boolean, local_log_retained: boolean, next_due_at_ms?: number | null, updated_at_ms: number, session_name?: string | null, session_instance_id?: string | null, provider_id?: string | null, conversation_id?: string | null, native_turn_ref?: string | null, event_cursor?: string | null, business_outcome?: string | null, cleanup_status?: TimerSessionCleanupStatus | null, keep_session?: boolean | null, attention_reason?: string | null, };
+exactly_once_guaranteed: boolean, local_log_retained: boolean, next_due_at_ms?: number | null, updated_at_ms: number, session_name?: string | null, session_instance_id?: string | null, provider_id?: string | null, conversation_id?: string | null, native_turn_ref?: string | null, event_cursor?: string | null, business_outcome?: string | null, cleanup_status?: TimerSessionCleanupStatus | null, keep_session?: boolean | null, attention_reason?: string | null, worker_id?: string | null, worker_revision?: number | null, runtime_instance_id?: string | null, work_ref?: string | null, };
+export type WorkerVersionMode = "follow_latest" | "pinned";
+export type WorkerExecutionConfig = { worker_id: string, version_mode: WorkerVersionMode, pinned_revision?: number | null, work_ref?: WorkerWorkRef | null, extra_prompt?: string | null, cleanup_policy_override?: WorkerCleanupPolicy | null, };
+export type SessionSubmitExecutionConfig = { target_session: string, target_instance_id: string, provider_id?: WorkerProviderId | null, expected_conversation_id?: string | null, prompt: string, work_ref?: WorkerWorkRef | null, };
+export type MaterializedWorkerExecution = { worker_id: string, worker_name: string, worker_revision: number, project_id?: string | null, agent_id: string, working_dir: string, env_files: Array<string>, env_snapshots: Array<EnvSnapshot>, sandbox_profile?: string | null, 
+/**
+ * Serialized `SandboxPolicy` JSON (typed as `unknown` in Web codegen
+ * because native cgroup keys like `memory.max` are dot-separated).
+ */
+sandbox_policy?: unknown, permission_scope: WorkerPermissionScope, provider_id: WorkerProviderId, launch_mode: WorkerLaunchMode, base_prompt: string, extra_prompt?: string | null, work_ref?: WorkerWorkRef | null, cleanup_policy: WorkerCleanupPolicy, default_timeout_seconds: number, materialized_at_ms: number, };
+export type MaterializedExecution = { "kind": "worker" } & MaterializedWorkerExecution;
+export type EnvSource = "server" | "agent";
+export type EnvSnapshot = { name: string, source: EnvSource, agent_id?: string | null, 
+/**
+ * Ordered KEY/VALUE pairs (already deduplicated, last-wins).
+ */
+vars: Array<[string, string]>, 
+/**
+ * Non-fatal parse warnings surfaced to the UI.
+ */
+warnings: Array<string>, };
+export type WorkerWorkRefKind = "native" | "github_issue";
+export type WorkerWorkRef = { kind: WorkerWorkRefKind, ref_key: string, };
+export type WorkerCleanupPolicy = "reclaim_on_success" | "retain_always";
+export type WorkerProviderId = "claude-code" | "codex" | "agy";
+export type WorkerLaunchMode = "managed_acp" | "interactive_tui";
+export type WorkerPermissionScope = "read_only" | "workspace_write";
+export type ResolvedWorkContext = { work_ref: WorkerWorkRef, title: string, status?: string | null, url?: string | null, labels: Array<string>, summary?: string | null, body?: string | null, };
 export type TelemetryClassInfo = { id: string, display_name: string, description: string, };
 export type TelemetryDestinationSummary = { id: string, kind: string, sanitized_endpoint?: string | null, queue_depth: number, queue_high_water: number, exported_batches: number, exported_items: number, dropped_items: number, retry_count: number, timeout_count: number, last_failure_class?: string | null, };
 export type TelemetryNodeSyncInfo = { node_id: string, desired_revision: number, applied_revision: number, 

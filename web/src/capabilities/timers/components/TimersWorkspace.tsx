@@ -4,7 +4,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import { cn } from '@/shared/lib/utils';
 import { chromeSansRole } from '@/shared/typography/chromeRoles';
 import type { WorkspaceContext, WorkspaceDepthControl } from '@/app/workspace/workspaceContext';
-import type { TimerSummary } from '../TimerPlugin';
+import type { TimerSummary, WorkerDefinition } from '../TimerPlugin';
 import { useTimers } from '../hooks/useTimers';
 import {
   createDefaultTimerDraft,
@@ -91,6 +91,7 @@ function TimerWebDialog({
   summary,
   initialDraft,
   agents,
+  workers,
   mutating,
   formError,
   onSubmit,
@@ -101,6 +102,7 @@ function TimerWebDialog({
   summary: TimerSummary | null;
   initialDraft: TimerDraft;
   agents: WorkspaceContext['agents'];
+  workers: readonly WorkerDefinition[];
   mutating: boolean;
   formError: string | null;
   onSubmit: (draft: TimerDraft) => Promise<void>;
@@ -114,7 +116,17 @@ function TimerWebDialog({
         {screen === 'confirm-delete' && summary ? (
           <ConfirmDeleteBody summary={summary} isApp={false} mutating={mutating} onCancel={onLeave} onConfirm={onConfirmDelete} />
         ) : (
-          <TimerForm initialDraft={initialDraft} agents={agents} isEdit={screen === 'edit'} isApp={false} submitting={mutating} serverError={formError} onSubmit={onSubmit} onCancel={onLeave} />
+          <TimerForm
+            initialDraft={initialDraft}
+            agents={agents}
+            workers={workers}
+            isEdit={screen === 'edit'}
+            isApp={false}
+            submitting={mutating}
+            serverError={formError}
+            onSubmit={onSubmit}
+            onCancel={onLeave}
+          />
         )}
       </DialogContent>
     </Dialog>
@@ -152,8 +164,9 @@ export function TimersWorkspace({ ctx, depth }: TimersWorkspaceProps) {
           projectId: ctx.focusedProject?.status === 'ready' ? ctx.focusedProject.projectId : undefined,
           sessionName: ctx.session?.session_name,
           instanceId: ctx.session?.instance_id ?? undefined,
+          defaultWorkerId: api.workers[0]?.worker_id,
         })
-  ), [ctx.agent?.agent_id, ctx.agents, ctx.focusedProject, ctx.session?.instance_id, ctx.session?.session_name, screen, selectedSummary]);
+  ), [api.workers, ctx.agent?.agent_id, ctx.agents, ctx.focusedProject, ctx.session?.instance_id, ctx.session?.session_name, screen, selectedSummary]);
 
   const handleSubmit = async (draft: TimerDraft) => {
     setFormError(null);
@@ -181,7 +194,17 @@ export function TimersWorkspace({ ctx, depth }: TimersWorkspaceProps) {
   return (
     <div data-testid="timers-workspace" className="flex min-w-0 flex-col gap-[var(--nession-shell-space-4)] p-[var(--nession-shell-space-4)]">
       {isApp && (screen === 'create' || screen === 'edit') ? (
-        <TimerForm initialDraft={initialDraft} agents={ctx.agents} isEdit={screen === 'edit'} isApp submitting={api.mutating} serverError={formError} onSubmit={handleSubmit} onCancel={leave} />
+        <TimerForm
+          initialDraft={initialDraft}
+          agents={ctx.agents}
+          workers={api.workers}
+          isEdit={screen === 'edit'}
+          isApp
+          submitting={api.mutating}
+          serverError={formError}
+          onSubmit={handleSubmit}
+          onCancel={leave}
+        />
       ) : isApp && screen === 'confirm-delete' && selectedSummary ? (
         <ConfirmDeleteBody summary={selectedSummary} isApp mutating={api.mutating} onCancel={leave} onConfirm={confirmDelete} />
       ) : showDetail && selectedSummary ? (
@@ -202,10 +225,32 @@ export function TimersWorkspace({ ctx, depth }: TimersWorkspaceProps) {
           onKeepSession={(runId) => runAction(api.keepSession(selectedSummary.timer.timer_id, runId), 'Keep Session failed')}
         />
       ) : (
-        <TimerListView timers={filtered} loading={api.loading} error={api.error} search={search} filter={filter} onSearchChange={setSearch} onFilterChange={setFilter} onSelect={(id) => { setSelectedId(id); setActionError(null); setScreen('detail'); }} onCreate={() => { setFormError(null); setScreen('create'); }} isAgentOnline={isAgentOnline} />
+        <TimerListView
+          timers={filtered}
+          loading={api.loading}
+          error={api.error}
+          search={search}
+          filter={filter}
+          onSearchChange={setSearch}
+          onFilterChange={setFilter}
+          onSelect={(id) => { setSelectedId(id); setActionError(null); setScreen('detail'); }}
+          onCreate={() => { setFormError(null); setScreen('create'); }}
+          isAgentOnline={isAgentOnline}
+        />
       )}
       {isDialogWeb ? (
-        <TimerWebDialog screen={screen} summary={selectedSummary} initialDraft={initialDraft} agents={ctx.agents} mutating={api.mutating} formError={formError} onSubmit={handleSubmit} onLeave={leave} onConfirmDelete={confirmDelete} />
+        <TimerWebDialog
+          screen={screen}
+          summary={selectedSummary}
+          initialDraft={initialDraft}
+          agents={ctx.agents}
+          workers={api.workers}
+          mutating={api.mutating}
+          formError={formError}
+          onSubmit={handleSubmit}
+          onLeave={leave}
+          onConfirmDelete={confirmDelete}
+        />
       ) : null}
     </div>
   );

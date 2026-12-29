@@ -1,9 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
-import { timersApi, type TimerRunRecord, type TimerSummary } from '../TimerPlugin';
+import {
+  timersApi,
+  type TimerRunRecord,
+  type TimerSummary,
+  type WorkerDefinition,
+} from '../TimerPlugin';
 import { buildPayloadFromDraft, type TimerDraft } from '../model';
 
 export interface UseTimersResult {
   timers: TimerSummary[];
+  workers: WorkerDefinition[];
   loading: boolean;
   error: string | null;
   runsByTimer: Record<string, TimerRunRecord[]>;
@@ -76,6 +82,7 @@ function useTimerRunActions(
 function useTimerCrudActions(
   setMutating: (value: boolean) => void,
   refresh: () => Promise<void>,
+  workers: readonly WorkerDefinition[],
 ) {
   const runSimple = useCallback(async (op: () => Promise<{ success: boolean; error?: string | null }>, fallback: string) => {
     setMutating(true);
@@ -96,7 +103,7 @@ function useTimerCrudActions(
   const createTimer = useCallback(async (draft: TimerDraft) => {
     setMutating(true);
     try {
-      const resp = await timersApi.create(buildPayloadFromDraft(draft));
+      const resp = await timersApi.create(buildPayloadFromDraft(draft, workers));
       if (!resp.success) {
         return { ok: false, error: resp.error ?? 'Failed to create Timer' };
       }
@@ -107,12 +114,12 @@ function useTimerCrudActions(
     } finally {
       setMutating(false);
     }
-  }, [refresh, setMutating]);
+  }, [refresh, setMutating, workers]);
 
   const updateTimer = useCallback(async (timerId: string, expectedRevision: number, draft: TimerDraft) => {
     setMutating(true);
     try {
-      const body = buildPayloadFromDraft(draft);
+      const body = buildPayloadFromDraft(draft, workers);
       const resp = await timersApi.update({ timer_id: timerId, expected_revision: expectedRevision, ...body });
       if (!resp.success) {
         return {
@@ -129,7 +136,7 @@ function useTimerCrudActions(
     } finally {
       setMutating(false);
     }
-  }, [refresh, setMutating]);
+  }, [refresh, setMutating, workers]);
 
   const pauseTimer = useCallback((id: string, rev: number) => runSimple(() => timersApi.pause(id, rev), 'Failed to pause Timer'), [runSimple]);
   const resumeTimer = useCallback((id: string, rev: number) => runSimple(() => timersApi.resume(id, rev), 'Failed to resume Timer'), [runSimple]);
@@ -140,6 +147,7 @@ function useTimerCrudActions(
 
 export function useTimers(scopeAgentId?: string): UseTimersResult {
   const [timers, setTimers] = useState<TimerSummary[]>([]);
+  const [workers, setWorkers] = useState<WorkerDefinition[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [runsByTimer, setRunsByTimer] = useState<Record<string, TimerRunRecord[]>>({});
@@ -150,11 +158,15 @@ export function useTimers(scopeAgentId?: string): UseTimersResult {
     setLoading(true);
     setError(null);
     try {
-      const resp = await timersApi.list(scopeAgentId ? { agent_id: scopeAgentId } : {});
-      if (resp.error) {
-        setError(resp.error);
+      const [timersResp, workersResp] = await Promise.all([
+        timersApi.list(scopeAgentId ? { agent_id: scopeAgentId } : {}),
+        timersApi.listWorkers().catch(() => ({ workers: [] as WorkerDefinition[] })),
+      ]);
+      if (timersResp.error) {
+        setError(timersResp.error);
       }
-      setTimers(resp.timers ?? []);
+      setTimers(timersResp.timers ?? []);
+      setWorkers(workersResp.workers ?? []);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load Timers');
     } finally {
@@ -181,8 +193,8 @@ export function useTimers(scopeAgentId?: string): UseTimersResult {
     });
   }, [refresh]);
 
-  const crud = useTimerCrudActions(setMutating, refresh);
+  const crud = useTimerCrudActions(setMutating, refresh, workers);
   const runActions = useTimerRunActions(setMutating, loadRuns, refresh);
 
-  return { timers, loading, error, runsByTimer, runsLoading, mutating, refresh, loadRuns, ...crud, ...runActions };
+  return { timers, workers, loading, error, runsByTimer, runsLoading, mutating, refresh, loadRuns, ...crud, ...runActions };
 }

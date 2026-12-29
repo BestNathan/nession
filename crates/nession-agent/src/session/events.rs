@@ -40,6 +40,21 @@ pub const DEFAULT_IN_FLIGHT_RETRY_TIMEOUT: Duration = Duration::from_secs(5);
 pub const MAX_OUTBOX_FLUSH_BATCH: usize = 16;
 /// Maximum retry age matching the Server's 7-day dedup receipt window (#5581 SC-03).
 pub const DEFAULT_MAX_RETRY_AGE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+/// Maximum recent emitted events kept in memory for local consumers such as
+/// the Timer `observe_run` loop (#5771), independent of Server ACK retirement.
+pub const MAX_RECENT_LOCAL_EVENTS: usize = 1024;
+
+/// Result of polling local `#5581` Session Events by sequence cursor (#5771).
+#[derive(Debug, Clone)]
+pub enum LocalSessionEventPoll {
+    Events {
+        events: Vec<AgentSessionEventPublishPayload>,
+        next_sequence: u64,
+    },
+    /// Stored cursor predates the retained in-memory ring; caller must run
+    /// authoritative snapshot reconciliation.
+    CursorExpired,
+}
 
 /// Authoritative input to [`SessionEventOutbox::enqueue`], prior to
 /// `event_id` / `(source_epoch, source_sequence)` assignment.
@@ -122,6 +137,12 @@ struct OutboxInner {
     peer_unsupported: bool,
     pending_bytes: usize,
     queue: VecDeque<QueuedEvent>,
+    /// Bounded local ring retained after Server ACK for local observers (#5771).
+    recent_events: VecDeque<AgentSessionEventPublishPayload>,
+    /// Lowest sequence retained in `recent_events` (or `None` when empty).
+    earliest_recent_sequence: Option<u64>,
+    /// Number of events evicted from `recent_events`.
+    recent_evicted: bool,
 }
 
 /// Bounded, disk-backed Agent Session Event outbox (#5581, #5658 SC-04).
@@ -249,9 +270,69 @@ impl SessionEventOutbox {
                 peer_unsupported: false,
                 pending_bytes,
                 queue,
+                recent_events: VecDeque::new(),
+                earliest_recent_sequence: None,
+                recent_evicted: false,
             }),
             notify: Notify::new(),
         })
+    }
+
+    /// Return the latest assigned `source_sequence` (0 if no events emitted yet)
+    /// so local observers can capture an initial cursor without losing events.
+    pub fn latest_sequence(&self) -> u64 {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.next_sequence.saturating_sub(1)
+    }
+
+    /// Poll retained local `#5581` events for `(session_name, instance_id)`
+    /// strictly after `after_sequence`. Returns `CursorExpired` if the ring has
+    /// evicted events at or immediately after `after_sequence`.
+    pub fn poll_session_events(
+        &self,
+        session_name: &str,
+        instance_id: &str,
+        after_sequence: Option<u64>,
+    ) -> LocalSessionEventPoll {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let latest = guard.next_sequence.saturating_sub(1);
+        let after = match after_sequence {
+            Some(seq) => seq,
+            None => {
+                // No prior cursor: if evicted, ask caller for snapshot fallback.
+                if guard.recent_evicted {
+                    return LocalSessionEventPoll::CursorExpired;
+                }
+                0
+            }
+        };
+        if let Some(earliest) = guard.earliest_recent_sequence {
+            if guard.recent_evicted && after.saturating_add(1) < earliest {
+                return LocalSessionEventPoll::CursorExpired;
+            }
+        } else if guard.recent_evicted {
+            return LocalSessionEventPoll::CursorExpired;
+        }
+        let events: Vec<AgentSessionEventPublishPayload> = guard
+            .recent_events
+            .iter()
+            .filter(|ev| {
+                ev.session_name == session_name
+                    && ev.instance_id == instance_id
+                    && ev.source_sequence.is_some_and(|s| s > after)
+            })
+            .cloned()
+            .collect();
+        LocalSessionEventPoll::Events {
+            events,
+            next_sequence: latest,
+        }
     }
 
     pub fn set_max_retry_age_ms(&self, max_retry_age_ms: i64) {
@@ -372,6 +453,13 @@ impl SessionEventOutbox {
         guard.next_sequence = seq.saturating_add(1);
         guard.next_gap_pending = false;
         guard.pending_bytes += approx_bytes;
+        if guard.recent_events.len() >= MAX_RECENT_LOCAL_EVENTS {
+            guard.recent_events.pop_front();
+            guard.recent_evicted = true;
+        }
+        guard.recent_events.push_back(payload.clone());
+        guard.earliest_recent_sequence =
+            guard.recent_events.front().and_then(|e| e.source_sequence);
         guard.queue.push_back(QueuedEvent {
             payload,
             approx_bytes,

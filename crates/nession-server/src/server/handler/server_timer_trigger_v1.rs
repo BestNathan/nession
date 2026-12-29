@@ -4,9 +4,12 @@
 use super::timer::{parse_timer_payload, timer_reply};
 use super::{ConnectionHandler, HandlerAction, ProtocolMessage};
 use crate::timer::TimerService;
+use crate::worker::work_resolver::{LiveWorkContextResolver, WorkContextResolver};
 use nession_protocol::contracts::timer::v1::{
-    AgentTimerRunNowPayload, AgentTimerRunNowResponsePayload, TimerErrorKind,
-    TimerTriggerNowPayload, TimerTriggerNowResponsePayload,
+    validate_session_submit_execution_config, validate_worker_execution_config,
+    AgentTimerRunNowPayload, AgentTimerRunNowResponsePayload, TimerErrorKind, TimerOwner,
+    TimerTriggerNowPayload, TimerTriggerNowResponsePayload, SESSION_SUBMIT_EXECUTOR_TYPE,
+    SESSION_SUBMIT_EXECUTOR_VERSION, WORKER_EXECUTOR_TYPE, WORKER_EXECUTOR_VERSION,
 };
 
 const WIRE: &str = "server.timer.trigger";
@@ -59,6 +62,71 @@ impl ConnectionHandler {
                 },
             ));
         }
+        // Resolve ephemeral live Work context before dispatching online manual
+        // runs (#5771, #2541). External bodies are never persisted in SQLite.
+        let work_ref = match (
+            def.executor.executor_type.as_str(),
+            def.executor.executor_version,
+        ) {
+            (WORKER_EXECUTOR_TYPE, WORKER_EXECUTOR_VERSION) => {
+                validate_worker_execution_config(&def.executor.config)
+                    .ok()
+                    .and_then(|c| c.work_ref)
+            }
+            (SESSION_SUBMIT_EXECUTOR_TYPE, SESSION_SUBMIT_EXECUTOR_VERSION) => {
+                validate_session_submit_execution_config(&def.executor.config)
+                    .ok()
+                    .and_then(|c| c.work_ref)
+            }
+            _ => None,
+        };
+        let resolved_work_context = match work_ref {
+            Some(wr) => {
+                let project_id = match &def.owner {
+                    TimerOwner::Project { project_id } => Some(project_id.as_str()),
+                    TimerOwner::User { .. } => None,
+                };
+                let source_session_id = match &def.placement_policy {
+                    nession_protocol::contracts::timer::v1::TimerPlacementPolicy::SessionAffinity {
+                        agent_id,
+                        session_name,
+                        ..
+                    } => Some(format!("{agent_id}:{session_name}")),
+                    _ => None,
+                };
+                let resolver = LiveWorkContextResolver::new(
+                    self.db_arc(),
+                    self.agent_registry_arc(),
+                    self.session_registry_arc(),
+                    self.command_broker_arc(),
+                );
+                match resolver
+                    .resolve(
+                        &wr,
+                        &assignment.agent_id,
+                        project_id,
+                        source_session_id.as_deref(),
+                    )
+                    .await
+                {
+                    Ok(ctx) => Some(ctx),
+                    Err(err) => {
+                        return Ok(timer_reply(
+                            &msg.id,
+                            WIRE,
+                            &TimerTriggerNowResponsePayload {
+                                success: false,
+                                run: None,
+                                error: Some(err.message),
+                                error_kind: Some(TimerErrorKind::Unavailable),
+                            },
+                        ));
+                    }
+                }
+            }
+            None => None,
+        };
+
         let now_ms = chrono::Utc::now().timestamp_millis();
         let lease = TimerService::build_lease(
             &def,
@@ -73,6 +141,7 @@ impl ConnectionHandler {
             desired_revision: def.revision,
             idempotency_key: payload.idempotency_key,
             lease,
+            resolved_work_context,
         };
         let Ok(req_json) = serde_json::to_value(&req) else {
             return Ok(timer_reply(
@@ -96,6 +165,8 @@ impl ConnectionHandler {
                         if let Some(run) = &agent_reply.run {
                             let _ = timer_svc
                                 .record_agent_runs(&assignment.agent_id, std::slice::from_ref(run))
+                                .await;
+                            self.record_timer_run_provenance_if_present(&assignment.agent_id, run)
                                 .await;
                         }
                         TimerTriggerNowResponsePayload {

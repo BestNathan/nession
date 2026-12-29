@@ -139,11 +139,17 @@ pub trait SchedulerProvider: Send + Sync {
     fn remove(&self, timer_id: &str) -> Result<(), SchedulerError>;
     fn inspect(&self, timer_id: &str) -> Result<Option<SchedulerRealization>, SchedulerError>;
     fn list_owned(&self) -> Result<Vec<SchedulerRealization>, SchedulerError>;
+    /// Fire due entries when this provider is the bounded in-process `internal`
+    /// fallback (#5771). Native OS providers return empty.
+    fn fire_due_if_internal(&self, _now_ms: i64) -> Vec<TimerTriggerRecord> {
+        Vec::new()
+    }
 }
 
 // ── Schedule Translation Helpers ────────────────────────────────────────
 
-/// Compute an approximate next due timestamp (best-effort advisory hint).
+/// Compute the next due timestamp (best-effort advisory hint for native
+/// providers; authoritative trigger time for the `internal` fallback).
 pub fn compute_next_due_ms(schedule: &TimerSchedule, now_ms: i64) -> Option<i64> {
     match schedule {
         TimerSchedule::Once { run_at_ms } => Some(*run_at_ms),
@@ -165,8 +171,57 @@ pub fn compute_next_due_ms(schedule: &TimerSchedule, now_ms: i64) -> Option<i64>
                 None => Some(now_ms.saturating_add(step)),
             }
         }
-        TimerSchedule::Cron { .. } => None,
+        TimerSchedule::Cron { expression, .. } => next_cron_due_utc_ms(expression, now_ms),
     }
+}
+
+/// Deterministic next-match scanner for portable 5-field cron expressions
+/// (`min hour dom mon dow`) in UTC, bounded to 366 days.
+fn next_cron_due_utc_ms(expression: &str, now_ms: i64) -> Option<i64> {
+    use chrono::{Datelike, Timelike};
+    let fields: Vec<&str> = expression.split_whitespace().collect();
+    let [min_f, hour_f, dom_f, mon_f, dow_f] = fields.as_slice() else {
+        return None;
+    };
+    let mins = expand_cron_field(min_f, 0, 59, "minute").ok()?;
+    let hours = expand_cron_field(hour_f, 0, 23, "hour").ok()?;
+    let doms = expand_cron_field(dom_f, 1, 31, "day-of-month").ok()?;
+    let mons = expand_cron_field(mon_f, 1, 12, "month").ok()?;
+    let dows = expand_cron_field(dow_f, 0, 7, "day-of-week").ok()?;
+
+    let matches = |list: &[Option<u32>], val: u32, is_dow: bool| {
+        list.iter().any(|entry| match entry {
+            None => true,
+            Some(v) if is_dow => (*v % 7) == val,
+            Some(v) => *v == val,
+        })
+    };
+
+    let start_sec = (now_ms / 60_000 + 1).saturating_mul(60);
+    let mut candidate = chrono::DateTime::<chrono::Utc>::from_timestamp(start_sec, 0)?;
+    // Bounded search: up to 366 days of minutes (~527k iterations max).
+    let max_steps = 366 * 24 * 60;
+    for _ in 0..max_steps {
+        if !matches(&mons, candidate.month(), false) {
+            candidate += chrono::Duration::days(1);
+            continue;
+        }
+        if !matches(&doms, candidate.day(), false)
+            || !matches(&dows, candidate.weekday().num_days_from_sunday(), true)
+        {
+            candidate += chrono::Duration::hours(1);
+            continue;
+        }
+        if !matches(&hours, candidate.hour(), false) {
+            candidate += chrono::Duration::minutes(60 - candidate.minute() as i64);
+            continue;
+        }
+        if matches(&mins, candidate.minute(), false) {
+            return Some(candidate.timestamp_millis());
+        }
+        candidate += chrono::Duration::minutes(1);
+    }
+    None
 }
 
 /// Convert a portable 5-field cron expression (`min hour dom mon dow`) plus
@@ -1106,8 +1161,20 @@ impl LaunchdUserProvider {
     }
 
     pub fn render_plist(&self, item: &TimerDesiredItem) -> Result<String, SchedulerError> {
+        let local_offset = *chrono::Local::now().offset();
+        self.render_plist_with_offset(item, local_offset)
+    }
+
+    /// Render a `launchd` LaunchAgent plist using the given host local UTC
+    /// offset for `Once` schedules (`StartCalendarInterval` is always
+    /// evaluated in local wall-clock time by `launchd`, #5771).
+    pub fn render_plist_with_offset(
+        &self,
+        item: &TimerDesiredItem,
+        local_offset: chrono::FixedOffset,
+    ) -> Result<String, SchedulerError> {
         let label = Self::label(&item.definition.timer_id);
-        let argv = build_opaque_dispatch_argv(
+        let mut argv = build_opaque_dispatch_argv(
             &self.dispatcher_bin,
             &self.trigger_dir,
             &self.agent_id,
@@ -1116,15 +1183,20 @@ impl LaunchdUserProvider {
             item.definition.revision,
             "launchd",
         );
+        if let TimerSchedule::Once { run_at_ms } = &item.definition.schedule {
+            argv.push("--planned-slot".to_string());
+            argv.push(run_at_ms.to_string());
+        }
         let args_xml = argv
             .iter()
             .map(|a| format!("    <string>{}</string>", escape_xml(a)))
             .collect::<Vec<_>>()
             .join("\n");
-        let schedule_xml = match &item.definition.schedule {
-            TimerSchedule::Interval { every_seconds, .. } => {
-                format!("  <key>StartInterval</key>\n  <integer>{every_seconds}</integer>\n")
-            }
+        let (schedule_comment, schedule_xml) = match &item.definition.schedule {
+            TimerSchedule::Interval { every_seconds, .. } => (
+                "<!-- X-Nession-Schedule-Kind: interval -->\n".to_string(),
+                format!("  <key>StartInterval</key>\n  <integer>{every_seconds}</integer>\n"),
+            ),
             TimerSchedule::Cron { expression, .. } => {
                 let dicts = cron_to_launchd_calendar_intervals(expression)?;
                 let mut xml = String::from("  <key>StartCalendarInterval</key>\n  <array>\n");
@@ -1136,25 +1208,30 @@ impl LaunchdUserProvider {
                     xml.push_str("    </dict>\n");
                 }
                 xml.push_str("  </array>\n");
-                xml
+                ("<!-- X-Nession-Schedule-Kind: cron -->\n".to_string(), xml)
             }
             TimerSchedule::Once { run_at_ms } => {
+                use chrono::{Datelike, TimeZone, Timelike};
                 let secs = run_at_ms / 1000;
-                let dt =
+                let dt_utc =
                     chrono::DateTime::<chrono::Utc>::from_timestamp(secs, 0).ok_or_else(|| {
                         SchedulerError::new(
                             SchedulerErrorKind::UnsupportedSchedule,
                             format!("invalid once timestamp {run_at_ms}"),
                         )
                     })?;
-                use chrono::Datelike;
-                use chrono::Timelike;
-                format!(
-                    "  <key>StartCalendarInterval</key>\n  <dict>\n    <key>Month</key><integer>{}</integer>\n    <key>Day</key><integer>{}</integer>\n    <key>Hour</key><integer>{}</integer>\n    <key>Minute</key><integer>{}</integer>\n  </dict>\n",
-                    dt.month(),
-                    dt.day(),
-                    dt.hour(),
-                    dt.minute()
+                let local_dt = local_offset.from_utc_datetime(&dt_utc.naive_utc());
+                (
+                    format!(
+                        "<!-- X-Nession-Schedule-Kind: once -->\n<!-- X-Nession-Once-Run-At-Ms: {run_at_ms} -->\n"
+                    ),
+                    format!(
+                        "  <key>StartCalendarInterval</key>\n  <dict>\n    <key>Month</key><integer>{}</integer>\n    <key>Day</key><integer>{}</integer>\n    <key>Hour</key><integer>{}</integer>\n    <key>Minute</key><integer>{}</integer>\n  </dict>\n",
+                        local_dt.month(),
+                        local_dt.day(),
+                        local_dt.hour(),
+                        local_dt.minute()
+                    ),
                 )
             }
         };
@@ -1165,6 +1242,7 @@ impl LaunchdUserProvider {
              <!-- X-Nession-Timer-Epoch: {} -->\n\
              <!-- X-Nession-Timer-Revision: {} -->\n\
              <!-- X-Nession-Agent-Id: {} -->\n\
+             {schedule_comment}\
              <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
              <plist version=\"1.0\">\n\
              <dict>\n\
@@ -1566,6 +1644,10 @@ impl SchedulerProvider for InternalSchedulerProvider {
             })
             .collect())
     }
+
+    fn fire_due_if_internal(&self, now_ms: i64) -> Vec<TimerTriggerRecord> {
+        self.fire_due(now_ms)
+    }
 }
 
 // ── Scheduler Registry ──────────────────────────────────────────────────
@@ -1639,6 +1721,15 @@ impl SchedulerRegistry {
 
     pub fn probe_all(&self) -> Vec<TimerSchedulerProviderInfo> {
         self.providers.iter().map(|p| p.probe()).collect()
+    }
+
+    /// Fire due entries ONLY when the active provider is the bounded
+    /// in-process `internal` fallback (#5771).
+    pub fn fire_internal_due(&self, now_ms: i64) -> Vec<TimerTriggerRecord> {
+        match self.select_active() {
+            Ok(provider) if provider.kind() == "internal" => provider.fire_due_if_internal(now_ms),
+            _ => Vec::new(),
+        }
     }
 
     /// Resolve the active provider using probed health evidence.
@@ -1779,6 +1870,7 @@ mod tests {
             agent_id: "agent-a".into(),
             epoch,
             lease: None,
+            materialized: None,
         }
     }
 
@@ -2135,7 +2227,7 @@ mod tests {
                 },
                 1000
             ),
-            None
+            Some(3_600_000)
         );
 
         let dir = tempfile::tempdir().unwrap();
@@ -2206,5 +2298,82 @@ mod tests {
         let internal = InternalSchedulerProvider::in_memory();
         internal.install_or_update(&int_item).unwrap();
         assert_eq!(internal.list_owned().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn launchd_once_uses_local_timezone_and_internal_registry_fires_due_and_cleans_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = Arc::new(MockRunner::new(|_, _| ok_out("")));
+        let provider = Arc::new(LaunchdUserProvider::new(
+            "agent-a".into(),
+            dir.path().to_path_buf(),
+            dir.path().join("triggers"),
+            PathBuf::from("/usr/local/bin/nession-agent"),
+            501,
+            runner,
+        ));
+        // 2026-12-30T01:30:00Z -> UTC+08:00 is 2026-12-30 09:30 local time!
+        let run_at_ms = chrono::DateTime::parse_from_rfc3339("2026-12-30T01:30:00Z")
+            .unwrap()
+            .timestamp_millis();
+        let mut once_item = sample_item("once-local", 1, 1, true);
+        once_item.definition.schedule = TimerSchedule::Once { run_at_ms };
+        let offset = chrono::FixedOffset::east_opt(8 * 3600).unwrap();
+        let plist = provider
+            .render_plist_with_offset(&once_item, offset)
+            .unwrap();
+        assert!(plist.contains("<key>Hour</key><integer>9</integer>"));
+        assert!(plist.contains("<key>Minute</key><integer>30</integer>"));
+        assert!(plist.contains("X-Nession-Schedule-Kind: once"));
+        assert!(plist.contains(&format!("X-Nession-Once-Run-At-Ms: {run_at_ms}")));
+        assert!(plist.contains("--planned-slot"));
+
+        // Install & cleanup_consumed_once removes plist with matching marker.
+        provider.install_or_update(&once_item).unwrap();
+        let plist_path = dir.path().join("com.nession.timer.once-local.plist");
+        assert!(plist_path.exists());
+        let reg = Arc::new(SchedulerRegistry::new(vec![provider], None));
+        let store = crate::timer::AgentTimerStore::with_scheduler(reg);
+        store.apply(
+            nession_protocol::contracts::timer::v1::AgentTimerApplyPayload {
+                desired: Some(once_item),
+                tombstone: None,
+            },
+        );
+        assert!(store.cleanup_consumed_once("once-local", 1, 1));
+        assert!(!plist_path.exists());
+
+        // SchedulerRegistry::fire_internal_due fires when internal is active.
+        let int_provider = Arc::new(InternalSchedulerProvider::new("agent-a".into(), None));
+        let int_reg = Arc::new(SchedulerRegistry::new(vec![int_provider], None));
+        let mut due_item = sample_item("int-due", 1, 1, true);
+        due_item.definition.schedule = TimerSchedule::Once { run_at_ms: 5_000 };
+        int_reg
+            .select_active()
+            .unwrap()
+            .install_or_update(&due_item)
+            .unwrap();
+        assert!(int_reg.fire_internal_due(4_999).is_empty());
+        let fired = int_reg.fire_internal_due(5_000);
+        assert_eq!(fired.len(), 1);
+        assert_eq!(fired[0].timer_id, "int-due");
+        assert!(int_reg.fire_internal_due(6_000).is_empty());
+
+        // Cron next-due calculation produces a deterministic future UTC timestamp.
+        let base_ms = chrono::DateTime::parse_from_rfc3339("2026-12-30T08:00:00Z")
+            .unwrap()
+            .timestamp_millis();
+        let next = compute_next_due_ms(
+            &TimerSchedule::Cron {
+                expression: "30 9 * * *".into(),
+                timezone: "UTC".into(),
+            },
+            base_ms,
+        )
+        .unwrap();
+        let expected = chrono::DateTime::parse_from_rfc3339("2026-12-30T09:30:00Z")
+            .unwrap()
+            .timestamp_millis();
+        assert_eq!(next, expected);
     }
 }

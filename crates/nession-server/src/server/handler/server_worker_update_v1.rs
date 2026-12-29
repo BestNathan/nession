@@ -41,6 +41,49 @@ impl ConnectionHandler {
             Some(worker.revision),
             false,
         );
+        // Automatically re-materialize and push updated snapshots to all
+        // `follow_latest` Timers referencing this Worker; `pinned` Timers stay
+        // untouched (#5771).
+        match self
+            .timer_service()
+            .re_materialize_timers_for_worker(&worker)
+            .await
+        {
+            Ok((updated_timers, _skipped_pinned)) => {
+                for (timer, assignment) in updated_timers {
+                    self.web_client_registry.broadcast_timers_changed(
+                        &timer.timer_id,
+                        Some(&assignment.agent_id),
+                        Some(assignment.epoch),
+                        Some(timer.revision),
+                        Some(assignment.deployment_status.as_str()),
+                    );
+                    let item = nession_protocol::contracts::timer::v1::TimerDesiredItem {
+                        definition: timer.clone(),
+                        agent_id: assignment.agent_id.clone(),
+                        epoch: assignment.epoch,
+                        lease: None,
+                        materialized: None,
+                    };
+                    let _ = self
+                        .deliver_timer_apply(
+                            &assignment.agent_id,
+                            &timer.timer_id,
+                            assignment.epoch,
+                            Some(item),
+                            None,
+                        )
+                        .await;
+                }
+            }
+            Err(err) => {
+                tracing::warn!(
+                    worker_id = %worker.worker_id,
+                    revision = worker.revision,
+                    "Failed to re-materialize follow_latest Timers after Worker update: {err}"
+                );
+            }
+        }
         Ok(worker_reply(
             &msg.id,
             WIRE_SERVER_WORKER_UPDATE,

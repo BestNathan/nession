@@ -36,18 +36,23 @@ afterEach(() => {
 });
 
 describe('TimersWorkspace', () => {
-  it('supports Web list -> detail -> runs -> cancel -> keep session and provider-aware create', async () => {
+  it('supports Web list -> detail -> lineage -> runs -> cancel -> keep session and multi-execution create', async () => {
     const user = userEvent.setup();
     release = timersApi.install(fixtureTimersSurface(''));
     render(<TimersWorkspace ctx={makeCtx('web')} />);
 
     expect(await screen.findByTestId('timer-row-timer-01')).toBeInTheDocument();
+    expect(screen.getByTestId('timer-row-timer-01')).toHaveTextContent(/worker-audit@r3/i);
     expect(screen.getByTestId('timer-status-timer-02')).toHaveTextContent(/Pending/i);
+    expect(screen.getByTestId('timer-row-timer-03')).toHaveTextContent(/review@inst-rev-01/i);
 
     await user.click(screen.getByTestId('timer-row-timer-01'));
     expect(await screen.findByTestId('timer-detail-view')).toBeInTheDocument();
+    expect(screen.getByTestId('timer-detail-view')).toHaveTextContent(/worker-audit@r3/i);
     await user.click(screen.getByTestId('timer-tab-runs'));
     expect(await screen.findByTestId('timer-run-card-run-9102')).toBeInTheDocument();
+    expect(screen.getByTestId('timer-run-card-run-9102')).toHaveTextContent(/rt-9102/i);
+    expect(screen.getByTestId('timer-run-card-run-9103')).toHaveTextContent(/scheduled/i);
     await user.click(screen.getByTestId('timer-cancel-run-run-9102'));
     await waitFor(() => {
       expect(screen.getByTestId('timer-run-card-run-9102')).toHaveTextContent(/cancelled/i);
@@ -57,21 +62,27 @@ describe('TimersWorkspace', () => {
       expect(screen.getByTestId('timer-run-card-run-8811')).toHaveTextContent(/detached_keep_session/i);
     });
 
-    // Return to list and open create dialog; verify agy disables sandbox and validation preserves draft.
+    // Return to list and open create dialog; verify multi-execution switch and zero model/account fields.
     await user.click(screen.getByTestId('timer-detail-back'));
     await user.click(screen.getByTestId('timer-create-button'));
     expect(await screen.findByTestId('timer-dialog')).toBeInTheDocument();
-    expect(screen.getByTestId('timer-draft-executor')).toBeDisabled();
-    expect(screen.getByTestId('timer-draft-sandbox')).not.toBeDisabled();
-    await user.selectOptions(screen.getByTestId('timer-draft-provider'), 'agy');
-    expect(screen.getByTestId('timer-draft-sandbox')).toBeDisabled();
+    expect(screen.getByTestId('timer-draft-executor-type')).toHaveValue('worker_execution');
+    expect(screen.queryByTestId('timer-draft-model')).toBeNull();
+    expect(screen.queryByTestId('timer-draft-sandbox')).toBeNull();
 
-    await user.type(screen.getByTestId('timer-draft-name'), 'Offline Audit');
+    await user.selectOptions(screen.getByTestId('timer-draft-version-mode'), 'pinned');
+    expect(screen.getByTestId('timer-draft-pinned-revision')).toBeInTheDocument();
+
+    await user.selectOptions(screen.getByTestId('timer-draft-executor-type'), 'session_submit_execution');
+    expect(screen.getByTestId('timer-draft-target-session')).toBeInTheDocument();
+    expect(screen.getByTestId('timer-placement-preview')).toHaveTextContent(/SessionAffinity/i);
+
+    await user.type(screen.getByTestId('timer-draft-name'), 'Review Ping');
     await user.clear(screen.getByTestId('timer-draft-time'));
     await user.type(screen.getByTestId('timer-draft-time'), '99:99');
     await user.click(screen.getByTestId('timer-form-submit'));
     expect(await screen.findByTestId('timer-form-error')).toHaveTextContent(/HH:MM/);
-    expect(screen.getByTestId('timer-draft-name')).toHaveValue('Offline Audit');
+    expect(screen.getByTestId('timer-draft-name')).toHaveValue('Review Ping');
   });
 
   it('uses App depth push without nested dialog and preserves draft on revision conflict', async () => {

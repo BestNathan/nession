@@ -16,16 +16,20 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use nession_protocol::contracts::timer::v1::{
     validate_execution_policy, validate_executor_binding, validate_placement_policy,
-    validate_timer_description, validate_timer_id, validate_timer_name, validate_timer_owner,
-    validate_timer_run_record, validate_timer_schedule, AgentTimerReconcilePayload,
-    TimerAssignment, TimerConnectivityMode, TimerCreatePayload, TimerDefinition,
-    TimerDeploymentStatus, TimerDesiredItem, TimerErrorKind, TimerExecutionLease,
-    TimerExecutionPolicy, TimerExecutorBinding, TimerObservedEntry, TimerOwner,
-    TimerPlacementPolicy, TimerRunRecord, TimerRunStatus, TimerRunsListResponsePayload,
-    TimerSchedule, TimerSummary, TimerTombstone, TimerTriggerSource, TimerUpdatePayload,
-    TIMER_ID_PREFIX, TIMER_RECONCILE_MAX_ENTRIES, TIMER_RUNS_LIST_MAX_LIMIT,
-    TIMER_RUNS_REPORT_MAX_BATCH,
+    validate_session_submit_execution_config, validate_timer_description, validate_timer_id,
+    validate_timer_name, validate_timer_owner, validate_timer_run_record, validate_timer_schedule,
+    validate_worker_execution_config, AgentTimerReconcilePayload, TimerAssignment,
+    TimerConnectivityMode, TimerCreatePayload, TimerDefinition, TimerDeploymentStatus,
+    TimerDesiredItem, TimerErrorKind, TimerExecutionLease, TimerExecutionPolicy,
+    TimerExecutorBinding, TimerObservedEntry, TimerOwner, TimerPlacementPolicy, TimerRunRecord,
+    TimerRunStatus, TimerRunsListResponsePayload, TimerSchedule, TimerSummary, TimerTombstone,
+    TimerTriggerSource, TimerUpdatePayload, WorkerVersionMode, SESSION_EXECUTOR_PERMISSION,
+    SESSION_EXECUTOR_TYPE, SESSION_EXECUTOR_VERSION, SESSION_SUBMIT_EXECUTOR_PERMISSION,
+    SESSION_SUBMIT_EXECUTOR_TYPE, SESSION_SUBMIT_EXECUTOR_VERSION, TIMER_ID_PREFIX,
+    TIMER_RECONCILE_MAX_ENTRIES, TIMER_RUNS_LIST_MAX_LIMIT, TIMER_RUNS_REPORT_MAX_BATCH,
+    WORKER_EXECUTOR_PERMISSION, WORKER_EXECUTOR_TYPE, WORKER_EXECUTOR_VERSION,
 };
+use nession_protocol::contracts::worker::v1::{WorkerDefinition, WorkerErrorKind, WorkerTarget};
 use sea_orm::{
     ConnectionTrait, DatabaseBackend, DatabaseConnection, QueryResult, Statement, TransactionTrait,
     Value as DbValue,
@@ -33,6 +37,23 @@ use sea_orm::{
 
 use crate::db::Database;
 use crate::registry::{AgentRegistry, SessionRegistry};
+use crate::sandbox_policy::SandboxPolicyCatalog;
+use crate::worker::launcher::WorkerLauncher;
+
+/// Non-secret materialized Worker projection stored on `timer_assignments`
+/// (#5771). Raw ENV variable values are NEVER placed here.
+#[derive(Debug, Clone, Default)]
+struct MaterializedAssignmentSummary {
+    worker_id: Option<String>,
+    worker_revision: Option<u64>,
+    working_dir: Option<String>,
+    provider_id: Option<String>,
+    launch_mode: Option<String>,
+    cleanup_policy: Option<String>,
+    env_files: Vec<String>,
+    /// Agent resolved from the referenced Worker target (if `worker_execution`).
+    resolved_worker_agent_id: Option<String>,
+}
 
 #[derive(Debug, Clone)]
 pub struct TimerServiceError {
@@ -62,6 +83,7 @@ pub struct TimerService {
     db: Arc<Database>,
     agent_registry: Arc<AgentRegistry>,
     session_registry: Arc<SessionRegistry>,
+    sandbox_policies: Arc<SandboxPolicyCatalog>,
 }
 
 impl TimerService {
@@ -74,7 +96,137 @@ impl TimerService {
             db,
             agent_registry,
             session_registry,
+            sandbox_policies: Arc::new(SandboxPolicyCatalog::empty()),
         }
+    }
+
+    pub fn with_sandbox_policies(mut self, sandbox_policies: Arc<SandboxPolicyCatalog>) -> Self {
+        self.sandbox_policies = sandbox_policies;
+        self
+    }
+
+    /// Resolve a `worker_execution` or `session_submit_execution` binding
+    /// against live Worker / Session ownership rules (#5771).
+    async fn validate_execution_and_derive_summary(
+        &self,
+        owner: &TimerOwner,
+        executor: &TimerExecutorBinding,
+        placement: &TimerPlacementPolicy,
+    ) -> std::result::Result<MaterializedAssignmentSummary, TimerServiceError> {
+        if executor.executor_type == WORKER_EXECUTOR_TYPE
+            && executor.executor_version == WORKER_EXECUTOR_VERSION
+        {
+            let cfg = validate_worker_execution_config(&executor.config)
+                .map_err(|e| TimerServiceError::new(e.kind, e.message))?;
+            let worker = match cfg.version_mode {
+                WorkerVersionMode::FollowLatest => self
+                    .db
+                    .get_worker(&cfg.worker_id)
+                    .await
+                    .map_err(|e| {
+                        TimerServiceError::new(
+                            TimerErrorKind::Unavailable,
+                            format!("failed to load Worker `{}`: {e}", cfg.worker_id),
+                        )
+                    })?
+                    .ok_or_else(|| {
+                        TimerServiceError::new(
+                            TimerErrorKind::NotFound,
+                            format!("Worker `{}` not found", cfg.worker_id),
+                        )
+                    })?,
+                WorkerVersionMode::Pinned => {
+                    let rev = cfg.pinned_revision.ok_or_else(|| {
+                        TimerServiceError::new(
+                            TimerErrorKind::Invalid,
+                            "pinned worker_execution requires pinned_revision",
+                        )
+                    })?;
+                    self.db
+                        .get_worker_revision(&cfg.worker_id, rev)
+                        .await
+                        .map_err(|e| {
+                            TimerServiceError::new(
+                                TimerErrorKind::Unavailable,
+                                format!("failed to load Worker `{}@r{rev}`: {e}", cfg.worker_id),
+                            )
+                        })?
+                        .ok_or_else(|| {
+                            TimerServiceError::new(
+                                TimerErrorKind::NotFound,
+                                format!("Worker `{}@r{rev}` not found", cfg.worker_id),
+                            )
+                        })?
+                }
+            };
+
+            if let TimerOwner::Project { project_id } = owner {
+                if let WorkerTarget::Project {
+                    project_id: worker_pid,
+                    ..
+                } = &worker.target
+                {
+                    if worker_pid != project_id {
+                        return Err(TimerServiceError::new(
+                            TimerErrorKind::Unauthorized,
+                            format!(
+                                "Project Timer `{project_id}` cannot reference Worker targeting foreign Project `{worker_pid}`"
+                            ),
+                        ));
+                    }
+                }
+            }
+
+            let target = WorkerLauncher::resolve_target(&self.db, &self.sandbox_policies, &worker)
+                .await
+                .map_err(|e| TimerServiceError::new(map_worker_err(e.kind), e.message))?;
+            let effective_env_files: Vec<String> = WorkerLauncher::effective_env_files(&target)
+                .into_iter()
+                .map(|r| r.name)
+                .collect();
+            let cleanup = cfg.cleanup_policy_override.unwrap_or(worker.cleanup_policy);
+
+            return Ok(MaterializedAssignmentSummary {
+                worker_id: Some(worker.worker_id),
+                worker_revision: Some(worker.revision),
+                working_dir: Some(target.working_dir),
+                provider_id: Some(worker.provider_id.as_str().to_string()),
+                launch_mode: Some(worker.launch_mode.as_str().to_string()),
+                cleanup_policy: Some(cleanup.as_str().to_string()),
+                env_files: effective_env_files,
+                resolved_worker_agent_id: Some(target.agent_id),
+            });
+        }
+
+        if executor.executor_type == SESSION_SUBMIT_EXECUTOR_TYPE
+            && executor.executor_version == SESSION_SUBMIT_EXECUTOR_VERSION
+        {
+            let cfg = validate_session_submit_execution_config(&executor.config)
+                .map_err(|e| TimerServiceError::new(e.kind, e.message))?;
+            match placement {
+                TimerPlacementPolicy::SessionAffinity {
+                    session_name,
+                    instance_id,
+                    ..
+                } => {
+                    if session_name != &cfg.target_session || instance_id != &cfg.target_instance_id
+                    {
+                        return Err(TimerServiceError::new(
+                            TimerErrorKind::Invalid,
+                            "session_submit_execution placement SessionAffinity must match target_session and target_instance_id",
+                        ));
+                    }
+                }
+                _ => {
+                    return Err(TimerServiceError::new(
+                        TimerErrorKind::Invalid,
+                        "session_submit_execution requires placement_policy.kind = session_affinity",
+                    ));
+                }
+            }
+        }
+
+        Ok(MaterializedAssignmentSummary::default())
     }
 
     fn conn(&self) -> &DatabaseConnection {
@@ -286,10 +438,32 @@ impl TimerService {
         validate_execution_policy(&payload.execution_policy)
             .map_err(|e| TimerServiceError::new(e.kind, e.message))?;
 
+        let mat_summary = self
+            .validate_execution_and_derive_summary(
+                &payload.owner,
+                &payload.executor,
+                &payload.placement_policy,
+            )
+            .await?;
         let agent_id = self
             .resolve_placement(&payload.owner, &payload.placement_policy)
             .await?;
+        if let Some(worker_agent) = mat_summary.resolved_worker_agent_id.as_deref() {
+            if worker_agent != agent_id {
+                return Err(TimerServiceError::new(
+                    TimerErrorKind::Invalid,
+                    format!(
+                        "placement resolved to Agent `{agent_id}`, but referenced Worker targets Agent `{worker_agent}`"
+                    ),
+                ));
+            }
+        }
         let now_ms = chrono::Utc::now().timestamp_millis();
+        let env_files_json = if mat_summary.env_files.is_empty() {
+            None
+        } else {
+            serde_json::to_string(&mat_summary.env_files).ok()
+        };
 
         let schedule_json = serde_json::to_string(&payload.schedule)
             .map_err(|e| TimerServiceError::new(TimerErrorKind::Invalid, e.to_string()))?;
@@ -374,8 +548,12 @@ impl TimerService {
             "INSERT INTO timer_assignments (
                 timer_id, agent_id, epoch, desired_revision, applied_revision,
                 deployment_status, provider_kind, next_due_at_ms, observed_at_ms,
-                last_error, updated_at_ms
-            ) VALUES (?, ?, ?, ?, NULL, ?, NULL, NULL, NULL, NULL, ?)",
+                last_error, updated_at_ms,
+                materialized_worker_id, materialized_worker_revision,
+                materialized_working_dir, materialized_provider_id,
+                materialized_launch_mode, materialized_cleanup_policy,
+                materialized_env_files_json
+            ) VALUES (?, ?, ?, ?, NULL, ?, NULL, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?)",
             [
                 timer_id.clone().into(),
                 agent_id.clone().into(),
@@ -383,6 +561,13 @@ impl TimerService {
                 1_i64.into(),
                 initial_status.as_str().into(),
                 now_ms.into(),
+                DbValue::String(mat_summary.worker_id.clone()),
+                DbValue::BigInt(mat_summary.worker_revision.map(|r| r as i64)),
+                DbValue::String(mat_summary.working_dir.clone()),
+                DbValue::String(mat_summary.provider_id.clone()),
+                DbValue::String(mat_summary.launch_mode.clone()),
+                DbValue::String(mat_summary.cleanup_policy.clone()),
+                DbValue::String(env_files_json),
             ],
         ))
         .await
@@ -430,6 +615,13 @@ impl TimerService {
             last_run_status: None,
             last_run_at_ms: None,
             last_run_error: None,
+            materialized_worker_id: mat_summary.worker_id,
+            materialized_worker_revision: mat_summary.worker_revision,
+            materialized_working_dir: mat_summary.working_dir,
+            materialized_provider_id: mat_summary.provider_id,
+            materialized_launch_mode: mat_summary.launch_mode,
+            materialized_cleanup_policy: mat_summary.cleanup_policy,
+            materialized_env_files: mat_summary.env_files,
             updated_at_ms: now_ms,
         };
         Ok((definition, assignment))
@@ -480,9 +672,31 @@ impl TimerService {
             ));
         }
 
+        let mat_summary = self
+            .validate_execution_and_derive_summary(
+                &current_def.owner,
+                &payload.executor,
+                &payload.placement_policy,
+            )
+            .await?;
         let new_agent_id = self
             .resolve_placement(&current_def.owner, &payload.placement_policy)
             .await?;
+        if let Some(worker_agent) = mat_summary.resolved_worker_agent_id.as_deref() {
+            if worker_agent != new_agent_id {
+                return Err(TimerServiceError::new(
+                    TimerErrorKind::Invalid,
+                    format!(
+                        "placement resolved to Agent `{new_agent_id}`, but referenced Worker targets Agent `{worker_agent}`"
+                    ),
+                ));
+            }
+        }
+        let env_files_json = if mat_summary.env_files.is_empty() {
+            None
+        } else {
+            serde_json::to_string(&mat_summary.env_files).ok()
+        };
 
         let Some(current_assignment) = load_assignment_tx(&tx, &payload.timer_id).await? else {
             return Err(TimerServiceError::new(
@@ -571,7 +785,11 @@ impl TimerService {
             DatabaseBackend::Sqlite,
             "UPDATE timer_assignments SET
                 agent_id = ?, epoch = ?, desired_revision = ?,
-                applied_revision = ?, deployment_status = ?, updated_at_ms = ?
+                applied_revision = ?, deployment_status = ?, updated_at_ms = ?,
+                materialized_worker_id = ?, materialized_worker_revision = ?,
+                materialized_working_dir = ?, materialized_provider_id = ?,
+                materialized_launch_mode = ?, materialized_cleanup_policy = ?,
+                materialized_env_files_json = ?
              WHERE timer_id = ?",
             [
                 new_agent_id.clone().into(),
@@ -580,6 +798,13 @@ impl TimerService {
                 applied_reset,
                 next_status.as_str().into(),
                 now_ms.into(),
+                DbValue::String(mat_summary.worker_id.clone()),
+                DbValue::BigInt(mat_summary.worker_revision.map(|r| r as i64)),
+                DbValue::String(mat_summary.working_dir.clone()),
+                DbValue::String(mat_summary.provider_id.clone()),
+                DbValue::String(mat_summary.launch_mode.clone()),
+                DbValue::String(mat_summary.cleanup_policy.clone()),
+                DbValue::String(env_files_json),
                 payload.timer_id.clone().into(),
             ],
         ))
@@ -637,6 +862,13 @@ impl TimerService {
             last_run_status: current_assignment.last_run_status,
             last_run_at_ms: current_assignment.last_run_at_ms,
             last_run_error: current_assignment.last_run_error,
+            materialized_worker_id: mat_summary.worker_id,
+            materialized_worker_revision: mat_summary.worker_revision,
+            materialized_working_dir: mat_summary.working_dir,
+            materialized_provider_id: mat_summary.provider_id,
+            materialized_launch_mode: mat_summary.launch_mode,
+            materialized_cleanup_policy: mat_summary.cleanup_policy,
+            materialized_env_files: mat_summary.env_files,
             updated_at_ms: now_ms,
         };
         Ok((definition, assignment))
@@ -1064,18 +1296,208 @@ impl TimerService {
 
     /// Build an epoch-fenced authorization lease for an assigned Timer (#3809).
     /// Returns the minimal explicit permissions authorized for a Timer's
-    /// bound Executor. P0 grants `timer.executor.session.run` only for the
-    /// canonical `session` v1 Executor; arbitrary extensions receive none.
+    /// bound Executor (`worker_execution` v1, `session_submit_execution` v1,
+    /// and legacy `session` v1); arbitrary extensions receive none.
     pub fn authorized_permissions_for(def: &TimerDefinition) -> Vec<String> {
-        if def.executor.executor_type
-            == nession_protocol::contracts::timer::v1::SESSION_EXECUTOR_TYPE
-            && def.executor.executor_version
-                == nession_protocol::contracts::timer::v1::SESSION_EXECUTOR_VERSION
-        {
-            vec![nession_protocol::contracts::timer::v1::SESSION_EXECUTOR_PERMISSION.into()]
-        } else {
-            Vec::new()
+        match (
+            def.executor.executor_type.as_str(),
+            def.executor.executor_version,
+        ) {
+            (WORKER_EXECUTOR_TYPE, WORKER_EXECUTOR_VERSION) => {
+                vec![WORKER_EXECUTOR_PERMISSION.into()]
+            }
+            (SESSION_SUBMIT_EXECUTOR_TYPE, SESSION_SUBMIT_EXECUTOR_VERSION) => {
+                vec![SESSION_SUBMIT_EXECUTOR_PERMISSION.into()]
+            }
+            (SESSION_EXECUTOR_TYPE, SESSION_EXECUTOR_VERSION) => {
+                vec![SESSION_EXECUTOR_PERMISSION.into()]
+            }
+            _ => Vec::new(),
         }
+    }
+
+    /// Re-materialize all non-deleted `follow_latest` `worker_execution` Timers
+    /// referencing `worker`, advancing their revision (and `epoch` if the
+    /// Worker's target Agent changed). `pinned` Timers are left completely
+    /// untouched (#5771).
+    ///
+    /// Returns `(updated_pairs, skipped_pinned_timer_ids)`.
+    pub async fn re_materialize_timers_for_worker(
+        &self,
+        worker: &WorkerDefinition,
+    ) -> std::result::Result<
+        (Vec<(TimerDefinition, TimerAssignment)>, Vec<String>),
+        TimerServiceError,
+    > {
+        let target = WorkerLauncher::resolve_target(&self.db, &self.sandbox_policies, worker)
+            .await
+            .map_err(|e| TimerServiceError::new(map_worker_err(e.kind), e.message))?;
+        let effective_env_files: Vec<String> = WorkerLauncher::effective_env_files(&target)
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+        let env_files_json = if effective_env_files.is_empty() {
+            None
+        } else {
+            serde_json::to_string(&effective_env_files).ok()
+        };
+
+        let summaries = self.list(None, None, false).await?;
+        let mut updated = Vec::new();
+        let mut skipped_pinned = Vec::new();
+        let now_ms = chrono::Utc::now().timestamp_millis();
+
+        for summary in summaries {
+            let def = summary.timer;
+            if def.executor.executor_type != WORKER_EXECUTOR_TYPE
+                || def.executor.executor_version != WORKER_EXECUTOR_VERSION
+            {
+                continue;
+            }
+            let Ok(cfg) = validate_worker_execution_config(&def.executor.config) else {
+                continue;
+            };
+            if cfg.worker_id != worker.worker_id {
+                continue;
+            }
+            if cfg.version_mode == WorkerVersionMode::Pinned {
+                skipped_pinned.push(def.timer_id);
+                continue;
+            }
+
+            let Some(current_assignment) = summary.assignment else {
+                continue;
+            };
+            let cleanup = cfg.cleanup_policy_override.unwrap_or(worker.cleanup_policy);
+            let next_revision = def.revision + 1;
+            let next_epoch = if current_assignment.agent_id != target.agent_id {
+                current_assignment.epoch + 1
+            } else {
+                current_assignment.epoch
+            };
+            let next_placement = match &worker.target {
+                WorkerTarget::Project {
+                    project_id,
+                    agent_id,
+                    path,
+                } => TimerPlacementPolicy::ProjectLocationAffinity {
+                    project_id: project_id.clone(),
+                    agent_id: agent_id.clone().or_else(|| Some(target.agent_id.clone())),
+                    path: path.clone().or_else(|| Some(target.working_dir.clone())),
+                },
+                WorkerTarget::Direct { agent_id, .. } => TimerPlacementPolicy::Agent {
+                    agent_id: agent_id.clone(),
+                },
+            };
+            let placement_json = serde_json::to_string(&next_placement)
+                .map_err(|e| TimerServiceError::new(TimerErrorKind::Invalid, e.to_string()))?;
+            let next_status = if def.enabled {
+                TimerDeploymentStatus::Pending
+            } else {
+                TimerDeploymentStatus::Disabled
+            };
+            let applied_reset = if current_assignment.agent_id != target.agent_id {
+                DbValue::BigInt(None)
+            } else {
+                DbValue::BigInt(current_assignment.applied_revision.map(|r| r as i64))
+            };
+
+            let tx = self.conn().begin().await.map_err(|e| {
+                TimerServiceError::new(TimerErrorKind::Unavailable, format!("db begin failed: {e}"))
+            })?;
+            let res = tx
+                .execute_raw(Statement::from_sql_and_values(
+                    DatabaseBackend::Sqlite,
+                    "UPDATE timer_definitions SET
+                        placement_policy_json = ?, revision = ?, updated_at_ms = ?
+                     WHERE timer_id = ? AND revision = ? AND deleted_at_ms IS NULL",
+                    [
+                        placement_json.into(),
+                        (next_revision as i64).into(),
+                        now_ms.into(),
+                        def.timer_id.clone().into(),
+                        (def.revision as i64).into(),
+                    ],
+                ))
+                .await
+                .map_err(|e| {
+                    TimerServiceError::new(
+                        TimerErrorKind::Unavailable,
+                        format!("re-materialize timer update failed: {e}"),
+                    )
+                })?;
+            if res.rows_affected() != 1 {
+                continue;
+            }
+
+            tx.execute_raw(Statement::from_sql_and_values(
+                DatabaseBackend::Sqlite,
+                "UPDATE timer_assignments SET
+                    agent_id = ?, epoch = ?, desired_revision = ?,
+                    applied_revision = ?, deployment_status = ?, updated_at_ms = ?,
+                    materialized_worker_id = ?, materialized_worker_revision = ?,
+                    materialized_working_dir = ?, materialized_provider_id = ?,
+                    materialized_launch_mode = ?, materialized_cleanup_policy = ?,
+                    materialized_env_files_json = ?
+                 WHERE timer_id = ?",
+                [
+                    target.agent_id.clone().into(),
+                    (next_epoch as i64).into(),
+                    (next_revision as i64).into(),
+                    applied_reset,
+                    next_status.as_str().into(),
+                    now_ms.into(),
+                    DbValue::String(Some(worker.worker_id.clone())),
+                    DbValue::BigInt(Some(worker.revision as i64)),
+                    DbValue::String(Some(target.working_dir.clone())),
+                    DbValue::String(Some(worker.provider_id.as_str().to_string())),
+                    DbValue::String(Some(worker.launch_mode.as_str().to_string())),
+                    DbValue::String(Some(cleanup.as_str().to_string())),
+                    DbValue::String(env_files_json.clone()),
+                    def.timer_id.clone().into(),
+                ],
+            ))
+            .await
+            .map_err(|e| {
+                TimerServiceError::new(
+                    TimerErrorKind::Unavailable,
+                    format!("re-materialize assignment update failed: {e}"),
+                )
+            })?;
+
+            tx.commit().await.map_err(|e| {
+                TimerServiceError::new(
+                    TimerErrorKind::Unavailable,
+                    format!("db commit failed: {e}"),
+                )
+            })?;
+
+            let mut next_def = def;
+            next_def.placement_policy = next_placement;
+            next_def.revision = next_revision;
+            next_def.updated_at_ms = now_ms;
+
+            let mut next_assign = current_assignment;
+            if next_assign.agent_id != target.agent_id {
+                next_assign.applied_revision = None;
+            }
+            next_assign.agent_id = target.agent_id.clone();
+            next_assign.epoch = next_epoch;
+            next_assign.desired_revision = next_revision;
+            next_assign.deployment_status = next_status;
+            next_assign.materialized_worker_id = Some(worker.worker_id.clone());
+            next_assign.materialized_worker_revision = Some(worker.revision);
+            next_assign.materialized_working_dir = Some(target.working_dir.clone());
+            next_assign.materialized_provider_id = Some(worker.provider_id.as_str().to_string());
+            next_assign.materialized_launch_mode = Some(worker.launch_mode.as_str().to_string());
+            next_assign.materialized_cleanup_policy = Some(cleanup.as_str().to_string());
+            next_assign.materialized_env_files = effective_env_files.clone();
+            next_assign.updated_at_ms = now_ms;
+
+            updated.push((next_def, next_assign));
+        }
+
+        Ok((updated, skipped_pinned))
     }
 
     pub fn build_lease(
@@ -1157,8 +1579,9 @@ impl TimerService {
                         session_name, session_instance_id, provider_id,
                         conversation_id, native_turn_ref, event_cursor,
                         business_outcome, cleanup_status, keep_session,
-                        attention_reason
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        attention_reason,
+                        worker_id, worker_revision, runtime_instance_id, work_ref
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(run_id) DO UPDATE SET
                         status = excluded.status,
                         attempt = excluded.attempt,
@@ -1182,7 +1605,11 @@ impl TimerService {
                         business_outcome = COALESCE(excluded.business_outcome, timer_runs.business_outcome),
                         cleanup_status = COALESCE(excluded.cleanup_status, timer_runs.cleanup_status),
                         keep_session = COALESCE(excluded.keep_session, timer_runs.keep_session),
-                        attention_reason = excluded.attention_reason",
+                        attention_reason = excluded.attention_reason,
+                        worker_id = COALESCE(excluded.worker_id, timer_runs.worker_id),
+                        worker_revision = COALESCE(excluded.worker_revision, timer_runs.worker_revision),
+                        runtime_instance_id = COALESCE(excluded.runtime_instance_id, timer_runs.runtime_instance_id),
+                        work_ref = COALESCE(excluded.work_ref, timer_runs.work_ref)",
                     [
                         run.run_id.clone().into(),
                         run.timer_id.clone().into(),
@@ -1218,6 +1645,10 @@ impl TimerService {
                         DbValue::String(run.cleanup_status.map(|c| c.as_str().to_string())),
                         DbValue::Bool(run.keep_session),
                         DbValue::String(run.attention_reason.clone()),
+                        DbValue::String(run.worker_id.clone()),
+                        DbValue::BigInt(run.worker_revision.map(|r| r as i64)),
+                        DbValue::String(run.runtime_instance_id.clone()),
+                        DbValue::String(run.work_ref.clone()),
                     ],
                 ))
                 .await
@@ -1326,6 +1757,7 @@ impl TimerService {
                     agent_id: assignment.agent_id,
                     epoch: assignment.epoch,
                     lease: Some(lease),
+                    materialized: None,
                 });
             }
         }
@@ -1499,6 +1931,19 @@ fn decode_definition(row: &QueryResult) -> std::result::Result<TimerDefinition, 
     })
 }
 
+fn map_worker_err(kind: WorkerErrorKind) -> TimerErrorKind {
+    match kind {
+        WorkerErrorKind::Invalid | WorkerErrorKind::ForbiddenField => TimerErrorKind::Invalid,
+        WorkerErrorKind::NotFound => TimerErrorKind::NotFound,
+        WorkerErrorKind::Duplicate => TimerErrorKind::Duplicate,
+        WorkerErrorKind::RevisionConflict => TimerErrorKind::RevisionConflict,
+        WorkerErrorKind::Unauthorized => TimerErrorKind::Unauthorized,
+        WorkerErrorKind::Unavailable
+        | WorkerErrorKind::WorkUnresolvable
+        | WorkerErrorKind::SandboxRefused => TimerErrorKind::Unavailable,
+    }
+}
+
 fn decode_assignment(row: &QueryResult) -> std::result::Result<TimerAssignment, TimerServiceError> {
     let err = |msg: String| TimerServiceError::new(TimerErrorKind::Unavailable, msg);
     let timer_id: String = row
@@ -1538,6 +1983,37 @@ fn decode_assignment(row: &QueryResult) -> std::result::Result<TimerAssignment, 
         last_run_status: None,
         last_run_at_ms: None,
         last_run_error: None,
+        materialized_worker_id: row
+            .try_get::<Option<String>>("", "materialized_worker_id")
+            .ok()
+            .flatten(),
+        materialized_worker_revision: row
+            .try_get::<Option<i64>>("", "materialized_worker_revision")
+            .ok()
+            .flatten()
+            .and_then(|v| u64::try_from(v).ok()),
+        materialized_working_dir: row
+            .try_get::<Option<String>>("", "materialized_working_dir")
+            .ok()
+            .flatten(),
+        materialized_provider_id: row
+            .try_get::<Option<String>>("", "materialized_provider_id")
+            .ok()
+            .flatten(),
+        materialized_launch_mode: row
+            .try_get::<Option<String>>("", "materialized_launch_mode")
+            .ok()
+            .flatten(),
+        materialized_cleanup_policy: row
+            .try_get::<Option<String>>("", "materialized_cleanup_policy")
+            .ok()
+            .flatten(),
+        materialized_env_files: row
+            .try_get::<Option<String>>("", "materialized_env_files_json")
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+            .unwrap_or_default(),
         updated_at_ms,
     })
 }
@@ -1602,6 +2078,14 @@ fn decode_run_record(row: &QueryResult) -> std::result::Result<TimerRunRecord, T
             .map(nession_protocol::contracts::timer::v1::TimerSessionCleanupStatus::parse_lossy),
         keep_session: row.try_get("", "keep_session").ok().flatten(),
         attention_reason: row.try_get("", "attention_reason").ok().flatten(),
+        worker_id: row.try_get("", "worker_id").ok().flatten(),
+        worker_revision: row
+            .try_get::<Option<i64>>("", "worker_revision")
+            .ok()
+            .flatten()
+            .and_then(|v| u64::try_from(v).ok()),
+        runtime_instance_id: row.try_get("", "runtime_instance_id").ok().flatten(),
+        work_ref: row.try_get("", "work_ref").ok().flatten(),
     })
 }
 
@@ -2232,6 +2716,10 @@ mod tests {
             ),
             keep_session: Some(false),
             attention_reason: Some("confirm manually".into()),
+            worker_id: None,
+            worker_revision: None,
+            runtime_instance_id: None,
+            work_ref: None,
         };
         // Foreign agent or wrong epoch is ignored.
         let ignored = svc
@@ -2282,5 +2770,225 @@ mod tests {
             ..stored[0].clone()
         };
         assert!(svc.record_agent_runs("agent-a", &[bad_run]).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn worker_execution_rematerializes_follow_latest_and_preserves_pinned() {
+        use nession_protocol::contracts::worker::v1::{
+            WorkerCleanupPolicy, WorkerEnvSelection, WorkerLaunchMode, WorkerPermissionScope,
+            WorkerProviderId, WorkerTarget,
+        };
+
+        let (_dir, svc, db, agents, sessions) = setup_service().await;
+        seed_agent(&agents, "agent-a").await;
+        seed_agent(&agents, "agent-b").await;
+
+        let w_v1 = WorkerDefinition {
+            worker_id: "worker-nightly-audit".into(),
+            name: "Nightly Audit".into(),
+            description: "Read-only audit".into(),
+            revision: 1,
+            target: WorkerTarget::Direct {
+                agent_id: "agent-a".into(),
+                working_dir: "/srv/repo".into(),
+            },
+            env_selection: WorkerEnvSelection::Replace {
+                env_files: vec!["audit.env".into()],
+            },
+            sandbox_profile: None,
+            permission_scope: WorkerPermissionScope::ReadOnly,
+            provider_id: WorkerProviderId::ClaudeCode,
+            launch_mode: WorkerLaunchMode::InteractiveTui,
+            base_prompt: "Audit repository.".into(),
+            cleanup_policy: WorkerCleanupPolicy::ReclaimOnSuccess,
+            default_timeout_seconds: 600,
+            created_at_ms: 100,
+            updated_at_ms: 100,
+        };
+        db.insert_worker(&w_v1).await.unwrap();
+
+        // Create follow_latest timer referencing worker-nightly-audit.
+        let follow_payload = TimerCreatePayload {
+            timer_id: Some("timer-follow".into()),
+            owner: TimerOwner::User {
+                owner_id: "owner-1".into(),
+            },
+            name: "Follow Latest".into(),
+            description: None,
+            schedule: TimerSchedule::Interval {
+                every_seconds: 300,
+                start_at_ms: None,
+            },
+            executor: TimerExecutorBinding {
+                executor_type: WORKER_EXECUTOR_TYPE.into(),
+                executor_version: WORKER_EXECUTOR_VERSION,
+                config_revision: 1,
+                config: json!({
+                    "worker_id": "worker-nightly-audit",
+                    "version_mode": "follow_latest"
+                }),
+            },
+            placement_policy: TimerPlacementPolicy::Agent {
+                agent_id: "agent-a".into(),
+            },
+            execution_policy: TimerExecutionPolicy::default(),
+            enabled: true,
+        };
+        let (f_def, f_assign) = svc.create(&follow_payload).await.unwrap();
+        assert_eq!(f_assign.materialized_worker_revision, Some(1));
+        assert_eq!(
+            f_assign.materialized_working_dir.as_deref(),
+            Some("/srv/repo")
+        );
+        assert_eq!(f_assign.materialized_env_files, vec!["audit.env"]);
+        assert_eq!(
+            TimerService::authorized_permissions_for(&f_def),
+            vec![WORKER_EXECUTOR_PERMISSION.to_string()]
+        );
+
+        // Create pinned timer locked at revision 1.
+        let pinned_payload = TimerCreatePayload {
+            timer_id: Some("timer-pinned".into()),
+            executor: TimerExecutorBinding {
+                executor_type: WORKER_EXECUTOR_TYPE.into(),
+                executor_version: WORKER_EXECUTOR_VERSION,
+                config_revision: 1,
+                config: json!({
+                    "worker_id": "worker-nightly-audit",
+                    "version_mode": "pinned",
+                    "pinned_revision": 1
+                }),
+            },
+            ..follow_payload.clone()
+        };
+        let (_, p_assign) = svc.create(&pinned_payload).await.unwrap();
+        assert_eq!(p_assign.materialized_worker_revision, Some(1));
+
+        // Wrong placement agent fails closed.
+        let bad_placement = TimerCreatePayload {
+            timer_id: Some("timer-bad-agent".into()),
+            placement_policy: TimerPlacementPolicy::Agent {
+                agent_id: "agent-b".into(),
+            },
+            ..follow_payload.clone()
+        };
+        assert_eq!(
+            svc.create(&bad_placement).await.unwrap_err().kind,
+            TimerErrorKind::Invalid
+        );
+
+        // Update Worker to revision 2 moving target to agent-b.
+        let mut w_v2 = w_v1.clone();
+        w_v2.revision = 2;
+        w_v2.target = WorkerTarget::Direct {
+            agent_id: "agent-b".into(),
+            working_dir: "/srv/repo-v2".into(),
+        };
+        w_v2.updated_at_ms = 200;
+        db.update_worker_cas(&w_v1.worker_id, 1, &w_v2)
+            .await
+            .unwrap();
+
+        // Pinned revision 1 remains retrievable from worker_revisions!
+        assert_eq!(
+            db.get_worker_revision(&w_v1.worker_id, 1)
+                .await
+                .unwrap()
+                .unwrap()
+                .revision,
+            1
+        );
+
+        let (updated, skipped) = svc.re_materialize_timers_for_worker(&w_v2).await.unwrap();
+        assert_eq!(updated.len(), 1);
+        assert_eq!(updated[0].0.timer_id, "timer-follow");
+        assert_eq!(updated[0].0.revision, 2);
+        assert_eq!(updated[0].1.agent_id, "agent-b");
+        assert_eq!(updated[0].1.epoch, 2);
+        assert_eq!(updated[0].1.materialized_worker_revision, Some(2));
+        assert_eq!(
+            updated[0].1.materialized_working_dir.as_deref(),
+            Some("/srv/repo-v2")
+        );
+        assert_eq!(skipped, vec!["timer-pinned".to_string()]);
+
+        // Confirm pinned timer remained at revision 1 on agent-a.
+        let (p_def_after, p_assign_after) = svc.get("timer-pinned").await.unwrap().unwrap();
+        assert_eq!(p_def_after.revision, 1);
+        let p_assign_after = p_assign_after.unwrap();
+        assert_eq!(p_assign_after.agent_id, "agent-a");
+        assert_eq!(p_assign_after.materialized_worker_revision, Some(1));
+
+        // session_submit_execution enforces SessionAffinity matching target.
+        let now = chrono::Utc::now();
+        sessions
+            .update_session(SessionInfo {
+                session_id: "agent-a:review".into(),
+                agent_id: "agent-a".into(),
+                session_name: "review".into(),
+                status: SessionStatus::Active,
+                window_count: 1,
+                attached_clients: 0,
+                foreground_command: None,
+                working_dir: None,
+                created_at: now,
+                last_activity: now,
+                instance_id: Some("inst-rev".into()),
+                server_instance_id: None,
+                native_session_id: None,
+                parent: None,
+                metadata: None,
+                activity: None,
+                activity_epoch: None,
+                activity_generation: 0,
+            })
+            .await;
+
+        let submit_bad_placement = TimerCreatePayload {
+            timer_id: Some("timer-submit-bad".into()),
+            owner: TimerOwner::User {
+                owner_id: "owner-1".into(),
+            },
+            name: "Submit Bad".into(),
+            description: None,
+            schedule: TimerSchedule::Interval {
+                every_seconds: 300,
+                start_at_ms: None,
+            },
+            executor: TimerExecutorBinding {
+                executor_type: SESSION_SUBMIT_EXECUTOR_TYPE.into(),
+                executor_version: SESSION_SUBMIT_EXECUTOR_VERSION,
+                config_revision: 1,
+                config: json!({
+                    "target_session": "review",
+                    "target_instance_id": "inst-rev",
+                    "prompt": "Check PR status."
+                }),
+            },
+            placement_policy: TimerPlacementPolicy::Agent {
+                agent_id: "agent-a".into(),
+            },
+            execution_policy: TimerExecutionPolicy::default(),
+            enabled: true,
+        };
+        assert_eq!(
+            svc.create(&submit_bad_placement).await.unwrap_err().kind,
+            TimerErrorKind::Invalid
+        );
+
+        let submit_ok = TimerCreatePayload {
+            timer_id: Some("timer-submit-ok".into()),
+            placement_policy: TimerPlacementPolicy::SessionAffinity {
+                agent_id: "agent-a".into(),
+                session_name: "review".into(),
+                instance_id: "inst-rev".into(),
+            },
+            ..submit_bad_placement
+        };
+        let (s_def, _) = svc.create(&submit_ok).await.unwrap();
+        assert_eq!(
+            TimerService::authorized_permissions_for(&s_def),
+            vec![SESSION_SUBMIT_EXECUTOR_PERMISSION.to_string()]
+        );
     }
 }

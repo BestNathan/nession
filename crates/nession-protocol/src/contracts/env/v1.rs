@@ -65,7 +65,7 @@ pub struct EnvFileRef {
 /// use-time so later edits don't affect a running session.
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnvSnapshot {
     pub name: String,
     pub source: EnvSource,

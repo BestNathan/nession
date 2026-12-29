@@ -151,7 +151,62 @@ impl Database {
             ))
             .await
             .context("insert worker")?;
+        self.record_worker_revision_snapshot(def).await?;
         Ok(())
+    }
+
+    /// Persist an immutable revision snapshot for `pinned` Timers (#5771).
+    pub async fn record_worker_revision_snapshot(&self, def: &WorkerDefinition) -> Result<()> {
+        let definition_json = serde_json::to_string(def)?;
+        self.conn
+            .execute_raw(Statement::from_sql_and_values(
+                DatabaseBackend::Sqlite,
+                "INSERT INTO worker_revisions (worker_id, revision, definition_json, created_at_ms)
+                 VALUES (?, ?, ?, ?)
+                 ON CONFLICT(worker_id, revision) DO NOTHING",
+                vec![
+                    DbValue::from(def.worker_id.clone()),
+                    DbValue::from(i64::try_from(def.revision).unwrap_or(1)),
+                    DbValue::from(definition_json),
+                    DbValue::from(def.updated_at_ms),
+                ],
+            ))
+            .await
+            .context("insert worker revision snapshot")?;
+        Ok(())
+    }
+
+    /// Fetch an exact immutable Worker revision snapshot (`pinned` mode, #5771),
+    /// falling back to the live `workers` row when the current revision matches
+    /// (for Workers created before `m024_timer_multi_execution`).
+    pub async fn get_worker_revision(
+        &self,
+        worker_id: &str,
+        revision: u64,
+    ) -> Result<Option<WorkerDefinition>> {
+        let row = self
+            .conn
+            .query_one_raw(Statement::from_sql_and_values(
+                DatabaseBackend::Sqlite,
+                "SELECT definition_json FROM worker_revisions
+                 WHERE worker_id = ? AND revision = ?",
+                vec![
+                    DbValue::from(worker_id.to_string()),
+                    DbValue::from(i64::try_from(revision).unwrap_or(0)),
+                ],
+            ))
+            .await
+            .context("get worker revision snapshot")?;
+        if let Some(r) = row {
+            let json: String = r.try_get("", "definition_json")?;
+            let def: WorkerDefinition = serde_json::from_str(&json)
+                .context("corrupt definition_json in worker_revisions")?;
+            return Ok(Some(def));
+        }
+        Ok(self
+            .get_worker(worker_id)
+            .await?
+            .filter(|current| current.revision == revision))
     }
 
     pub async fn get_worker(&self, worker_id: &str) -> Result<Option<WorkerDefinition>> {
@@ -258,6 +313,7 @@ impl Database {
             .context("update worker cas")?;
 
         if result.rows_affected() == 1 {
+            self.record_worker_revision_snapshot(next).await?;
             return Ok(WorkerUpdateCasOutcome::Applied(Box::new(next.clone())));
         }
 

@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 23,
-    "entries": 2413,
-    "references": 1516,
+    "entries": 2415,
+    "references": 1517,
     "unresolved": 0
   },
   "crates": [
@@ -248,7 +248,7 @@
       "file": "crates/nession-agent/src/runtime.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1864
+      "line": 1889
     },
     {
       "file": "crates/nession-agent/src/sandbox_images.rs",
@@ -374,7 +374,7 @@
       "file": "crates/nession-agent/src/session/events.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1808
+      "line": 1896
     },
     {
       "file": "crates/nession-agent/src/session/identity.rs",
@@ -476,31 +476,37 @@
       "file": "crates/nession-agent/src/timer/executor.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 557
+      "line": 589
+    },
+    {
+      "file": "crates/nession-agent/src/timer/executors_v2.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 1065
     },
     {
       "file": "crates/nession-agent/src/timer/mod.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 460
+      "line": 495
     },
     {
       "file": "crates/nession-agent/src/timer/run_manager.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1518
+      "line": 1864
     },
     {
       "file": "crates/nession-agent/src/timer/scheduler.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1687
+      "line": 1778
     },
     {
       "file": "crates/nession-agent/src/timer/session_executor.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1236
+      "line": 1580
     },
     {
       "file": "crates/nession-agent/src/timer/trigger.rs",
@@ -3044,7 +3050,13 @@
       "file": "crates/nession-protocol/src/contracts/worker/mod.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 6
+      "line": 7
+    },
+    {
+      "file": "crates/nession-protocol/src/contracts/worker/prompt_composer.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 163
     },
     {
       "file": "crates/nession-protocol/src/contracts/workspace/v1.rs",
@@ -3794,13 +3806,7 @@
       "file": "crates/nession-server/src/timer/mod.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1608
-    },
-    {
-      "file": "crates/nession-server/src/worker/prompt_composer.rs",
-      "owner": "scripts/test-runtime.sh",
-      "disposition": "harness-owned-context",
-      "line": 151
+      "line": 2092
     },
     {
       "file": "crates/nession-server/tests/integration/agent_address_update_race.rs",
@@ -4164,6 +4170,12 @@
     },
     {
       "file": "crates/nession-workspace-tests/tests/integration/timer_execution.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 1
+    },
+    {
+      "file": "crates/nession-workspace-tests/tests/integration/timer_multi_execution.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 1
@@ -20319,7 +20331,7 @@
     },
     {
       "file": "crates/nession-workspace-tests/tests/integration/main.rs",
-      "line": 180,
+      "line": 181,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -20328,7 +20340,7 @@
     },
     {
       "file": "crates/nession-workspace-tests/tests/integration/main.rs",
-      "line": 184,
+      "line": 185,
       "kind": "delete",
       "effect": "delete",
       "disposition": "test-runtime-root",
@@ -20678,8 +20690,17 @@
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {
+      "file": "crates/nession-workspace-tests/tests/integration/timer_multi_execution.rs",
+      "line": 280,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let handle = tokio::spawn(async move {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
       "file": "crates/nession-workspace-tests/tests/integration/timer_session_executor.rs",
-      "line": 277,
+      "line": 279,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",

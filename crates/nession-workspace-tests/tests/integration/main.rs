@@ -15,6 +15,7 @@ mod standalone;
 mod telemetry_capability;
 mod timer_definitions;
 mod timer_execution;
+mod timer_multi_execution;
 mod timer_session_executor;
 
 // ── Shared helpers ───────────────────────────────────────────────────────────

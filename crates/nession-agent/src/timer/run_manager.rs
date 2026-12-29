@@ -34,6 +34,7 @@ use nession_protocol::contracts::timer::v1::{
     TimerOverlapPolicy, TimerPlacementPolicy, TimerRunRecord, TimerRunStatus,
     TimerSessionCleanupStatus, TimerTriggerSource, TIMER_RUN_ID_PREFIX, TIMER_SUMMARY_MAX_CHARS,
 };
+use nession_protocol::contracts::worker::prompt_composer::ResolvedWorkContext;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
@@ -315,6 +316,9 @@ impl TimerRunManager {
         let mut out = Vec::with_capacity(pending.len());
         for trig in pending {
             let run = self.dispatch_trigger(&trig, now_ms).await;
+            let _ =
+                self.timer_store
+                    .cleanup_consumed_once(&trig.timer_id, trig.epoch, trig.revision);
             if let Err(err) = queue.ack_remove(&trig.trigger_id) {
                 warn!("Failed to ack Timer trigger `{}`: {err}", trig.trigger_id);
             }
@@ -370,7 +374,7 @@ impl TimerRunManager {
                 provider_kind: "catch_up".into(),
             };
             out.push(
-                self.dispatch_with_source(&trig, TimerTriggerSource::CatchUp, None, now_ms)
+                self.dispatch_with_source(&trig, TimerTriggerSource::CatchUp, None, None, now_ms)
                     .await,
             );
         }
@@ -384,12 +388,18 @@ impl TimerRunManager {
         trigger: &TimerTriggerRecord,
         now_ms: i64,
     ) -> TimerRunRecord {
-        self.dispatch_with_source(trigger, TimerTriggerSource::NativeScheduler, None, now_ms)
-            .await
+        self.dispatch_with_source(
+            trigger,
+            TimerTriggerSource::NativeScheduler,
+            None,
+            None,
+            now_ms,
+        )
+        .await
     }
 
     /// Execute one manual run request with an independent caller-supplied
-    /// idempotency key.
+    /// idempotency key and optional ephemeral live Work context (#5771).
     pub async fn dispatch_manual(
         &self,
         payload: AgentTimerRunNowPayload,
@@ -411,7 +421,13 @@ impl TimerRunManager {
             payload.timer_id, payload.epoch, payload.idempotency_key
         );
         let run = self
-            .dispatch_with_source(&trig, TimerTriggerSource::Manual, Some(key), now_ms)
+            .dispatch_with_source(
+                &trig,
+                TimerTriggerSource::Manual,
+                Some(key),
+                payload.resolved_work_context,
+                now_ms,
+            )
             .await;
         AgentTimerRunNowResponsePayload {
             accepted: !matches!(run.status, TimerRunStatus::Blocked),
@@ -467,6 +483,7 @@ impl TimerRunManager {
                     reason: "cancelled by user/server".into(),
                     session_name: existing.session_name.clone(),
                     session_instance_id: existing.session_instance_id.clone(),
+                    runtime_instance_id: existing.runtime_instance_id.clone(),
                     provider_id: existing.provider_id.clone(),
                     native_turn_ref: existing.native_turn_ref.clone(),
                 })
@@ -540,6 +557,7 @@ impl TimerRunManager {
                 event_cursor: existing.event_cursor.clone(),
                 session_name: existing.session_name.clone(),
                 session_instance_id: existing.session_instance_id.clone(),
+                runtime_instance_id: existing.runtime_instance_id.clone(),
                 provider_id: existing.provider_id.clone(),
                 native_turn_ref: existing.native_turn_ref.clone(),
             })
@@ -568,7 +586,14 @@ impl TimerRunManager {
                 session_meta,
             }) => {
                 let retained = self.write_local_log(run_id, raw_log.as_deref());
-                let keep_flag = existing.keep_session.unwrap_or(false);
+                // Re-read keep_session right before finalize to avoid racing an
+                // atomic keep_session call that landed during observe() (#5771).
+                let keep_flag = self
+                    .inner
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.runs.get(run_id).and_then(|r| r.keep_session))
+                    .unwrap_or(false);
                 let final_ref = result_ref.clone().or(existing.result_ref.clone());
                 let fin = handler
                     .finalize(&ExecutorFinalizeContext {
@@ -746,6 +771,214 @@ impl TimerRunManager {
             .and_then(|g| g.runs.get(run_id).cloned())
     }
 
+    /// Enforce full-lifecycle `timeout_seconds` across active runs
+    /// (`started_at_ms + timeout_seconds * 1000`), invoking `cancel()` and
+    /// recording `Failed` (confirmed stopped) vs `Unknown` (ambiguous,
+    /// `possible_external_side_effect = true`) (#5771 SC-06).
+    pub async fn enforce_timeouts(&self, now_ms: i64) -> Vec<TimerRunRecord> {
+        let candidates: Vec<(TimerRunRecord, u64)> = {
+            let Ok(guard) = self.inner.lock() else {
+                return Vec::new();
+            };
+            guard
+                .runs
+                .values()
+                .filter(|r| {
+                    matches!(
+                        r.status,
+                        TimerRunStatus::Preparing
+                            | TimerRunStatus::Starting
+                            | TimerRunStatus::Running
+                            | TimerRunStatus::WaitingAttention
+                    )
+                })
+                .filter_map(|r| {
+                    let timeout_secs = self
+                        .timer_store
+                        .get_desired(&r.timer_id)
+                        .map(|d| d.definition.execution_policy.timeout_seconds)
+                        .unwrap_or(300)
+                        .max(1);
+                    let start_ms = r.started_at_ms.unwrap_or(r.created_at_ms);
+                    let deadline =
+                        start_ms.saturating_add((timeout_secs as i64).saturating_mul(1000));
+                    if now_ms >= deadline {
+                        Some((r.clone(), timeout_secs))
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        };
+
+        let mut updated = Vec::with_capacity(candidates.len());
+        for (existing, timeout_secs) in candidates {
+            let handler = self
+                .executors
+                .get(&existing.executor_type, existing.executor_version);
+            let (next_status, reason, possible_effect) = match handler {
+                Some(ref h) => match h
+                    .cancel(&ExecutorCancelContext {
+                        run_id: existing.run_id.clone(),
+                        timer_id: existing.timer_id.clone(),
+                        submission_receipt: existing.submission_receipt.clone(),
+                        reason: format!("execution timed out after {timeout_secs}s"),
+                        session_name: existing.session_name.clone(),
+                        session_instance_id: existing.session_instance_id.clone(),
+                        runtime_instance_id: existing.runtime_instance_id.clone(),
+                        provider_id: existing.provider_id.clone(),
+                        native_turn_ref: existing.native_turn_ref.clone(),
+                    })
+                    .await
+                {
+                    Ok(ExecutorCancelOutcome::Stopped { reason }) => {
+                        let _ = h
+                            .finalize(&ExecutorFinalizeContext {
+                                run_id: existing.run_id.clone(),
+                                timer_id: existing.timer_id.clone(),
+                                submission_receipt: existing.submission_receipt.clone(),
+                                succeeded: false,
+                                result_ref: existing.result_ref.clone(),
+                                keep_session: existing.keep_session.unwrap_or(false),
+                            })
+                            .await;
+                        (
+                            TimerRunStatus::Failed,
+                            reason.unwrap_or_else(|| {
+                                format!("timed out after {timeout_secs}s and cancelled")
+                            }),
+                            false,
+                        )
+                    }
+                    Ok(ExecutorCancelOutcome::Ambiguous { reason }) => (
+                        TimerRunStatus::Unknown,
+                        format!("timed out after {timeout_secs}s; cancel ambiguous: {reason}"),
+                        true,
+                    ),
+                    Err(err) => (
+                        TimerRunStatus::Unknown,
+                        format!(
+                            "timed out after {timeout_secs}s; cancel error: {}",
+                            err.message
+                        ),
+                        true,
+                    ),
+                },
+                None => (
+                    TimerRunStatus::Unknown,
+                    format!("timed out after {timeout_secs}s; executor unavailable"),
+                    existing.submission_receipt.is_some(),
+                ),
+            };
+            if let Some(rec) = self.update_run(&existing.run_id, |r| {
+                if r.status.is_terminal() {
+                    return;
+                }
+                r.status = next_status;
+                r.error_reason = sanitize_text(Some(&reason));
+                r.possible_external_side_effect = possible_effect;
+                r.exactly_once_guaranteed = false;
+                r.finished_at_ms = Some(now_ms);
+                r.updated_at_ms = now_ms;
+            }) {
+                updated.push(rec);
+            }
+        }
+        updated
+    }
+
+    /// Reconcile every currently `Running` / `WaitingAttention` run via
+    /// [`Self::observe_run`] (#5771 SC-05).
+    pub async fn observe_active_runs(&self, now_ms: i64) -> Vec<TimerRunRecord> {
+        let active: Vec<(String, String)> = {
+            let Ok(guard) = self.inner.lock() else {
+                return Vec::new();
+            };
+            guard
+                .runs
+                .values()
+                .filter(|r| {
+                    matches!(
+                        r.status,
+                        TimerRunStatus::Running | TimerRunStatus::WaitingAttention
+                    )
+                })
+                .map(|r| (r.timer_id.clone(), r.run_id.clone()))
+                .collect()
+        };
+        let mut out = Vec::with_capacity(active.len());
+        for (timer_id, run_id) in active {
+            if let Some(rec) = self.observe_run(&timer_id, &run_id, now_ms).await {
+                out.push(rec);
+            }
+        }
+        out
+    }
+
+    /// FIFO dequeue runner for `TimerOverlapPolicy::Queue` (#5771 SC-07):
+    /// promotes the oldest `Scheduled` run for each idle `timer_id` and
+    /// executes it in-place preserving its `run_id` and `idempotency_key`.
+    pub async fn dequeue_scheduled_runs(&self, now_ms: i64) -> Vec<TimerRunRecord> {
+        let next_queued: Vec<TimerRunRecord> = {
+            let Ok(guard) = self.inner.lock() else {
+                return Vec::new();
+            };
+            let active_timers: BTreeSet<String> = guard
+                .runs
+                .values()
+                .filter(|r| r.status.is_active())
+                .map(|r| r.timer_id.clone())
+                .collect();
+            let mut by_timer: BTreeMap<String, TimerRunRecord> = BTreeMap::new();
+            for run in guard.runs.values() {
+                if run.status != TimerRunStatus::Scheduled || active_timers.contains(&run.timer_id)
+                {
+                    continue;
+                }
+                let replace = match by_timer.get(&run.timer_id) {
+                    Some(prev) => {
+                        (run.created_at_ms, &run.run_id) < (prev.created_at_ms, &prev.run_id)
+                    }
+                    None => true,
+                };
+                if replace {
+                    by_timer.insert(run.timer_id.clone(), run.clone());
+                }
+            }
+            by_timer.into_values().collect()
+        };
+
+        let mut results = Vec::with_capacity(next_queued.len());
+        for queued in next_queued {
+            let trig = TimerTriggerRecord {
+                trigger_id: format!("dequeue-{}", queued.run_id),
+                agent_id: self.agent_id.clone(),
+                timer_id: queued.timer_id.clone(),
+                epoch: queued.epoch,
+                revision: queued.desired_revision,
+                planned_slot_ms: queued.planned_slot_ms,
+                enqueued_at_ms: now_ms,
+                provider_kind: "queue".into(),
+            };
+            let run_id = queued.run_id.clone();
+            let idempotency_key = queued.idempotency_key.clone();
+            let rec = self
+                .execute_run_record(&run_id, queued, &trig, idempotency_key, None, now_ms)
+                .await;
+            results.push(rec);
+        }
+        results
+    }
+
+    /// Unified production background lifecycle tick (#5771 SC-05, SC-06, SC-07):
+    /// enforce full-lifecycle timeouts, observe active `#5581` runs, then drain
+    /// eligible queued `Scheduled` runs.
+    pub async fn tick_lifecycle(&self, now_ms: i64) {
+        let _ = self.enforce_timeouts(now_ms).await;
+        let _ = self.observe_active_runs(now_ms).await;
+        let _ = self.dequeue_scheduled_runs(now_ms).await;
+    }
+
     /// List durable runs for `timer_id` (newest first).
     pub fn list_runs(&self, timer_id: &str) -> Vec<TimerRunRecord> {
         let Ok(guard) = self.inner.lock() else {
@@ -766,6 +999,7 @@ impl TimerRunManager {
         trigger: &TimerTriggerRecord,
         source: TimerTriggerSource,
         custom_idempotency_key: Option<String>,
+        resolved_work_context: Option<ResolvedWorkContext>,
         now_ms: i64,
     ) -> TimerRunRecord {
         let idempotency_key = custom_idempotency_key.unwrap_or_else(|| {
@@ -991,7 +1225,7 @@ impl TimerRunManager {
             owner_id: def.owner.owner_id().into(),
             granted_permissions: granted_permissions.clone(),
         };
-        let handler = match self.executors.validate_and_authorize(
+        let _handler = match self.executors.validate_and_authorize(
             &def.executor,
             &granted_permissions,
             &val_ctx,
@@ -1050,13 +1284,107 @@ impl TimerRunManager {
             cleanup_status: None,
             keep_session: None,
             attention_reason: None,
+            worker_id: None,
+            worker_revision: None,
+            runtime_instance_id: None,
+            work_ref: None,
         };
         if let Some(existing) = self.insert_run_if_absent(initial.clone()) {
             return existing;
         }
 
+        self.execute_run_record(
+            &run_id,
+            initial,
+            trigger,
+            idempotency_key,
+            resolved_work_context,
+            now_ms,
+        )
+        .await
+    }
+
+    async fn execute_run_record(
+        &self,
+        run_id: &str,
+        fallback_run: TimerRunRecord,
+        trigger: &TimerTriggerRecord,
+        idempotency_key: String,
+        resolved_work_context: Option<ResolvedWorkContext>,
+        now_ms: i64,
+    ) -> TimerRunRecord {
+        let Some(desired) = self.timer_store.get_desired(&trigger.timer_id) else {
+            return self
+                .update_run(run_id, |r| {
+                    r.status = TimerRunStatus::Blocked;
+                    r.error_reason = Some(
+                        "timer definition not present on Agent (missing or tombstoned)".into(),
+                    );
+                    r.finished_at_ms = Some(now_ms);
+                    r.updated_at_ms = now_ms;
+                })
+                .unwrap_or(fallback_run);
+        };
+        let def = &desired.definition;
+        let lease_opt = self
+            .inner
+            .lock()
+            .ok()
+            .and_then(|g| g.leases.get(&trigger.timer_id).cloned())
+            .or_else(|| desired.lease.clone());
+        let granted_permissions = match check_connectivity_and_lease(
+            &def.execution_policy.connectivity_mode,
+            lease_opt.as_ref(),
+            desired.epoch,
+            &self.agent_id,
+            self.is_server_connected(),
+            now_ms,
+        ) {
+            Ok(perms) => perms,
+            Err(reason) => {
+                return self
+                    .update_run(run_id, |r| {
+                        r.status = TimerRunStatus::Blocked;
+                        r.error_reason = sanitize_text(Some(&reason));
+                        r.finished_at_ms = Some(now_ms);
+                        r.updated_at_ms = now_ms;
+                    })
+                    .unwrap_or(fallback_run);
+            }
+        };
+        let val_ctx = ExecutorValidationContext {
+            agent_id: self.agent_id.clone(),
+            timer_id: def.timer_id.clone(),
+            owner_kind: def.owner.owner_kind().into(),
+            owner_id: def.owner.owner_id().into(),
+            granted_permissions: granted_permissions.clone(),
+        };
+        let handler = match self.executors.validate_and_authorize(
+            &def.executor,
+            &granted_permissions,
+            &val_ctx,
+        ) {
+            Ok(h) => h,
+            Err(err) => {
+                return self
+                    .update_run(run_id, |r| {
+                        r.status = TimerRunStatus::Blocked;
+                        r.error_reason = sanitize_text(Some(&err.to_string()));
+                        r.finished_at_ms = Some(now_ms);
+                        r.updated_at_ms = now_ms;
+                    })
+                    .unwrap_or(fallback_run);
+            }
+        };
+        let _ = self.update_run(run_id, |r| {
+            r.status = TimerRunStatus::Preparing;
+            r.started_at_ms = Some(now_ms);
+            r.error_reason = None;
+            r.updated_at_ms = now_ms;
+        });
+
         let inv_ctx = ExecutorInvocationContext {
-            run_id: run_id.clone(),
+            run_id: run_id.to_string(),
             timer_id: def.timer_id.clone(),
             agent_id: self.agent_id.clone(),
             epoch: desired.epoch,
@@ -1068,13 +1396,15 @@ impl TimerRunManager {
             config: def.executor.config.clone(),
             granted_permissions,
             fencing_token: format!("{}:{}:{}", self.agent_id, desired.epoch, def.revision),
+            materialized: desired.materialized.clone(),
+            resolved_work_context,
         };
 
         if let Err(err) = handler.prepare(&inv_ctx).await {
-            let local_log = self.write_local_log(&run_id, err.raw_log.as_deref());
+            let local_log = self.write_local_log(run_id, err.raw_log.as_deref());
             let end_ms = chrono::Utc::now().timestamp_millis();
             return self
-                .update_run(&run_id, |r| {
+                .update_run(run_id, |r| {
                     r.status = if err.blocking {
                         TimerRunStatus::Blocked
                     } else {
@@ -1086,10 +1416,10 @@ impl TimerRunManager {
                     r.finished_at_ms = Some(end_ms);
                     r.updated_at_ms = end_ms;
                 })
-                .unwrap_or(initial);
+                .unwrap_or(fallback_run);
         }
 
-        let _ = self.update_run(&run_id, |r| {
+        let _ = self.update_run(run_id, |r| {
             r.status = TimerRunStatus::Starting;
             r.updated_at_ms = chrono::Utc::now().timestamp_millis();
         });
@@ -1106,14 +1436,14 @@ impl TimerRunManager {
                 raw_log,
                 session_meta,
             })) => {
-                let retained = self.write_local_log(&run_id, raw_log.as_deref());
+                let retained = self.write_local_log(run_id, raw_log.as_deref());
                 let keep_flag = session_meta
                     .as_ref()
                     .and_then(|m| m.keep_session)
                     .unwrap_or(false);
                 let fin = handler
                     .finalize(&ExecutorFinalizeContext {
-                        run_id: run_id.clone(),
+                        run_id: run_id.to_string(),
                         timer_id: def.timer_id.clone(),
                         submission_receipt: Some(submission_receipt.clone()),
                         succeeded: true,
@@ -1122,7 +1452,7 @@ impl TimerRunManager {
                     })
                     .await
                     .unwrap_or_default();
-                self.update_run(&run_id, |r| {
+                self.update_run(run_id, |r| {
                     r.submission_receipt = Some(submission_receipt);
                     r.result_ref = sanitize_text(result_ref.as_deref());
                     r.result_summary = sanitize_text(result_summary.as_deref());
@@ -1135,23 +1465,23 @@ impl TimerRunManager {
                     r.finished_at_ms = Some(end_ms);
                     r.updated_at_ms = end_ms;
                 })
-                .unwrap_or(initial)
+                .unwrap_or(fallback_run)
             }
             Ok(Ok(ExecutorStartReceipt::InFlight {
                 submission_receipt,
                 external_ref,
                 session_meta,
             })) => self
-                .update_run(&run_id, |r| {
+                .update_run(run_id, |r| {
                     r.submission_receipt = Some(submission_receipt);
                     r.result_ref = sanitize_text(external_ref.as_deref());
                     apply_session_meta(r, session_meta.as_ref());
                     r.status = TimerRunStatus::Running;
                     r.updated_at_ms = end_ms;
                 })
-                .unwrap_or(initial),
+                .unwrap_or(fallback_run),
             Ok(Err(err)) => {
-                let retained = self.write_local_log(&run_id, err.raw_log.as_deref());
+                let retained = self.write_local_log(run_id, err.raw_log.as_deref());
                 let status = if err.possible_external_side_effect {
                     TimerRunStatus::Unknown
                 } else if err.blocking {
@@ -1159,7 +1489,7 @@ impl TimerRunManager {
                 } else {
                     TimerRunStatus::Failed
                 };
-                self.update_run(&run_id, |r| {
+                self.update_run(run_id, |r| {
                     r.status = status;
                     r.error_reason = sanitize_text(Some(&err.message));
                     r.possible_external_side_effect = err.possible_external_side_effect;
@@ -1167,13 +1497,12 @@ impl TimerRunManager {
                     r.finished_at_ms = Some(end_ms);
                     r.updated_at_ms = end_ms;
                 })
-                .unwrap_or(initial)
+                .unwrap_or(fallback_run)
             }
             Err(_) => {
-                // Timeout: attempt cancel, never assume stopped unless confirmed.
                 let cancel_outcome = handler
                     .cancel(&ExecutorCancelContext {
-                        run_id: run_id.clone(),
+                        run_id: run_id.to_string(),
                         timer_id: def.timer_id.clone(),
                         submission_receipt: None,
                         reason: format!(
@@ -1182,6 +1511,7 @@ impl TimerRunManager {
                         ),
                         session_name: None,
                         session_instance_id: None,
+                        runtime_instance_id: None,
                         provider_id: None,
                         native_turn_ref: None,
                     })
@@ -1203,14 +1533,14 @@ impl TimerRunManager {
                         true,
                     ),
                 };
-                self.update_run(&run_id, |r| {
+                self.update_run(run_id, |r| {
                     r.status = status;
                     r.error_reason = sanitize_text(Some(&reason));
                     r.possible_external_side_effect = possible_effect;
                     r.finished_at_ms = Some(end_ms);
                     r.updated_at_ms = end_ms;
                 })
-                .unwrap_or(initial)
+                .unwrap_or(fallback_run)
             }
         }
     }
@@ -1268,6 +1598,10 @@ impl TimerRunManager {
             cleanup_status: None,
             keep_session: None,
             attention_reason: None,
+            worker_id: None,
+            worker_revision: None,
+            runtime_instance_id: None,
+            work_ref: None,
         };
         if let Some(existing) = self.insert_run_if_absent(run.clone()) {
             return existing;
@@ -1377,6 +1711,18 @@ fn apply_session_meta(run: &mut TimerRunRecord, meta: Option<&ExecutorSessionMet
     }
     if m.attention_reason.is_some() {
         run.attention_reason = sanitize_text(m.attention_reason.as_deref());
+    }
+    if m.worker_id.is_some() {
+        run.worker_id = sanitize_text(m.worker_id.as_deref());
+    }
+    if let Some(rev) = m.worker_revision {
+        run.worker_revision = Some(rev);
+    }
+    if m.runtime_instance_id.is_some() {
+        run.runtime_instance_id = sanitize_text(m.runtime_instance_id.as_deref());
+    }
+    if m.work_ref.is_some() {
+        run.work_ref = sanitize_text(m.work_ref.as_deref());
     }
 }
 
@@ -1640,6 +1986,7 @@ mod tests {
             agent_id: agent_id.into(),
             epoch,
             lease,
+            materialized: None,
         };
         assert!(
             store
@@ -1841,6 +2188,10 @@ mod tests {
                 cleanup_status: None,
                 keep_session: None,
                 attention_reason: None,
+                worker_id: None,
+                worker_revision: None,
+                runtime_instance_id: None,
+                work_ref: None,
             },
         );
         persist_journal(&jpath, &j).unwrap();
@@ -2074,6 +2425,7 @@ mod tests {
                     desired_revision: 1,
                     idempotency_key: "manual-k1".into(),
                     lease: l,
+                    resolved_work_context: None,
                 },
                 1_000,
             )
@@ -2092,6 +2444,7 @@ mod tests {
                         TimerConnectivityMode::OnlineRequired,
                         50_000,
                     ),
+                    resolved_work_context: None,
                 },
                 1_001,
             )
@@ -2147,5 +2500,304 @@ mod tests {
             )
             .await;
         assert_eq!(after_revoke.status, TimerRunStatus::Blocked);
+    }
+
+    struct InFlightHandler {
+        cancel_ambiguous: bool,
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl crate::timer::executor::TimerExecutorHandler for InFlightHandler {
+        fn descriptor(&self) -> TimerExecutorDescriptor {
+            TimerExecutorDescriptor {
+                executor_type: "test.inflight".into(),
+                executor_version: 1,
+                owner: "test".into(),
+                description: "Async test executor".into(),
+                input_schema: json!({ "type": "object" }),
+                output_schema: json!({ "type": "object" }),
+                portability: vec!["linux".into(), "macos".into()],
+                availability: TimerExecutorAvailability::Available,
+                availability_reason: None,
+                required_permissions: vec!["test.inflight.run".into()],
+                side_effect: TimerExecutorSideEffect::Mutating,
+                supports_idempotent_replay: false,
+                supports_cancellation: true,
+            }
+        }
+
+        async fn start(
+            &self,
+            ctx: &ExecutorInvocationContext,
+        ) -> std::result::Result<ExecutorStartReceipt, ExecutorError> {
+            let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            Ok(ExecutorStartReceipt::InFlight {
+                submission_receipt: format!("rcpt-{n}-{}", ctx.run_id),
+                external_ref: Some(format!("ext-{n}")),
+                session_meta: None,
+            })
+        }
+
+        async fn observe(
+            &self,
+            _ctx: &ExecutorObserveContext,
+        ) -> std::result::Result<ExecutorObservation, ExecutorError> {
+            Ok(ExecutorObservation::Completed {
+                result_ref: Some("res-done".into()),
+                result_summary: Some("finished".into()),
+                raw_log: None,
+                session_meta: None,
+            })
+        }
+
+        async fn cancel(
+            &self,
+            _ctx: &ExecutorCancelContext,
+        ) -> std::result::Result<ExecutorCancelOutcome, ExecutorError> {
+            if self.cancel_ambiguous {
+                Ok(ExecutorCancelOutcome::Ambiguous {
+                    reason: "still running".into(),
+                })
+            } else {
+                Ok(ExecutorCancelOutcome::Stopped {
+                    reason: Some("confirmed stopped".into()),
+                })
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn full_lifecycle_timeout_enforces_running_deadline_and_queue_dequeues_fifo() {
+        let store = Arc::new(AgentTimerStore::in_memory());
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut builder = crate::timer::executor::ExecutorRegistryBuilder::new();
+        builder
+            .register(Arc::new(InFlightHandler {
+                cancel_ambiguous: false,
+                calls: Arc::clone(&calls),
+            }))
+            .unwrap();
+        let mgr = TimerRunManager::open(
+            "agent-a".into(),
+            Arc::clone(&store),
+            Arc::new(builder.build()),
+            Arc::new(UnwiredSessionInstanceChecker),
+            None,
+            None,
+            None,
+        );
+        mgr.set_server_connected(true);
+        let item = TimerDesiredItem {
+            definition: TimerDefinition {
+                timer_id: "timer-q".into(),
+                owner: TimerOwner::User {
+                    owner_id: "u1".into(),
+                },
+                name: "Queued".into(),
+                description: None,
+                schedule: TimerSchedule::Interval {
+                    every_seconds: 60,
+                    start_at_ms: None,
+                },
+                executor: TimerExecutorBinding {
+                    executor_type: "test.inflight".into(),
+                    executor_version: 1,
+                    config_revision: 1,
+                    config: json!({}),
+                },
+                placement_policy: TimerPlacementPolicy::Agent {
+                    agent_id: "agent-a".into(),
+                },
+                execution_policy: TimerExecutionPolicy {
+                    connectivity_mode: TimerConnectivityMode::OfflineAllowed {
+                        lease_ttl_seconds: 600,
+                    },
+                    overlap: TimerOverlapPolicy::Queue { max_depth: 4 },
+                    timeout_seconds: 10,
+                    ..Default::default()
+                },
+                enabled: true,
+                revision: 1,
+                deleted_at_ms: None,
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            },
+            agent_id: "agent-a".into(),
+            epoch: 1,
+            lease: Some(TimerExecutionLease {
+                timer_id: "timer-q".into(),
+                agent_id: "agent-a".into(),
+                epoch: 1,
+                desired_revision: 1,
+                mode: TimerConnectivityMode::OfflineAllowed {
+                    lease_ttl_seconds: 600,
+                },
+                authorized_permissions: vec!["test.inflight.run".into()],
+                issued_at_ms: 1_000,
+                expires_at_ms: 600_000,
+                revoked: false,
+            }),
+            materialized: None,
+        };
+        assert!(
+            store
+                .apply(AgentTimerApplyPayload {
+                    desired: Some(item),
+                    tombstone: None,
+                })
+                .accepted
+        );
+
+        let r1 = mgr
+            .dispatch_trigger(
+                &TimerTriggerRecord {
+                    trigger_id: "t1".into(),
+                    agent_id: "agent-a".into(),
+                    timer_id: "timer-q".into(),
+                    epoch: 1,
+                    revision: 1,
+                    planned_slot_ms: 10_000,
+                    enqueued_at_ms: 10_000,
+                    provider_kind: "internal".into(),
+                },
+                10_000,
+            )
+            .await;
+        assert_eq!(r1.status, TimerRunStatus::Running);
+
+        // Second overlapping trigger is queued as Scheduled.
+        let r2 = mgr
+            .dispatch_trigger(
+                &TimerTriggerRecord {
+                    trigger_id: "t2".into(),
+                    agent_id: "agent-a".into(),
+                    timer_id: "timer-q".into(),
+                    epoch: 1,
+                    revision: 1,
+                    planned_slot_ms: 11_000,
+                    enqueued_at_ms: 11_000,
+                    provider_kind: "internal".into(),
+                },
+                11_000,
+            )
+            .await;
+        assert_eq!(r2.status, TimerRunStatus::Scheduled);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // Timeout at +10s cancels r1 -> Failed AND dequeue promotes r2 -> Running!
+        let timed_out = mgr.enforce_timeouts(20_000).await;
+        assert_eq!(timed_out.len(), 1);
+        assert_eq!(timed_out[0].run_id, r1.run_id);
+        assert_eq!(timed_out[0].status, TimerRunStatus::Failed);
+        assert!(!timed_out[0].possible_external_side_effect);
+
+        let dequeued = mgr.dequeue_scheduled_runs(20_000).await;
+        assert_eq!(dequeued.len(), 1);
+        assert_eq!(dequeued[0].run_id, r2.run_id);
+        assert_eq!(dequeued[0].status, TimerRunStatus::Running);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        // observe_active_runs completes r2.
+        let observed = mgr.observe_active_runs(21_000).await;
+        assert_eq!(observed.len(), 1);
+        assert_eq!(observed[0].run_id, r2.run_id);
+        assert_eq!(observed[0].status, TimerRunStatus::Completed);
+    }
+
+    #[tokio::test]
+    async fn full_lifecycle_timeout_ambiguous_records_unknown_with_possible_side_effect() {
+        let store = Arc::new(AgentTimerStore::in_memory());
+        let mut builder = crate::timer::executor::ExecutorRegistryBuilder::new();
+        builder
+            .register(Arc::new(InFlightHandler {
+                cancel_ambiguous: true,
+                calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            }))
+            .unwrap();
+        let mgr = TimerRunManager::open(
+            "agent-a".into(),
+            Arc::clone(&store),
+            Arc::new(builder.build()),
+            Arc::new(UnwiredSessionInstanceChecker),
+            None,
+            None,
+            None,
+        );
+        let item = TimerDesiredItem {
+            definition: TimerDefinition {
+                timer_id: "timer-amb".into(),
+                owner: TimerOwner::User {
+                    owner_id: "u1".into(),
+                },
+                name: "Ambiguous".into(),
+                description: None,
+                schedule: TimerSchedule::Interval {
+                    every_seconds: 60,
+                    start_at_ms: None,
+                },
+                executor: TimerExecutorBinding {
+                    executor_type: "test.inflight".into(),
+                    executor_version: 1,
+                    config_revision: 1,
+                    config: json!({}),
+                },
+                placement_policy: TimerPlacementPolicy::Agent {
+                    agent_id: "agent-a".into(),
+                },
+                execution_policy: TimerExecutionPolicy {
+                    connectivity_mode: TimerConnectivityMode::OfflineAllowed {
+                        lease_ttl_seconds: 600,
+                    },
+                    timeout_seconds: 5,
+                    ..Default::default()
+                },
+                enabled: true,
+                revision: 1,
+                deleted_at_ms: None,
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            },
+            agent_id: "agent-a".into(),
+            epoch: 1,
+            lease: Some(TimerExecutionLease {
+                timer_id: "timer-amb".into(),
+                agent_id: "agent-a".into(),
+                epoch: 1,
+                desired_revision: 1,
+                mode: TimerConnectivityMode::OfflineAllowed {
+                    lease_ttl_seconds: 600,
+                },
+                authorized_permissions: vec!["test.inflight.run".into()],
+                issued_at_ms: 1_000,
+                expires_at_ms: 600_000,
+                revoked: false,
+            }),
+            materialized: None,
+        };
+        store.apply(AgentTimerApplyPayload {
+            desired: Some(item),
+            tombstone: None,
+        });
+        let r = mgr
+            .dispatch_trigger(
+                &TimerTriggerRecord {
+                    trigger_id: "ta".into(),
+                    agent_id: "agent-a".into(),
+                    timer_id: "timer-amb".into(),
+                    epoch: 1,
+                    revision: 1,
+                    planned_slot_ms: 5_000,
+                    enqueued_at_ms: 5_000,
+                    provider_kind: "internal".into(),
+                },
+                5_000,
+            )
+            .await;
+        assert_eq!(r.status, TimerRunStatus::Running);
+        let timed = mgr.enforce_timeouts(10_000).await;
+        assert_eq!(timed[0].status, TimerRunStatus::Unknown);
+        assert!(timed[0].possible_external_side_effect);
+        assert!(!timed[0].exactly_once_guaranteed);
     }
 }

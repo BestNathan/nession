@@ -8,8 +8,13 @@ This document is the canonical architecture owner for the Timer series:
 - [#3807](https://github.com/BestNathan/nession/issues/3807) — Server-owned Timer definitions, versioned Agent placement, CAS, tombstones, and reconcile protocol.
 - [#3808](https://github.com/BestNathan/nession/issues/3808) — Agent-native scheduler providers (`systemd` user / `launchd` LaunchAgent / bounded `internal`) and trusted opaque dispatcher.
 - [#3809](https://github.com/BestNathan/nession/issues/3809) — Generic versioned Executor Registry, durable Run Manager/journal, offline leases, and epoch fencing.
-- [#5675](https://github.com/BestNathan/nession/issues/5675) — P0 Session Executor (existing & new intelligent Sessions) and managed Session lifecycle, consuming the canonical `#5581` Session Event System.
+- [#5675](https://github.com/BestNathan/nession/issues/5675) — Legacy P0 Session Executor (retained for compatibility) and managed Session lifecycle, consuming the canonical `#5581` Session Event System.
+- [#5771](https://github.com/BestNathan/nession/issues/5771) — Multi-execution architecture (`worker_execution` v1 & `session_submit_execution` v1), Server-side `MaterializedExecution`, Worker-update re-materialization, real runtime adapter, and full execution lifecycle loops.
 - [#3810](https://github.com/BestNathan/nession/issues/3810) — Web/App Timer Workspace UI inside the existing `WorkspaceShell`.
+
+> **Boundary note (#5773):** Agent-local Run Timeline and on-demand Execution
+> Logs are owned by `#5773`. Raw execution logs stay strictly local on the
+> Agent (`0600`) and are never persisted on the Server.
 
 ## 1. Ownership boundaries
 
@@ -220,3 +225,86 @@ workspace or conversation history.
 Server projection persists all nullable Session lineage columns in SQLite
 (`m019_timer_run_session_fields`) and authorizes only
 `timer.executor.session.run` on leases bound to `session` v1.
+
+## 6. Multi-Execution Architecture & End-to-End Lifecycle (#5771)
+
+`#5771` evolves the single canonical `ExecutorRegistry` into a multi-execution
+model while keeping it open for future types (e.g. `command_execution`,
+`webhook_execution`). Both P0 built-ins strictly exclude `model` and
+`account_ref` — both are owned solely by `#170` ENV profiles.
+
+### 6.1 Built-in Execution types
+
+1. **`worker_execution` v1 (`timer.executor.worker.run`)**
+   - Persists lightweight reference config: `worker_id`, `version_mode`
+     (`follow_latest` | `pinned`), `pinned_revision?` (required iff `pinned`),
+     `work_ref?`, `extra_prompt?`, `cleanup_policy_override?`.
+   - Server resolves `WorkerDefinition` (`workers` for `follow_latest`,
+     immutable `worker_revisions` snapshots from `m024_timer_multi_execution`
+     for `pinned`), target directory, `#170` `env_snapshots`, effective
+     `SandboxPolicy`, `provider_id`, `launch_mode`, `base_prompt`, and
+     `cleanup_policy` into a self-contained `MaterializedExecution::Worker`
+     inside `TimerDesiredItem` (persisted `0600` on the Agent for
+     `offline_allowed` autonomy and exact `worker_id@revision` audit lineage).
+   - `env_snapshots` never cross back to Web/App; `timer_assignments` stores
+     only non-secret summary columns (`materialized_worker_id`,
+     `materialized_worker_revision`, `materialized_working_dir`,
+     `materialized_provider_id`, `materialized_launch_mode`,
+     `materialized_cleanup_policy`, `materialized_env_files_json`).
+   - Updating a Worker (`server.worker.update`) automatically re-materializes
+     and pushes fresh `TimerDesiredItem` snapshots to all `follow_latest`
+     Timers referencing it (bumping `epoch` if the resolved Agent changed);
+     `pinned` Timers remain untouched.
+   - On trigger, Agent composes the final prompt via the single shared
+     `PromptComposer` (`nession_protocol::contracts::worker::prompt_composer`),
+     launches a real managed Session (validated `working_dir`, ENV binding,
+     Sandbox barrier, `@nession_origin=timer` / `@nession_worker_id` /
+     `@nession_worker_revision` options), enters with the mapped
+     `RuntimeControlTransport` (`interactive_tui` → `ManagedPty`,
+     `managed_acp` → provider native transport), and runs the 9-condition
+     auto-reclaim fenced by atomic `keep_session`.
+
+2. **`session_submit_execution` v1 (`timer.executor.session_submit.run`)**
+   - Config: `target_session`, `target_instance_id`, `provider_id?`,
+     `expected_conversation_id?`, `prompt`, `work_ref?`.
+   - Enforces `TimerPlacementPolicy::SessionAffinity(agent_id, target_session,
+     target_instance_id)` matching the target fields exactly.
+   - Verifies live `target_instance_id`, real Coding Agent
+     `runtime_instance_id` (never falls back to tmux `instance_id`),
+     `busy == false`, and `manually_controlled == false` before calling
+     `CodingAgentEndpoint::submit()`.
+   - Supports optional `work_ref` prompt augmentation via `PromptComposer`.
+   - Never auto-reclaims the borrowed Session (`cleanup_status =
+     not_applicable`, `keep_session = true`).
+
+### 6.2 Closed production execution-loop semantics
+
+1. **Real `LiveSessionRuntimeAdapter`**: `create_managed_session` validates
+   `working_dir`, attaches `#170` `env_snapshots`, enforces `SandboxPolicy`,
+   records initial metadata, and writes provenance tmux options.
+   `inspect_session` combines tmux `list_sessions_observing` (`instance_id`,
+   `attached_clients`) and `coding_agent.status` (`runtime_instance_id`,
+   `provider_id`, `conversation_id`, `busy`, `manually_controlled`,
+   `open_attention_reason`, `active_dependent_work`, `history_persisted`).
+2. **Local `#5581` event ring & background `observe_run` loop**:
+   `SessionEventOutbox` keeps a bounded in-memory ring
+   (`MAX_RECENT_LOCAL_EVENTS`) independent of Server ACK retirement. The Agent
+   background loop calls `observe_active_runs`, translating `#5581` events
+   (`QuietTerminal` never completes) with honest snapshot fallback on
+   `CursorExpired`, re-reading `keep_session` atomically right before
+   `finalize()`.
+3. **Full-lifecycle timeout enforcement**: `enforce_timeouts` spans the entire
+   `Running` / `WaitingAttention` duration (`started_at_ms + timeout_seconds`),
+   invokes `cancel()` with real `runtime_instance_id`, and records `failed`
+   (confirmed stopped, managed Session retained) vs `unknown`
+   (`possible_external_side_effect = true`, ambiguous).
+4. **Overlap `Queue` FIFO dequeue & `internal` fallback tick**:
+   `dequeue_scheduled_runs` promotes the oldest `scheduled` run for each idle
+   Timer in-place preserving `run_id` and `idempotency_key`.
+   `SchedulerRegistry::fire_internal_due` ticks when the bounded `internal`
+   fallback is active (with deterministic `Cron` next-due computation).
+5. **`launchd` `Once` local timezone & cleanup**: `LaunchdUserProvider`
+   renders `Once` `StartCalendarInterval` in host local wall-clock time
+   (with `--planned-slot` and `X-Nession-Schedule-Kind: once` marker), and
+   `AgentTimerStore::cleanup_consumed_once` removes consumed one-shot plists
+   (preserving `X-Nession-Managed-Timer` ownership checks).
