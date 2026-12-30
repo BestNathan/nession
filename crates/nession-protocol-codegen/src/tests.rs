@@ -516,3 +516,55 @@ fn unified_coding_agent_v5710_units_and_legacy_versions_coexist_in_schema() {
         }
     }
 }
+
+#[test]
+fn image_library_get_is_in_schema_and_legacy_image_units_are_marked_superseded() {
+    let doc = crate::schema::document(Some("server.image.library.get"));
+    let protocols = doc["protocols"].as_object().unwrap();
+    assert!(protocols.contains_key("server.image.library.get@v1"));
+    let defs: BTreeSet<&str> = doc["$defs"]
+        .as_object()
+        .expect("$defs is an object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let mut refs = BTreeSet::new();
+    collect_refs(&doc["protocols"], &mut refs);
+    for r in refs {
+        let name = r
+            .strip_prefix("#/$defs/")
+            .unwrap_or_else(|| panic!("server.image.library.get: `{r}` is not a local ref"));
+        assert!(
+            defs.contains(name),
+            "server.image.library.get: unresolved `{r}`"
+        );
+    }
+
+    let all = units();
+    for meta in crate::catalog::LEGACY_UNITS {
+        assert!(
+            all.iter()
+                .any(|u| u.id == meta.id && u.version == meta.version),
+            "legacy unit `{}@v{}` is absent from the catalog",
+            meta.id,
+            meta.version
+        );
+        assert!(
+            all.iter().any(|u| u.id == meta.superseded_by),
+            "replacement `{}` for legacy unit `{}` is absent from the catalog",
+            meta.superseded_by,
+            meta.id
+        );
+    }
+
+    let full = crate::schema::document(None);
+    for (legacy_key, replacement) in [
+        ("server.image.list@v1", "server.image.library.list"),
+        ("server.image.get@v1", "server.image.library.get"),
+    ] {
+        let entry = &full["protocols"][legacy_key];
+        assert_eq!(entry["legacy"], true, "{legacy_key} must be marked legacy");
+        assert_eq!(entry["superseded_by"], replacement);
+        assert!(entry["legacy_note"].is_string());
+    }
+}

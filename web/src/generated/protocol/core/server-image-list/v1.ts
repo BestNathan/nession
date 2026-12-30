@@ -4,12 +4,18 @@
 // `crates/nession-claude-code/src/protocol/` and `crates/nession-protocol/`.
 // This file is server.image.list / v1.
 
-/** The canonical protocol id. Not the wire type. */
+// Legacy: superseded by `server.image.library.list` — Superseded by server.image.library.list (#5791); retained only for legacy backward compatibility and not used by current Web, CLI, or MCP.
+
+/** The canonical protocol id. Not the wire type.
+ * @deprecated Superseded by `server.image.library.list`. Superseded by server.image.library.list (#5791); retained only for legacy backward compatibility and not used by current Web, CLI, or MCP.
+ */
 export const PROTOCOL = 'server.image.list';
 /** Every transport projection this contract travels as. */
 export const WIRES = ['server.image.list'] as const;
 /**
  * The only projection this contract travels as.
+ *
+ * @deprecated Superseded by `server.image.library.list`. Superseded by server.image.library.list (#5791); retained only for legacy backward compatibility and not used by current Web, CLI, or MCP.
  *
  * Absent, deliberately, on a contract served over more than one transport: it
  * has no single wire, and a caller that needs one has to say which it means.

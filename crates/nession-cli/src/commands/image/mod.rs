@@ -13,8 +13,8 @@ pub mod pull_status;
 
 use anyhow::{bail, Context, Result};
 use nession_protocol::contracts::image::v1::{
-    ClientAgentImageMountPayload, ClientAgentImageUnmountPayload, ImageGetPayload,
-    ImageListPayload, ImagePullResolvePayload, ImagePullSubmitPayload,
+    ClientAgentImageMountPayload, ClientAgentImageUnmountPayload, ImageLibraryGetPayload,
+    ImageLibraryListPayload, ImagePullResolvePayload, ImagePullSubmitPayload,
 };
 use nession_protocol::contracts::session::v1::{
     ClientSessionImageMountPayload, ClientSessionImageMountsPayload,
@@ -26,28 +26,68 @@ use crate::connection::connect;
 pub async fn list(server_url: &str, auth_token: &str, json_out: bool) -> Result<()> {
     let mut client = connect(server_url, auth_token).await?;
     let resp = client
-        .list_images(ImageListPayload {
+        .list_image_library(ImageLibraryListPayload {
             query: String::new(),
+            repository: String::new(),
             limit: 100,
             offset: 0,
         })
         .await
-        .context("server.image.list failed")?;
+        .context("server.image.library.list failed")?;
     client.close().await.ok();
     if json_out {
         println!("{}", serde_json::to_string_pretty(&resp)?);
+        if !resp.success {
+            bail!(
+                "{}",
+                resp.error
+                    .unwrap_or_else(|| "image library list failed".to_string())
+            );
+        }
         return Ok(());
     }
-    if resp.images.is_empty() {
+    if !resp.success {
+        bail!(
+            "{}",
+            resp.error
+                .unwrap_or_else(|| "image library list failed".to_string())
+        );
+    }
+    if resp.entries.is_empty() {
         println!("No images in Server catalog.");
         return Ok(());
     }
-    for img in &resp.images {
+    for entry in &resp.entries {
+        let digest = entry
+            .manifest_digest
+            .as_deref()
+            .or(entry.image.digest.as_deref())
+            .unwrap_or("-");
+        let repo = if entry.repository.is_empty() {
+            "-"
+        } else {
+            entry.repository.as_str()
+        };
+        let tags = if entry.tags.is_empty() {
+            entry.image.alias.as_deref().unwrap_or("-").to_string()
+        } else {
+            entry.tags.join(",")
+        };
+        let platform = entry.platform.as_deref().unwrap_or("-");
+        let image_kind = entry.image_kind.as_deref().unwrap_or("-");
+        let layer_digest = entry
+            .layers
+            .iter()
+            .find(|l| l.role == "layer")
+            .map(|l| l.digest.as_str())
+            .unwrap_or("-");
         println!(
-            "{}  {}  {} bytes",
-            img.digest.as_deref().unwrap_or("-"),
-            img.alias.as_deref().unwrap_or("-"),
-            img.size_bytes
+            "{digest}  repo={repo}  tags={tags}  platform={platform}  kind={image_kind}  \
+             size_bytes={}  layers={}  layer={layer_digest}  created_at={}  origin_ref={}",
+            entry.image.size_bytes,
+            entry.layers.len(),
+            entry.image.created_at,
+            entry.origin_ref.as_deref().unwrap_or("-"),
         );
     }
     Ok(())
@@ -60,28 +100,61 @@ pub async fn inspect(
     json_out: bool,
 ) -> Result<()> {
     let mut client = connect(server_url, auth_token).await?;
-    let (digest, alias) = if image_ref.starts_with("sha256:") {
-        (Some(image_ref.clone()), None)
-    } else {
-        (None, Some(image_ref.clone()))
-    };
     let resp = client
-        .get_image(ImageGetPayload { digest, alias })
+        .get_image_library(ImageLibraryGetPayload {
+            reference: image_ref.clone(),
+            repository: None,
+        })
         .await
-        .context("server.image.get failed")?;
+        .context("server.image.library.get failed")?;
     client.close().await.ok();
     if json_out {
         println!("{}", serde_json::to_string_pretty(&resp)?);
+        if !resp.success {
+            bail!(
+                "image '{}' not found{}",
+                image_ref,
+                resp.error.map(|e| format!(": {e}")).unwrap_or_default()
+            );
+        }
         return Ok(());
     }
-    match resp.image {
-        Some(img) => {
-            println!("Digest:   {}", img.digest.as_deref().unwrap_or("-"));
-            if let Some(alias) = img.alias {
-                println!("Alias:    {alias}");
+    match resp.entry {
+        Some(entry) => {
+            let manifest_digest = entry
+                .manifest_digest
+                .as_deref()
+                .or(entry.image.digest.as_deref())
+                .unwrap_or("-");
+            println!("Manifest Digest: {manifest_digest}");
+            if !entry.repository.is_empty() {
+                println!("Repository:      {}", entry.repository);
             }
-            println!("Size:     {} bytes", img.size_bytes);
-            println!("Created:  {}", img.created_at);
+            if !entry.tags.is_empty() {
+                println!("Tags:            {}", entry.tags.join(", "));
+            } else if let Some(alias) = entry.image.alias.as_deref() {
+                println!("Alias:           {alias}");
+            }
+            if let Some(platform) = entry.platform.as_deref() {
+                println!("Platform:        {platform}");
+            }
+            if let Some(kind) = entry.image_kind.as_deref() {
+                println!("Image Kind:      {kind}");
+            }
+            println!("Size:            {} bytes", entry.image.size_bytes);
+            if let Some(origin_ref) = entry.origin_ref.as_deref() {
+                println!("Origin Ref:      {origin_ref}");
+            }
+            println!("Created:         {}", entry.image.created_at);
+            if !entry.layers.is_empty() {
+                println!("Layers:          {}", entry.layers.len());
+                for layer in &entry.layers {
+                    println!(
+                        "  - role={}  digest={}  size_bytes={}  media_type={}",
+                        layer.role, layer.digest, layer.size_bytes, layer.media_type
+                    );
+                }
+            }
         }
         None => {
             bail!(

@@ -376,22 +376,24 @@ impl ClusterBackend for ServerClusterBackend {
         .await
     }
 
-    async fn image_list(
+    async fn image_library_list(
         &self,
-        payload: nession_protocol::contracts::image::v1::ImageListPayload,
-    ) -> Result<nession_protocol::contracts::image::v1::ImageListResponsePayload, ToolError> {
+        payload: nession_protocol::contracts::image::v1::ImageLibraryListPayload,
+    ) -> Result<nession_protocol::contracts::image::v1::ImageLibraryListResponsePayload, ToolError>
+    {
         let payload =
             serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
-        dispatch_typed(self.handler.clone(), "server.image.list", payload).await
+        dispatch_typed(self.handler.clone(), "server.image.library.list", payload).await
     }
 
-    async fn image_get(
+    async fn image_library_get(
         &self,
-        payload: nession_protocol::contracts::image::v1::ImageGetPayload,
-    ) -> Result<nession_protocol::contracts::image::v1::ImageGetResponsePayload, ToolError> {
+        payload: nession_protocol::contracts::image::v1::ImageLibraryGetPayload,
+    ) -> Result<nession_protocol::contracts::image::v1::ImageLibraryGetResponsePayload, ToolError>
+    {
         let payload =
             serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
-        dispatch_typed(self.handler.clone(), "server.image.get", payload).await
+        dispatch_typed(self.handler.clone(), "server.image.library.get", payload).await
     }
 
     async fn image_pull_resolve(

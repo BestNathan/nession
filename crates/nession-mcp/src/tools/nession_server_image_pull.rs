@@ -35,13 +35,17 @@ struct Arguments {
     request_id: Option<String>,
 }
 
-/// Typed summary of an OCI pull operation (#4930).
+/// Typed summary of an OCI pull operation (#4930, #5791).
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct PullOperationSummary {
     /// Stable pull operation identifier.
     pub operation_id: String,
     /// Original external OCI reference.
     pub reference: String,
+    /// Target local Server Catalog repository.
+    pub local_repository: String,
+    /// Target local Server Catalog tag.
+    pub local_tag: String,
     /// Current pull lifecycle phase.
     pub phase: String,
     /// Bytes downloaded so far.
@@ -52,6 +56,9 @@ pub struct PullOperationSummary {
     /// Resolved immutable manifest digest once published.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manifest_digest: Option<String>,
+    /// Primary EROFS layer digest once resolved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer_digest: Option<String>,
     /// Target Linux platform string.
     pub platform: String,
     /// Whether the artifact was already cached in the Server store.
@@ -66,10 +73,13 @@ impl From<ImagePullOperation> for PullOperationSummary {
         Self {
             operation_id: op.operation_id,
             reference: op.reference,
+            local_repository: op.local_repository,
+            local_tag: op.local_tag,
             phase: format!("{:?}", op.phase).to_lowercase(),
             bytes_downloaded: op.bytes_downloaded,
             total_bytes: op.total_bytes,
             manifest_digest: op.manifest_digest,
+            layer_digest: op.layer_digest,
             platform: op.platform,
             already_present: op.already_present,
             error: op.error,

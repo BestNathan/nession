@@ -44,6 +44,8 @@ The baseline catalog has nineteen Tools:
 | Server | `nession_server_session_env_binding_get` | `server.session.env.binding.get` (desired + observed state) |
 | Server | `nession_server_session_env_binding_set` | `server.session.env.binding.set` (whole ordered replacement, revision CAS) |
 | Server | `nession_server_session_env_binding_reapply` | `server.session.env.binding.reapply` (re-resolve at a new revision) |
+| Server | `nession_server_image_list` | `server.image.library.list` / `server.image.library.get` (canonical catalog read model across Web, CLI, and MCP; legacy `server.image.list`/`get` are superseded, #5791) |
+| Server | `nession_server_image_pull` | `server.image.pull.{resolve,submit,get}` (reports `local_repository`, `local_tag`, `layer_digest`, and `manifest_digest`, #4930, #5791) |
 | Agent | `nession_agent_list_sessions` | the named Agent's live Session state |
 | Agent | `nession_agent_kill_session` | `agent.session.kill` on the named Agent, bound to the caller-observed instance |
 | Agent | `nession_agent_get_session_metadata` | Agent-owned Session work context (title/description/tags/revision + instance identity) |
@@ -299,6 +301,8 @@ its semantic backend use:
 | Server Project Session create | `ProjectSessionCreatedOutput` | Tool module |
 | Server ENV | `ClientEnvListResponsePayload` / `ClientEnvGetResponsePayload` / `ClientEnvWriteResponsePayload` / `ClientEnvDeleteResponsePayload` | Protocol contract |
 | Server Session ENV binding | `ClientSessionEnvBindingResponsePayload` | Protocol contract |
+| Server image library list/inspect | `ImageCatalogOutput` + `ImageCatalogEntry` + `ImageCatalogLayer` | Tool module (backed by `server.image.library.list` / `server.image.library.get`, #5791) |
+| Server OCI image pull | `ImagePullOutput` + `PullOperationSummary` | Tool module (includes `local_repository`, `local_tag`, `layer_digest`, `manifest_digest`, #5791) |
 | Agent Session kill | `SessionKillResponse` | Protocol contract |
 | Agent Session list | `SessionListOutput` + `SessionSummary` | Tool module |
 | Agent Session create | `SessionCreatedOutput` | Tool module |
