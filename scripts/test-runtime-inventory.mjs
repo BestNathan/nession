@@ -16,11 +16,14 @@
 // `e2e/acceptance/cases`, `web/src/**/*.test.*`, and `scripts/**` selftests.
 
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const OUTPUT = 'docs/engineering/test-runtime-inventory.json';
@@ -33,6 +36,7 @@ const OWNER_FILES = new Set([
   'scripts/test-runtime.sh',
   'scripts/tmux-run-socket.sh',
   'scripts/check-test-isolation.sh',
+  'scripts/check-test-isolation.mjs',
   'e2e/runner/runtime/test-runtime.js',
   'e2e/runner/runtime/full-stack.js',
   'e2e/runtime.ts',
@@ -53,6 +57,8 @@ const RESOURCE_PATTERNS = [
   { kind: 'delete', re: /rmSync\(|remove_dir_all\(|remove_file\(/ },
   { kind: 'process-spawn', re: /Command::new\(|\bspawn\(|execFileSync\(/ },
 ];
+
+const ANY_RESOURCE_RE = new RegExp(RESOURCE_PATTERNS.map((p) => '(?:' + p.re.source + ')').join('|'));
 
 function walk(dir, predicate, out = []) {
   if (!fs.existsSync(dir)) return out;
@@ -172,17 +178,24 @@ function collect(root = ROOT) {
   for (const full of rustFiles.sort()) {
     const file = rel(full, root);
     if (PROBE_RE.test(file)) continue;
-    const lines = readLines(full);
+    const raw = fs.readFileSync(full, 'utf8');
+    let lines;
     let start = 1;
     if (!file.includes('/tests/')) {
+      if (!raw.includes('#[cfg(test)]')) continue;
+      lines = raw.replace(/\r\n?/g, '\n').split('\n');
       const found = testStart(lines);
       if (found === null) continue;
       start = found;
+    } else {
+      lines = raw.replace(/\r\n?/g, '\n').split('\n');
     }
     entries.push(entryRow(file, 'scripts/test-runtime.sh', 'harness-owned-context', { line: start }));
+    if (!ANY_RESOURCE_RE.test(raw)) continue;
     for (let i = start - 1; i < lines.length; i += 1) {
       const line = lines[i];
       if (/^\s*(#|\/\/|\/\*|\*)/.test(line)) continue;
+      if (!ANY_RESOURCE_RE.test(line)) continue;
       for (const pattern of RESOURCE_PATTERNS) {
         if (!pattern.re.test(line)) continue;
         const disposition = dispositionOf(file, line, pattern.kind, { caseOwned: false });
@@ -224,11 +237,15 @@ function collect(root = ROOT) {
   // Scan the E2E and tooling entries too; Rust references were collected above.
   for (const entry of entries.filter((item) => !item.file.startsWith('crates/'))) {
     if (!/\.(ts|tsx|js|mjs|cjs|sh)$/.test(entry.file)) continue;
-    const lines = readLines(path.join(root, entry.file));
-    const caseOwned = /makeRoot|createRunRoot|mkdtemp|tmpdir|freePort|allocateLoopbackPort|mktemp|installEnv/.test(lines.join('\n'));
+    const raw = fs.readFileSync(path.join(root, entry.file), 'utf8');
+    if (!ANY_RESOURCE_RE.test(raw)) continue;
+    const normalized = raw.replace(/\r\n?/g, '\n');
+    const caseOwned = /makeRoot|createRunRoot|mkdtemp|tmpdir|freePort|allocateLoopbackPort|mktemp|installEnv/.test(normalized);
+    const lines = normalized.split('\n');
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];
       if (/^\s*(\/\/|\/\*|\*)/.test(line)) continue;
+      if (!ANY_RESOURCE_RE.test(line)) continue;
       for (const pattern of RESOURCE_PATTERNS) {
         if (!pattern.re.test(line)) continue;
         const disposition = dispositionOf(entry.file, line, pattern.kind, { caseOwned });
@@ -489,136 +506,178 @@ function fixtureRepo() {
   return { root, base };
 }
 
-function selfTest() {
-  // 1. An authored commit with a current catalog passes.
-  {
-    const { root } = fixtureRepo();
-    try {
-      const run = fixtureRun(root, ['--check']);
-      assert.equal(run.status, 0, 'authored commit with current inventory must pass: ' + run.output);
-    } finally {
-      fs.rmSync(root, { recursive: true, force: true });
-    }
-  }
+async function fixtureGitAsync(root, args) {
+  const { stdout } = await execFileAsync('git', ['-C', root, ...args], {
+    encoding: 'utf8',
+    env: fixtureEnv(),
+  });
+  return stdout.trim();
+}
 
-  // 2. A single-parent authored commit with an un-regenerated reference fails.
-  {
-    const { root, base } = fixtureRepo();
-    try {
-      fixtureGit(root, ['checkout', '-q', base]);
-      fixtureWriteCase(root, 'stale');
-      fixtureCommit(root, 'stale authored commit');
-      const run = fixtureRun(root, ['--check']);
-      assert.equal(run.status, 1, 'stale authored commit must fail');
-      assert.match(run.output, /stale/);
-    } finally {
-      fs.rmSync(root, { recursive: true, force: true });
-    }
-  }
+async function fixtureCommitAsync(root, message) {
+  await fixtureGitAsync(root, ['add', '-A']);
+  await fixtureGitAsync(root, ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid',
+    'commit', '-q', '-m', message]);
+  return fixtureGitAsync(root, ['rev-parse', 'HEAD']);
+}
 
-  // 3. A two-parent integration head whose catalog is current for the owning
-  //    parent passes; the other parent's classified reference may be new.
-  {
-    const { root, base } = fixtureRepo();
-    try {
-      fixtureGit(root, ['checkout', '-q', '-b', 'stage-side', base]);
-      fixtureWriteCase(root, 'stage');
-      fixtureRun(root);
-      fixtureCommit(root, 'stage inventory');
-      fixtureGit(root, ['checkout', '-q', '-b', 'main-side', base]);
-      fixtureWriteCase(root, 'main');
-      fixtureCommit(root, 'main reference');
-      fixtureGit(root, ['checkout', '-q', 'stage-side']);
-      fixtureGit(root, ['merge', '-q', '--no-ff', 'main-side', '-m', 'integration']);
-      const run = fixtureRun(root, ['--check']);
-      assert.equal(run.status, 0, 'merge head current for its owner parent must pass: ' + run.output);
-      assert.match(run.output, /current for owner parent/);
-    } finally {
-      fs.rmSync(root, { recursive: true, force: true });
-    }
-  }
+function fixtureRunAsync(root, args = []) {
+  return new Promise((resolve) => {
+    let output = '';
+    const child = spawn(process.execPath,
+      [path.join(root, 'scripts', 'test-runtime-inventory.mjs'), ...args],
+      { cwd: root, env: fixtureEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
+    child.stdout.on('data', (chunk) => { output += chunk; });
+    child.stderr.on('data', (chunk) => { output += chunk; });
+    child.on('error', (err) => resolve({ status: 1, output: output + err.message }));
+    child.on('close', (code) => resolve({ status: typeof code === 'number' ? code : 1, output }));
+  });
+}
 
-  // 4. The composed tree must still have zero unresolved references even when
-  //    the committed catalog is current for an owner parent.
-  {
-    const { root, base } = fixtureRepo();
-    try {
-      fixtureGit(root, ['checkout', '-q', '-b', 'stage-side', base]);
-      fixtureWriteCase(root, 'stage');
-      fixtureRun(root);
-      fixtureCommit(root, 'stage inventory');
-      fixtureGit(root, ['checkout', '-q', '-b', 'main-side', base]);
-      fixtureWriteUnresolvedRust(root);
-      fixtureCommit(root, 'unresolved reference');
-      fixtureGit(root, ['checkout', '-q', 'stage-side']);
-      fixtureGit(root, ['merge', '-q', '--no-ff', 'main-side', '-m', 'integration']);
-      const run = fixtureRun(root, ['--check']);
-      assert.equal(run.status, 1, 'a composed unresolved reference must fail');
-      assert.match(run.output, /unresolved reference/);
-    } finally {
-      fs.rmSync(root, { recursive: true, force: true });
-    }
-  }
+function cloneFixtureRepo(templateDir) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nession-inventory-selftest.'));
+  fs.cpSync(templateDir, root, { recursive: true });
+  return root;
+}
 
-  // 5. A tampered merge head fails closed.
-  {
-    const { root, base } = fixtureRepo();
-    try {
-      fixtureGit(root, ['checkout', '-q', '-b', 'stage-side', base]);
-      fixtureWriteCase(root, 'stage');
-      fixtureRun(root);
-      fixtureCommit(root, 'stage inventory');
-      fixtureGit(root, ['checkout', '-q', '-b', 'main-side', base]);
-      fixtureWriteCase(root, 'main');
-      fixtureCommit(root, 'main reference');
-      fixtureGit(root, ['checkout', '-q', 'stage-side']);
-      fixtureGit(root, ['merge', '-q', '--no-ff', 'main-side', '-m', 'integration']);
-      fs.appendFileSync(path.join(root, OUTPUT), '\n');
-      fixtureGit(root, ['add', '-A']);
-      fixtureGit(root, ['commit', '--amend', '-q', '--no-edit']);
-      const run = fixtureRun(root, ['--check']);
-      assert.equal(run.status, 1, 'a tampered merge head must fail closed');
-      assert.match(run.output, /stale/);
-    } finally {
-      fs.rmSync(root, { recursive: true, force: true });
-    }
-  }
+async function selfTest() {
+  const template = fixtureRepo();
+  try {
+    const base = template.base;
+    await Promise.all([
+      // 1. An authored commit with a current catalog passes.
+      (async () => {
+        const root = cloneFixtureRepo(template.root);
+        try {
+          const run = await fixtureRunAsync(root, ['--check']);
+          assert.equal(run.status, 0, 'authored commit with current inventory must pass: ' + run.output);
+        } finally {
+          fs.rmSync(root, { recursive: true, force: true });
+        }
+      })(),
 
-  // 6. A merge head whose parents both regenerated their own catalog passes
-  //    when the textual merge carries the composed tree's exact catalog body
-  //    and only the derived summary counters stay at a parent's value.
-  {
-    const { root } = fixtureRepo();
-    try {
-      // Base rows keep each side's addition in a distinct region so the pure
-      // two-parent composition merges cleanly, exactly like the real sync head.
-      for (const name of ['b', 'd', 'f', 'h']) fixtureWriteCase(root, name);
-      fixtureRun(root);
-      const base = fixtureCommit(root, 'base catalog');
-      fixtureGit(root, ['checkout', '-q', '-b', 'stage-side', base]);
-      fixtureWriteCase(root, 'c');
-      fixtureRun(root);
-      fixtureCommit(root, 'stage inventory');
-      fixtureGit(root, ['checkout', '-q', '-b', 'main-side', base]);
-      fixtureWriteCase(root, 'g');
-      fixtureRun(root);
-      fixtureCommit(root, 'main inventory');
-      fixtureGit(root, ['checkout', '-q', 'stage-side']);
-      fixtureGit(root, ['merge', '-q', '--no-ff', 'main-side', '-m', 'integration']);
-      const run = fixtureRun(root, ['--check']);
-      assert.equal(run.status, 0, 'a composed-tree current catalog must pass: ' + run.output);
-      assert.match(run.output, /composed tree/);
-    } finally {
-      fs.rmSync(root, { recursive: true, force: true });
-    }
+      // 2. A single-parent authored commit with an un-regenerated reference fails.
+      (async () => {
+        const root = cloneFixtureRepo(template.root);
+        try {
+          await fixtureGitAsync(root, ['checkout', '-q', base]);
+          fixtureWriteCase(root, 'stale');
+          await fixtureCommitAsync(root, 'stale authored commit');
+          const run = await fixtureRunAsync(root, ['--check']);
+          assert.equal(run.status, 1, 'stale authored commit must fail');
+          assert.match(run.output, /stale/);
+        } finally {
+          fs.rmSync(root, { recursive: true, force: true });
+        }
+      })(),
+
+      // 3. A two-parent integration head whose catalog is current for the owning
+      //    parent passes; the other parent's classified reference may be new.
+      (async () => {
+        const root = cloneFixtureRepo(template.root);
+        try {
+          await fixtureGitAsync(root, ['checkout', '-q', '-b', 'stage-side', base]);
+          fixtureWriteCase(root, 'stage');
+          await fixtureRunAsync(root);
+          await fixtureCommitAsync(root, 'stage inventory');
+          await fixtureGitAsync(root, ['checkout', '-q', '-b', 'main-side', base]);
+          fixtureWriteCase(root, 'main');
+          await fixtureCommitAsync(root, 'main reference');
+          await fixtureGitAsync(root, ['checkout', '-q', 'stage-side']);
+          await fixtureGitAsync(root, ['merge', '-q', '--no-ff', 'main-side', '-m', 'integration']);
+          const run = await fixtureRunAsync(root, ['--check']);
+          assert.equal(run.status, 0, 'merge head current for its owner parent must pass: ' + run.output);
+          assert.match(run.output, /current for owner parent/);
+        } finally {
+          fs.rmSync(root, { recursive: true, force: true });
+        }
+      })(),
+
+      // 4. The composed tree must still have zero unresolved references even when
+      //    the committed catalog is current for an owner parent.
+      (async () => {
+        const root = cloneFixtureRepo(template.root);
+        try {
+          await fixtureGitAsync(root, ['checkout', '-q', '-b', 'stage-side', base]);
+          fixtureWriteCase(root, 'stage');
+          await fixtureRunAsync(root);
+          await fixtureCommitAsync(root, 'stage inventory');
+          await fixtureGitAsync(root, ['checkout', '-q', '-b', 'main-side', base]);
+          fixtureWriteUnresolvedRust(root);
+          await fixtureCommitAsync(root, 'unresolved reference');
+          await fixtureGitAsync(root, ['checkout', '-q', 'stage-side']);
+          await fixtureGitAsync(root, ['merge', '-q', '--no-ff', 'main-side', '-m', 'integration']);
+          const run = await fixtureRunAsync(root, ['--check']);
+          assert.equal(run.status, 1, 'a composed unresolved reference must fail');
+          assert.match(run.output, /unresolved reference/);
+        } finally {
+          fs.rmSync(root, { recursive: true, force: true });
+        }
+      })(),
+
+      // 5. A tampered merge head fails closed.
+      (async () => {
+        const root = cloneFixtureRepo(template.root);
+        try {
+          await fixtureGitAsync(root, ['checkout', '-q', '-b', 'stage-side', base]);
+          fixtureWriteCase(root, 'stage');
+          await fixtureRunAsync(root);
+          await fixtureCommitAsync(root, 'stage inventory');
+          await fixtureGitAsync(root, ['checkout', '-q', '-b', 'main-side', base]);
+          fixtureWriteCase(root, 'main');
+          await fixtureCommitAsync(root, 'main reference');
+          await fixtureGitAsync(root, ['checkout', '-q', 'stage-side']);
+          await fixtureGitAsync(root, ['merge', '-q', '--no-ff', 'main-side', '-m', 'integration']);
+          fs.appendFileSync(path.join(root, OUTPUT), '\n');
+          await fixtureGitAsync(root, ['add', '-A']);
+          await fixtureGitAsync(root, ['commit', '--amend', '-q', '--no-edit']);
+          const run = await fixtureRunAsync(root, ['--check']);
+          assert.equal(run.status, 1, 'a tampered merge head must fail closed');
+          assert.match(run.output, /stale/);
+        } finally {
+          fs.rmSync(root, { recursive: true, force: true });
+        }
+      })(),
+
+      // 6. A merge head whose parents both regenerated their own catalog passes
+      //    when the textual merge carries the composed tree's exact catalog body
+      //    and only the derived summary counters stay at a parent's value.
+      (async () => {
+        const root = cloneFixtureRepo(template.root);
+        try {
+          // Base rows keep each side's addition in a distinct region so the pure
+          // two-parent composition merges cleanly, exactly like the real sync head.
+          for (const name of ['b', 'd', 'f', 'h']) fixtureWriteCase(root, name);
+          await fixtureRunAsync(root);
+          const mergedBase = await fixtureCommitAsync(root, 'base catalog');
+          await fixtureGitAsync(root, ['checkout', '-q', '-b', 'stage-side', mergedBase]);
+          fixtureWriteCase(root, 'c');
+          await fixtureRunAsync(root);
+          await fixtureCommitAsync(root, 'stage inventory');
+          await fixtureGitAsync(root, ['checkout', '-q', '-b', 'main-side', mergedBase]);
+          fixtureWriteCase(root, 'g');
+          await fixtureRunAsync(root);
+          await fixtureCommitAsync(root, 'main inventory');
+          await fixtureGitAsync(root, ['checkout', '-q', 'stage-side']);
+          await fixtureGitAsync(root, ['merge', '-q', '--no-ff', 'main-side', '-m', 'integration']);
+          const run = await fixtureRunAsync(root, ['--check']);
+          assert.equal(run.status, 0, 'a composed-tree current catalog must pass: ' + run.output);
+          assert.match(run.output, /composed tree/);
+        } finally {
+          fs.rmSync(root, { recursive: true, force: true });
+        }
+      })(),
+    ]);
+  } finally {
+    fs.rmSync(template.root, { recursive: true, force: true });
   }
 
   console.log('[test-runtime-inventory] merge-head contract self-test: 6 fixtures passed');
 }
 
-function main() {
+async function main() {
   if (process.argv.includes('--self-test')) {
-    selfTest();
+    await selfTest();
     return;
   }
   if (process.argv.includes('--check')) {
