@@ -24,7 +24,9 @@ use nession_protocol::contracts::sandbox::v1::{
 use nession_protocol::contracts::session::v1::{ManagedImageGrant, ManagedImageRole};
 use std::path::{Path, PathBuf};
 
-use crate::erofs_cache::{resolve_grant_image, ErofsCache, ResolvedManifestBinding};
+use crate::erofs_cache::{
+    resolve_grant_image, ErofsCache, ResolvedManifestBinding, ServerHttpOrigin,
+};
 
 /// The sandbox path the initial Pane starts in. The composed root exposes the
 /// Project image and writable overlay here; the host has no such directory.
@@ -55,31 +57,6 @@ pub struct PreparedManagedSession {
     pub manifests: Vec<ResolvedManifestBinding>,
 }
 
-/// Derive the blob HTTP origin from the Agent's configured Server URL.
-///
-/// The Server states an authorized route, never a URL: the Agent is the side
-/// that knows how it reaches its Server (`ws://`/`wss://`), so the scheme and
-/// origin come from here and the path comes from the grant.
-pub(crate) fn blob_origin(server_url: &str) -> Result<String> {
-    let url = reqwest::Url::parse(server_url)
-        .with_context(|| format!("the Agent's server_url '{server_url}' is not a URL"))?;
-    let scheme = match url.scheme() {
-        "ws" => "http",
-        "wss" => "https",
-        other => anyhow::bail!(
-            "the Agent's server_url uses unsupported scheme '{other}'; Managed creation needs ws or wss"
-        ),
-    };
-    let host = url
-        .host_str()
-        .ok_or_else(|| anyhow::anyhow!("the Agent's server_url has no host"))?;
-    let port = url
-        .port()
-        .map(|port| format!(":{port}"))
-        .unwrap_or_default();
-    Ok(format!("{scheme}://{host}{port}"))
-}
-
 /// Prepare one Managed Session's cache and composition.
 pub async fn prepare(
     cache: &ErofsCache,
@@ -88,7 +65,7 @@ pub async fn prepare(
     server_auth_token: &str,
     state_dir: &Path,
 ) -> Result<PreparedManagedSession> {
-    let origin = blob_origin(server_url)?;
+    let origin = ServerHttpOrigin::from_server_url(server_url)?;
 
     // Validate the grant set before touching the cache or the filesystem.
     let mut base: Option<&ManagedImageGrant> = None;

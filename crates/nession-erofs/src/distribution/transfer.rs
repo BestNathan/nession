@@ -79,8 +79,12 @@ pub struct TransferEngine {
 
 impl TransferEngine {
     pub fn new() -> Result<Self> {
+        Self::with_root_ca_bundle(None)
+    }
+
+    pub fn with_root_ca_bundle(ca_bundle_path: Option<&Path>) -> Result<Self> {
         Ok(Self {
-            http: TransferClient::new()?,
+            http: TransferClient::with_root_ca_bundle(ca_bundle_path)?,
             locks: Mutex::new(HashMap::new()),
         })
     }
