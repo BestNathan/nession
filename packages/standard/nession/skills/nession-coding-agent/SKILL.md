@@ -50,6 +50,19 @@ Read provider-specific Skills only when operating genuine provider differences:
    verified Session incarnation, runtime instance, provider, and conversation.
    Handle `unsupported` directly if the active provider adapter cannot perform
    an operation.
+4b. **Inspect and respond to permissions**:
+   - Call `nession_coding_agent_permissions` (read-only) with `agent_id` and
+     `session` to inspect pending canonical requests, safe redacted parameter
+     previews, exact provider `choice_id`s, `revision`, `outcome`, and
+     `read_only_fallback`.
+   - Call `nession_coding_agent_permission_respond` only with explicit operator
+     authorization, supplying the exact `expected_session_instance_id`,
+     `provider_id`, `permission_ref`, `expected_revision`, `choice_id`, and a
+     stable `operation_request_id`.
+   - Never treat notification acknowledgement or read-only inspection as
+     approval. Never fall back to raw terminal writes from MCP.
+   - If the outcome is `indeterminate` / `unknown`, do NOT resend blindly;
+     reconcile with `nession_coding_agent_permissions` and status read-back.
 5. **Verify by read-back**:
    - `input_dispatched` reports delivery only, not completion.
    - Read provider evidence through `nession_coding_agent_get_conversation` to
@@ -104,8 +117,9 @@ Read provider-specific Skills only when operating genuine provider differences:
   Session incarnation; never treat it as live mutation authority.
 - For manual AGY TUIs running under a shared `agy server`, hooks lack verified
   per-client attribution and stay fenced (`shared_server_hook_crosstalk_fenced`).
-  Use `agy --no-server` for isolated manual hook binding or managed
-  `nession_coding_agent_enter` (ACP) for full native control.
+  Use `agy --no-server` for isolated manual hook binding, or programmatic
+  `nession_coding_agent_enter` (defaults to Managed PTY for AGY; pass
+  `control_transport = "native_acp"` for explicit headless ACP).
 
 ## Codex provider notes
 
