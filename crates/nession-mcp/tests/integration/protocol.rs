@@ -565,6 +565,9 @@ impl NodeBackend for Recorder {
             "completeness": "complete",
             "physical_mounts": [],
             "bindings": [],
+            "mount_runtime_ready": false,
+            "mount_runtime_reason": "erofsfuse is not executable",
+            "mount_runtime_missing": ["erofsfuse"],
             "corrupted_state_count": 0,
             "error": null
         }))
@@ -1412,6 +1415,14 @@ async fn every_successful_tool_call_returns_declared_structured_content() {
                 structured.contains_key(key),
                 "{name} omitted declared required field `{key}`"
             );
+        }
+        if name == "nession_agent_mounts" {
+            assert_eq!(structured["mount_runtime_ready"], json!(false));
+            assert_eq!(
+                structured["mount_runtime_reason"],
+                json!("erofsfuse is not executable")
+            );
+            assert_eq!(structured["mount_runtime_missing"], json!(["erofsfuse"]));
         }
     }
 }

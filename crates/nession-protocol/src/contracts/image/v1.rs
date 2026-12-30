@@ -2214,6 +2214,18 @@ pub struct AgentImageMountsResponse {
     pub bindings: Vec<AgentImageBindingView>,
     #[serde(default)]
     pub physical_mounts: Vec<AgentPhysicalMountView>,
+    // Whether this Agent host can currently create physical EROFS FUSE mounts
+    // as observed by the canonical `nession_erofs::mount::probe()` owner (#5789).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mount_runtime_ready: Option<bool>,
+    // Human-readable reason explaining why physical EROFS mounts are unavailable.
+    // Absent when `mount_runtime_ready == Some(true)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mount_runtime_reason: Option<String>,
+    // Exact missing or unusable host prerequisites (e.g. `["erofsfuse"]`,
+    // `["fusermount3"]`, `["/dev/fuse"]`) when `mount_runtime_ready == Some(false)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mount_runtime_missing: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

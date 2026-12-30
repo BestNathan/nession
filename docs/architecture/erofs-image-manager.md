@@ -508,6 +508,16 @@ is required.
   paths (#3178) and its self-test exercises those three failure states. The
   Server image carries `mkfs.erofs` and `fsck.erofs`; the Agent carries
   `erofsfuse`.
+- **Native Linux Agent host prerequisite (`#5789`)**: Ubuntu 22.04 and Debian
+  12 distro `erofs-utils` packages omit `erofsfuse`. Per owner decision
+  (`1=B`), native Nession GitHub Release archives do **not** bundle third-party
+  `erofsfuse` binaries and keep FUSE mount failures fail-closed. Operators on
+  native Linux hosts should build and install the pinned binary using
+  `deploy/build-erofs-utils.sh` and verify readiness via
+  `nession agent doctor` (or `nession agent mounts` / `nession_agent_mounts`,
+  which surface `mount_runtime_ready`, `mount_runtime_reason`, and
+  `mount_runtime_missing` from `nession_erofs::mount::probe()`). Missing
+  `erofsfuse` warns at Agent startup without blocking non-mount tmux Sessions.
 - Git with normal HTTPS support; no credential is required for a public source.
 - Enough disk for one snapshot plus its image per concurrent build; the build
   root is durable execution state, not scratch.

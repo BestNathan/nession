@@ -386,7 +386,7 @@ pub enum AgentAction {
         #[arg(long)]
         pid_file: Option<String>,
     },
-    /// Diagnose Agent MCP configuration and Server manifest registration (read-only)
+    /// Diagnose Agent MCP configuration, Server manifest registration, and host EROFS/FUSE/cache readiness (read-only)
     Doctor {
         /// Path to PID file
         #[arg(long)]
