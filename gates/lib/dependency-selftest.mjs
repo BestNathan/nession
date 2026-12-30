@@ -131,7 +131,7 @@ test('removing actual embedded, imported, package or negative-fixture inputs is 
   }
 });
 
-test('test-isolation-selftest registers only its owner files while test-isolation retains full coverage', () => {
+test('test-isolation-selftest preserves declared inputs and covers its owner files while test-isolation retains full coverage', () => {
   const selftest = gate('test-isolation-selftest');
   assert.equal(selftest.mode, 'strict');
   registered(selftest, [
@@ -142,14 +142,19 @@ test('test-isolation-selftest registers only its owner files while test-isolatio
     'scripts/sweep-test-sessions.sh',
     'scripts/test-runtime-inventory.mjs',
     'e2e/acceptance/shared/control-mode-cases.cjs',
-  ]);
-  for (const excluded of [
-    'crates/nession-cli/src/main.rs',
-    'web/src/App.tsx',
     'docs/engineering/test-runtime-inventory.json',
+  ]);
+  for (const declared of [
+    'crates/**',
+    'scripts/**',
+    'e2e/**',
+    '.github/**',
+    'web/src/**',
+    'docs/engineering/test-runtime-inventory.json',
+    'scripts/check-test-isolation.mjs',
   ]) {
-    assert.ok(!selftest.inputs.some(pattern => matchesPattern(pattern, excluded)),
-      'test-isolation-selftest must exclude ' + excluded);
+    assert.ok(selftest.inputs.includes(declared),
+      'test-isolation-selftest must preserve declared input ' + declared);
   }
   const checker = gate('test-isolation');
   assert.equal(checker.mode, 'strict');
@@ -168,8 +173,7 @@ test('strict Gates retain audited positive targets and exclude unrelated reposit
     ['rust-format rust-clippy rust-test-unit rust-test-integration rust-coverage rust-test-route-contract', 'crates/nession-cli/src/main.rs'],
     ['web-eslint web-typecheck web-test-unit web-test-integration web-coverage', 'web/src/platform/terminal-runtime/DeviceProfile.ts'],
     ['design-system-fast design-system-full design-token-boundary-selftest', 'web/eslint-plugin-nession/index.js'],
-    ['test-isolation', 'docs/engineering/test-runtime-inventory.json'],
-    ['test-isolation-selftest', 'scripts/check-test-isolation.sh'],
+    ['test-isolation test-isolation-selftest', 'docs/engineering/test-runtime-inventory.json'],
     ['tmux-socket-isolation tmux-socket-isolation-selftest', 'justfile'],
     ['protocol-integrity protocol-json-contract', 'web/src/generated/protocol/claude-code/conversations/v1.ts'],
     ['protocol-codegen-drift', 'crates/nession-protocol-codegen/src/lib.rs'],
