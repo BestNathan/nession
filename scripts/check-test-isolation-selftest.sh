@@ -4,14 +4,43 @@
 # A gate that silently stops detecting is worse than no gate.
 set -uo pipefail
 
-# Keep the inventory check out of each probe run; the selftest runs it once at
-# the end against the committed inventory.
-export NSESSION_TEST_ISOLATION_SELFTEST=1
+# Keep all static violation probes inside an isolated temporary root so the
+# selftest never writes into or rescans the live repository working tree.
+PROBE_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/nession-isolation-selftest.XXXXXX")"
+HARNESS_TMP=""
+SWEEP_AGED=""
+SWEEP_FORGED=""
+SWEEP_FOREIGN=""
+INV_PID=""
+INV_OUT="$PROBE_ROOT/inventory-selftest.log"
+cleanup() {
+    if [[ -n ${INV_PID:-} ]]; then
+        kill "$INV_PID" >/dev/null 2>&1 || true
+        wait "$INV_PID" >/dev/null 2>&1 || true
+    fi
+    if [[ -n ${SWEEP_AGED:-} ]]; then
+        tmux -S "$SWEEP_AGED/tmux.sock" kill-server >/dev/null 2>&1 || true
+        rm -rf "$SWEEP_AGED" 2>/dev/null || true
+    fi
+    if [[ -n ${SWEEP_FOREIGN:-} ]]; then
+        tmux -S "$SWEEP_FOREIGN/tmux.sock" kill-server >/dev/null 2>&1 || true
+        rm -rf "$SWEEP_FOREIGN" 2>/dev/null || true
+    fi
+    [[ -n ${SWEEP_FORGED:-} ]] && rm -rf "$SWEEP_FORGED" 2>/dev/null || true
+    [[ -n ${HARNESS_TMP:-} ]] && rm -rf "$HARNESS_TMP" 2>/dev/null || true
+    [[ -n ${PROBE_ROOT:-} ]] && rm -rf "$PROBE_ROOT" 2>/dev/null || true
+}
+trap cleanup EXIT INT TERM
 
-TARGET="crates/nession-common/tests/zz_isolation_probe.rs"
-JS_TARGET="e2e/runner/zz_isolation_probe.mjs"
-E2E_TARGET="e2e/tests/browser/zz_isolation_probe.spec.ts"
-mkdir -p "$(dirname "$TARGET")" "$(dirname "$E2E_TARGET")"
+# Start the isolated merge-head contract self-test concurrently with the static
+# probes and harness checks so wall-clock time is bounded by the slower branch.
+node scripts/test-runtime-inventory.mjs --self-test >"$INV_OUT" 2>&1 &
+INV_PID=$!
+
+TARGET="$PROBE_ROOT/crates/nession-common/tests/zz_isolation_probe.rs"
+JS_TARGET="$PROBE_ROOT/e2e/runner/zz_isolation_probe.mjs"
+E2E_TARGET="$PROBE_ROOT/e2e/tests/browser/zz_isolation_probe.spec.ts"
+mkdir -p "$(dirname "$TARGET")" "$(dirname "$JS_TARGET")" "$(dirname "$E2E_TARGET")"
 
 pass=0
 fail=0
@@ -20,7 +49,7 @@ probe() {
     local name="$1" expect="$2" body="$3"
     printf '%s\n' "$body" >"$TARGET"
     local out
-    out=$(./scripts/check-test-isolation.sh 2>&1)
+    out=$(./scripts/check-test-isolation.sh --root "$PROBE_ROOT" 2>&1)
     if grep -q "$expect" <<<"$out"; then
         echo "  ✓ detected: $name"
         pass=$((pass + 1))
@@ -36,7 +65,7 @@ js_probe() {
     local target="$1" name="$2" expect="$3" body="$4"
     printf '%s\n' "$body" >"$target"
     local out
-    out=$(./scripts/check-test-isolation.sh 2>&1)
+    out=$(./scripts/check-test-isolation.sh --root "$PROBE_ROOT" 2>&1)
     if grep -q "$expect" <<<"$out"; then
         echo "  ✓ detected: $name"
         pass=$((pass + 1))
@@ -131,16 +160,15 @@ fn t() {
 async fn helper() {
     let _ = TcpListener::bind("127.0.0.1:0").await;
 }' >"$TARGET"
-if ./scripts/check-test-isolation.sh >/dev/null 2>&1; then
+if ./scripts/check-test-isolation.sh --root "$PROBE_ROOT" >/dev/null 2>&1; then
     echo "  ✓ no false positive on compliant code"
     pass=$((pass + 1))
 else
     echo "  ✗ FALSE POSITIVE on compliant code"
-    ./scripts/check-test-isolation.sh 2>&1 | sed 's/^/      /'
+    ./scripts/check-test-isolation.sh --root "$PROBE_ROOT" 2>&1 | sed 's/^/      /'
     fail=$((fail + 1))
 fi
 rm -f "$TARGET" "$JS_TARGET" "$E2E_TARGET"
-rmdir "$(dirname "$TARGET")" 2>/dev/null
 
 echo "→ the Test Runtime harness refuses inherited production-like paths"
 HARNESS_TMP=$(mktemp -d /tmp/nession-harness-selftest.XXXXXX)
@@ -311,20 +339,15 @@ if command -v tmux >/dev/null 2>&1; then
 fi
 
 echo "→ the inventory merge-head contract must prove the owning parent, compose without unresolved references, and reject tampered heads"
-if node scripts/test-runtime-inventory.mjs --self-test; then
+inv_rc=0
+wait "$INV_PID" || inv_rc=$?
+INV_PID=""
+[[ -f $INV_OUT ]] && cat "$INV_OUT"
+if [[ $inv_rc -eq 0 ]]; then
     echo "  ✓ merge-head contract fixtures passed"
     pass=$((pass + 1))
 else
     echo "  ✗ merge-head contract fixtures failed"
-    fail=$((fail + 1))
-fi
-
-echo "→ the committed Test Runtime inventory must be current"
-if node scripts/test-runtime-inventory.mjs --check; then
-    echo "  ✓ inventory current, no unresolved reference"
-    pass=$((pass + 1))
-else
-    echo "  ✗ inventory stale or has unresolved references"
     fail=$((fail + 1))
 fi
 

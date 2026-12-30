@@ -316,26 +316,28 @@ impl ClusterBackend for RemoteClusterBackend {
         Ok(reply)
     }
 
-    async fn image_list(
+    async fn image_library_list(
         &self,
-        payload: nession_protocol::contracts::image::v1::ImageListPayload,
-    ) -> Result<nession_protocol::contracts::image::v1::ImageListResponsePayload, ToolError> {
+        payload: nession_protocol::contracts::image::v1::ImageLibraryListPayload,
+    ) -> Result<nession_protocol::contracts::image::v1::ImageLibraryListResponsePayload, ToolError>
+    {
         let mut connection = self.connect().await?;
         let reply = connection
-            .list_images(payload)
+            .list_image_library(payload)
             .await
             .map_err(map_client_error)?;
         Self::close(connection).await;
         Ok(reply)
     }
 
-    async fn image_get(
+    async fn image_library_get(
         &self,
-        payload: nession_protocol::contracts::image::v1::ImageGetPayload,
-    ) -> Result<nession_protocol::contracts::image::v1::ImageGetResponsePayload, ToolError> {
+        payload: nession_protocol::contracts::image::v1::ImageLibraryGetPayload,
+    ) -> Result<nession_protocol::contracts::image::v1::ImageLibraryGetResponsePayload, ToolError>
+    {
         let mut connection = self.connect().await?;
         let reply = connection
-            .get_image(payload)
+            .get_image_library(payload)
             .await
             .map_err(map_client_error)?;
         Self::close(connection).await;

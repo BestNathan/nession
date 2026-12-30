@@ -132,6 +132,41 @@ test('removing actual embedded, imported, package or negative-fixture inputs is 
   }
 });
 
+test('test-isolation-selftest preserves declared inputs and covers its owner files while test-isolation retains full coverage', () => {
+  const selftest = gate('test-isolation-selftest');
+  assert.equal(selftest.mode, 'strict');
+  registered(selftest, [
+    'scripts/check-test-isolation.sh',
+    'scripts/check-test-isolation.mjs',
+    'scripts/check-test-isolation-selftest.sh',
+    'scripts/test-runtime.sh',
+    'scripts/sweep-test-sessions.sh',
+    'scripts/test-runtime-inventory.mjs',
+    'e2e/acceptance/shared/control-mode-cases.cjs',
+    'docs/engineering/test-runtime-inventory.json',
+  ]);
+  for (const declared of [
+    'crates/**',
+    'scripts/**',
+    'e2e/**',
+    '.github/**',
+    'web/src/**',
+    'docs/engineering/test-runtime-inventory.json',
+    'scripts/check-test-isolation.mjs',
+  ]) {
+    assert.ok(selftest.inputs.includes(declared),
+      'test-isolation-selftest must preserve declared input ' + declared);
+  }
+  const checker = gate('test-isolation');
+  assert.equal(checker.mode, 'strict');
+  registered(checker, [
+    'crates/nession-cli/src/main.rs',
+    'web/src/App.tsx',
+    'scripts/check-test-isolation.mjs',
+    'docs/engineering/test-runtime-inventory.json',
+  ]);
+});
+
 test('strict Gates retain audited positive targets and exclude unrelated repository paths', () => {
   // Independent examples from the programs these Gates execute. A move to
   // strict needs at least one checked target here beyond the adapter itself.

@@ -123,6 +123,45 @@ pub struct Unit {
     pub response: Option<Alias>,
 }
 
+/// Deprecation metadata for a legacy Protocol Unit kept only for historical
+/// backward compatibility (#5791).
+///
+/// Stored out-of-band in [`LEGACY_UNITS`] rather than as a required field on
+/// [`Unit`] so adding or removing legacy annotations does not churn unrelated
+/// catalog declarations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LegacyUnitMetadata {
+    pub id: &'static str,
+    pub version: u32,
+    pub superseded_by: &'static str,
+    pub note: &'static str,
+}
+
+/// Protocol Units retained only for historical backward compatibility.
+pub const LEGACY_UNITS: &[LegacyUnitMetadata] = &[
+    LegacyUnitMetadata {
+        id: "server.image.list",
+        version: 1,
+        superseded_by: "server.image.library.list",
+        note: "Superseded by server.image.library.list (#5791); retained only for legacy backward compatibility and not used by current Web, CLI, or MCP.",
+    },
+    LegacyUnitMetadata {
+        id: "server.image.get",
+        version: 1,
+        superseded_by: "server.image.library.get",
+        note: "Superseded by server.image.library.get (#5791); retained only for legacy backward compatibility and not used by current Web, CLI, or MCP.",
+    },
+];
+
+impl Unit {
+    /// Legacy/superseded metadata for this unit version, when present.
+    pub fn legacy(&self) -> Option<&'static LegacyUnitMetadata> {
+        LEGACY_UNITS
+            .iter()
+            .find(|entry| entry.id == self.id && entry.version == self.version)
+    }
+}
+
 /// One half of a unit's operation surface: the name its alias takes, and the
 /// shape the alias stands for — as TypeScript, and as JSON Schema.
 ///
@@ -4481,6 +4520,8 @@ wires: &["server.commands.update"],
                 schema_of::<nession_protocol::contracts::image::v1::ImageBuildResponsePayload>,
             )),
         },
+        // LEGACY / SUPERSEDED (#5791): superseded by `server.image.library.list`.
+        // Retained only for historical backward compatibility with older clients.
         Unit {
             owner: "core",
             id: "server.image.list",
@@ -4507,6 +4548,8 @@ wires: &["server.commands.update"],
                 schema_of::<nession_protocol::contracts::image::v1::ImageListResponsePayload>,
             )),
         },
+        // LEGACY / SUPERSEDED (#5791): superseded by `server.image.library.get`.
+        // Retained only for historical backward compatibility with older clients.
         Unit {
             owner: "core",
             id: "server.image.get",
@@ -4533,10 +4576,42 @@ wires: &["server.commands.update"],
                 schema_of::<nession_protocol::contracts::image::v1::ImageGetResponsePayload>,
             )),
         },
-        // Server Catalog Library and mutable Tag lifecycle (#3799). The
-        // Library read projects Manifest/Index identity, representation,
+        // Server Catalog Library and mutable Tag lifecycle (#3799, #5791). The
+        // Library reads project Manifest/Index identity, representation,
         // closure and known reference impact; Tag mutations are CAS-guarded
         // logical references and never delete CAS bytes.
+        Unit {
+            owner: "core",
+            id: "server.image.library.get",
+            version: 1,
+            wires: &["server.image.library.get"],
+            decls: vec![
+                decl_of::<nession_protocol::contracts::image::v1::ImageLibraryGetPayload>(cfg),
+                decl_of::<nession_protocol::contracts::image::v1::ImageLibraryGetResponsePayload>(
+                    cfg,
+                ),
+                decl_of::<nession_protocol::contracts::image::v1::ImageLibraryEntry>(cfg),
+                decl_of::<nession_protocol::contracts::image::v1::ImageLibraryRepresentation>(cfg),
+                decl_of::<nession_protocol::contracts::image::v1::ImageLibraryLayer>(cfg),
+                decl_of::<nession_protocol::contracts::image::v1::ImageReferenceImpact>(cfg),
+                decl_of::<nession_protocol::contracts::image::v1::ImageDescriptor>(cfg),
+                decl_of::<nession_protocol::contracts::image::v1::ImageSource>(cfg),
+                decl_of::<nession_protocol::contracts::image::v1::ImageComposeSource>(cfg),
+                decl_of::<nession_protocol::contracts::image::v1::ImageComposeRepresentation>(cfg),
+                decl_of::<nession_protocol::contracts::image::v1::ImagePackaging>(cfg),
+                decl_of::<nession_protocol::contracts::image::v1::ImageStatus>(cfg),
+            ],
+            request: Some((
+                "ImageLibraryGetCall",
+                nession_protocol::contracts::image::v1::ImageLibraryGetPayload::inline,
+                schema_of::<nession_protocol::contracts::image::v1::ImageLibraryGetPayload>,
+            )),
+            response: Some((
+                "ImageLibraryGetReply",
+                nession_protocol::contracts::image::v1::ImageLibraryGetResponsePayload::inline,
+                schema_of::<nession_protocol::contracts::image::v1::ImageLibraryGetResponsePayload>,
+            )),
+        },
         Unit {
             owner: "core",
             id: "server.image.library.list",

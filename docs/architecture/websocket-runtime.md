@@ -513,6 +513,7 @@ manifest, descriptors and version resolution remain the Protocol Kernel's.
 | `server.image.build.submit` | `Inline` |
 | `server.image.get` | `Query` |
 | `server.image.impact.get` | `Query` |
+| `server.image.library.get` | `Query` |
 | `server.image.library.list` | `Query` |
 | `server.image.list` | `Query` |
 | `server.image.tag.remove` | `Inline` |

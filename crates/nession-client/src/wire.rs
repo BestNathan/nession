@@ -211,7 +211,11 @@ pub const AGENT_SESSION_METADATA_GET: &str = "agent.session.metadata.get";
 /// incarnation and revision preconditions.
 pub const AGENT_SESSION_METADATA_PATCH: &str = "agent.session.metadata.patch";
 
-/// Image catalog & OCI pull units (#4887, #4930).
+/// Canonical Server Catalog Library & OCI pull units (#3799, #4887, #4930, #5791).
+pub const SERVER_IMAGE_LIBRARY_LIST: &str = "server.image.library.list";
+pub const SERVER_IMAGE_LIBRARY_GET: &str = "server.image.library.get";
+/// Legacy image registry units superseded by `server.image.library.*` (#5791).
+/// Retained only for historical backward compatibility.
 pub const SERVER_IMAGE_LIST: &str = "server.image.list";
 pub const SERVER_IMAGE_GET: &str = "server.image.get";
 pub const SERVER_IMAGE_PULL_RESOLVE: &str = "server.image.pull.resolve";

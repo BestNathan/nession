@@ -70,6 +70,7 @@ gate-router-contract
 protocol-integrity
 protocol-integrity-selftest
 mcp-tool-compatibility-selftest
+test-isolation
 test-isolation-selftest
 tmux-socket-isolation
 tmux-socket-isolation-selftest

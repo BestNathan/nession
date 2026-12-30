@@ -176,6 +176,10 @@ async fn the_image_library_and_tag_units_refuse_an_unauthenticated_client() {
             proto_msg("server.image.library.list", json!({})),
         ),
         (
+            "server.image.library.get",
+            proto_msg("server.image.library.get", json!({ "reference": "demo" })),
+        ),
+        (
             "server.image.impact.get",
             proto_msg("server.image.impact.get", json!({})),
         ),

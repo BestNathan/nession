@@ -920,6 +920,11 @@ impl WebSocketServer {
             .local_addr()
             .map_err(|e| anyhow::anyhow!("Failed to get local address: {e}"))
     }
+
+    /// Return a handle to the Server's canonical global Image Manager.
+    pub fn image_manager(&self) -> Arc<crate::image::ImageManager> {
+        Arc::clone(&self.image_manager)
+    }
 }
 
 fn build_tls_acceptor(cert_path: &str, key_path: &str) -> anyhow::Result<TlsAcceptor> {
