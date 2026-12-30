@@ -258,16 +258,26 @@ pub async fn run(
     // The Agent's durable EROFS cache (#3062): opened once for Managed
     // creation downloads. Inability to open it is not fatal for ordinary
     // Sessions, but every Managed create is refused rather than falling back.
+    let server_ca_path = config
+        .server_ca_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(std::path::Path::new);
     let erofs_cache = match config.effective_erofs_storage_dir() {
-        Ok(resolved) => match crate::erofs_cache::open_resolved(&resolved, &agent_id).await {
-            Ok(cache) => Some(Arc::new(cache)),
-            Err(error) => {
-                tracing::warn!(
-                    "EROFS cache unavailable; Managed Session creation will be refused: {error:#}"
-                );
-                None
+        Ok(resolved) => {
+            match crate::erofs_cache::open_resolved_with_ca(&resolved, &agent_id, server_ca_path)
+                .await
+            {
+                Ok(cache) => Some(Arc::new(cache)),
+                Err(error) => {
+                    tracing::warn!(
+                        "EROFS cache unavailable; Managed Session creation will be refused: {error:#}"
+                    );
+                    None
+                }
             }
-        },
+        }
         Err(error) => {
             tracing::warn!(
                 "EROFS cache path is unresolved; Managed Session creation will be refused: {error:#}"
@@ -350,6 +360,8 @@ pub async fn run(
         );
         #[cfg(target_os = "linux")]
         let shared_mount_manager = {
+            let mount_settings = nession_erofs::mount::default_settings();
+            crate::erofs_readiness::log_startup_readiness(&mount_settings);
             let image_root = config
                 .effective_erofs_storage_dir()
                 .ok()
@@ -360,11 +372,13 @@ pub async fn run(
                 &mount_paths,
                 &agent_id,
                 image_root.as_deref(),
-                std::path::Path::new("erofsfuse"),
-                std::path::Path::new("fusermount3"),
+                &mount_settings.erofsfuse,
+                &mount_settings.fusermount,
                 erofs_cache.clone(),
             )
         };
+        #[cfg(not(target_os = "linux"))]
+        crate::erofs_readiness::log_startup_readiness();
         #[cfg(target_os = "linux")]
         let sandbox = crate::sandbox_runtime::SandboxRuntime::from_config_with_mount_manager(
             &config,

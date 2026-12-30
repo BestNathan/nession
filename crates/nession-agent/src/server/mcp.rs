@@ -264,7 +264,7 @@ impl NodeBackend for AgentNodeBackend {
                     .lifecycle
                     .unwrap_or(nession_protocol::contracts::session::v1::MountLifecycle::Durable),
                 created_via: payload.created_via.or_else(|| Some("mcp".to_string())),
-                server_url: String::new(),
+                server_origin: None,
                 auth_token: String::new(),
             })
             .await)
@@ -373,7 +373,7 @@ impl NodeBackend for AgentNodeBackend {
                     .unwrap_or(nession_protocol::contracts::session::v1::MountLifecycle::Durable),
                 activate_env: payload.activate_env,
                 created_via: payload.created_via.or_else(|| Some("mcp".to_string())),
-                server_url: String::new(),
+                server_origin: None,
                 auth_token: String::new(),
             })
             .await;

@@ -22,7 +22,7 @@ export const VERSION = 1;
 // ── Shapes ──
 
 export type ClientAgentImageMountsPayload = { agent_id: string, };
-export type AgentImageMountsResponse = { success: boolean, agent_id: string, observed_at: number, completeness: SessionImageObservationCompleteness, bindings: Array<AgentImageBindingView>, physical_mounts: Array<AgentPhysicalMountView>, error?: string | null, error_kind?: SessionImageMountErrorKind | null, };
+export type AgentImageMountsResponse = { success: boolean, agent_id: string, observed_at: number, completeness: SessionImageObservationCompleteness, bindings: Array<AgentImageBindingView>, physical_mounts: Array<AgentPhysicalMountView>, mount_runtime_ready?: boolean | null, mount_runtime_reason?: string | null, mount_runtime_missing?: Array<string> | null, error?: string | null, error_kind?: SessionImageMountErrorKind | null, };
 export type AgentImageBindingView = { binding_id: string, owner_type: MountOwnerType, agent_id: string, session_name?: string | null, session_instance_id?: string | null, alias?: string | null, image_ref?: string | null, image_digest: string, resolved_manifest_digest?: string | null, mount_digest: string, generation?: string | null, physical_path: string, access_path: string, lifecycle: MountLifecycle, desired_state: string, observed_state: MountObservedState, revision: number, read_only: boolean, mounted: boolean, consumer_count: number, can_release: boolean, env_activated: boolean, reason?: string | null, };
 export type AgentPhysicalMountView = { mount_digest: string, physical_path: string, generation?: string | null, mounted: boolean, state: string, consumer_count: number, failure?: string | null, };
 export type SessionImageObservationCompleteness = "complete" | "partial" | "unavailable";
@@ -37,5 +37,5 @@ export type MountObservedState = "pending" | "ready" | "degraded" | "releasing" 
 export type AgentImageMountsCall = { agent_id: string, };
 
 /** The payload the provider answers with. */
-export type AgentImageMountsReply = { success: boolean, agent_id: string, observed_at: number, completeness: SessionImageObservationCompleteness, bindings: Array<AgentImageBindingView>, physical_mounts: Array<AgentPhysicalMountView>, error?: string | null, error_kind?: SessionImageMountErrorKind | null, };
+export type AgentImageMountsReply = { success: boolean, agent_id: string, observed_at: number, completeness: SessionImageObservationCompleteness, bindings: Array<AgentImageBindingView>, physical_mounts: Array<AgentPhysicalMountView>, mount_runtime_ready?: boolean | null, mount_runtime_reason?: string | null, mount_runtime_missing?: Array<string> | null, error?: string | null, error_kind?: SessionImageMountErrorKind | null, };
 

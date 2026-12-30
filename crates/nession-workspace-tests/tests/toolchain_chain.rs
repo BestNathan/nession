@@ -61,7 +61,7 @@ use nession_server::image::registry::mount_registry;
 use tempfile::TempDir;
 use tower::ServiceExt;
 
-use nession_agent::erofs_cache::{observation, prepare_grant_image};
+use nession_agent::erofs_cache::{observation, prepare_grant_image, ServerHttpOrigin};
 use nession_agent::peer_registry::{peer_source, ScopedPeerGrants};
 use nession_agent::sandbox_images;
 
@@ -248,10 +248,14 @@ mod helpers {
         (format!("http://{addr}"), handle)
     }
 
-    /// The Agent's `server_url` is the WebSocket origin; `blob_origin` derives the
-    /// HTTP blob origin from it exactly as the runtime does.
+    /// The Agent's `server_url` is the WebSocket origin; `ServerHttpOrigin::from_server_url`
+    /// derives the HTTP origin from it exactly as the runtime does.
     pub(super) fn ws_origin(base: &str) -> String {
         base.replacen("http://", "ws://", 1)
+    }
+
+    pub(super) fn server_http_origin(base: &str) -> ServerHttpOrigin {
+        ServerHttpOrigin::from_server_url(&ws_origin(base)).unwrap()
     }
 
     pub(super) async fn open_cache(root: &Path, identity: &str) -> Arc<ErofsCache> {
@@ -555,7 +559,7 @@ async fn sc01_one_pinned_index_identity_binds_catalog_grant_cache_and_compositio
         &cache,
         &grant,
         SandboxImagePrepareIntent::Prepare,
-        &server_base,
+        &server_http_origin(&server_base),
         SERVER_TOKEN,
     )
     .await
@@ -873,7 +877,7 @@ async fn sc01_wrong_digest_and_wrong_platform_fail_closed() {
         &cache,
         &forged_grant,
         SandboxImagePrepareIntent::Prepare,
-        &server_base,
+        &server_http_origin(&server_base),
         SERVER_TOKEN,
     )
     .await
@@ -950,7 +954,7 @@ async fn sc01_unauthorized_repository_and_principal_fail_closed() {
         &cache,
         &foreign_grant,
         SandboxImagePrepareIntent::Prepare,
-        &server_base,
+        &server_http_origin(&server_base),
         SERVER_TOKEN,
     )
     .await
@@ -1570,7 +1574,7 @@ mod native {
             &cache,
             &grant,
             SandboxImagePrepareIntent::Prepare,
-            &server_base,
+            &server_http_origin(&server_base),
             SERVER_TOKEN,
         )
         .await
@@ -1757,7 +1761,7 @@ mod native {
             &cache,
             &grant,
             SandboxImagePrepareIntent::Prepare,
-            &server_base,
+            &server_http_origin(&server_base),
             SERVER_TOKEN,
         )
         .await
@@ -1774,7 +1778,7 @@ mod native {
             &restarted,
             &grant,
             SandboxImagePrepareIntent::Prepare,
-            &server_base,
+            &server_http_origin(&server_base),
             SERVER_TOKEN,
         )
         .await
@@ -2026,7 +2030,7 @@ mod native {
             &cache_d,
             &tampered_grant,
             SandboxImagePrepareIntent::Prepare,
-            &tampered_base,
+            &server_http_origin(&tampered_base),
             SERVER_TOKEN,
         )
         .await

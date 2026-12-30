@@ -112,6 +112,15 @@ pub struct AgentMountsOutput {
     /// Physical mounts in the Agent pool (Agent scope).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub physical_mounts: Option<Vec<ObservedPhysicalMountEntry>>,
+    /// Whether this Agent host can currently create physical EROFS FUSE mounts (#5789).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mount_runtime_ready: Option<bool>,
+    /// Reason explaining why physical EROFS FUSE mounts are unavailable (#5789).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mount_runtime_reason: Option<String>,
+    /// Missing or unusable host prerequisites when `mount_runtime_ready` is false (#5789).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mount_runtime_missing: Option<Vec<String>>,
     /// Persisted operation receipt (when `operation_id` was queried).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation: Option<ObservedOperationEntry>,
@@ -167,6 +176,9 @@ impl ToolHandler for NessionAgentMounts {
                 completeness: None,
                 bindings: None,
                 physical_mounts: None,
+                mount_runtime_ready: None,
+                mount_runtime_reason: None,
+                mount_runtime_missing: None,
                 operation: reply.operation.map(|o| ObservedOperationEntry {
                     operation_id: o.operation_id,
                     request_id: o.request_id,
@@ -219,6 +231,9 @@ impl ToolHandler for NessionAgentMounts {
                             })
                             .collect(),
                     ),
+                    mount_runtime_ready: reply.mount_runtime_ready,
+                    mount_runtime_reason: reply.mount_runtime_reason,
+                    mount_runtime_missing: reply.mount_runtime_missing,
                     operation: None,
                     error: reply.error,
                     error_kind: reply.error_kind.map(|k| format!("{k:?}").to_lowercase()),
@@ -271,6 +286,9 @@ impl ToolHandler for NessionAgentMounts {
                             .collect(),
                     ),
                     physical_mounts: None,
+                    mount_runtime_ready: None,
+                    mount_runtime_reason: None,
+                    mount_runtime_missing: None,
                     operation: None,
                     error: reply.error,
                     error_kind: reply.error_kind.map(|k| format!("{k:?}").to_lowercase()),

@@ -4286,24 +4286,49 @@ p2p_routes! { ctx, msg_type, payload_value;
                     };
                 let reply = match ctx.tmux.image_mounts() {
                     Some(image_mounts) => {
-                        image_mounts
-                            .mount_agent_binding(crate::session_image_mounts::AgentMountOptions {
-                                request_id: payload.client_request_id,
-                                image_digest: payload.image_digest,
-                                image_ref: payload.image_ref,
-                                resolved_manifest_digest: payload.resolved_manifest_digest,
-                                grant: payload.grant,
-                                alias: payload.alias,
-                                replace: payload.replace,
-                                expected_revision: payload.expected_revision,
-                                lifecycle: payload.lifecycle.unwrap_or(
-                                    nession_protocol::contracts::session::v1::MountLifecycle::Durable,
+                        let server_origin = if ctx.tmux.server_url().trim().is_empty() {
+                            Ok(None)
+                        } else {
+                            crate::erofs_cache::ServerHttpOrigin::from_server_url(
+                                ctx.tmux.server_url(),
+                            )
+                            .map(Some)
+                        };
+                        match server_origin {
+                            Ok(server_origin) => {
+                                image_mounts
+                                    .mount_agent_binding(
+                                        crate::session_image_mounts::AgentMountOptions {
+                                            request_id: payload.client_request_id,
+                                            image_digest: payload.image_digest,
+                                            image_ref: payload.image_ref,
+                                            resolved_manifest_digest: payload
+                                                .resolved_manifest_digest,
+                                            grant: payload.grant,
+                                            alias: payload.alias,
+                                            replace: payload.replace,
+                                            expected_revision: payload.expected_revision,
+                                            lifecycle: payload.lifecycle.unwrap_or(
+                                                nession_protocol::contracts::session::v1::MountLifecycle::Durable,
+                                            ),
+                                            created_via: payload.created_via,
+                                            server_origin,
+                                            auth_token: ctx.tmux.server_auth_token().to_string(),
+                                        },
+                                    )
+                                    .await
+                            }
+                            Err(e) => nession_protocol::contracts::image::v1::AgentImageMountResponse {
+                                success: false,
+                                mount: None,
+                                pending: None,
+                                operation_id: None,
+                                error: Some(format!("{e:#}")),
+                                error_kind: Some(
+                                    nession_protocol::contracts::session::v1::SessionImageMountErrorKind::Failed,
                                 ),
-                                created_via: payload.created_via,
-                                server_url: String::new(),
-                                auth_token: String::new(),
-                            })
-                            .await
+                            },
+                        }
                     }
                     None => nession_protocol::contracts::image::v1::AgentImageMountResponse {
                         success: false,
@@ -4361,6 +4386,11 @@ p2p_routes! { ctx, msg_type, payload_value;
                         completeness: nession_protocol::contracts::session::v1::SessionImageObservationCompleteness::Unavailable,
                         bindings: Vec::new(),
                         physical_mounts: Vec::new(),
+                        mount_runtime_ready: Some(false),
+                        mount_runtime_reason: Some(
+                            "Agent Image Mount manager is unavailable".to_string(),
+                        ),
+                        mount_runtime_missing: None,
                         error: Some("Agent Image Mount manager is unavailable".to_string()),
                         error_kind: Some(
                             nession_protocol::contracts::session::v1::SessionImageMountErrorKind::Unavailable,
@@ -4433,6 +4463,25 @@ p2p_routes! { ctx, msg_type, payload_value;
                             error_kind: Some(nession_protocol::contracts::session::v1::SessionImageMountErrorKind::Unavailable),
                         };
                     };
+                    let server_origin = if ctx.tmux.server_url().trim().is_empty() {
+                        None
+                    } else {
+                        match crate::erofs_cache::ServerHttpOrigin::from_server_url(
+                            ctx.tmux.server_url(),
+                        ) {
+                            Ok(origin) => Some(origin),
+                            Err(e) => {
+                                return nession_protocol::contracts::session::v1::SessionImageMountResponse {
+                                    success: false,
+                                    mount: None,
+                                    pending: None,
+                                    operation_id: None,
+                                    error: Some(format!("{e:#}")),
+                                    error_kind: Some(nession_protocol::contracts::session::v1::SessionImageMountErrorKind::Failed),
+                                };
+                            }
+                        }
+                    };
                     let mut reply = image_mounts
                         .mount_session_binding(crate::session_image_mounts::SessionMountOptions {
                             session_name: payload.session_name.clone(),
@@ -4450,8 +4499,8 @@ p2p_routes! { ctx, msg_type, payload_value;
                             ),
                             activate_env: payload.activate_env,
                             created_via: payload.created_via,
-                            server_url: String::new(),
-                            auth_token: String::new(),
+                            server_origin,
+                            auth_token: ctx.tmux.server_auth_token().to_string(),
                         })
                         .await;
                     if reply.success && payload.activate_env {

@@ -23,10 +23,78 @@ use nession_protocol::contracts::image::v1::{
 use nession_protocol::contracts::session::v1::{
     ManagedImageGrant, ManagedImageRole, SandboxImagePrepareIntent,
 };
-use std::path::PathBuf;
+use std::fmt;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::config::ResolvedErofsStorage;
+
+/// Canonical HTTP(S) origin derived from an Agent's configured `ws://` or
+/// `wss://` Server WebSocket URL (#5792).
+///
+/// The Server states an authorized route path (never a public hostname URL);
+/// the Agent is the sole side that knows how it reaches its Server. Every
+/// EROFS grant fetch consumes this typed value instead of raw `server_url` so
+/// passing an unconverted `ws(s)://` URL is a compile-time error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerHttpOrigin(String);
+
+impl ServerHttpOrigin {
+    /// Convert a `ws://` or `wss://` Server URL into its HTTP(S) origin.
+    ///
+    /// Preserves explicit ports and IPv6 host brackets, cleanly strips any
+    /// WebSocket path/query/fragment/userinfo, and rejects unsupported schemes
+    /// (including raw `http://`/`https://`) or hostless URLs fail-closed.
+    pub fn from_server_url(server_url: &str) -> anyhow::Result<Self> {
+        use anyhow::Context;
+
+        let trimmed = server_url.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        // Reject hostless `ws:///...` / `wss:///...` before WHATWG URL parsing,
+        // which otherwise promotes the first path segment into a hostname.
+        if let Some(rest) = lower
+            .strip_prefix("ws://")
+            .or_else(|| lower.strip_prefix("wss://"))
+        {
+            if rest.starts_with('/') {
+                anyhow::bail!("the Agent's server_url has no host");
+            }
+        }
+        let url = reqwest::Url::parse(trimmed)
+            .with_context(|| format!("the Agent's server_url '{trimmed}' is not a URL"))?;
+        let scheme = match url.scheme() {
+            "ws" => "http",
+            "wss" => "https",
+            other => anyhow::bail!(
+                "the Agent's server_url uses unsupported scheme '{other}'; expected ws or wss"
+            ),
+        };
+        let host = url
+            .host_str()
+            .ok_or_else(|| anyhow::anyhow!("the Agent's server_url has no host"))?;
+        let port = url
+            .port()
+            .map(|port| format!(":{port}"))
+            .unwrap_or_default();
+        Ok(Self(format!("{scheme}://{host}{port}")))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for ServerHttpOrigin {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl fmt::Display for ServerHttpOrigin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
 
 /// Agent adapter that keeps a verified cache blob pinned for the full
 /// lifetime of a shared physical EROFS mount (#3449).
@@ -73,11 +141,22 @@ pub async fn open_resolved(
     resolved: &ResolvedErofsStorage,
     identity: &str,
 ) -> anyhow::Result<ErofsCache> {
-    ErofsCache::open_with_probe(
+    open_resolved_with_ca(resolved, identity, None).await
+}
+
+/// Open the Agent's durable cache with an optional private Server CA bundle
+/// used to verify `wss://` → `https://` `/v2/` object fetches (#5792).
+pub async fn open_resolved_with_ca(
+    resolved: &ResolvedErofsStorage,
+    identity: &str,
+    server_ca_path: Option<&Path>,
+) -> anyhow::Result<ErofsCache> {
+    ErofsCache::open_with_probe_and_ca(
         &resolved.path,
         identity,
         resolved.explicit,
         &ProcMountsProbe,
+        server_ca_path,
     )
     .await
 }
@@ -132,7 +211,7 @@ pub struct ResolvedGrantImage {
 pub async fn resolve_grant_image(
     cache: &ErofsCache,
     grant: &ManagedImageGrant,
-    origin: &str,
+    origin: &ServerHttpOrigin,
     server_auth_token: &str,
 ) -> anyhow::Result<ResolvedGrantImage> {
     use anyhow::Context;
@@ -153,7 +232,7 @@ pub async fn resolve_grant_image(
     }
     if grant.objects.is_empty() {
         let download = DownloadGrant {
-            url: format!("{origin}{}", grant.path),
+            url: format!("{}{}", origin.as_str(), grant.path),
             token: server_auth_token.to_string(),
         };
         let cached = cache
@@ -220,7 +299,7 @@ pub async fn resolve_grant_image(
         let fetched = fetch_composite_image(
             cache,
             &objects,
-            origin,
+            origin.as_str(),
             server_auth_token,
             IMAGE_BLOB_PATH_PREFIX,
         )
@@ -254,7 +333,7 @@ pub async fn resolve_grant_image(
     let fetched = fetch_manifest_image(
         cache,
         &objects,
-        origin,
+        origin.as_str(),
         server_auth_token,
         IMAGE_BLOB_PATH_PREFIX,
     )
@@ -300,7 +379,7 @@ fn v2_manifest_repository(path: &str, digest: &str) -> Option<String> {
 async fn resolve_grant_image_v2(
     cache: &ErofsCache,
     grant: &ManagedImageGrant,
-    origin: &str,
+    origin: &ServerHttpOrigin,
     server_auth_token: &str,
     repository: &str,
 ) -> anyhow::Result<ResolvedGrantImage> {
@@ -347,12 +426,15 @@ async fn resolve_grant_image_v2(
         .iter()
         .any(|object| object.media_type == nession_erofs::oci::MEDIA_TYPE_COMPOSITE)
     {
-        let fetched =
-            fetch_composite_image_v2(cache, &objects, origin, server_auth_token, repository)
-                .await
-                .with_context(|| {
-                    format!("cannot prepare Composite image {} via /v2/", grant.digest)
-                })?;
+        let fetched = fetch_composite_image_v2(
+            cache,
+            &objects,
+            origin.as_str(),
+            server_auth_token,
+            repository,
+        )
+        .await
+        .with_context(|| format!("cannot prepare Composite image {} via /v2/", grant.digest))?;
         let usage = nession_erofs::oci::usage::ImageRuntimeUsage::from_manifest_and_config(
             &fetched.manifest,
             &fetched.config,
@@ -378,9 +460,15 @@ async fn resolve_grant_image_v2(
             }),
         });
     }
-    let fetched = fetch_manifest_image_v2(cache, &objects, origin, server_auth_token, repository)
-        .await
-        .with_context(|| format!("cannot prepare Manifest image {} via /v2/", grant.digest))?;
+    let fetched = fetch_manifest_image_v2(
+        cache,
+        &objects,
+        origin.as_str(),
+        server_auth_token,
+        repository,
+    )
+    .await
+    .with_context(|| format!("cannot prepare Manifest image {} via /v2/", grant.digest))?;
     let usage = nession_erofs::oci::usage::ImageRuntimeUsage::from_manifest_and_config(
         &fetched.manifest,
         &fetched.config,
@@ -608,7 +696,7 @@ pub async fn prepare_grant_image(
     cache: &ErofsCache,
     grant: &ManagedImageGrant,
     intent: SandboxImagePrepareIntent,
-    origin: &str,
+    origin: &ServerHttpOrigin,
     server_auth_token: &str,
 ) -> anyhow::Result<PreparedImage> {
     if grant.digest.is_empty()
@@ -760,6 +848,63 @@ mod tests {
             status(&cache, "sha256:not-a-digest").await.state,
             ImageCacheState::Failed
         );
+    }
+
+    #[test]
+    fn server_http_origin_converts_ws_and_wss_and_rejects_invalid_inputs() {
+        assert_eq!(
+            ServerHttpOrigin::from_server_url("ws://nession.nhome.local/ws")
+                .unwrap()
+                .as_str(),
+            "http://nession.nhome.local"
+        );
+        assert_eq!(
+            ServerHttpOrigin::from_server_url("wss://nession.example.com:8443/ws?token=abc#frag")
+                .unwrap()
+                .as_str(),
+            "https://nession.example.com:8443"
+        );
+        assert_eq!(
+            ServerHttpOrigin::from_server_url("  ws://127.0.0.1:18080/custom/ws  ")
+                .unwrap()
+                .to_string(),
+            "http://127.0.0.1:18080"
+        );
+        assert_eq!(
+            ServerHttpOrigin::from_server_url("wss://[::1]:9443/ws")
+                .unwrap()
+                .as_str(),
+            "https://[::1]:9443"
+        );
+        assert_eq!(
+            ServerHttpOrigin::from_server_url("wss://user:pass@example.com:443/ws")
+                .unwrap()
+                .as_str(),
+            "https://example.com"
+        );
+        assert_eq!(
+            ServerHttpOrigin::from_server_url("ws://example.com:80/ws")
+                .unwrap()
+                .as_str(),
+            "http://example.com"
+        );
+
+        for invalid in [
+            "",
+            "   ",
+            "http://127.0.0.1:8080",
+            "https://example.com/ws",
+            "file:///etc/passwd",
+            "ftp://example.com/ws",
+            "not a url",
+            "ws://",
+            "wss:///ws",
+        ] {
+            assert!(
+                ServerHttpOrigin::from_server_url(invalid).is_err(),
+                "expected '{invalid}' to be rejected"
+            );
+        }
     }
 
     #[test]
@@ -938,9 +1083,16 @@ mod prepare_tests {
         );
     }
 
-    fn origin(server: &Server) -> String {
-        let root = server.url("/").to_string();
-        root.trim_end_matches('/').to_string()
+    fn origin(server: &Server) -> ServerHttpOrigin {
+        let ws_url = server
+            .url("/ws")
+            .to_string()
+            .replacen("http://", "ws://", 1);
+        ServerHttpOrigin::from_server_url(&ws_url).unwrap()
+    }
+
+    fn unused_origin() -> ServerHttpOrigin {
+        ServerHttpOrigin::from_server_url("ws://127.0.0.1:1/ws").unwrap()
     }
 
     #[tokio::test]
@@ -993,7 +1145,7 @@ mod prepare_tests {
             (SandboxImagePrepareIntent::Resume, "resume"),
             (SandboxImagePrepareIntent::Retry, "retry"),
         ] {
-            let error = prepare_grant_image(&cache, &grant, intent, "http://unused", "token")
+            let error = prepare_grant_image(&cache, &grant, intent, &unused_origin(), "token")
                 .await
                 .expect_err("an ineligible intent is refused");
             assert!(format!("{error:#}").contains(word), "{error:#}");
@@ -1003,7 +1155,7 @@ mod prepare_tests {
             &cache,
             &grant,
             SandboxImagePrepareIntent::Prepare,
-            "http://unused",
+            &unused_origin(),
             "token",
         )
         .await

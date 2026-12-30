@@ -39,7 +39,7 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(target_os = "linux")]
 use crate::erofs_cache;
-use crate::erofs_cache::ErofsCache;
+use crate::erofs_cache::{ErofsCache, ServerHttpOrigin};
 use crate::mount_store::{
     current_namespace_id, discover_verified_bin_paths, now_unix_seconds, owner_scope_key,
     payload_fingerprint, AgentMountPaths, DurableMountStore, MountBindingRecord,
@@ -207,7 +207,7 @@ pub struct SessionMountOptions {
     pub lifecycle: MountLifecycle,
     pub activate_env: bool,
     pub created_via: Option<String>,
-    pub server_url: String,
+    pub server_origin: Option<ServerHttpOrigin>,
     pub auth_token: String,
 }
 
@@ -224,7 +224,7 @@ pub struct AgentMountOptions {
     pub expected_revision: Option<u64>,
     pub lifecycle: MountLifecycle,
     pub created_via: Option<String>,
-    pub server_url: String,
+    pub server_origin: Option<ServerHttpOrigin>,
     pub auth_token: String,
 }
 
@@ -417,7 +417,7 @@ impl SessionImageMountManager {
         resolved_manifest_digest: Option<String>,
         grant: &ManagedImageGrant,
         alias: Option<&str>,
-        server_url: &str,
+        server_origin: Option<&ServerHttpOrigin>,
         auth_token: &str,
     ) -> SessionImageMountResponse {
         if request_id.trim().is_empty() {
@@ -479,7 +479,7 @@ impl SessionImageMountManager {
                 image_digest,
                 resolved_manifest_digest,
                 grant,
-                server_url,
+                server_origin,
                 auth_token,
             );
             mount_err(
@@ -504,9 +504,14 @@ impl SessionImageMountManager {
             };
 
             // 2. Resolve verified layer or composite via existing cache/grant path.
+            let Some(origin) = server_origin else {
+                return mount_err(
+                    SessionImageMountErrorKind::Failed,
+                    "cannot fetch image grant: Agent has no valid ws(s):// Server origin",
+                );
+            };
             let resolved =
-                match erofs_cache::resolve_grant_image(&cache, grant, server_url, auth_token).await
-                {
+                match erofs_cache::resolve_grant_image(&cache, grant, origin, auth_token).await {
                     Ok(resolved) => resolved,
                     Err(error) => {
                         return mount_err(
@@ -1812,14 +1817,17 @@ impl SessionImageMountManager {
 
             // Prepare/resolve image from grant or verified local cache.
             let resolved = match &opts.grant {
-                Some(grant) => erofs_cache::resolve_grant_image(
-                    &cache,
-                    grant,
-                    &opts.server_url,
-                    &opts.auth_token,
-                )
-                .await
-                .map_err(|e| format!("{e:#}")),
+                Some(grant) => match opts.server_origin.as_ref() {
+                    Some(origin) => {
+                        erofs_cache::resolve_grant_image(&cache, grant, origin, &opts.auth_token)
+                            .await
+                            .map_err(|e| format!("{e:#}"))
+                    }
+                    None => Err(
+                        "cannot fetch image grant: Agent has no valid ws(s):// Server origin"
+                            .to_string(),
+                    ),
+                },
                 None => resolve_local_cached_digest(&cache, &opts.image_digest),
             };
             let resolved = match resolved {
@@ -2299,6 +2307,24 @@ impl SessionImageMountManager {
             SessionImageObservationCompleteness::Partial
         };
 
+        #[cfg(target_os = "linux")]
+        let readiness = match &self.mount_manager {
+            Some(manager) => crate::erofs_readiness::probe_erofs_fuse(manager.settings()),
+            None => {
+                let mut diag = crate::erofs_readiness::probe_default_erofs_fuse();
+                if diag.mount_runtime_ready {
+                    diag.mount_runtime_ready = false;
+                    diag.mount_runtime_reason = Some(
+                        "EROFS mount manager is unavailable (check EROFS cache storage configuration)"
+                            .to_string(),
+                    );
+                }
+                diag
+            }
+        };
+        #[cfg(not(target_os = "linux"))]
+        let readiness = crate::erofs_readiness::probe_default_erofs_fuse();
+
         AgentImageMountsResponse {
             success: true,
             agent_id: self.agent_id().to_string(),
@@ -2306,6 +2332,10 @@ impl SessionImageMountManager {
             completeness,
             bindings,
             physical_mounts,
+            mount_runtime_ready: Some(readiness.mount_runtime_ready),
+            mount_runtime_reason: readiness.mount_runtime_reason,
+            mount_runtime_missing: (!readiness.missing_prerequisites.is_empty())
+                .then_some(readiness.missing_prerequisites),
             error: None,
             error_kind: None,
         }
@@ -2565,7 +2595,7 @@ impl SessionImageMountManager {
                         opts.resolved_manifest_digest,
                         grant,
                         validated_alias.as_deref(),
-                        &opts.server_url,
+                        opts.server_origin.as_ref(),
                         &opts.auth_token,
                     )
                     .await;
@@ -2635,14 +2665,17 @@ impl SessionImageMountManager {
             }
 
             let resolved = match &opts.grant {
-                Some(grant) => erofs_cache::resolve_grant_image(
-                    &cache,
-                    grant,
-                    &opts.server_url,
-                    &opts.auth_token,
-                )
-                .await
-                .map_err(|e| format!("{e:#}")),
+                Some(grant) => match opts.server_origin.as_ref() {
+                    Some(origin) => {
+                        erofs_cache::resolve_grant_image(&cache, grant, origin, &opts.auth_token)
+                            .await
+                            .map_err(|e| format!("{e:#}"))
+                    }
+                    None => Err(
+                        "cannot fetch image grant: Agent has no valid ws(s):// Server origin"
+                            .to_string(),
+                    ),
+                },
                 None => resolve_local_cached_digest(&cache, &opts.image_digest),
             };
             let resolved = match resolved {
@@ -3618,6 +3651,7 @@ mod tests {
             target: None,
             objects: vec![],
         };
+        let origin = ServerHttpOrigin::from_server_url("ws://127.0.0.1:0/ws").unwrap();
         let replay = mgr
             .mount_manual(
                 "sess-a",
@@ -3627,7 +3661,7 @@ mod tests {
                 None,
                 &dummy_grant,
                 Some("tools"),
-                "http://127.0.0.1:0",
+                Some(&origin),
                 "",
             )
             .await;
@@ -3870,6 +3904,14 @@ mod cross_platform_coverage_tests {
         }
         let obs_agent = mgr.observe_agent_mounts();
         assert!(obs_agent.success);
+        assert_eq!(obs_agent.mount_runtime_ready, Some(false));
+        assert!(
+            obs_agent
+                .mount_runtime_reason
+                .as_deref()
+                .is_some_and(|r| !r.is_empty()),
+            "unavailable mount runtime must explain why: {obs_agent:?}"
+        );
         assert!(obs_agent
             .bindings
             .iter()
@@ -3978,5 +4020,77 @@ mod cross_platform_coverage_tests {
                 "unmounted"
             );
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn observe_agent_mounts_reports_missing_erofsfuse_and_fusermount() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let image_root = dir.path().join("images");
+        std::fs::create_dir_all(&image_root).unwrap();
+        let missing_erofsfuse = dir.path().join("missing-erofsfuse");
+        let fusermount = dir.path().join("fusermount3");
+        std::fs::write(&fusermount, b"#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&fusermount, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let manager = open_shared_mount_manager(
+            dir.path(),
+            Some(&image_root),
+            &missing_erofsfuse,
+            &fusermount,
+            None,
+        )
+        .expect("MountManager opens even when erofsfuse is absent");
+        let session_mounts =
+            SessionImageMountManager::new(dir.path().to_path_buf(), None, Some(manager));
+        let obs = session_mounts.observe_agent_mounts();
+        assert!(obs.success);
+        assert_eq!(
+            obs.completeness,
+            SessionImageObservationCompleteness::Complete
+        );
+        assert_eq!(obs.mount_runtime_ready, Some(false));
+        assert!(obs
+            .mount_runtime_reason
+            .as_deref()
+            .unwrap()
+            .contains("missing-erofsfuse"));
+        assert!(obs
+            .mount_runtime_missing
+            .as_deref()
+            .unwrap()
+            .iter()
+            .any(|p| p.contains("missing-erofsfuse")));
+
+        let erofsfuse = dir.path().join("erofsfuse");
+        std::fs::write(&erofsfuse, b"#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&erofsfuse, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let missing_fusermount = dir.path().join("missing-fusermount3");
+        let manager2 = open_shared_mount_manager(
+            &dir.path().join("case2"),
+            Some(&image_root),
+            &erofsfuse,
+            &missing_fusermount,
+            None,
+        )
+        .expect("MountManager opens even when fusermount3 is absent");
+        let session_mounts2 =
+            SessionImageMountManager::new(dir.path().join("case2"), None, Some(manager2));
+        let obs2 = session_mounts2.observe_agent_mounts();
+        assert!(obs2.success);
+        assert_eq!(obs2.mount_runtime_ready, Some(false));
+        assert!(obs2
+            .mount_runtime_reason
+            .as_deref()
+            .unwrap()
+            .contains("missing-fusermount3"));
+        assert!(obs2
+            .mount_runtime_missing
+            .as_deref()
+            .unwrap()
+            .iter()
+            .any(|p| p.contains("missing-fusermount3")));
     }
 }
