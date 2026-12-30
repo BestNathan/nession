@@ -41,6 +41,11 @@ import type {
 } from '@/product/terminal';
 import { TERMINAL_PROGRESS_NOTIFICATIONS_V1 } from '@/platform/terminal-runtime/terminalCapabilities';
 
+export interface RouteCommitFence {
+  pending: boolean;
+  onSettled?: Set<() => void>;
+}
+
 export interface SessionRouteDiagnostic {
   phase: 'discovery' | 'dial' | 'auth' | 'commit' | 'relay-ready' | 'attached'
     | 'timeout' | 'refused' | 'cancelled' | 'first-output' | 'usable';
@@ -58,7 +63,7 @@ export interface SessionRuntimeConfig {
   routeSelectedAt?: number | null;
   onRouteDiagnostic?: (event: SessionRouteDiagnostic) => void;
   /** Registry-owned across remounts so abandoning a runtime cannot admit another commit. */
-  routeCommitFence?: { pending: boolean };
+  routeCommitFence?: RouteCommitFence;
   manualOverride: string | null;
   /**
    * The STATIC relay intent (the attach choice was not P2P). The dynamic
@@ -354,6 +359,9 @@ export class SessionRuntime {
   private retiringRelay = false;
   private retiringP2p: Promise<void> | null = null;
   private switchAfterRetirement = false;
+  private retryAfterRetirement = false;
+  private retryAttemptEpoch = 0;
+  private fenceSettledCleanup: (() => void) | null = null;
   private routeRetryTimer: ReturnType<typeof setTimeout> | undefined;
   private routeRetryDelay = ROUTE_RETRY_BASE_MS;
   /** Live P2P WebSocket service to the current agent candidate (or null in relay). */
@@ -1352,6 +1360,8 @@ export class SessionRuntime {
   }
 
   private handleRouteIntentChange(): void {
+    this.retryAfterRetirement = false;
+    this.clearFenceSettledListener();
     this.endRouteEpisode();
     this.routeAuthorizationRefused = false;
     if (this.routeCommitPending || this.trackedRelay) {
@@ -1375,18 +1385,31 @@ export class SessionRuntime {
     this.emitRuntimeEvent({ type: 'route-intent-changed', phase: result.phase });
   }
 
-  private maybeStartP2PAttach(): void {
+  private canRecoverP2PPhase(recoverFromFailed: boolean): boolean {
+    const phase = this.attachState.phase;
+    if (phase === 'idle') {
+      return false;
+    }
+    if (phase === 'attached' && this.attachedTransportGeneration === this.transportGeneration) {
+      return false;
+    }
+    if (phase === 'failed') {
+      if (!recoverFromFailed || this.routeRetirementRequired || this.routeAuthorizationRefused) {
+        return false;
+      }
+      this.attachController.dispatch({ type: 'SESSION_SELECTED' });
+    }
+    return true;
+  }
+
+  private maybeStartP2PAttach(opts?: { recoverFromFailed?: boolean }): void {
     if (this.effectiveForcedRelay || !this.agentWs || !this.agentTerminalApi) {
       return;
     }
     if (this.agentWs.connectionState !== 'connected') {
       return;
     }
-    const phase = this.attachState.phase;
-    if (phase === 'attached' && this.attachedTransportGeneration === this.transportGeneration) {
-      return;
-    }
-    if (phase === 'idle' || phase === 'failed') {
+    if (!this.canRecoverP2PPhase(opts?.recoverFromFailed === true)) {
       return;
     }
     if (!this.attachController.canStartAttach(this.transportReady, true, false, 'p2p')) {
@@ -1568,6 +1591,8 @@ export class SessionRuntime {
 
   dispose(): void {
     this.disposed = true;
+    this.retryAfterRetirement = false;
+    this.clearFenceSettledListener();
     this.endRouteEpisode();
     this.reconcileEpoch += 1;
     this.reconcileInFlight = false;
@@ -1598,6 +1623,9 @@ export class SessionRuntime {
       void this.retireUnconfirmedP2p().finally(() => ws.dispose());
     } else {
       ws?.dispose();
+      if (this.routeCommitPending && !this.trackedRelay) {
+        this.completeRouteCommit();
+      }
     }
     this.agentWs = null;
     this.agentTerminalApi = null;
@@ -2121,7 +2149,12 @@ export class SessionRuntime {
         this.startLivenessProbe();
         // A completed identity handshake is a fresh authorization episode.
         this.agentTokenRejected = false;
-        this.maybeStartP2PAttach();
+        if (this.attachState.phase === 'failed'
+          && !this.routeRetirementRequired
+          && !this.routeAuthorizationRefused) {
+          this.attachController.dispatch({ type: 'SESSION_SELECTED' });
+        }
+        this.maybeStartP2PAttach({ recoverFromFailed: true });
       } else {
         // Anything else: recovery is already running, and a probe tick would
         // only race it.
@@ -2202,7 +2235,7 @@ export class SessionRuntime {
    * signal re-arms it after an outage, so a Server that is down does not turn
    * into Agent socket churn. Returns whether a token is now cached.
    */
-  private refreshAgentToken(): Promise<boolean> {
+  private refreshAgentToken(timeoutMs?: number): Promise<boolean> {
     if (this.agentTokenRefresh) {
       return this.agentTokenRefresh;
     }
@@ -2222,9 +2255,11 @@ export class SessionRuntime {
     const refresh = (async (): Promise<boolean> => {
       try {
         const deadline = this.routeDeadline;
-        const fresh = deadline === null
+        const effectiveTimeout = timeoutMs
+          ?? (deadline === null ? undefined : Math.min(ROUTE_DISCOVERY_MS, Math.max(1, deadline - performance.now())));
+        const fresh = effectiveTimeout === undefined
           ? await reissue(this.config.sessionId)
-          : await reissue(this.config.sessionId, Math.min(ROUTE_DISCOVERY_MS, Math.max(1, deadline - performance.now())));
+          : await reissue(this.config.sessionId, effectiveTimeout);
         if (
           this.disposed
           || epoch !== this.agentTokenEpoch
@@ -2407,7 +2442,7 @@ export class SessionRuntime {
       this.startLivenessProbe();
       this.emitConnectionState('connected');
       this.emitTransportSwap();
-      this.maybeStartP2PAttach();
+      this.maybeStartP2PAttach({ recoverFromFailed: true });
       this.emitSnapshot();
     } else if (outcome.type === 'refused' && !this.routeTokenRefreshed) {
       this.recordRouteDiagnostic('refused');
@@ -2477,9 +2512,29 @@ export class SessionRuntime {
     return true;
   }
 
+  private clearFenceSettledListener(): void {
+    this.fenceSettledCleanup?.();
+    this.fenceSettledCleanup = null;
+  }
+
+  private transitionPhaseToConnecting(): void {
+    this.attachController.dispatch({ type: 'DISCONNECT' });
+    const result = this.attachController.dispatch({ type: 'SESSION_SELECTED' });
+    this.emitRuntimeEvent({ type: 'route-intent-changed', phase: result.phase });
+    this.emitSnapshot();
+  }
+
   private completeRouteCommit(): void {
-    if (this.routeCommitPending && this.config.routeCommitFence) {
-      this.config.routeCommitFence.pending = false;
+    const fence = this.config.routeCommitFence;
+    if (this.routeCommitPending && fence) {
+      fence.pending = false;
+      const listeners = fence.onSettled ? [...fence.onSettled] : [];
+      fence.onSettled?.clear();
+      this.routeCommitPending = false;
+      for (const listener of listeners) {
+        listener();
+      }
+      return;
     }
     this.routeCommitPending = false;
   }
@@ -2513,17 +2568,172 @@ export class SessionRuntime {
     }
   }
 
+  /**
+   * Explicit user-initiated Retry (#5806). Unlike passive resumeOnForeground(),
+   * clears authorization refusal, fallback and dead-transport latches, refreshes
+   * P2P attach credentials when available, and wakes Relay Server WS as needed.
+   */
+  async retry(): Promise<void> {
+    if (this.disposed) {
+      return;
+    }
+    this.clearFenceSettledListener();
+    if (this.deferRetryWhileLiveRetirementPending()) {
+      return;
+    }
+    const retryEpoch = ++this.retryAttemptEpoch;
+    const routeIntent = this.routeIntentEpoch;
+    this.resetStateForExplicitRetry();
+    if (this.effectiveForcedRelay) {
+      this.restartRelayOnRetry();
+      return;
+    }
+    await this.restartP2pOnRetry(retryEpoch, routeIntent);
+  }
+
+  private isPendingCommitTransportDead(): boolean {
+    if (this.trackedRelay) {
+      return !this.trackedRelay.conn.isReady();
+    }
+    return !this.agentWs || this.agentWs.connectionState !== 'connected';
+  }
+
+  private deferRetryWhileLiveRetirementPending(): boolean {
+    const fence = this.config.routeCommitFence;
+    if (!this.routeCommitPending && fence?.pending === false) {
+      this.routeRetirementRequired = false;
+    }
+    if (this.routeCommitPending || this.trackedRelay) {
+      if (this.isPendingCommitTransportDead()) {
+        this.trackedRelay = null;
+        this.finishRetirement();
+        return false;
+      }
+      if (this.trackedRelay && !this.routeCommitPending) {
+        this.beginRouteCommit();
+      }
+      this.routeRetirementRequired = true;
+      this.retryAfterRetirement = true;
+      this.endRouteEpisode();
+      this.attachController.cancelActiveAttach();
+      this.revokeRelayProof();
+      this.transitionPhaseToConnecting();
+      if (this.trackedRelay) {
+        void this.retireTrackedRelay();
+      } else {
+        void this.retireUnconfirmedP2p();
+      }
+      return true;
+    }
+    if (fence?.pending) {
+      this.routeRetirementRequired = true;
+      this.transitionPhaseToConnecting();
+      const listeners = fence.onSettled ?? new Set<() => void>();
+      fence.onSettled = listeners;
+      const onSettled = (): void => {
+        this.clearFenceSettledListener();
+        if (this.disposed) {
+          return;
+        }
+        this.routeRetirementRequired = false;
+        void this.retry();
+      };
+      listeners.add(onSettled);
+      this.fenceSettledCleanup = () => {
+        listeners.delete(onSettled);
+      };
+      return true;
+    }
+    this.routeRetirementRequired = false;
+    return false;
+  }
+
+  private resetStateForExplicitRetry(): void {
+    const hadP2PBinding = this.agentWs !== null || this.agentTerminalApi !== null;
+    this.retryAfterRetirement = false;
+    this.endRouteEpisode();
+    this.routeRetryDelay = ROUTE_RETRY_BASE_MS;
+    this.routeAuthorizationRefused = false;
+    this.routeRetirementRequired = false;
+    this.agentTokenRejected = false;
+    this.agentTokenEpoch += 1;
+    this.agentTokenRefresh = null;
+    this.forcedRelayFallback = false;
+    this.reconcileEpoch += 1;
+    this.reconcileInFlight = false;
+    this.revokeRelayProof();
+    this.attachedTransportGeneration = null;
+    this.attachController.cancelActiveAttach();
+    this.dropAgentConnection();
+    if (!hadP2PBinding) {
+      this.transportGeneration += 1;
+      this.emitTransportSwap();
+    }
+    this.addressPolicy.update({
+      forcedRelay: this.effectiveForcedRelay,
+      addressUrls: this.rankedAddressUrls(),
+    });
+    this.addressPolicy.resetSelection();
+    this.transitionPhaseToConnecting();
+  }
+
+  private restartRelayOnRetry(): void {
+    this.wireRelayServerHandler();
+    const conn = this.config.serverConnection;
+    if (!conn) {
+      return;
+    }
+    if (!conn.isReady()) {
+      void conn.reconnectNow?.().catch(() => {});
+      return;
+    }
+    this.driveRelayAttach();
+  }
+
+  private async restartP2pOnRetry(retryEpoch: number, routeIntent: number): Promise<void> {
+    if (this.config.requestFreshAttach) {
+      if (this.config.serverConnection && !this.config.serverConnection.isReady()) {
+        void this.config.serverConnection.reconnectNow?.().catch(() => {});
+      }
+      await this.refreshAgentToken(ROUTE_DISCOVERY_MS);
+      if (this.disposed
+        || this.retryAttemptEpoch !== retryEpoch
+        || this.routeIntentEpoch !== routeIntent
+        || this.effectiveForcedRelay
+        || this.routeRetirementRequired) {
+        return;
+      }
+      if (!this.agentWs && !this.routeRace) {
+        this.syncAgentConnection({ forceReconnect: true });
+      }
+      return;
+    }
+    this.syncAgentConnection({ forceReconnect: true });
+  }
+
   private async retireTrackedRelay(): Promise<void> {
     const route = this.trackedRelay;
     if (!route || this.retiringRelay) { return; }
+    if (!route.conn.isReady()) {
+      this.trackedRelay = null;
+      this.finishRetirement();
+      return;
+    }
     this.retiringRelay = true;
     try {
-      if (await route.conn.retireRelay?.(this.sessionId, route.begin)) {
+      const retired = await route.conn.retireRelay?.(this.sessionId, route.begin);
+      if (retired || !route.conn.isReady()) {
         this.trackedRelay = null;
         this.finishRetirement();
       }
     } catch {
-      // Loss of the original Relay leg leaves no definitive receipt.
+      if (route.conn.isReady()) {
+        try {
+          route.conn.endRelay(this.sessionId);
+        } catch { /* best-effort teardown */ }
+      }
+      this.trackedRelay = null;
+      this.finishRetirement();
     } finally {
       this.retiringRelay = false;
     }
@@ -2532,7 +2742,11 @@ export class SessionRuntime {
   private retireUnconfirmedP2p(): Promise<void> {
     if (this.retiringP2p) { return this.retiringP2p; }
     const ws = this.agentWs;
-    if (!ws || ws.connectionState !== 'connected') { return Promise.resolve(); }
+    if (!ws || ws.connectionState !== 'connected') {
+      ws?.dispose();
+      this.finishRetirement();
+      return Promise.resolve();
+    }
     this.retiringP2p = this.requestP2pRetirement(ws).finally(() => {
       this.retiringP2p = null;
     });
@@ -2548,10 +2762,14 @@ export class SessionRuntime {
       const result = await ws.request<ClientDetachResponse>(
         AGENT_DETACH_WIRE, { session_name: sessionName }, { timeoutMs: ROUTE_AUTH_MS },
       );
-      if (ws.physicalGeneration !== generation || result.session_name !== sessionName) { return; }
+      if (ws.physicalGeneration !== generation || result.session_name !== sessionName) {
+        ws.dispose();
+      }
       if (this.agentWs === ws || this.disposed) { this.finishRetirement(); }
     } catch {
-      // A missing reply leaves the registry fence in place.
+      // Sever the wedged peer connection so the Agent drops its session lane.
+      ws.dispose();
+      if (this.agentWs === ws || this.disposed) { this.finishRetirement(); }
     }
   }
 
@@ -2562,7 +2780,11 @@ export class SessionRuntime {
     this.dropAgentConnection();
     if (this.switchAfterRetirement) {
       this.switchAfterRetirement = false;
+      this.retryAfterRetirement = false;
       this.handleRouteIntentChange();
+    } else if (this.retryAfterRetirement) {
+      this.retryAfterRetirement = false;
+      void this.retry();
     } else {
       this.scheduleRouteRetry();
     }
@@ -2714,7 +2936,7 @@ export class SessionRuntime {
     // a transport built before this point would bind the disposed socket).
     this.emitTransportSwap();
     if (ws.connectionState === 'connected') {
-      this.maybeStartP2PAttach();
+      this.maybeStartP2PAttach({ recoverFromFailed: true });
     }
   }
 }

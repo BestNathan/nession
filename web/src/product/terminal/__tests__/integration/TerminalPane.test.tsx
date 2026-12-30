@@ -71,6 +71,35 @@ describe('TerminalPane', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Terminal connection unavailable');
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(onRetry).toHaveBeenCalledOnce();
+    expect(onRetry).toHaveBeenCalledWith();
+  });
+
+  it('hides the unavailable banner once terminalState recovers out of failed (#5806)', () => {
+    const onRetry = vi.fn();
+    const { rerender } = render(
+      <TerminalPane
+        sessionId="agent:sess"
+        controller={makeController()}
+        terminalState="failed"
+        viewportReady
+        inputDisabled
+        onRetry={onRetry}
+      />,
+    );
+    expect(screen.getByRole('status')).toHaveTextContent('Terminal connection unavailable');
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(onRetry).toHaveBeenCalledOnce();
+    rerender(
+      <TerminalPane
+        sessionId="agent:sess"
+        controller={makeController()}
+        terminalState="connecting"
+        viewportReady
+        inputDisabled
+        onRetry={onRetry}
+      />,
+    );
+    expect(screen.queryByText('Terminal connection unavailable')).not.toBeInTheDocument();
   });
 
   it('forwards the input gate and the shell edge reservation to the viewport', () => {

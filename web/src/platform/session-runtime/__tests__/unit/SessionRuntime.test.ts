@@ -3299,6 +3299,422 @@ describe('SessionRuntime', () => {
       rt.dispose();
     });
   });
+
+  describe('explicit retry() recovery (#5806)', () => {
+    const raceInfo = { ...makeAttachInfo(), p2p_preparation_safe: true };
+
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    it('recovers from a dead P2P commit fence when the socket closes mid-attach', async () => {
+      const fence = { pending: false };
+      const rt = new SessionRuntime(makeConfig({
+        attachInfo: raceInfo,
+        routeCommitFence: fence,
+      }));
+      try {
+        rt.setTransportReady(true);
+        await openWs();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(fence.pending).toBe(true);
+        expect(countClientAttach()).toBe(1);
+
+        // Original peer drops before detach can be answered.
+        lastWs().readyState = 3;
+        lastWs().onclose?.(new CloseEvent('close'));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(fence.pending).toBe(false);
+        expect(rt.attachState.phase).toBe('failed');
+
+        await rt.retry();
+        expect(rt.attachState.phase).toBe('connecting');
+        await openWs();
+        await vi.advanceTimersByTimeAsync(0);
+        answerAttach();
+        await drainHandshake();
+        expect(rt.attachState.phase).toBe('attached');
+        expect(fence.pending).toBe(false);
+      } finally {
+        rt.dispose();
+      }
+    });
+
+    it('bounds wedged P2P detach timeout, disposes the old peer, and allows retry()', async () => {
+      const fence = { pending: false };
+      const rt = new SessionRuntime(makeConfig({
+        attachInfo: raceInfo,
+        routeCommitFence: fence,
+      }));
+      try {
+        rt.setTransportReady(true);
+        await openWs();
+        await vi.advanceTimersByTimeAsync(0);
+        const wedgedWs = lastWs();
+        expect(fence.pending).toBe(true);
+
+        // Attach times out on a still-connected socket; detach is sent and fenced (#4991).
+        await vi.advanceTimersByTimeAsync(3001);
+        expect(rt.attachState.phase).toBe('failed');
+        expect(fence.pending).toBe(true);
+        expect(sentFrames().some((f) => f.msg_type === 'agent.detach')).toBe(true);
+
+        // Detach hangs past ROUTE_AUTH_MS (2000ms): socket must be severed and fence released.
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(wedgedWs.onclose).toBeNull();
+        expect(fence.pending).toBe(false);
+
+        await rt.retry();
+        expect(rt.attachState.phase).toBe('connecting');
+        await openWs();
+        await vi.advanceTimersByTimeAsync(0);
+        answerAttach();
+        await drainHandshake();
+        expect(rt.attachState.phase).toBe('attached');
+      } finally {
+        rt.dispose();
+      }
+    });
+
+    it('keeps live-peer single-commit fence during explicit retry() and resumes once detach settles', async () => {
+      const fence = { pending: false };
+      const rt = new SessionRuntime(makeConfig({
+        attachInfo: raceInfo,
+        routeCommitFence: fence,
+      }));
+      try {
+        rt.setTransportReady(true);
+        await openWs();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(fence.pending).toBe(true);
+        await vi.advanceTimersByTimeAsync(3001);
+        expect(rt.attachState.phase).toBe('failed');
+        expect(fence.pending).toBe(true);
+
+        // Explicit retry moves UI to 'connecting' but MUST NOT send a second attach yet.
+        await rt.retry();
+        expect(rt.attachState.phase).toBe('connecting');
+        expect(countClientAttach()).toBe(1);
+        expect(fence.pending).toBe(true);
+
+        // Once the live peer confirms detach, retry proceeds automatically.
+        expect(answerPending('agent.detach', 'ok', { session_name: 's1' })).toBe(1);
+        await drainHandshake();
+        expect(fence.pending).toBe(false);
+        await openWs();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(countClientAttach()).toBe(2);
+        answerAttach();
+        await drainHandshake();
+        expect(rt.attachState.phase).toBe('attached');
+      } finally {
+        rt.dispose();
+      }
+    });
+
+    it('waits on a disposed runtime fence.onSettled during explicit retry() on a replacement runtime', async () => {
+      const fence = { pending: false };
+      const first = new SessionRuntime(makeConfig({ attachInfo: raceInfo, routeCommitFence: fence }));
+      first.setTransportReady(true);
+      await openWs();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fence.pending).toBe(true);
+
+      first.dispose();
+      expect(fence.pending).toBe(true);
+      const replacement = new SessionRuntime(makeConfig({ attachInfo: raceInfo, routeCommitFence: fence }));
+      try {
+        replacement.setTransportReady(true);
+        expect(replacement.attachState.phase).toBe('failed');
+        await replacement.retry();
+        expect(replacement.attachState.phase).toBe('connecting');
+        expect(countClientAttach()).toBe(1);
+
+        expect(answerPending('agent.detach', 'ok', { session_name: 's1' })).toBe(1);
+        await drainHandshake();
+        expect(fence.pending).toBe(false);
+        await openWs();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(countClientAttach()).toBe(2);
+        answerAttach();
+        await drainHandshake();
+        expect(replacement.attachState.phase).toBe('attached');
+      } finally {
+        replacement.dispose();
+      }
+    });
+
+    it('clears a disconnected Relay commit fence and wakes Server WS on retry()', async () => {
+      const fence = { pending: false };
+      const reconnectNow = vi.fn().mockImplementation(async () => {
+        server.emit('connected');
+      });
+      const ready = new Set<(proof: RelaySubscriptionProof, generation: number) => void>();
+      const retireRelay = vi.fn().mockRejectedValue(new Error('timeout'));
+      let beginCount = 0;
+      const server = {
+        ...makeRelayServerConnection('connected'),
+        reconnectNow,
+        retireRelay,
+        beginRelayTracked: vi.fn(() => ({ id: `relay-begin-${++beginCount}`, physicalGeneration: 1 })),
+        onRelayReady: (_: string, callback: (proof: RelaySubscriptionProof, generation: number) => void) => {
+          ready.add(callback);
+          return () => { ready.delete(callback); };
+        },
+      };
+      const rt = new SessionRuntime(makeConfig({
+        forcedRelay: true,
+        attachInfo: { ...raceInfo, mode: 'relay' },
+        serverConnection: server,
+        routeCommitFence: fence,
+      }));
+      try {
+        rt.setTransportReady(true);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(server.beginRelayTracked).toHaveBeenCalledTimes(1);
+        expect(fence.pending).toBe(true);
+
+        // Server WS drops while tracked relay commit is pending.
+        server.emit('disconnected');
+        await vi.advanceTimersByTimeAsync(0);
+        expect(fence.pending).toBe(false);
+        expect(rt.attachState.phase).toBe('failed');
+
+        await rt.retry();
+        expect(reconnectNow).toHaveBeenCalledOnce();
+        await drainHandshake();
+        expect(server.beginRelayTracked).toHaveBeenCalledTimes(2);
+        const proof: RelaySubscriptionProof = {
+          sessionName: 's1',
+          browserClientId: 'unit-client',
+          relayRequestId: 'relay-begin-2',
+          routeId: 'aabbccdd-1234-4000-8000-aabbccddeeff',
+          subscriberGeneration: 2,
+          streamEpoch: 1,
+        };
+        for (const cb of ready) { cb(proof, 1); }
+        expect(rt.attachState.phase).toBe('attached');
+        expect(fence.pending).toBe(false);
+      } finally {
+        rt.dispose();
+      }
+    });
+
+    it('recovers from a wedged retireRelay rejection on a live Server WS', async () => {
+      const fence = { pending: false };
+      const retireRelay = vi.fn().mockRejectedValue(new Error('retire timeout'));
+      const server = {
+        ...makeRelayServerConnection('connected'),
+        retireRelay,
+        beginRelayTracked: vi.fn(() => ({ id: 'relay-wedged', physicalGeneration: 1 })),
+        onRelayReady: () => () => {},
+      };
+      const rt = new SessionRuntime(makeConfig({
+        forcedRelay: true,
+        attachInfo: { ...raceInfo, mode: 'relay' },
+        serverConnection: server,
+        routeCommitFence: fence,
+      }));
+      try {
+        rt.setTransportReady(true);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(fence.pending).toBe(true);
+        await vi.advanceTimersByTimeAsync(3001);
+        await drainHandshake();
+        expect(retireRelay).toHaveBeenCalledTimes(1);
+        expect(server.endRelay).toHaveBeenCalledWith('agent:s1');
+        expect(fence.pending).toBe(false);
+      } finally {
+        rt.dispose();
+      }
+    });
+
+    it('recovers when agentWs is still connected in failed (manual route attach exhaustion)', async () => {
+      const rt = new SessionRuntime(makeConfig({ manualOverride: 'ws://manual/ws' }));
+      try {
+        rt.setTransportReady(true);
+        await openWs();
+        expect(countClientAttach()).toBe(1);
+        for (let i = 0; i <= P2P_MAX_RECONNECT; i += 1) {
+          vi.advanceTimersByTime(ATTACH_TIMEOUT_MS);
+          await flushMicrotasks();
+        }
+        expect(rt.attachState.phase).toBe('failed');
+        expect(rt.connectionState).toBe('connected');
+
+        // Steady-state updateContext churn must NOT spuriously re-attach.
+        const before = countClientAttach();
+        rt.updateContext({ sessionName: 's1' });
+        await flushMicrotasks();
+        expect(countClientAttach()).toBe(before);
+
+        // Passive resumeOnForeground is a no-op probe in failed.
+        rt.resumeOnForeground();
+        await flushMicrotasks();
+        expect(rt.attachState.phase).toBe('failed');
+        expect(countClientAttach()).toBe(before);
+
+        // Explicit retry replaces the socket, moves to 'connecting', and attaches.
+        await rt.retry();
+        expect(rt.attachState.phase).toBe('connecting');
+        await openWs();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(countClientAttach()).toBe(before + 1);
+        answerAttach();
+        await drainHandshake();
+        expect(rt.attachState.phase).toBe('attached');
+      } finally {
+        rt.dispose();
+      }
+    });
+
+    it('clears routeAuthorizationRefused on retry(), refreshes attachInfo, and falls back when refresh fails', async () => {
+      const refreshedAttach: AttachInfo = {
+        ...raceInfo,
+        agent_token: 'fresh-token',
+        addresses: [
+          { url: 'ws://fresh/ws', label: 'Fresh', network_type: 'lan', priority: 10, status: 'reachable' },
+        ],
+      };
+      const requestFreshAttach = vi.fn()
+        .mockResolvedValueOnce({ ...raceInfo, agent_token: 'refreshed-once' })
+        .mockResolvedValueOnce(refreshedAttach)
+        .mockRejectedValueOnce(new Error('server unavailable'));
+      const rt = new SessionRuntime(makeConfig({
+        attachInfo: raceInfo,
+        requestFreshAttach,
+      }));
+      try {
+        rt.setTransportReady(true);
+        for (const expected of ['tok', 'refreshed-once']) {
+          await openWs({ answerAuth: false });
+          expect(sentFrames().slice(-1)[0]?.payload).toMatchObject({ auth_token: expected });
+          expect(answerPending('client.auth', 'ok', { status: 'failed', message: 'bad token' })).toBe(1);
+          await vi.advanceTimersByTimeAsync(0);
+        }
+        expect(rt.attachState.phase).toBe('failed');
+
+        // Passive foreground resume stays fenced (#4991).
+        rt.resumeOnForeground();
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(requestFreshAttach).toHaveBeenCalledTimes(1);
+        expect(rt.attachState.phase).toBe('failed');
+
+        // Explicit retry clears refusal, refreshes attachInfo, and connects to fresh address/token.
+        await rt.retry();
+        expect(requestFreshAttach).toHaveBeenCalledTimes(2);
+        expect(lastWs().url).toBe('ws://fresh/ws');
+        await openWs({ answerAuth: false });
+        expect(sentFrames().slice(-1)[0]?.payload).toMatchObject({ auth_token: 'fresh-token' });
+        expect(answerPending('client.auth', 'ok', { status: 'success', message: 'ok', client_id: 'unit-client' })).toBe(1);
+        await drainHandshake();
+        await vi.advanceTimersByTimeAsync(0);
+        answerAttach();
+        await drainHandshake();
+        expect(rt.attachState.phase).toBe('attached');
+
+        // Force failure again and ensure a failed requestFreshAttach falls back to cached creds.
+        rt.attachController.dispatch({ type: 'TRANSPORT_EXHAUSTED', manualRoute: true });
+        await rt.retry();
+        expect(requestFreshAttach).toHaveBeenCalledTimes(3);
+        expect(rt.attachState.phase).toBe('connecting');
+        expect(lastWs().url).toBe('ws://fresh/ws');
+      } finally {
+        rt.dispose();
+      }
+    });
+
+    it('supports retry() on pure Relay (connected and disconnected), Manual P2P with refresh, and legacy P2P Agents', async () => {
+      // 1. Pure Relay with already-connected Server WS.
+      const connectedRelay = makeRelayServerConnection('connected');
+      const relayRt = new SessionRuntime(makeConfig({
+        forcedRelay: true,
+        attachInfo: { ...makeAttachInfo(), mode: 'relay' },
+        serverConnection: connectedRelay,
+      }));
+      try {
+        relayRt.setTransportReady(true);
+        await flushMicrotasks();
+        connectedRelay.beginRelay.mockClear();
+        relayRt.attachController.dispatch({ type: 'DISCONNECT' });
+        relayRt.attachController.dispatch({ type: 'SESSION_SELECTED' });
+        relayRt.attachController.dispatch({ type: 'TRANSPORT_EXHAUSTED', manualRoute: true });
+        expect(relayRt.attachState.phase).toBe('failed');
+        await relayRt.retry();
+        expect(connectedRelay.beginRelay).toHaveBeenCalledTimes(1);
+        expect(relayRt.attachState.phase).toBe('attached');
+      } finally {
+        relayRt.dispose();
+      }
+
+      // 2. Manual P2P refreshes token while preserving manual URL.
+      const requestFreshAttach = vi.fn().mockResolvedValue({
+        ...makeAttachInfo(),
+        agent_token: 'manual-fresh-tok',
+      });
+      const manualRt = new SessionRuntime(makeConfig({
+        manualOverride: 'ws://manual/ws',
+        requestFreshAttach,
+      }));
+      try {
+        manualRt.setTransportReady(true);
+        manualRt.attachController.dispatch({ type: 'TRANSPORT_EXHAUSTED', manualRoute: true });
+        expect(manualRt.attachState.phase).toBe('failed');
+        await manualRt.retry();
+        expect(requestFreshAttach).toHaveBeenCalledTimes(1);
+        expect(lastWs().url).toBe('ws://manual/ws');
+        await openWs({ answerAuth: false });
+        expect(sentFrames().slice(-1)[0]?.payload).toMatchObject({ auth_token: 'manual-fresh-tok' });
+        expect(answerPending('client.auth', 'ok', { status: 'success', message: 'ok', client_id: 'unit-client' })).toBe(1);
+        await drainHandshake();
+        answerAttach();
+        await drainHandshake();
+        expect(manualRt.attachState.phase).toBe('attached');
+      } finally {
+        manualRt.dispose();
+      }
+
+      // 3. Legacy P2P Agent (no p2p_preparation_safe) clears forcedRelayFallback on retry().
+      const legacyRelay = makeRelayServerConnection('connected');
+      const legacyRt = new SessionRuntime(makeConfig({
+        attachInfo: makeAttachInfo(), // p2p_preparation_safe unset
+        serverConnection: legacyRelay,
+      }));
+      try {
+        legacyRt.setTransportReady(true);
+        expect(legacyRt.onCandidateDisconnected()).toBe('next-candidate');
+        expect(legacyRt.onCandidateDisconnected()).toBe('force-relay');
+        expect(legacyRt.getSnapshot().forcedRelay).toBe(true);
+        await legacyRt.retry();
+        expect(legacyRt.getSnapshot().forcedRelay).toBe(false);
+        expect(legacyRt.attachState.phase).toBe('connecting');
+        expect(legacyRt.activeUrl).toBe('ws://a/ws');
+        await openWs();
+        answerAttach();
+        await drainHandshake();
+        expect(legacyRt.attachState.phase).toBe('attached');
+      } finally {
+        legacyRt.dispose();
+      }
+    });
+
+    it('maybeStartP2PAttach recovers out of failed when the transport reconnects', async () => {
+      const rt = new SessionRuntime(makeConfig({ manualOverride: 'ws://manual/ws' }));
+      try {
+        rt.setTransportReady(true);
+        rt.attachController.dispatch({ type: 'TRANSPORT_EXHAUSTED', manualRoute: true });
+        expect(rt.attachState.phase).toBe('failed');
+
+        // Socket finishes connecting -> must leave 'failed' and send agent.attach.
+        await openWs();
+        expect(countClientAttach()).toBe(1);
+        answerAttach();
+        await drainHandshake();
+        expect(rt.attachState.phase).toBe('attached');
+      } finally {
+        rt.dispose();
+      }
+    });
+  });
 });
 
 describe('explicit stream state (#1926 SC-08)', () => {
@@ -3427,4 +3843,5 @@ describe('stream epoch adoption (#2194)', () => {
     expect(rt.getSnapshot().streamState).toBe('synchronized');
     rt.dispose();
   });
+
 });
