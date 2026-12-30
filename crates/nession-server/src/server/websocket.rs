@@ -196,6 +196,7 @@ impl WebSocketServer {
                 .then(|| std::time::Duration::from_secs(config.image_build_stage_timeout_secs)),
             build_log_max_bytes: config.image_build_log_max_bytes,
             build_retention_secs: config.image_build_retention_secs,
+            pull_policy: crate::image::pull::RegistryOriginPolicy::from_config(&config.image_pull),
         };
         // Refuse an occupied root before opening SQLite or running migrations.
         // Transfer this same guard to the manager without unlocking in between.
@@ -6077,6 +6078,7 @@ mod tests {
                     build_stage_timeout: None,
                     build_log_max_bytes: 1024 * 1024,
                     build_retention_secs: 3600,
+                    pull_policy: Default::default(),
                 },
             )
             .unwrap(),

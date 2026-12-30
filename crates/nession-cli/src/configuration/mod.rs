@@ -731,6 +731,14 @@ pub const SERVER_FIELDS: &[FieldSpec] = &[
         kind: FieldKind::Bool,
     },
     FieldSpec {
+        key: "image_pull.origins",
+        kind: FieldKind::StringList,
+    },
+    FieldSpec {
+        key: "image_pull.redirect_hosts",
+        kind: FieldKind::StringList,
+    },
+    FieldSpec {
         key: "terminal_stall_grace_secs",
         kind: FieldKind::U64,
     },
@@ -1573,10 +1581,9 @@ mod tests {
 
         let server = toml::Value::try_from(ServerConfig::default()).expect("server defaults");
         let server_table = server.as_table().expect("server table");
-        for key in server_table
-            .keys()
-            .filter(|key| *key != "logging" && *key != "mcp" && *key != "telemetry")
-        {
+        for key in server_table.keys().filter(|key| {
+            *key != "logging" && *key != "mcp" && *key != "telemetry" && *key != "image_pull"
+        }) {
             assert!(
                 SERVER_FIELDS.iter().any(|field| field.key == key),
                 "ServerConfig field '{key}' is missing from SERVER_FIELDS"
@@ -1610,6 +1617,17 @@ mod tests {
             .expect("server telemetry table");
         for key in server_telemetry.keys() {
             let dotted = format!("telemetry.{key}");
+            assert!(
+                SERVER_FIELDS.iter().any(|field| field.key == dotted),
+                "ServerConfig field '{dotted}' is missing from SERVER_FIELDS"
+            );
+        }
+        let server_image_pull = server_table
+            .get("image_pull")
+            .and_then(toml::Value::as_table)
+            .expect("server image_pull table");
+        for key in server_image_pull.keys() {
+            let dotted = format!("image_pull.{key}");
             assert!(
                 SERVER_FIELDS.iter().any(|field| field.key == dotted),
                 "ServerConfig field '{dotted}' is missing from SERVER_FIELDS"

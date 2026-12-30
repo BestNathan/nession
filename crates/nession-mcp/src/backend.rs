@@ -210,6 +210,17 @@ pub trait ClusterBackend: Send + Sync {
             "this MCP host cannot query OCI image pull status on the Server",
         ))
     }
+
+    /// `nession_server_image_pull_policy_get` — read the Server's redacted
+    /// effective OCI pull policy (#5790).
+    async fn image_pull_policy_get(
+        &self,
+    ) -> Result<nession_protocol::contracts::image::v1::ImagePullPolicyGetResponsePayload, ToolError>
+    {
+        Err(ToolError::unavailable(
+            "this MCP host cannot query the Server OCI pull policy",
+        ))
+    }
 }
 
 /// One explicitly named Agent node's real Session state.

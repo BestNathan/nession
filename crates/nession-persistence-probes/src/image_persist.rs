@@ -68,6 +68,9 @@ async fn main() -> Result<()> {
                 .then(|| std::time::Duration::from_secs(config.image_build_stage_timeout_secs)),
             build_log_max_bytes: config.image_build_log_max_bytes,
             build_retention_secs: config.image_build_retention_secs,
+            pull_policy: nession_server::image::pull::RegistryOriginPolicy::from_config(
+                &config.image_pull,
+            ),
         },
     )?);
 

@@ -1980,6 +1980,53 @@ pub struct ImagePullGetResponsePayload {
     pub error_kind: Option<ImagePullErrorKind>,
 }
 
+/// `server.image.pull.policy.get` — read the Server's redacted effective OCI
+/// pull policy without exposing credentials or mutating state (#5790).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImagePullPolicyGetPayload {}
+
+/// Redacted, secret-free summary of the Server's effective OCI pull policy (#5790).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImagePullPolicySummary {
+    /// Whether at least one authorized OCI pull origin is configured on the Server.
+    pub enabled: bool,
+    /// Configured authorized OCI origin authorities and optional repository prefixes, redacted of any credentials or userinfo.
+    #[serde(default)]
+    pub origins: Vec<String>,
+    /// Configured cross-authority blob CDN redirect hosts allowed for GET/HEAD redirects.
+    #[serde(default)]
+    pub redirect_hosts: Vec<String>,
+    /// Whether any HTTP(S)/ALL proxy environment variable is configured (value never exposed).
+    pub proxy_configured: bool,
+    /// Whether `HTTPS_PROXY` or `https_proxy` is configured (value never exposed).
+    pub https_proxy_configured: bool,
+    /// Whether `NO_PROXY` or `no_proxy` is configured (value never exposed).
+    pub no_proxy_configured: bool,
+}
+
+/// `server.image.pull.policy.get`'s reply (#5790).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImagePullPolicyGetResponsePayload {
+    /// Whether the policy query succeeded.
+    pub success: bool,
+    /// Redacted effective OCI pull policy summary when the query succeeded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<ImagePullPolicySummary>,
+    /// Error message when the query failed or was refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Typed error classification when the query failed or was refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<ImagePullErrorKind>,
+}
+
 // ============================================================================
 // Agent-wide Physical Image Mount Pool & Durable Bindings (#4930)
 // ============================================================================
