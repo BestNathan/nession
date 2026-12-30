@@ -5,6 +5,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
 TMP="$(mktemp -d /tmp/nession-workspace-selftest.XXXXXX)"
 trap 'rm -rf "$TMP"' EXIT
+# Git hooks export GIT_DIR/GIT_WORK_TREE/etc. for the invoking repository.
+# Clear them before any git command so isolated fixtures never mutate the caller repo.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
 REPO="$TMP/root"
 LINKED="$TMP/linked"
 mkdir -p "$REPO" "$TMP/outside"
@@ -113,4 +116,79 @@ CASES=$((CASES+1))
 expect 1 'not inside a git repository' "$TMP/outside" commit
 expect 2 'Usage:' "$LINKED" invalid-mode
 expect 2 'Usage:' "$LINKED" session --clean-only
+
+# Deterministic regression: ambient Git hook variables pointing at a canary repo
+# must not mutate the canary's .git/config, HEAD, or index.
+if [ "${NESSION_DEV_WORKSPACE_SELFTEST_CANARY:-0}" != "1" ]; then
+  CANARY="$TMP/canary"
+  CANARY_ALT_OBJECTS="$TMP/canary-alt-objects"
+  mkdir -p "$CANARY" "$CANARY_ALT_OBJECTS"
+  git -C "$CANARY" init -q -b main
+  git -C "$CANARY" config user.name "Canary Author"
+  git -C "$CANARY" config user.email "canary@example.invalid"
+  git -C "$CANARY" config commit.gpgsign false
+  printf 'canary\n' > "$CANARY/canary.txt"
+  git -C "$CANARY" add canary.txt
+  git -C "$CANARY" commit -q -m canary
+
+  cp "$CANARY/.git/config" "$TMP/canary.config.before"
+  cp "$CANARY/.git/HEAD" "$TMP/canary.head.before"
+  cp "$CANARY/.git/index" "$TMP/canary.index.before"
+  canary_head_sha="$(git -C "$CANARY" rev-parse HEAD)"
+  canary_stage_before="$(git -C "$CANARY" ls-files --stage)"
+
+  canary_status=0
+  (
+    cd "$CANARY" && \
+    NESSION_DEV_WORKSPACE_SELFTEST_CANARY=1 \
+    GIT_DIR="$CANARY/.git" \
+    GIT_COMMON_DIR="$CANARY/.git" \
+    GIT_WORK_TREE="$CANARY" \
+    GIT_INDEX_FILE="$CANARY/.git/index" \
+    GIT_OBJECT_DIRECTORY="$CANARY/.git/objects" \
+    GIT_ALTERNATE_OBJECT_DIRECTORIES="$CANARY_ALT_OBJECTS" \
+      bash "$ROOT/scripts/check-dev-workspace-selftest.sh"
+  ) >"$TMP/canary.out" 2>&1 || canary_status=$?
+  if [ "$canary_status" -ne 0 ]; then
+    echo "workspace selftest failed: canary run exited with status=$canary_status" >&2
+    cat "$TMP/canary.out" >&2
+    exit 1
+  fi
+
+  cmp -s "$TMP/canary.config.before" "$CANARY/.git/config" || {
+    echo "workspace selftest: ambient Git hook env mutated canary .git/config" >&2
+    exit 1
+  }
+  cmp -s "$TMP/canary.head.before" "$CANARY/.git/HEAD" || {
+    echo "workspace selftest: ambient Git hook env mutated canary .git/HEAD" >&2
+    exit 1
+  }
+  cmp -s "$TMP/canary.index.before" "$CANARY/.git/index" || {
+    echo "workspace selftest: ambient Git hook env mutated canary .git/index" >&2
+    exit 1
+  }
+
+  [ "$(git -C "$CANARY" config --local user.name)" = "Canary Author" ] || {
+    echo "workspace selftest: canary user.name changed" >&2
+    exit 1
+  }
+  [ "$(git -C "$CANARY" config --local user.email)" = "canary@example.invalid" ] || {
+    echo "workspace selftest: canary user.email changed" >&2
+    exit 1
+  }
+  [ "$(git -C "$CANARY" rev-parse HEAD)" = "$canary_head_sha" ] || {
+    echo "workspace selftest: canary HEAD changed" >&2
+    exit 1
+  }
+  [ "$(git -C "$CANARY" ls-files --stage)" = "$canary_stage_before" ] || {
+    echo "workspace selftest: canary index stage changed" >&2
+    exit 1
+  }
+  [ ! -d "$CANARY/.git/worktrees" ] || {
+    echo "workspace selftest: canary .git/worktrees was created" >&2
+    exit 1
+  }
+  CASES=$((CASES+1))
+fi
+
 echo "dev-workspace-selftest: $CASES isolated positive/negative cases passed"
