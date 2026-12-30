@@ -2186,3 +2186,17 @@
 - Categories: acceptance, ci, e2e, release
 - Reason: Record #5777 (PRs #5778/#5780/#5781/#5782/#5784): forced-full safety nets on release/Full E2E/daily CI Quality Full Sweep (scheduler branch 99cb868d5c), Repository Health full/scoped baseline isolation, and post-merge SC-07 Case verification receipts
 - Source: https://github.com/BestNathan/nession/issues/5777
+
+## 2026-12-30T03:09:19Z | create | Timer multi-execution architecture and end-to-end lifecycle
+- Path: topics/engineering/timer-multi-execution-architecture-and-end-to-end-lifecycle.md
+- Topic: engineering
+- Categories: architecture, protocol, server, agent, web, storage, security
+- Reason: Record #5771 (PR #5783, main 35205d69b5059bd90c0cd6c28ad2647ecad9ea81): pluggable worker_execution v1 and session_submit_execution v1 on ExecutorRegistry, m024_timer_multi_execution Server materialization with follow_latest re-materialization vs pinned isolation, #5581 observe_run loop with 9-condition reclaim and keep_session fence, full-lifecycle timeout, Queue FIFO dequeue, internal tick, launchd local-TZ Once cleanup, Web/App Timer Workspace UI, and explicit #5773 log timeline boundary
+- Source: https://github.com/BestNathan/nession/issues/5771
+
+## 2026-12-30T03:09:19Z | update | Worker reusable execution configuration templates and Work prompt augmentation
+- Path: topics/engineering/worker-reusable-execution-configuration-templates-and-work-prompt-augmentation.md
+- Topic: engineering
+- Categories: architecture, protocol, server, web, agent, storage, security
+- Reason: Add reciprocal cross-link to Timer multi-execution architecture and end-to-end lifecycle (#5771, PR #5783) and note that #5771 is delivered while #5773 remains separate
+- Source: https://github.com/BestNathan/nession/issues/5771

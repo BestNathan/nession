@@ -5,7 +5,7 @@ topic: engineering
 categories: ["architecture", "protocol", "server", "web", "agent", "storage", "security"]
 status: verified
 created_at: 2026-12-29T14:06:28Z
-updated_at: 2026-12-29T14:06:28Z
+updated_at: 2026-12-30T03:09:19Z
 sources: ["https://github.com/BestNathan/nession/blob/77e21a30f66a6cf610179ca4fa159ae6074bc07a/docs/architecture/worker.md", "https://github.com/BestNathan/nession/blob/77e21a30f66a6cf610179ca4fa159ae6074bc07a/crates/nession-protocol/src/contracts/worker/v1.rs", "https://github.com/BestNathan/nession/blob/77e21a30f66a6cf610179ca4fa159ae6074bc07a/crates/nession-server/src/db/migration/m023_workers.rs", "https://github.com/BestNathan/nession/issues/5770", "https://github.com/BestNathan/nession/pull/5779"]
 ---
 
@@ -80,11 +80,18 @@ work incarnation).
 - [Work V1 pure-reference multi-source Work capability and Session bindings](work-v1-pure-reference-multi-source-work-capability-and-session-bindings.md)
   owns `m022_work_v1` (`native_works`, `work_session_bindings`) and the Work UI
   that mounts `WorkerDispatchTrigger`.
+- [Timer multi-execution architecture and end-to-end lifecycle](timer-multi-execution-architecture-and-end-to-end-lifecycle.md)
+  consumes `WorkerDefinition`, `PromptComposer`, and `WorkerLauncher` through
+  `worker_execution` v1 with Server-side materialization and `follow_latest` /
+  `pinned` revision semantics (`#5771`, PR `#5783`).
 
 ## Limits / when to revisit
 
 - Timer multi-execution integration (`worker_execution` vs
-  `session_submit_execution`) is intentionally deferred to follow-up #5771.
+  `session_submit_execution`) is now delivered in `#5771` / PR `#5783`; see
+  [Timer multi-execution architecture and end-to-end lifecycle](timer-multi-execution-architecture-and-end-to-end-lifecycle.md).
+  Agent-local Run Timeline and on-demand Execution Logs remain tracked
+  separately in `#5773`.
 - Worker V1 does not cache external GitHub Issue text locally; offline or
   missing GitHub session sources fail closed rather than falling back to stale
   data.
