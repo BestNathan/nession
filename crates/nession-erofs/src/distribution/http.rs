@@ -56,9 +56,39 @@ pub struct TransferClient {
 
 impl TransferClient {
     pub fn new() -> Result<Self> {
-        let client = reqwest::Client::builder()
+        Self::with_root_ca_bundle(None)
+    }
+
+    /// Build a transfer client honoring an optional private PEM root CA bundle.
+    ///
+    /// When `ca_bundle_path` is provided, only certificates from that bundle are
+    /// trusted (matching the Agent's WebSocket TLS connector) and strict TLS and
+    /// hostname verification remain enabled.
+    pub fn with_root_ca_bundle(ca_bundle_path: Option<&std::path::Path>) -> Result<Self> {
+        let mut builder = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(30 * 60))
+            .timeout(Duration::from_secs(30 * 60));
+        if let Some(path) = ca_bundle_path {
+            let pem = std::fs::read(path).with_context(|| {
+                format!("cannot read image transfer CA bundle {}", path.display())
+            })?;
+            let certs = reqwest::Certificate::from_pem_bundle(&pem).with_context(|| {
+                format!(
+                    "image transfer CA bundle {} is not a valid PEM certificate bundle",
+                    path.display()
+                )
+            })?;
+            anyhow::ensure!(
+                !certs.is_empty(),
+                "image transfer CA bundle {} contains no certificates",
+                path.display()
+            );
+            builder = builder.tls_built_in_root_certs(false);
+            for cert in certs {
+                builder = builder.add_root_certificate(cert);
+            }
+        }
+        let client = builder
             .build()
             .context("cannot build the image transfer client")?;
         Ok(Self { client })
@@ -371,5 +401,37 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("http(s) URL"));
+    }
+
+    #[test]
+    fn with_root_ca_bundle_accepts_none_and_fails_closed_on_invalid_bundles() {
+        assert!(TransferClient::with_root_ca_bundle(None).is_ok());
+
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing-ca.pem");
+        let err = TransferClient::with_root_ca_bundle(Some(&missing))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("cannot read image transfer CA bundle"),
+            "{err}"
+        );
+
+        let empty = dir.path().join("empty-ca.pem");
+        std::fs::write(&empty, "").unwrap();
+        let err = TransferClient::with_root_ca_bundle(Some(&empty))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("contains no certificates"), "{err}");
+
+        let invalid = dir.path().join("invalid-ca.pem");
+        std::fs::write(&invalid, "not a pem bundle").unwrap();
+        let err = TransferClient::with_root_ca_bundle(Some(&invalid))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("not a valid PEM") || err.contains("contains no certificates"),
+            "{err}"
+        );
     }
 }

@@ -39,7 +39,7 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(target_os = "linux")]
 use crate::erofs_cache;
-use crate::erofs_cache::ErofsCache;
+use crate::erofs_cache::{ErofsCache, ServerHttpOrigin};
 use crate::mount_store::{
     current_namespace_id, discover_verified_bin_paths, now_unix_seconds, owner_scope_key,
     payload_fingerprint, AgentMountPaths, DurableMountStore, MountBindingRecord,
@@ -207,7 +207,7 @@ pub struct SessionMountOptions {
     pub lifecycle: MountLifecycle,
     pub activate_env: bool,
     pub created_via: Option<String>,
-    pub server_url: String,
+    pub server_origin: Option<ServerHttpOrigin>,
     pub auth_token: String,
 }
 
@@ -224,7 +224,7 @@ pub struct AgentMountOptions {
     pub expected_revision: Option<u64>,
     pub lifecycle: MountLifecycle,
     pub created_via: Option<String>,
-    pub server_url: String,
+    pub server_origin: Option<ServerHttpOrigin>,
     pub auth_token: String,
 }
 
@@ -417,7 +417,7 @@ impl SessionImageMountManager {
         resolved_manifest_digest: Option<String>,
         grant: &ManagedImageGrant,
         alias: Option<&str>,
-        server_url: &str,
+        server_origin: Option<&ServerHttpOrigin>,
         auth_token: &str,
     ) -> SessionImageMountResponse {
         if request_id.trim().is_empty() {
@@ -479,7 +479,7 @@ impl SessionImageMountManager {
                 image_digest,
                 resolved_manifest_digest,
                 grant,
-                server_url,
+                server_origin,
                 auth_token,
             );
             mount_err(
@@ -504,9 +504,14 @@ impl SessionImageMountManager {
             };
 
             // 2. Resolve verified layer or composite via existing cache/grant path.
+            let Some(origin) = server_origin else {
+                return mount_err(
+                    SessionImageMountErrorKind::Failed,
+                    "cannot fetch image grant: Agent has no valid ws(s):// Server origin",
+                );
+            };
             let resolved =
-                match erofs_cache::resolve_grant_image(&cache, grant, server_url, auth_token).await
-                {
+                match erofs_cache::resolve_grant_image(&cache, grant, origin, auth_token).await {
                     Ok(resolved) => resolved,
                     Err(error) => {
                         return mount_err(
@@ -1812,14 +1817,17 @@ impl SessionImageMountManager {
 
             // Prepare/resolve image from grant or verified local cache.
             let resolved = match &opts.grant {
-                Some(grant) => erofs_cache::resolve_grant_image(
-                    &cache,
-                    grant,
-                    &opts.server_url,
-                    &opts.auth_token,
-                )
-                .await
-                .map_err(|e| format!("{e:#}")),
+                Some(grant) => match opts.server_origin.as_ref() {
+                    Some(origin) => {
+                        erofs_cache::resolve_grant_image(&cache, grant, origin, &opts.auth_token)
+                            .await
+                            .map_err(|e| format!("{e:#}"))
+                    }
+                    None => Err(
+                        "cannot fetch image grant: Agent has no valid ws(s):// Server origin"
+                            .to_string(),
+                    ),
+                },
                 None => resolve_local_cached_digest(&cache, &opts.image_digest),
             };
             let resolved = match resolved {
@@ -2587,7 +2595,7 @@ impl SessionImageMountManager {
                         opts.resolved_manifest_digest,
                         grant,
                         validated_alias.as_deref(),
-                        &opts.server_url,
+                        opts.server_origin.as_ref(),
                         &opts.auth_token,
                     )
                     .await;
@@ -2657,14 +2665,17 @@ impl SessionImageMountManager {
             }
 
             let resolved = match &opts.grant {
-                Some(grant) => erofs_cache::resolve_grant_image(
-                    &cache,
-                    grant,
-                    &opts.server_url,
-                    &opts.auth_token,
-                )
-                .await
-                .map_err(|e| format!("{e:#}")),
+                Some(grant) => match opts.server_origin.as_ref() {
+                    Some(origin) => {
+                        erofs_cache::resolve_grant_image(&cache, grant, origin, &opts.auth_token)
+                            .await
+                            .map_err(|e| format!("{e:#}"))
+                    }
+                    None => Err(
+                        "cannot fetch image grant: Agent has no valid ws(s):// Server origin"
+                            .to_string(),
+                    ),
+                },
                 None => resolve_local_cached_digest(&cache, &opts.image_digest),
             };
             let resolved = match resolved {
@@ -3640,6 +3651,7 @@ mod tests {
             target: None,
             objects: vec![],
         };
+        let origin = ServerHttpOrigin::from_server_url("ws://127.0.0.1:0/ws").unwrap();
         let replay = mgr
             .mount_manual(
                 "sess-a",
@@ -3649,7 +3661,7 @@ mod tests {
                 None,
                 &dummy_grant,
                 Some("tools"),
-                "http://127.0.0.1:0",
+                Some(&origin),
                 "",
             )
             .await;
