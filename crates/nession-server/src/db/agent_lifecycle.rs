@@ -18,7 +18,6 @@ use nession_protocol::contracts::agent::v1::{
     AgentLifecycleErrorCode, AgentRemovalBlocker, AgentRemovalBlockerKind, AgentRemoveResponse,
     AgentTombstoneInfo,
 };
-use nession_protocol::contracts::project::v1::ProjectLocation;
 use sea_orm::{
     ConnectionTrait, DatabaseTransaction, Statement, TransactionTrait, Value as SeaValue,
 };
@@ -355,38 +354,41 @@ async fn collect_blockers_on<C: ConnectionTrait>(
     }
 
     // 4. Project Locations referencing this agent_id.
-    let project_rows = conn
+    // 4. Unified Project Locations referencing this Agent.
+    let location_rows = conn
         .query_all_raw(Statement::from_sql_and_values(
             backend,
-            "SELECT project_id, name, locations_json FROM projects",
-            vec![],
+            "SELECT pl.project_id, p.name AS project_name, pl.name AS location_name, pl.kind, pl.path \
+             FROM project_locations pl \
+             JOIN projects p ON p.project_id = pl.project_id \
+             WHERE pl.agent_id = ?1 \
+             ORDER BY pl.project_id, pl.location_id",
+            vec![SeaValue::from(agent_id.to_string())],
         ))
         .await
-        .context("failed to query projects for removal blockers")?;
-    for row in project_rows {
+        .context("failed to query project_locations for removal blockers")?;
+    for row in location_rows {
         let project_id: String = row.try_get("", "project_id")?;
-        let project_name: String = row.try_get("", "name")?;
-        let locations_json: String = row.try_get("", "locations_json")?;
-        let locations: Vec<ProjectLocation> =
-            serde_json::from_str(&locations_json).context("invalid projects.locations_json")?;
-        for loc in locations.into_iter().filter(|l| l.agent_id == agent_id) {
-            blockers.push(AgentRemovalBlocker {
-                kind: AgentRemovalBlockerKind::ProjectLocation,
-                code: "project_location_reference".to_string(),
-                ref_id: if live.redact_restricted {
-                    None
-                } else {
-                    Some(project_id.clone())
-                },
-                display_name: if live.redact_restricted {
-                    "1 restricted Project Location (details redacted)".to_string()
-                } else {
-                    format!("{project_name} · {}", loc.path)
-                },
-                remediation: "Remove or reassign this Location in Project settings. Agent removal never cascades to Projects.".to_string(),
-                redacted: live.redact_restricted,
-            });
-        }
+        let project_name: String = row.try_get("", "project_name")?;
+        let location_name: String = row.try_get("", "location_name")?;
+        let path: Option<String> = row.try_get("", "path")?;
+        let label = path.as_deref().unwrap_or(location_name.as_str());
+        blockers.push(AgentRemovalBlocker {
+            kind: AgentRemovalBlockerKind::ProjectLocation,
+            code: "project_location_reference".to_string(),
+            ref_id: if live.redact_restricted {
+                None
+            } else {
+                Some(project_id.clone())
+            },
+            display_name: if live.redact_restricted {
+                "1 restricted Project Location (details redacted)".to_string()
+            } else {
+                format!("{project_name} · {label}")
+            },
+            remediation: "Remove or reassign this Location in Project settings. Agent removal never cascades to Projects.".to_string(),
+            redacted: live.redact_restricted,
+        });
     }
 
     // 5. Non-deleted Timer definitions / assignments referencing this Agent.
@@ -1018,6 +1020,13 @@ mod tests {
             &db,
             "INSERT INTO projects (project_id, name, locations_json, created_at, updated_at) \
              VALUES ('p1', 'proj-1', '[{\"agent_id\":\"agent-all\",\"path\":\"/repo\"}]', 1, 1)",
+        )
+        .await;
+        exec(
+            &db,
+            "INSERT INTO project_locations \
+             (location_id, project_id, name, is_default, kind, agent_id, path, workspace_id, managed_config_json, checkout_policy_json, created_at, updated_at) \
+             VALUES ('loc-00000000-0000-4000-8000-000000000099', 'p1', 'repo', 1, 'existing', 'agent-all', '/repo', NULL, NULL, '{}', 1, 1)",
         )
         .await;
         exec(

@@ -11,6 +11,8 @@ pub struct Model {
     pub description: Option<String>,
     pub status: String,
     pub project_id: Option<String>,
+    pub location_id: Option<String>,
+    pub checkout_mode: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }

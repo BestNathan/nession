@@ -100,6 +100,28 @@ managed `get_or_create(name = session.name)`. This registry implements the
 managed branch and the stable identity it relies on; it does not silently fall
 back when an explicit selection is invalid, missing or offline.
 
+## Unified `ProjectLocation` projection (#5787)
+
+Starting with `#5787`, both user-owned `Existing` directories and Agent-owned
+`Managed` persistent/EROFS Overlay workspaces share the single first-class
+`ProjectLocation` (`loc-<uuid>`) contract:
+
+- Synthetic `project_location:{agent_id}:{path}` descriptors are retired;
+  `server.workspace.list` reports `ProjectLocation` entries with their real
+  `loc-<uuid>` identity (`AgentWorkspaceDescriptor::validate` enforces
+  `is_valid_location_id`).
+- Managed Locations strictly carry `workspace_id` (`ws_<uuid>`), ordered
+  `lower_digests`, optional `base_digest`, and optional `toolchains` — NEVER a
+  physical host cache path.
+- `server_session_sandbox_workspace.rs` resolves Sandbox `/workspace` directly
+  from the Session's bound `location_id`, preserving every `nession-sandbox`,
+  `MountPlan`, and `OverlayMountManager` invariant (ordered `lower_digests`,
+  no Native fallback, never combining an `Existing` Location with Project
+  EROFS lowers).
+- Deleting a `Managed` Location requires zero active bound Sessions and live
+  Agent confirmation that `status == available`, `!mounted`, `lease_count == 0`,
+  and `consumers` is empty before calling `agent.workspace.delete`.
+
 ## Sandbox `/workspace` attachment
 
 `filesystem.workspace` is resolved on Enter with one precedence

@@ -40,3 +40,4 @@ pub mod session_context;
 pub mod skill_assets;
 pub mod tools;
 pub mod transcript;
+pub mod workspace_trust;

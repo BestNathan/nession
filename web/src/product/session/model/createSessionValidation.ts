@@ -1,7 +1,13 @@
 import { agentDisplayName } from '@/shared/lib/format';
+import {
+  isExistingLocation,
+  locationAgentId,
+} from '@/product/project/model/locationHelpers';
 import type { Agent, EnvFileRef } from '@/types';
 import type { Project, ProjectLocation } from '@/product/project/types';
 import type { CreateEnvSelectionMode } from './envSelection';
+
+export type SessionCheckoutChoice = 'direct' | 'new_worktree' | 'attach_worktree';
 
 /**
  * Session names are create-time lowercase slugs (#4614): the name is also the
@@ -58,6 +64,9 @@ export function validateCreateSession({
   project,
   selectedLocation,
   selectedLocationAgent,
+  checkoutMode = 'direct',
+  worktreeBranch = '',
+  attachWorktreePath = '',
   envSelectionMode,
   selectedEnv,
   unavailableEnv,
@@ -67,6 +76,9 @@ export function validateCreateSession({
   project?: Project | null;
   selectedLocation: ProjectLocation | null;
   selectedLocationAgent?: Agent;
+  checkoutMode?: SessionCheckoutChoice;
+  worktreeBranch?: string;
+  attachWorktreePath?: string;
   envSelectionMode: CreateEnvSelectionMode;
   selectedEnv: EnvFileRef[];
   unavailableEnv: EnvFileRef[];
@@ -77,14 +89,27 @@ export function validateCreateSession({
   }
   if (project) {
     if (!selectedLocation) {
-      return 'This Project has no Existing Location. Add one in Project settings.';
+      return 'This Project has no Location. Add one in Project settings.';
     }
+    const ownerAgentId = locationAgentId(selectedLocation);
     if (selectedLocationAgent?.status !== 'online') {
       return `Agent '${
-        selectedLocationAgent
-          ? agentDisplayName(selectedLocationAgent)
-          : selectedLocation.agent_id
+        selectedLocationAgent ? agentDisplayName(selectedLocationAgent) : ownerAgentId
       }' is offline`;
+    }
+    if (isExistingLocation(selectedLocation)) {
+      if (
+        checkoutMode === 'direct' &&
+        selectedLocation.checkout_policy.root_protection === 'forbid_direct'
+      ) {
+        return `Location '${selectedLocation.name}' forbids direct root checkouts. Choose New Worktree or Attach Worktree.`;
+      }
+      if (checkoutMode === 'new_worktree' && !worktreeBranch.trim()) {
+        return 'Branch name is required for a new Git worktree.';
+      }
+      if (checkoutMode === 'attach_worktree' && !attachWorktreePath.trim()) {
+        return 'Select or enter an existing worktree path to attach.';
+      }
     }
   } else if (!agentId) {
     return 'Please select an agent';

@@ -365,6 +365,15 @@ async fn sc04_sessions_attention_projects_timers_and_dispatches_block_without_ca
             ))],
         ))
         .await?;
+    f.db.connection()
+        .execute_raw(Statement::from_sql_and_values(
+            backend,
+            "INSERT INTO project_locations \
+             (location_id, project_id, name, is_default, kind, agent_id, path, workspace_id, managed_config_json, checkout_policy_json, created_at, updated_at) \
+             VALUES ('loc-00000000-0000-4000-8000-000000000001', 'p1', 'core', 1, 'existing', ?1, '/srv/core', NULL, NULL, '{}', 1, 1)",
+            vec![sea_orm::Value::from(AGENT_ID.to_string())],
+        ))
+        .await?;
     // Timer assignment
     f.db.connection()
         .execute_raw(Statement::from_sql_and_values(

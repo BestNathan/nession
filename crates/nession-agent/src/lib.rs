@@ -16,7 +16,6 @@ pub mod claude_control;
 pub mod claude_session_context;
 #[cfg(unix)]
 pub mod claude_session_host;
-pub mod claude_workspace_trust;
 #[cfg(unix)]
 pub mod codex_session_host;
 pub mod coding_agent;
@@ -34,6 +33,7 @@ pub mod fs;
 pub mod git_execution;
 pub mod git_telemetry;
 pub mod identity;
+pub mod location_worktree;
 pub mod managed_session;
 pub mod mcp_call;
 pub mod mcp_config;
@@ -61,6 +61,7 @@ pub mod timer;
 pub mod tmux;
 pub mod token;
 pub mod workspace_manager;
+pub mod workspace_trust;
 
 #[cfg(test)]
 mod test_support;

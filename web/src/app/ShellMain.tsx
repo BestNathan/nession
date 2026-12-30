@@ -515,9 +515,10 @@ function resolveWorkspaceRoot(
   if (sessionProject?.focusedProject.status !== 'ready' || !agentId) {
     return undefined;
   }
-  return sessionProject.focusedProject.project.locations.find(
-    (location) => location.agent_id === agentId,
-  )?.path;
+  const match = sessionProject.focusedProject.project.locations.find(
+    (location) => location.kind.type === 'existing' && location.kind.agent_id === agentId,
+  );
+  return match?.kind.type === 'existing' ? match.kind.path : undefined;
 }
 
 export function ShellMain(props: ShellMainProps) {

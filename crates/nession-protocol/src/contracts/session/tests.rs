@@ -326,6 +326,8 @@ fn test_client_session_create_payload() {
         managed: None,
         initial_metadata: None,
         parent: None,
+        location_id: None,
+        checkout: None,
     };
     let json = serde_json::to_string(&payload).unwrap();
     let decoded: ClientSessionCreatePayload = serde_json::from_str(&json).unwrap();
@@ -588,6 +590,8 @@ fn test_client_session_create_response_payload() {
         instance_id: None,
         metadata: None,
         parent: None,
+        location_id: None,
+        workspace_binding: None,
     };
     let json = serde_json::to_string(&payload).unwrap();
     let decoded: ClientSessionCreateResponsePayload = serde_json::from_str(&json).unwrap();

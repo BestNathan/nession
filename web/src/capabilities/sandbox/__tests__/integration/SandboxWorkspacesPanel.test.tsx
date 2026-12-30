@@ -85,7 +85,7 @@ describe('Sandbox Workspaces panel', () => {
       descriptor('ws_00000000-0000-4000-8000-000000000001', 'alpha', 'available'),
       {
         ...descriptor(
-          'project_location:devbox-01:/srv/nession',
+          'loc-00000000-0000-4000-8000-000000000001',
           'nession',
           'unobserved',
         ),

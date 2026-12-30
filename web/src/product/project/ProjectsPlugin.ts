@@ -21,15 +21,62 @@ import {
   type ProjectUpdatePayload,
   type ProjectUpdateResponsePayload,
 } from '@/generated/protocol/core/server-project-update/v1';
+import {
+  WIRE as LOCATION_CREATE_WIRE,
+  type ProjectLocationCreatePayload,
+  type ProjectLocationCreateResponsePayload,
+} from '@/generated/protocol/core/server-project-location-create/v1';
+import {
+  WIRE as LOCATION_DELETE_WIRE,
+  type ProjectLocationDeletePayload,
+  type ProjectLocationDeleteResponsePayload,
+} from '@/generated/protocol/core/server-project-location-delete/v1';
+import {
+  WIRE as LOCATION_GET_WIRE,
+  type ProjectLocationGetPayload,
+  type ProjectLocationGetResponsePayload,
+} from '@/generated/protocol/core/server-project-location-get/v1';
+import {
+  WIRE as LOCATION_LIST_WIRE,
+  type ProjectLocation,
+  type ProjectLocationListPayload,
+  type ProjectLocationListResponsePayload,
+} from '@/generated/protocol/core/server-project-location-list/v1';
+import {
+  WIRE as LOCATION_OBSERVE_WIRE,
+  type ProjectLocationObservation,
+  type ProjectLocationObservePayload,
+  type ProjectLocationObserveResponsePayload,
+} from '@/generated/protocol/core/server-project-location-observe/v1';
+import {
+  WIRE as LOCATION_UPDATE_WIRE,
+  type ProjectLocationUpdatePayload,
+  type ProjectLocationUpdateResponsePayload,
+} from '@/generated/protocol/core/server-project-location-update/v1';
+import {
+  WIRE as WORKTREE_CREATE_WIRE,
+  type ObservedWorktree,
+  type ProjectLocationWorktreeCreatePayload,
+  type ProjectLocationWorktreeCreateResponsePayload,
+} from '@/generated/protocol/core/server-project-location-worktree-create/v1';
+import {
+  WIRE as WORKTREE_LIST_WIRE,
+  type ProjectLocationWorktreeListPayload,
+  type ProjectLocationWorktreeListResponsePayload,
+} from '@/generated/protocol/core/server-project-location-worktree-list/v1';
+import {
+  WIRE as WORKTREE_REMOVE_WIRE,
+  type ProjectLocationWorktreeRemovePayload,
+  type ProjectLocationWorktreeRemoveResponsePayload,
+} from '@/generated/protocol/core/server-project-location-worktree-remove/v1';
 import type { PluginSurface, TransportPlugin } from '@/platform/socket/types';
 
 /**
- * Project capability — the five `server.project.*` units from #3021.
+ * Project & unified Project Location capability (`server.project.*` #3021,
+ * `server.project.location.*` #5787).
  *
  * The Server owns persistence; this plugin is the typed Web projection of the
- * generated bindings. There is no change notification for Projects, so list and
- * detail reads are explicit and every mutation is followed by a refresh by the
- * calling owner.
+ * generated bindings.
  */
 export class ProjectsPlugin implements TransportPlugin {
   readonly name = 'projects';
@@ -121,6 +168,111 @@ export class ProjectsPlugin implements TransportPlugin {
     if (!response.success) {
       throw new Error(response.error ?? 'Project could not be deleted');
     }
+  }
+
+  async listLocations(input: ProjectLocationListPayload): Promise<ProjectLocation[]> {
+    const response = await this.requireConnection().request<ProjectLocationListResponsePayload>(
+      LOCATION_LIST_WIRE,
+      input,
+    );
+    if (!response.success) {
+      throw new Error(response.error ?? 'Locations could not be loaded');
+    }
+    return response.locations;
+  }
+
+  async getLocation(input: ProjectLocationGetPayload): Promise<ProjectLocation | null> {
+    const response = await this.requireConnection().request<ProjectLocationGetResponsePayload>(
+      LOCATION_GET_WIRE,
+      input,
+    );
+    if (!response.success) {
+      if (response.error_kind === 'not_found') {
+        return null;
+      }
+      throw new Error(response.error ?? 'Location could not be loaded');
+    }
+    return response.location ?? null;
+  }
+
+  async createLocation(input: ProjectLocationCreatePayload): Promise<ProjectLocation> {
+    const response = await this.requireConnection().request<ProjectLocationCreateResponsePayload>(
+      LOCATION_CREATE_WIRE,
+      input,
+    );
+    if (!response.success || !response.location) {
+      throw new Error(response.error ?? 'Location could not be created');
+    }
+    return response.location;
+  }
+
+  async updateLocation(input: ProjectLocationUpdatePayload): Promise<ProjectLocation> {
+    const response = await this.requireConnection().request<ProjectLocationUpdateResponsePayload>(
+      LOCATION_UPDATE_WIRE,
+      input,
+    );
+    if (!response.success || !response.location) {
+      throw new Error(response.error ?? 'Location could not be updated');
+    }
+    return response.location;
+  }
+
+  async deleteLocation(input: ProjectLocationDeletePayload): Promise<void> {
+    const response = await this.requireConnection().request<ProjectLocationDeleteResponsePayload>(
+      LOCATION_DELETE_WIRE,
+      input,
+    );
+    if (!response.success) {
+      throw new Error(response.error ?? 'Location could not be deleted');
+    }
+  }
+
+  async observeLocation(
+    input: ProjectLocationObservePayload,
+  ): Promise<ProjectLocationObservation> {
+    const response = await this.requireConnection().request<ProjectLocationObserveResponsePayload>(
+      LOCATION_OBSERVE_WIRE,
+      input,
+    );
+    if (!response.success || !response.observation) {
+      throw new Error(response.error ?? 'Location could not be observed');
+    }
+    return response.observation;
+  }
+
+  async listWorktrees(
+    input: ProjectLocationWorktreeListPayload,
+  ): Promise<ObservedWorktree[]> {
+    const response = await this.requireConnection().request<ProjectLocationWorktreeListResponsePayload>(
+      WORKTREE_LIST_WIRE,
+      input,
+    );
+    if (!response.success) {
+      throw new Error(response.error ?? 'Worktrees could not be listed');
+    }
+    return response.worktrees;
+  }
+
+  async createWorktree(
+    input: ProjectLocationWorktreeCreatePayload,
+  ): Promise<ProjectLocationWorktreeCreateResponsePayload> {
+    const response = await this.requireConnection().request<ProjectLocationWorktreeCreateResponsePayload>(
+      WORKTREE_CREATE_WIRE,
+      input,
+    );
+    if (!response.success) {
+      throw new Error(response.error ?? 'Worktree could not be created');
+    }
+    return response;
+  }
+
+  async removeWorktree(
+    input: ProjectLocationWorktreeRemovePayload,
+  ): Promise<ProjectLocationWorktreeRemoveResponsePayload> {
+    return this.requireConnection().request<ProjectLocationWorktreeRemoveResponsePayload>(
+      WORKTREE_REMOVE_WIRE,
+      input,
+    );
   }
 
   private requireConnection(): PluginSurface {

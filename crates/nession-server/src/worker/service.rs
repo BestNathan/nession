@@ -54,14 +54,16 @@ impl WorkerService {
     }
 
     /// Verify a `WorkerTarget::Project` references an existing Project and,
-    /// when `agent_id` or `path` is specified, matches at least one declared
-    /// Existing Location.
+    /// when `location_id`, `agent_id`, or `path` is specified, matches at least
+    /// one declared Location.
     async fn validate_project_target(
         &self,
         target: &WorkerTarget,
     ) -> Result<(), WorkerServiceError> {
         let WorkerTarget::Project {
             project_id,
+            location_id,
+            checkout_mode: _,
             agent_id,
             path,
         } = target
@@ -85,10 +87,23 @@ impl WorkerService {
                 )
             })?;
 
-        if agent_id.is_some() || path.is_some() {
+        if let Some(loc_id) = location_id.as_deref() {
+            let matches = project
+                .locations
+                .iter()
+                .any(|loc| loc.location_id == loc_id);
+            if !matches {
+                return Err(WorkerServiceError::new(
+                    WorkerErrorKind::Invalid,
+                    format!("Project `{project_id}` has no Location `{loc_id}`"),
+                ));
+            }
+        } else if agent_id.is_some() || path.is_some() {
             let matches = project.locations.iter().any(|loc| {
-                agent_id.as_deref().is_none_or(|a| loc.agent_id == a)
-                    && path.as_deref().is_none_or(|p| loc.path == p)
+                agent_id.as_deref().is_none_or(|a| loc.agent_id() == a)
+                    && path
+                        .as_deref()
+                        .is_none_or(|p| loc.existing_path() == Some(p))
             });
             if !matches {
                 return Err(WorkerServiceError::new(

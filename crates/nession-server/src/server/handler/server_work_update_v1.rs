@@ -8,7 +8,8 @@ use super::work::{
 use super::{ConnectionHandler, HandlerAction, ProtocolMessage};
 use crate::db::NativeWorkRow;
 use nession_protocol::contracts::work::v1::{
-    is_valid_native_work_id, validate_native_work_draft, WorkUpdatePayload, WorkValidationError,
+    is_valid_native_work_id, validate_native_work_draft_with_location, WorkUpdatePayload,
+    WorkValidationError,
 };
 
 const WIRE: &str = "server.work.update";
@@ -33,11 +34,13 @@ impl ConnectionHandler {
                 &WorkValidationError::InvalidWorkId.message(),
             ));
         }
-        let normalized = match validate_native_work_draft(
+        let normalized = match validate_native_work_draft_with_location(
             &payload.title,
             payload.description.as_deref(),
             payload.status,
             payload.project_id.as_deref(),
+            payload.location_id.as_deref(),
+            payload.checkout_mode,
         ) {
             Ok(normalized) => normalized,
             Err(error) => {
@@ -50,6 +53,8 @@ impl ConnectionHandler {
             description: normalized.description,
             status: normalized.status,
             project_id: normalized.project_id,
+            location_id: normalized.location_id,
+            checkout_mode: normalized.checkout_mode,
             created_at: 0,
             updated_at: chrono::Utc::now().timestamp(),
         };

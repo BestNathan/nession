@@ -8,14 +8,16 @@ import type {
 export type { Project, ProjectLocation, ProjectSessionDefaults, ProjectSource };
 
 /**
- * One editable location row.
+ * One editable Existing Location row inside Project create/settings.
  *
  * `client_id` is the row identity every verification/suggestion request is
- * fenced by. It is never sent to the Server: `normalizedLocations` strips it,
- * and the Project contract remains `{agent_id, path}` (#4869, #3021).
+ * fenced by. It is never sent to the Server: `normalizedLocations` strips it
+ * and preserves Managed Locations unchanged on update (#4869, #3021, #5787).
  */
-export interface ProjectLocationDraft extends ProjectLocation {
+export interface ProjectLocationDraft {
   client_id: string;
+  agent_id: string;
+  path: string;
 }
 
 /** Mutable Project declaration the create/update dialogs edit. */

@@ -160,32 +160,29 @@ impl ConnectionHandler {
         Ok(project
             .locations
             .iter()
-            .filter(|location| location.agent_id == agent_id)
-            .enumerate()
-            .map(|(index, location)| {
-                let basename = std::path::Path::new(&location.path)
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or_default();
-                let mut name = if basename.trim().is_empty() {
-                    format!("Project Location {}", index + 1)
-                } else {
-                    basename.to_string()
-                };
-                if name == "." || name == ".." {
-                    name = format!("Project Location {}", index + 1);
+            .filter_map(|location| {
+                let path = location.existing_path()?;
+                if location.agent_id() != agent_id {
+                    return None;
                 }
-                AgentWorkspaceDescriptor {
-                    workspace_id: format!("project_location:{agent_id}:{}", location.path),
+                let name = if location.name.trim().is_empty() {
+                    nession_protocol::contracts::project::v1::derive_location_name_from_path(path)
+                } else {
+                    location.name.clone()
+                };
+                Some(AgentWorkspaceDescriptor {
+                    // Use the real first-class loc-<uuid> identity (#5787), retiring
+                    // synthetic `project_location:{agent_id}:{path}` descriptors.
+                    workspace_id: location.location_id.clone(),
                     name,
                     namespace: namespace.clone(),
                     kind: AgentWorkspaceKind::ProjectLocation,
                     status: AgentWorkspaceStatus::Unobserved,
                     auto_created: false,
-                    created_at: u64::try_from(project.created_at).unwrap_or(0),
-                    last_used_at: u64::try_from(project.updated_at).unwrap_or(0),
-                    updated_at: u64::try_from(project.updated_at).unwrap_or(0),
-                    path: Some(location.path.clone()),
+                    created_at: location.created_at,
+                    last_used_at: location.updated_at,
+                    updated_at: location.updated_at,
+                    path: Some(path.to_string()),
                     detail: Some(
                         "User-owned Project Existing Location; the Agent never creates, copies or deletes it."
                             .to_string(),
@@ -196,7 +193,7 @@ impl ConnectionHandler {
                     consumers: Vec::new(),
                     mounted: false,
                     lease_count: 0,
-                }
+                })
             })
             .collect())
     }

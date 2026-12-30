@@ -189,6 +189,198 @@ impl WorkspaceTrust {
     }
 }
 
+/// Provider-neutral [`WorkspaceTrustAdapter`] implementation for Claude Code (#5787).
+///
+/// Reuses `#4073` (`repository_identity` key → `projects[<key>].hasTrustDialogAccepted = true`).
+/// On `untrust_workspace`, linked worktrees sharing a main repository key (or any key
+/// with active sibling Sessions) return `UntrustOutcome::RetainedSharedKey` so shared
+/// repository trust is never revoked.
+#[derive(Debug, Default, Clone)]
+pub struct ClaudeWorkspaceTrustAdapter;
+
+impl ClaudeWorkspaceTrustAdapter {
+    pub fn new() -> Self {
+        Self
+    }
+
+    fn resolve_state_path(
+        ctx: &nession_coding_agent::WorkspaceTrustContext,
+    ) -> Result<(PathBuf, PathBuf), nession_coding_agent::WorkspaceTrustError> {
+        let home = ctx.resolved_home().ok_or_else(|| {
+            nession_coding_agent::WorkspaceTrustError::Unavailable(
+                "HOME is not set for Claude Workspace Trust".to_string(),
+            )
+        })?;
+        if let Some(config_dir) = ctx.env_var("CLAUDE_CONFIG_DIR") {
+            let dir = PathBuf::from(config_dir);
+            if !dir.is_absolute() {
+                return Err(nession_coding_agent::WorkspaceTrustError::Invalid(
+                    "CLAUDE_CONFIG_DIR must be an absolute path".to_string(),
+                ));
+            }
+            return Ok((home, dir.join(".claude.json")));
+        }
+        Ok((home.clone(), home.join(".claude.json")))
+    }
+}
+
+fn map_trust_error(err: TrustError) -> nession_coding_agent::WorkspaceTrustError {
+    use nession_coding_agent::WorkspaceTrustError as E;
+    match err {
+        TrustError::Unavailable(m) => E::Unavailable(m),
+        TrustError::Invalid(m) => E::Invalid(m),
+        TrustError::Unauthorized(m) => E::Unauthorized(m),
+        TrustError::Malformed(m) => E::Malformed(m),
+        TrustError::Unreadable(m) => E::Unreadable(m),
+        TrustError::WriteFailed(m) => E::WriteFailed(m),
+    }
+}
+
+#[async_trait::async_trait]
+impl nession_coding_agent::WorkspaceTrustAdapter for ClaudeWorkspaceTrustAdapter {
+    fn provider_id(&self) -> &'static str {
+        "claude-code"
+    }
+
+    async fn trust_workspace(
+        &self,
+        ctx: &nession_coding_agent::WorkspaceTrustContext,
+    ) -> Result<nession_coding_agent::TrustOutcome, nession_coding_agent::WorkspaceTrustError> {
+        let (home, state_file) = Self::resolve_state_path(ctx)?;
+        let cwd = nession_coding_agent::authorize_trust_path(
+            &ctx.canonical_working_dir,
+            Some(&home),
+            ctx.worktree_base_root.as_deref(),
+            true,
+        )?;
+        let config_dir = ctx
+            .env_var("CLAUDE_CONFIG_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".claude"));
+        let config_dir_is_explicit = ctx.env_var("CLAUDE_CONFIG_DIR").is_some();
+        let project_file = cwd.join(".mcp.json");
+        let roots = Roots {
+            cwd: cwd.clone(),
+            canonical_cwd: cwd,
+            home,
+            config_dir,
+            config_dir_is_explicit,
+            state_file,
+            project_file,
+            managed_file: None,
+        };
+        let target = TrustTarget::resolve(&roots).map_err(map_trust_error)?;
+        let key = target.project_key();
+        let prepared = tokio::task::spawn_blocking(move || target.prepare())
+            .await
+            .map_err(|e| {
+                nession_coding_agent::WorkspaceTrustError::WriteFailed(format!(
+                    "the preparation task ended: {e}"
+                ))
+            })?
+            .map_err(map_trust_error)?;
+        Ok(nession_coding_agent::TrustOutcome {
+            provider_id: "claude-code",
+            config_file: prepared.state_file,
+            key,
+            changed: prepared.changed,
+        })
+    }
+
+    async fn untrust_workspace(
+        &self,
+        ctx: &nession_coding_agent::WorkspaceTrustContext,
+    ) -> Result<nession_coding_agent::UntrustOutcome, nession_coding_agent::WorkspaceTrustError>
+    {
+        let (home, state_file) = Self::resolve_state_path(ctx)?;
+        let cwd = nession_coding_agent::authorize_trust_path(
+            &ctx.canonical_working_dir,
+            Some(&home),
+            ctx.worktree_base_root.as_deref(),
+            false,
+        )?;
+        let key: String = cwd.to_string_lossy().nfc().collect();
+        if ctx.is_linked_worktree {
+            return Ok(nession_coding_agent::UntrustOutcome::RetainedSharedKey {
+                provider_id: "claude-code",
+                config_file: state_file,
+                key,
+                reason: "linked worktrees share the main repository Claude trust key".to_string(),
+            });
+        }
+        if ctx.active_sessions_on_key > 0 {
+            return Ok(nession_coding_agent::UntrustOutcome::RetainedSharedKey {
+                provider_id: "claude-code",
+                config_file: state_file,
+                key,
+                reason: format!(
+                    "{} active Session(s) remain bound to this repository key",
+                    ctx.active_sessions_on_key
+                ),
+            });
+        }
+        tokio::task::spawn_blocking(move || remove_entry(&state_file, &key))
+            .await
+            .map_err(|e| {
+                nession_coding_agent::WorkspaceTrustError::WriteFailed(format!(
+                    "the untrust task ended: {e}"
+                ))
+            })?
+    }
+}
+
+fn remove_entry(
+    state_file: &Path,
+    key: &str,
+) -> Result<nession_coding_agent::UntrustOutcome, nession_coding_agent::WorkspaceTrustError> {
+    let resolved = resolve_state_file(state_file).map_err(map_trust_error)?;
+    if !resolved.exists() {
+        return Ok(nession_coding_agent::UntrustOutcome::NotPresent {
+            provider_id: "claude-code",
+            config_file: resolved,
+            key: key.to_string(),
+        });
+    }
+    let _lock = TrustLock::acquire(&lock_path(&resolved)).map_err(map_trust_error)?;
+    let Some((mut document, permissions)) = read_state(&resolved).map_err(map_trust_error)? else {
+        return Ok(nession_coding_agent::UntrustOutcome::NotPresent {
+            provider_id: "claude-code",
+            config_file: resolved,
+            key: key.to_string(),
+        });
+    };
+    let obj = document.as_object_mut().ok_or_else(|| {
+        nession_coding_agent::WorkspaceTrustError::Malformed(
+            "the top-level document is not an object".to_string(),
+        )
+    })?;
+    let Some(projects_val) = obj.get_mut(PROJECTS_FIELD) else {
+        return Ok(nession_coding_agent::UntrustOutcome::NotPresent {
+            provider_id: "claude-code",
+            config_file: resolved,
+            key: key.to_string(),
+        });
+    };
+    let projects = projects_val.as_object_mut().ok_or_else(|| {
+        nession_coding_agent::WorkspaceTrustError::Malformed(format!(
+            "`{PROJECTS_FIELD}` is not an object"
+        ))
+    })?;
+    if projects.remove(key).is_none() {
+        return Ok(nession_coding_agent::UntrustOutcome::NotPresent {
+            provider_id: "claude-code",
+            config_file: resolved,
+            key: key.to_string(),
+        });
+    }
+    write_atomically(&resolved, &document, permissions).map_err(map_trust_error)?;
+    Ok(nession_coding_agent::UntrustOutcome::Removed {
+        provider_id: "claude-code",
+        config_file: resolved,
+        key: key.to_string(),
+    })
+}
+
 /// The exact file and project key one Session's trust acceptance targets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct TrustTarget {
@@ -1084,5 +1276,62 @@ mod tests {
         fs::write(home.join("missing-parent"), "file, not a directory").expect("parent file");
         let error = target.prepare().expect_err("unwritable parent");
         assert!(matches!(error, TrustError::WriteFailed(_)), "{error}");
+    }
+
+    #[tokio::test]
+    async fn adapter_retains_shared_key_for_linked_worktree_and_removes_standalone() {
+        use nession_coding_agent::{UntrustOutcome, WorkspaceTrustAdapter, WorkspaceTrustContext};
+        let temp = tempfile::tempdir().expect("tempdir");
+        let home = home(&temp);
+        let repo = project(&temp, "shared-repo", true);
+        let adapter = ClaudeWorkspaceTrustAdapter::new();
+
+        let linked_ctx = WorkspaceTrustContext {
+            canonical_working_dir: repo.clone(),
+            home_dir: Some(home.clone()),
+            env: std::collections::BTreeMap::new(),
+            worktree_base_root: None,
+            is_linked_worktree: true,
+            active_sessions_on_key: 0,
+            sandbox_internal: false,
+        };
+        let trusted = adapter.trust_workspace(&linked_ctx).await.unwrap();
+        assert!(trusted.changed);
+
+        let retained = adapter.untrust_workspace(&linked_ctx).await.unwrap();
+        assert!(matches!(retained, UntrustOutcome::RetainedSharedKey { .. }));
+
+        // Confirm trust key was preserved for linked worktree.
+        let doc: Value =
+            serde_json::from_slice(&fs::read(home.join(".claude.json")).unwrap()).unwrap();
+        assert_eq!(
+            doc["projects"][&trusted.key][TRUST_FIELD],
+            Value::Bool(true)
+        );
+
+        // Standalone with active sibling also retains.
+        let active_ctx = WorkspaceTrustContext {
+            is_linked_worktree: false,
+            active_sessions_on_key: 1,
+            ..linked_ctx.clone()
+        };
+        assert!(matches!(
+            adapter.untrust_workspace(&active_ctx).await.unwrap(),
+            UntrustOutcome::RetainedSharedKey { .. }
+        ));
+
+        // Standalone with zero active Sessions removes cleanly.
+        let solo_ctx = WorkspaceTrustContext {
+            is_linked_worktree: false,
+            active_sessions_on_key: 0,
+            ..linked_ctx
+        };
+        assert!(matches!(
+            adapter.untrust_workspace(&solo_ctx).await.unwrap(),
+            UntrustOutcome::Removed { .. }
+        ));
+        let doc_after: Value =
+            serde_json::from_slice(&fs::read(home.join(".claude.json")).unwrap()).unwrap();
+        assert!(doc_after["projects"].get(&trusted.key).is_none());
     }
 }

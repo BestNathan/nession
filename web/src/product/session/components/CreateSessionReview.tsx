@@ -1,4 +1,5 @@
 import { agentDisplayName } from '@/shared/lib/format';
+import { locationExistingPath } from '@/product/project/model/locationHelpers';
 import { cn } from '@/shared/lib/utils';
 import { chromeSansRole } from '@/shared/typography/chromeRoles';
 import type { useCreateSessionForm } from '../hooks/useCreateSessionForm';
@@ -22,7 +23,7 @@ function ReviewFact({
   testId?: string;
 }) {
   return (
-    <div className="flex min-w-0 flex-col gap-0.5">
+    <div className="flex min-w-0 flex-col gap-[var(--nession-rhythm-field-stack)]">
       <span className={cn('text-muted-foreground', chromeSansRole('caption'))}>{label}</span>
       <span data-testid={testId} className={cn('min-w-0 break-words', chromeSansRole('secondary'))}>
         {value}
@@ -49,7 +50,7 @@ function NativeReview({ form }: { form: CreateSessionForm }) {
   return (
     <div
       data-testid="create-session-review-panel"
-      className="flex min-w-0 flex-col gap-3"
+      className="flex min-w-0 flex-col gap-[var(--nession-shell-space-3)]"
     >
       <ReviewFact label="Session name" testId="managed-review-name" value={form.sessionName} />
       <ReviewFact label="Runtime" testId="managed-review-runtime" value="Existing Location (Host)" />
@@ -61,7 +62,11 @@ function NativeReview({ form }: { form: CreateSessionForm }) {
       <ReviewFact
         label="Directory"
         testId="managed-review-location"
-        value={form.selectedLocation?.path ?? '—'}
+        value={
+          form.selectedLocation
+            ? (locationExistingPath(form.selectedLocation) ?? 'Managed Workspace')
+            : '—'
+        }
       />
       <ReviewFact
         label="Workspace"
@@ -81,7 +86,7 @@ function ManagedReview({ form }: { form: CreateSessionForm }) {
   return (
     <div
       data-testid="create-session-review-panel"
-      className="flex min-w-0 flex-col gap-3"
+      className="flex min-w-0 flex-col gap-[var(--nession-shell-space-3)]"
     >
       <ReviewFact label="Session name" testId="managed-review-name" value={form.sessionName} />
       <ReviewFact label="Runtime" testId="managed-review-runtime" value="Managed (EROFS)" />

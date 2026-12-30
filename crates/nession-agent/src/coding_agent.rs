@@ -38,6 +38,7 @@ pub struct CodingAgentEndpoint {
     lane: MutationLane,
     service: Arc<CodingAgentService>,
     event_producer: Option<Arc<SessionEventProducer>>,
+    trust_registry: Option<Arc<crate::workspace_trust::WorkspaceTrustRegistry>>,
     observer: std::sync::OnceLock<CodingAgentObserverHandle>,
 }
 
@@ -78,8 +79,20 @@ impl CodingAgentEndpoint {
                 receipts,
             )?),
             event_producer: None,
+            trust_registry: None,
             observer: std::sync::OnceLock::new(),
         })
+    }
+
+    /// Attach the shared Agent [`WorkspaceTrustRegistry`] so `enter` and
+    /// `enter_v2` re-verify per-provider workspace trust fail-closed before
+    /// launching a Coding Agent (#5787 SC-10).
+    pub fn with_trust_registry(
+        mut self,
+        registry: Arc<crate::workspace_trust::WorkspaceTrustRegistry>,
+    ) -> Self {
+        self.trust_registry = Some(registry);
+        self
     }
 
     /// Attach the shared Agent [`SessionEventProducer`] so coding-agent
@@ -299,8 +312,30 @@ impl Endpoint for CodingAgentEndpoint {
             control_transport: args.control_transport,
         };
         let session_name = session.session.clone();
+        let trust_registry = self.trust_registry.clone();
+        let tmux_for_trust = Arc::clone(&self.tmux);
         let outcome = self
             .mutate(session, move |admitted| async move {
+                if let Some(registry) = trust_registry.as_ref() {
+                    let ctx =
+                        crate::workspace_trust::WorkspaceTrustRegistry::resolve_session_context(
+                            &tmux_for_trust,
+                            &admitted.target.session,
+                            None,
+                            false,
+                            0,
+                        )
+                        .await
+                        .map_err(|_| Refusal::Unavailable)?;
+                    if let Err(err) = registry.trust_provider(&request.provider_id, &ctx).await {
+                        tracing::warn!(
+                            provider_id = %request.provider_id,
+                            session = %admitted.target.session,
+                            "coding_agent.enter refused fail-closed by WorkspaceTrustAdapter: {err}"
+                        );
+                        return Err(Refusal::Forbidden);
+                    }
+                }
                 let is_resume = matches!(request.mode, EnterMode::Resume { .. });
                 let outcome = admitted
                     .service
@@ -690,8 +725,32 @@ impl Endpoint for CodingAgentEndpoint {
             request.envelope.session_ref.session.clone(),
         )?;
         let session_name = session.session.clone();
+        let trust_registry = self.trust_registry.clone();
+        let tmux_for_trust = Arc::clone(&self.tmux);
         let outcome = self
             .mutate(session, move |admitted| async move {
+                if let Some(registry) = trust_registry.as_ref() {
+                    let ctx = crate::workspace_trust::WorkspaceTrustRegistry::resolve_session_context(
+                        &tmux_for_trust,
+                        &admitted.target.session,
+                        None,
+                        false,
+                        0,
+                    )
+                    .await
+                    .map_err(|_| Refusal::Unavailable)?;
+                    if let Err(err) = registry
+                        .trust_provider(&request.envelope.provider_id, &ctx)
+                        .await
+                    {
+                        tracing::warn!(
+                            provider_id = %request.envelope.provider_id,
+                            session = %admitted.target.session,
+                            "coding_agent.enter_v2 refused fail-closed by WorkspaceTrustAdapter: {err}"
+                        );
+                        return Err(Refusal::Forbidden);
+                    }
+                }
                 let resp = admitted
                     .service
                     .enter_v2(&admitted.authority(), &request)

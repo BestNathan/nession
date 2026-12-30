@@ -838,6 +838,8 @@ impl ClientConnection {
             managed: None,
             initial_metadata,
             parent,
+            location_id: None,
+            checkout: None,
         })
         .await
     }

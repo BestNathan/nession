@@ -25,7 +25,8 @@ export type TimerErrorKind = "invalid" | "not_found" | "duplicate" | "revision_c
 export type TimerOwner = { "kind": "user", owner_id: string, } | { "kind": "project", project_id: string, };
 export type TimerSchedule = { "kind": "once", run_at_ms: number, } | { "kind": "interval", every_seconds: number, start_at_ms?: number | null, } | { "kind": "cron", expression: string, timezone: string, };
 export type TimerExecutorBinding = { executor_type: string, executor_version: number, config_revision: number, config: unknown, };
-export type TimerPlacementPolicy = { "kind": "agent", agent_id: string, } | { "kind": "session_affinity", agent_id: string, session_name: string, instance_id: string, } | { "kind": "project_location_affinity", project_id: string, agent_id?: string | null, path?: string | null, };
+export type TimerPlacementPolicy = { "kind": "agent", agent_id: string, } | { "kind": "session_affinity", agent_id: string, session_name: string, instance_id: string, } | { "kind": "project_location_affinity", project_id: string, location_id?: string | null, checkout_mode?: LocationCheckoutMode | null, agent_id?: string | null, path?: string | null, };
+export type LocationCheckoutMode = "direct" | "worktree";
 export type TimerConnectivityMode = { "kind": "online_required" } | { "kind": "offline_allowed", lease_ttl_seconds: number, };
 export type TimerOverlapPolicy = { "kind": "skip" } | { "kind": "queue", max_depth: number, } | { "kind": "bounded_catch_up", max_catch_up: number, };
 export type TimerMissedSlotPolicy = "skip" | "run_once" | "bounded_catch_up";
@@ -57,7 +58,7 @@ export type SessionPermissionScope = "read_only" | "workspace_write";
 export type SessionCleanupPolicy = "reclaim_on_success" | "retain_always";
 export type SessionOrigin = "manual" | "timer" | "controller";
 export type TimerSessionProvenance = { origin: SessionOrigin, owner_ref: string, timer_id: string, run_id: string, managed_policy: SessionCleanupPolicy, managed_revision: number, keep_session: boolean, };
-export type SessionExecutorConfig = { mode: SessionExecutorMode, prompt: string, target_session?: string | null, target_instance_id?: string | null, expected_conversation_id?: string | null, project_id?: string | null, workspace_template?: string | null, provider_id?: string | null, model?: string | null, account_ref?: string | null, env_profile?: string | null, sandbox_profile?: string | null, permission_scope: SessionPermissionScope, cleanup_policy: SessionCleanupPolicy, };
+export type SessionExecutorConfig = { mode: SessionExecutorMode, prompt: string, target_session?: string | null, target_instance_id?: string | null, expected_conversation_id?: string | null, project_id?: string | null, location_id?: string | null, checkout_mode?: LocationCheckoutMode | null, workspace_template?: string | null, provider_id?: string | null, model?: string | null, account_ref?: string | null, env_profile?: string | null, sandbox_profile?: string | null, permission_scope: SessionPermissionScope, cleanup_policy: SessionCleanupPolicy, };
 export type TimerRunRecord = { run_id: string, timer_id: string, agent_id: string, epoch: number, desired_revision: number, config_revision: number, planned_slot_ms: number, idempotency_key: string, trigger_source: TimerTriggerSource, executor_type: string, executor_version: number, status: TimerRunStatus, attempt: number, created_at_ms: number, started_at_ms?: number | null, finished_at_ms?: number | null, submission_receipt?: string | null, result_ref?: string | null, result_summary?: string | null, error_reason?: string | null, possible_external_side_effect: boolean, 
 /**
  * Always `false`: Timer Run Manager never claims exactly-once external

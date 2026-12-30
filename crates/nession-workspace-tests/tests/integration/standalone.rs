@@ -1256,10 +1256,14 @@ async fn project_context_sessions_use_server_association_and_real_agent_runtime(
         name: "MCP Project".to_string(),
         description: Some("a Project-context Session test".to_string()),
         source: None,
-        locations: vec![ProjectLocation {
-            agent_id: PROJECT_AGENT.to_string(),
-            path: project_path.clone(),
-        }],
+        locations: vec![ProjectLocation::from_legacy(
+            PROJECT_ID,
+            PROJECT_AGENT,
+            project_path.clone(),
+            true,
+            1,
+            2,
+        )],
         session_defaults: Some(ProjectSessionDefaults {
             shell: None,
             env_profile_ids: vec!["base.env".to_string()],
@@ -1317,7 +1321,20 @@ async fn project_context_sessions_use_server_association_and_real_agent_runtime(
     )
     .await;
     assert_eq!(project["isError"], false, "{project}");
-    assert_eq!(text_of(&project)["locations"][0]["path"], project_path);
+    assert_eq!(
+        text_of(&project)["locations"][0]["kind"]["type"],
+        "existing"
+    );
+    assert_eq!(
+        text_of(&project)["locations"][0]["kind"]["path"],
+        project_path
+    );
+    assert!(
+        text_of(&project)["locations"][0]["location_id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("loc-")),
+        "{project}"
+    );
 
     // SC-02/SC-03: create through the Project with initial work context,
     // inheriting its ENV defaults, and confirm the persisted association and

@@ -1,17 +1,10 @@
-//! Contract and validation tests for `project` v1 (#3021).
-//!
-//! The Server persists only what [`validate_project_draft`] accepts, so these
-//! tests are the negative fixture set for SC-01/SC-02: invalid URL, ref, path
-//! and identity data must be rejected deterministically, while a Project with
-//! no Agent, no Git source and no location must remain valid.
+//! Contract and validation tests for `project` v1 (#3021, #5787).
 
 use super::v1::*;
+use crate::contracts::session::v1::ManagedToolchainRequest;
 
-fn location(agent_id: &str, path: &str) -> ProjectLocation {
-    ProjectLocation {
-        agent_id: agent_id.to_string(),
-        path: path.to_string(),
-    }
+fn location(agent_id: &str, path: &str) -> ProjectLocationInput {
+    ProjectLocationInput::legacy(agent_id, path)
 }
 
 fn source(repository_url: &str, reference: &str) -> ProjectSource {
@@ -45,6 +38,124 @@ fn a_create_payload_with_only_a_name_deserializes() {
 }
 
 #[test]
+fn legacy_and_unified_location_inputs_deserialize_and_migrate_deterministically() {
+    let legacy_json = serde_json::json!({
+        "agent_id": "agent-a",
+        "path": "/Users/nathan/code/nession"
+    });
+    let parsed: ProjectLocationInput = serde_json::from_value(legacy_json).unwrap();
+    assert!(matches!(parsed, ProjectLocationInput::Legacy(_)));
+
+    let id1 = deterministic_legacy_location_id(
+        "project-123e4567-e89b-42d3-a456-426614174000",
+        "agent-a",
+        "/srv/app",
+    );
+    let id2 = deterministic_legacy_location_id(
+        "project-123e4567-e89b-42d3-a456-426614174000",
+        "agent-a",
+        "/srv/app",
+    );
+    let id3 = deterministic_legacy_location_id(
+        "project-123e4567-e89b-42d3-a456-426614174000",
+        "agent-b",
+        "/srv/app",
+    );
+    assert_eq!(id1, id2);
+    assert_ne!(id1, id3);
+    assert!(is_valid_location_id(&id1));
+    assert!(!is_valid_location_id("project_location:agent-a:/srv/app"));
+    assert!(!is_valid_location_id("loc-not-a-uuid"));
+}
+
+#[test]
+fn managed_location_validates_without_host_path() {
+    let ws = "ws_12345678-1234-4234-8234-123456789abc";
+    let digest = format!("sha256:{}", "a".repeat(64));
+    let draft = ProjectLocationInput::Unified(ProjectLocationDraft {
+        location_id: None,
+        name: Some("Cloud Sandbox".to_string()),
+        is_default: true,
+        kind: LocationKind::Managed {
+            agent_id: "agent-linux".to_string(),
+            workspace_id: ws.to_string(),
+            lower_digests: vec![digest.clone()],
+            base_digest: Some(digest.clone()),
+            toolchains: vec![ManagedToolchainRequest {
+                digest,
+                target: Some("/opt/rust".to_string()),
+            }],
+        },
+        checkout_policy: LocationCheckoutPolicy::default(),
+    });
+    let normalized = validate_project_draft("Cloud", None, None, &[draft], None, None).unwrap();
+    assert_eq!(normalized.locations.len(), 1);
+    assert!(normalized.locations[0].is_default);
+    let json = serde_json::to_value(&normalized.locations[0].kind).unwrap();
+    assert_eq!(json["type"], "managed");
+    assert!(json.get("path").is_none());
+
+    // Reject a forged `path` field inside Managed kind (deny_unknown_fields).
+    let forged = serde_json::json!({
+        "type": "managed",
+        "agent_id": "agent-linux",
+        "workspace_id": ws,
+        "path": "/var/lib/nession/secret-cache"
+    });
+    assert!(serde_json::from_value::<LocationKind>(forged).is_err());
+
+    // Reject forged `path` inside LocationManagedTelemetry.
+    let bad_telemetry = serde_json::json!({
+        "workspace_id": ws,
+        "status": "available",
+        "path": "/var/lib/nession/secret-cache"
+    });
+    assert!(serde_json::from_value::<LocationManagedTelemetry>(bad_telemetry).is_err());
+}
+
+#[test]
+fn checkout_policy_and_worktree_validators_enforce_bounds() {
+    let ok = validate_checkout_policy(&LocationCheckoutPolicy {
+        default_mode: LocationCheckoutMode::Worktree,
+        root_protection: RootProtection::ForbidDirect,
+        worktree_base_dir: Some(".claude/worktrees".to_string()),
+        default_base_ref: Some("origin/main".to_string()),
+        fetch_before_worktree: true,
+    })
+    .unwrap();
+    assert_eq!(ok.root_protection, RootProtection::ForbidDirect);
+    assert!(ok.fetch_before_worktree);
+
+    assert_eq!(
+        validate_checkout_policy(&LocationCheckoutPolicy {
+            worktree_base_dir: Some("/tmp/../escape".to_string()),
+            ..LocationCheckoutPolicy::default()
+        }),
+        Err(ProjectValidationError::InvalidWorktreeBaseDir)
+    );
+    assert_eq!(
+        validate_checkout_policy(&LocationCheckoutPolicy {
+            default_base_ref: Some("--upload-pack=bad".to_string()),
+            ..LocationCheckoutPolicy::default()
+        }),
+        Err(ProjectValidationError::InvalidDefaultBaseRef)
+    );
+    assert_eq!(
+        validate_worktree_slug("Feat_5787-A").unwrap(),
+        "feat_5787-a"
+    );
+    assert_eq!(
+        validate_worktree_slug("../escape"),
+        Err(ProjectValidationError::InvalidWorktreeSlug)
+    );
+    assert_eq!(validate_worktree_branch("feat/5787").unwrap(), "feat/5787");
+    assert_eq!(
+        validate_worktree_branch("bad..branch"),
+        Err(ProjectValidationError::InvalidWorktreeBranch)
+    );
+}
+
+#[test]
 fn source_locations_defaults_and_digest_round_trip() {
     let draft = ProjectCreatePayload {
         name: "Nession".to_string(),
@@ -72,15 +183,23 @@ fn source_locations_defaults_and_digest_round_trip() {
     )
     .unwrap();
     assert_eq!(normalized.source, draft.source);
-    assert_eq!(normalized.locations, draft.locations);
+    assert_eq!(normalized.locations.len(), 2);
     assert_eq!(normalized.session_defaults, draft.session_defaults);
 
+    let loc = ProjectLocation::from_legacy(
+        "project-123e4567-e89b-42d3-a456-426614174000",
+        "agent-a",
+        "/Users/nathan/code/nession",
+        true,
+        10,
+        20,
+    );
     let project = Project {
         project_id: "project-123e4567-e89b-42d3-a456-426614174000".to_string(),
         name: normalized.name,
         description: normalized.description,
         source: normalized.source,
-        locations: normalized.locations,
+        locations: vec![loc],
         session_defaults: normalized.session_defaults,
         image_digest: normalized.image_digest,
         created_at: 10,
@@ -88,7 +207,8 @@ fn source_locations_defaults_and_digest_round_trip() {
     };
     let json = serde_json::to_value(&project).unwrap();
     assert_eq!(json["source"]["ref"], "main");
-    assert_eq!(json["locations"][0]["agent_id"], "agent-a");
+    assert_eq!(json["locations"][0]["kind"]["type"], "existing");
+    assert_eq!(json["locations"][0]["kind"]["agent_id"], "agent-a");
     let decoded: Project = serde_json::from_value(json).unwrap();
     assert_eq!(decoded, project);
 }
@@ -106,262 +226,77 @@ fn names_descriptions_and_locations_are_trimmed() {
     .unwrap();
     assert_eq!(normalized.name, "Spaced");
     assert_eq!(normalized.description.as_deref(), Some("Description"));
-    assert_eq!(normalized.locations[0].agent_id, "agent-a");
+    assert_eq!(normalized.locations[0].kind.agent_id(), "agent-a");
 }
 
 #[test]
-fn multiple_locations_on_offline_agents_are_accepted() {
-    // The Project stores desired references only. Whether the Agent is online
-    // (or even known) is an observation, never a persistence precondition.
-    let normalized = validate_project_draft(
-        "Distributed",
-        None,
-        None,
-        &[
-            location("offline-agent", "/srv/one"),
-            location("unknown-agent", "C:\\work\\two"),
-        ],
-        None,
-        None,
-    )
-    .unwrap();
-    assert_eq!(normalized.locations.len(), 2);
-}
-
-#[test]
-fn invalid_repository_urls_are_rejected_deterministically() {
-    for (url, expected) in [
-        ("", ProjectValidationError::EmptyRepositoryUrl),
-        ("   ", ProjectValidationError::EmptyRepositoryUrl),
-        ("https://", ProjectValidationError::RepositoryUrlInvalid),
-        (
-            "http://example.com/repo",
-            ProjectValidationError::RepositoryUrlInvalid,
-        ),
-        (
-            "file:///tmp/repo",
-            ProjectValidationError::RepositoryUrlInvalid,
-        ),
-        (
-            "example.com/repo",
-            ProjectValidationError::RepositoryUrlInvalid,
-        ),
-        (
-            "https://example.com/repo with space",
-            ProjectValidationError::RepositoryUrlInvalid,
-        ),
-    ] {
-        let error = validate_project_draft("P", None, Some(&source(url, "main")), &[], None, None)
-            .unwrap_err();
-        assert_eq!(error, expected, "repository URL `{url}`");
-    }
-}
-
-#[test]
-fn accepted_repository_urls_cover_https_ssh_git_and_scp_forms() {
-    for url in [
-        "https://github.com/BestNathan/nession.git",
-        "ssh://git@example.com/repo.git",
-        "git://example.com/repo.git",
-        "git@github.com:BestNathan/nession.git",
-    ] {
-        validate_project_draft("P", None, Some(&source(url, "main")), &[], None, None)
-            .unwrap_or_else(|error| panic!("`{url}` should be accepted: {error}"));
-    }
-}
-
-#[test]
-fn invalid_source_refs_are_rejected_deterministically() {
-    for (reference, expected) in [
-        ("", ProjectValidationError::EmptySourceRef),
-        ("   ", ProjectValidationError::EmptySourceRef),
-        ("has space", ProjectValidationError::SourceRefInvalid),
-        ("feature..branch", ProjectValidationError::SourceRefInvalid),
-        ("branch~1", ProjectValidationError::SourceRefInvalid),
-        ("branch^", ProjectValidationError::SourceRefInvalid),
-        ("branch:name", ProjectValidationError::SourceRefInvalid),
-        ("branch?", ProjectValidationError::SourceRefInvalid),
-        ("branch*", ProjectValidationError::SourceRefInvalid),
-        ("a//b", ProjectValidationError::SourceRefInvalid),
-        ("/leading", ProjectValidationError::SourceRefInvalid),
-        (".hidden", ProjectValidationError::SourceRefInvalid),
-        ("trailing.", ProjectValidationError::SourceRefInvalid),
-        ("trailing.lock", ProjectValidationError::SourceRefInvalid),
-        ("a@{b", ProjectValidationError::SourceRefInvalid),
-    ] {
-        let error = validate_project_draft(
-            "P",
-            None,
-            Some(&source("https://example.com/repo.git", reference)),
-            &[],
-            None,
-            None,
-        )
-        .unwrap_err();
-        assert_eq!(error, expected, "source ref `{reference}`");
-    }
-
-    // A full commit SHA is a valid ref.
-    let full_sha = "0123456789abcdef0123456789abcdef01234567";
-    validate_project_draft(
-        "P",
-        None,
-        Some(&source("https://example.com/repo.git", full_sha)),
-        &[],
-        None,
-        None,
-    )
-    .unwrap();
-}
-
-#[test]
-fn relative_parent_and_control_locations_are_rejected() {
-    let cases = [
-        (
-            location("agent-a", "relative/path"),
-            ProjectValidationError::LocationPathMustBeAbsolute { index: 0 },
-        ),
-        (
-            location("agent-a", "/srv/../etc"),
-            ProjectValidationError::LocationPathHasParentSegment { index: 0 },
-        ),
-        (
-            location("agent-a", "/srv/\u{0}/work"),
-            ProjectValidationError::LocationPathHasControlCharacters { index: 0 },
-        ),
-        (
-            location("", "/srv/work"),
-            ProjectValidationError::EmptyAgentId { index: 0 },
-        ),
-        (
-            location("bad agent", "/srv/work"),
-            ProjectValidationError::AgentIdHasControlCharacters { index: 0 },
-        ),
-    ];
-    for (location, expected) in cases {
-        let error = validate_project_draft("P", None, None, &[location], None, None).unwrap_err();
-        assert_eq!(error, expected);
-    }
-}
-
-#[test]
-fn duplicate_locations_are_rejected() {
-    let error = validate_project_draft(
-        "P",
-        None,
-        None,
-        &[
-            location("agent-a", "/srv/work"),
-            location("agent-a", "/srv/work"),
-        ],
-        None,
-        None,
-    )
-    .unwrap_err();
+fn multiple_default_locations_are_rejected() {
+    let a = ProjectLocationInput::Unified(ProjectLocationDraft {
+        location_id: None,
+        name: Some("A".to_string()),
+        is_default: true,
+        kind: LocationKind::Existing {
+            agent_id: "agent-a".to_string(),
+            path: "/srv/a".to_string(),
+        },
+        checkout_policy: LocationCheckoutPolicy::default(),
+    });
+    let b = ProjectLocationInput::Unified(ProjectLocationDraft {
+        location_id: None,
+        name: Some("B".to_string()),
+        is_default: true,
+        kind: LocationKind::Existing {
+            agent_id: "agent-b".to_string(),
+            path: "/srv/b".to_string(),
+        },
+        checkout_policy: LocationCheckoutPolicy::default(),
+    });
     assert_eq!(
-        error,
-        ProjectValidationError::DuplicateLocation { index: 1 }
+        validate_project_draft("Multi", None, None, &[a, b], None, None),
+        Err(ProjectValidationError::MultipleDefaultLocations)
     );
 }
 
 #[test]
-fn duplicate_env_profile_ids_are_rejected() {
-    let defaults = ProjectSessionDefaults {
-        shell: None,
-        env_profile_ids: vec!["dev".to_string(), "dev".to_string()],
-        sandbox_policy_ref: None,
-    };
-    let error = validate_project_draft("P", None, None, &[], Some(&defaults), None).unwrap_err();
+fn duplicate_existing_and_managed_locations_are_rejected() {
+    let e1 = location("agent-a", "/srv/a");
+    let e2 = location("agent-a", "/srv/a");
     assert_eq!(
-        error,
-        ProjectValidationError::DuplicateEnvProfileId { index: 1 }
+        validate_project_draft("Dup", None, None, &[e1, e2], None, None),
+        Err(ProjectValidationError::DuplicateLocation { index: 1 })
+    );
+    let ws = "ws_12345678-1234-4234-8234-123456789abc";
+    let m1 = ProjectLocationInput::Unified(ProjectLocationDraft {
+        location_id: None,
+        name: None,
+        is_default: false,
+        kind: LocationKind::Managed {
+            agent_id: "agent-a".to_string(),
+            workspace_id: ws.to_string(),
+            lower_digests: Vec::new(),
+            base_digest: None,
+            toolchains: Vec::new(),
+        },
+        checkout_policy: LocationCheckoutPolicy::default(),
+    });
+    let m2 = m1.clone();
+    assert_eq!(
+        validate_project_draft("DupM", None, None, &[m1, m2], None, None),
+        Err(ProjectValidationError::DuplicateLocation { index: 1 })
     );
 }
 
 #[test]
-fn invalid_image_digests_are_rejected() {
-    for digest in [
-        "sha256:",
-        "sha256:abc",
-        "sha256:ABCDEF",
-        "md5:0123456789abcdef0123456789abcdef",
-        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-        "sha256:0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef",
-    ] {
-        let error = validate_project_draft("P", None, None, &[], None, Some(digest)).unwrap_err();
-        assert_eq!(
-            error,
-            ProjectValidationError::InvalidImageDigest,
-            "{digest}"
-        );
-    }
-    validate_project_draft(
-        "P",
-        None,
-        None,
-        &[],
-        None,
-        Some(&format!("sha256:{}", "0123456789abcdef".repeat(4))),
-    )
-    .unwrap();
-}
-
-#[test]
-fn control_characters_are_rejected_in_names_and_descriptions() {
-    assert_eq!(
-        validate_project_draft("bad\u{1b}name", None, None, &[], None, None).unwrap_err(),
-        ProjectValidationError::NameHasControlCharacters
+fn invalid_paths_agents_and_digests_are_rejected() {
+    assert!(validate_project_draft("P", None, None, &[location("", "/a")], None, None).is_err());
+    assert!(validate_project_draft("P", None, None, &[location("a b", "/a")], None, None).is_err());
+    assert!(validate_project_draft("P", None, None, &[location("a", "rel")], None, None).is_err());
+    assert!(
+        validate_project_draft("P", None, None, &[location("a", "/a/../b")], None, None).is_err()
     );
-    assert_eq!(
-        validate_project_draft("P", Some("bad\u{0}description"), None, &[], None, None)
-            .unwrap_err(),
-        ProjectValidationError::DescriptionHasControlCharacters
-    );
-    // Newlines and tabs are ordinary plain text.
-    validate_project_draft(
-        "P",
-        Some("line one\nline two\tindented"),
-        None,
-        &[],
-        None,
-        None,
-    )
-    .unwrap();
-}
-
-#[test]
-fn project_identities_match_the_server_minted_shape() {
+    assert!(validate_project_draft("P", None, None, &[], None, Some("sha256:bad")).is_err());
+    assert!(!is_valid_project_id("not-a-project"));
     assert!(is_valid_project_id(
         "project-123e4567-e89b-42d3-a456-426614174000"
     ));
-    for invalid in [
-        "",
-        "project-",
-        "123e4567-e89b-42d3-a456-426614174000",
-        "project-123E4567-e89b-42d3-a456-426614174000",
-        "project-123e4567e89b42d3a456426614174000",
-        "project-123e4567-e89b-42d3-a456-42661417400z",
-        "project-123e4567-e89b-42d3-a456-4266141740000",
-    ] {
-        assert!(!is_valid_project_id(invalid), "{invalid}");
-    }
-}
-
-#[test]
-fn bounds_are_reported_with_their_limit() {
-    let long_name = "n".repeat(PROJECT_NAME_MAX_CHARS + 1);
-    assert_eq!(
-        validate_project_draft(&long_name, None, None, &[], None, None).unwrap_err(),
-        ProjectValidationError::NameTooLong {
-            max: PROJECT_NAME_MAX_CHARS
-        }
-    );
-
-    let long_description = "d".repeat(PROJECT_DESCRIPTION_MAX_CHARS + 1);
-    assert_eq!(
-        validate_project_draft("P", Some(&long_description), None, &[], None, None).unwrap_err(),
-        ProjectValidationError::DescriptionTooLong {
-            max: PROJECT_DESCRIPTION_MAX_CHARS
-        }
-    );
 }

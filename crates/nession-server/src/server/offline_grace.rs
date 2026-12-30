@@ -438,6 +438,16 @@ mod tests {
         db.connection()
             .execute_raw(Statement::from_sql_and_values(
                 db.connection().get_database_backend(),
+                "INSERT INTO project_locations \
+                 (location_id, project_id, name, is_default, kind, agent_id, path, workspace_id, managed_config_json, checkout_policy_json, created_at, updated_at) \
+                 VALUES ('loc-00000000-0000-4000-8000-000000000098', 'p1', 'srv', 1, 'existing', 'agent-proj', '/srv', NULL, NULL, '{}', 1, 1)",
+                vec![],
+            ))
+            .await
+            .unwrap();
+        db.connection()
+            .execute_raw(Statement::from_sql_and_values(
+                db.connection().get_database_backend(),
                 "INSERT INTO timer_assignments \
                  (timer_id, agent_id, epoch, desired_revision, deployment_status, updated_at_ms) \
                  VALUES ('t1', 'agent-timer', 1, 1, 'pending', 1)",

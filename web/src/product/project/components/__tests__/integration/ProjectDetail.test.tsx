@@ -24,8 +24,42 @@ const PROJECT: Project = {
   description: 'Workspace for Nession',
   source: { repository_url: 'https://github.com/BestNathan/nession.git', ref: 'main' },
   locations: [
-    { agent_id: 'macbook', path: '/Users/nathan/code/nession' },
-    { agent_id: 'sg-prod', path: '/srv/nession' },
+    {
+      location_id: 'loc-123e4567-e89b-42d3-a456-426614174001',
+      project_id: 'project-123e4567-e89b-42d3-a456-426614174000',
+      name: 'macbook-repo',
+      is_default: true,
+      kind: {
+        type: 'existing',
+        agent_id: 'macbook',
+        path: '/Users/nathan/code/nession',
+      },
+      checkout_policy: {
+        default_mode: 'direct',
+        root_protection: 'none',
+        fetch_before_worktree: false,
+      },
+      created_at: 1,
+      updated_at: 2,
+    },
+    {
+      location_id: 'loc-123e4567-e89b-42d3-a456-426614174002',
+      project_id: 'project-123e4567-e89b-42d3-a456-426614174000',
+      name: 'sg-prod-repo',
+      is_default: false,
+      kind: {
+        type: 'existing',
+        agent_id: 'sg-prod',
+        path: '/srv/nession',
+      },
+      checkout_policy: {
+        default_mode: 'direct',
+        root_protection: 'none',
+        fetch_before_worktree: false,
+      },
+      created_at: 1,
+      updated_at: 2,
+    },
   ],
   session_defaults: {
     shell: '/bin/zsh',
@@ -62,8 +96,8 @@ describe('ProjectDetailContent', () => {
     );
     expect(screen.getByTestId('project-source-ref')).toHaveTextContent('main');
     expect(screen.getByText('https://github.com/BestNathan/nession.git')).toBeInTheDocument();
-    expect(screen.getByText('/Users/nathan/code/nession')).toBeInTheDocument();
-    expect(screen.getByText('/srv/nession')).toBeInTheDocument();
+    expect(screen.getByText(/\/Users\/nathan\/code\/nession/)).toBeInTheDocument();
+    expect(screen.getByText(/\/srv\/nession/)).toBeInTheDocument();
     expect(screen.getAllByTestId('project-location-status').map((node) => node.textContent))
       .toEqual(['Online', 'Offline']);
     expect(screen.getByText('/bin/zsh')).toBeInTheDocument();
@@ -127,7 +161,7 @@ describe('ProjectDetailContent', () => {
       />,
     );
     expect(screen.getByText('No Git source configured.')).toBeInTheDocument();
-    expect(screen.getByText(/No Existing Locations/)).toBeInTheDocument();
+    expect(screen.getByText(/No Locations configured/)).toBeInTheDocument();
     expect(screen.getByText('No Session defaults.')).toBeInTheDocument();
     expect(screen.getByText(/No image digest/)).toBeInTheDocument();
   });

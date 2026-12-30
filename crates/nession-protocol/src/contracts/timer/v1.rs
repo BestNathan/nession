@@ -237,6 +237,10 @@ pub enum TimerPlacementPolicy {
     ProjectLocationAffinity {
         project_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        location_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        checkout_mode: Option<crate::contracts::project::v1::LocationCheckoutMode>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         agent_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<String>,
@@ -1507,6 +1511,10 @@ pub struct SessionExecutorConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkout_mode: Option<crate::contracts::project::v1::LocationCheckoutMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_template: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_id: Option<String>,
@@ -2162,6 +2170,8 @@ pub fn validate_placement_policy(
         }
         TimerPlacementPolicy::ProjectLocationAffinity {
             project_id,
+            location_id,
+            checkout_mode: _,
             agent_id,
             path,
         } => {
@@ -2170,6 +2180,13 @@ pub fn validate_placement_policy(
                 TIMER_PROJECT_ID_MAX_CHARS,
                 "placement.project_id",
             )?;
+            if let Some(loc_id) = location_id {
+                if !crate::contracts::project::v1::is_valid_location_id(loc_id) {
+                    return Err(TimerValidationError::invalid(
+                        "placement.location_id must be a valid loc-<uuid> identifier",
+                    ));
+                }
+            }
             if let Some(agent_id) = agent_id {
                 validate_non_empty_bounded(
                     agent_id,
@@ -2508,6 +2525,7 @@ pub fn validate_session_executor_config(
         ("target_instance_id", &config.target_instance_id),
         ("expected_conversation_id", &config.expected_conversation_id),
         ("project_id", &config.project_id),
+        ("location_id", &config.location_id),
         ("workspace_template", &config.workspace_template),
         ("provider_id", &config.provider_id),
         ("model", &config.model),

@@ -21,15 +21,17 @@ pub mod worker;
 
 use anyhow::{Context, Result};
 use entities::{
-    agents, env_files, projects, quick_commands, session_env_bindings, session_managed_context,
-    session_project_bindings, sessions,
+    agents, env_files, project_locations, projects, quick_commands, session_env_bindings,
+    session_managed_context, session_project_bindings, sessions,
 };
 pub use images::{ImageGrantRow, ImageLeaseRow, ImageRow, ImageStatusCounts};
 use migration::Migrator;
 use nession_protocol::contracts::project::v1::{
-    ProjectLocation, ProjectSessionDefaults, ProjectSource,
+    LocationCheckoutPolicy, LocationKind, ProjectLocation, ProjectSessionDefaults, ProjectSource,
 };
-use nession_protocol::contracts::session::v1::ManagedToolchainRequest;
+use nession_protocol::contracts::session::v1::{
+    ManagedToolchainRequest, SessionCheckoutMode, SessionWorkspaceBinding, SessionWorktreeBinding,
+};
 use sea_orm::sea_query::{Expr, ExprTrait, OnConflict};
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, ConnectOptions, ConnectionTrait,
@@ -150,6 +152,29 @@ pub struct SessionProjectBindingRow {
     pub agent_created_at: i64,
     pub revision: u64,
     pub updated_at: i64,
+    /// Optional unified Project Location (`loc-<uuid>`, #5787).
+    pub location_id: Option<String>,
+    /// Optional checkout mode (`direct` | `worktree`, #5787).
+    pub checkout_mode: Option<SessionCheckoutMode>,
+    /// Effective working dir for `Existing`; strictly `None` for `Managed` (#5787).
+    pub effective_working_dir: Option<String>,
+    /// Optional bound worktree details (#5787).
+    pub worktree: Option<SessionWorktreeBinding>,
+}
+
+impl SessionProjectBindingRow {
+    /// Project this row into a wire [`SessionWorkspaceBinding`] when a `location_id`
+    /// is recorded.
+    pub fn workspace_binding(&self) -> Option<SessionWorkspaceBinding> {
+        let location_id = self.location_id.clone()?;
+        Some(SessionWorkspaceBinding {
+            project_id: self.project_id.clone(),
+            location_id,
+            checkout_mode: self.checkout_mode.unwrap_or(SessionCheckoutMode::Direct),
+            effective_working_dir: self.effective_working_dir.clone(),
+            worktree: self.worktree.clone(),
+        })
+    }
 }
 
 /// The membership values an atomic set writes (#3509).
@@ -170,7 +195,7 @@ pub struct SessionProjectBindingSet {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionProjectBindingSetOutcome {
     /// The conditional write committed; the row is the committed value.
-    Applied(SessionProjectBindingRow),
+    Applied(Box<SessionProjectBindingRow>),
     /// The stored revision did not match the caller's expectation.
     Conflict { current_revision: u64 },
 }
@@ -1040,6 +1065,16 @@ impl Database {
             revision: Set(i64::try_from(row.revision).unwrap_or(i64::MAX)),
             associated: Set(true),
             updated_at: Set(row.updated_at),
+            location_id: Set(row.location_id.clone()),
+            checkout_mode: Set(row.checkout_mode.map(|m| match m {
+                SessionCheckoutMode::Direct => "direct".to_string(),
+                SessionCheckoutMode::Worktree => "worktree".to_string(),
+            })),
+            effective_working_dir: Set(row.effective_working_dir.clone()),
+            worktree_json: Set(encode_optional_project_json(
+                row.worktree.as_ref(),
+                "session worktree binding",
+            )?),
         };
         session_project_bindings::Entity::insert(model)
             .on_conflict(
@@ -1051,6 +1086,10 @@ impl Database {
                         session_project_bindings::Column::AgentCreatedAt,
                         session_project_bindings::Column::Associated,
                         session_project_bindings::Column::UpdatedAt,
+                        session_project_bindings::Column::LocationId,
+                        session_project_bindings::Column::CheckoutMode,
+                        session_project_bindings::Column::EffectiveWorkingDir,
+                        session_project_bindings::Column::WorktreeJson,
                     ])
                     .value(
                         session_project_bindings::Column::Revision,
@@ -1160,6 +1199,10 @@ impl Database {
                     revision: Set(1),
                     associated: Set(true),
                     updated_at: Set(set.updated_at),
+                    location_id: Set(None),
+                    checkout_mode: Set(None),
+                    effective_working_dir: Set(None),
+                    worktree_json: Set(None),
                 };
                 // A row may still exist at another revision (for example a
                 // pending row when the caller expected 0). `DO NOTHING` keeps
@@ -1199,9 +1242,9 @@ impl Database {
         txn.commit()
             .await
             .context("failed to commit session project binding set")?;
-        Ok(SessionProjectBindingSetOutcome::Applied(
+        Ok(SessionProjectBindingSetOutcome::Applied(Box::new(
             session_project_binding_row_from_model(committed),
-        ))
+        )))
     }
 
     /// Atomically compare-and-remove one Session's Project membership (#3509).
@@ -1657,6 +1700,11 @@ impl Database {
     /// Server mints identities, so a collision means something is wrong and
     /// silently replacing a Project would lose declared state.
     pub async fn insert_project(&self, row: &ProjectRow) -> Result<()> {
+        let txn = self
+            .conn
+            .begin()
+            .await
+            .context("failed to begin project insert")?;
         let model = projects::ActiveModel {
             project_id: Set(row.project_id.clone()),
             name: Set(row.name.clone()),
@@ -1676,9 +1724,13 @@ impl Database {
             updated_at: Set(row.updated_at),
         };
         projects::Entity::insert(model)
-            .exec(&self.conn)
+            .exec(&txn)
             .await
             .context("failed to insert project")?;
+        Self::replace_project_locations_on(&txn, &row.project_id, &row.locations).await?;
+        txn.commit()
+            .await
+            .context("failed to commit project insert")?;
         Ok(())
     }
 
@@ -1690,7 +1742,16 @@ impl Database {
             .all(&self.conn)
             .await
             .context("failed to list projects")?;
-        rows.into_iter().map(project_row_from_model).collect()
+        let mut out = Vec::with_capacity(rows.len());
+        for model in rows {
+            let mut project = project_row_from_model(model)?;
+            let locs = self.list_project_locations(&project.project_id).await?;
+            if !locs.is_empty() {
+                project.locations = locs;
+            }
+            out.push(project);
+        }
+        Ok(out)
     }
 
     /// Read one Project by identity. `None` when it does not exist.
@@ -1699,17 +1760,28 @@ impl Database {
             .one(&self.conn)
             .await
             .context("failed to read project")?;
-        row.map(project_row_from_model).transpose()
+        match row {
+            None => Ok(None),
+            Some(model) => {
+                let mut project = project_row_from_model(model)?;
+                let locs = self.list_project_locations(&project.project_id).await?;
+                if !locs.is_empty() {
+                    project.locations = locs;
+                }
+                Ok(Some(project))
+            }
+        }
     }
 
     /// Replace one Project's mutable fields.
-    ///
-    /// `row.created_at` is ignored: the stored creation time is preserved, so
-    /// an edit never reassigns identity or age. Returns the updated row, or
-    /// `None` when the identity does not exist.
     pub async fn update_project(&self, row: &ProjectRow) -> Result<Option<ProjectRow>> {
+        let txn = self
+            .conn
+            .begin()
+            .await
+            .context("failed to begin project update")?;
         let Some(existing) = projects::Entity::find_by_id(row.project_id.clone())
-            .one(&self.conn)
+            .one(&txn)
             .await
             .context("failed to load project for update")?
         else {
@@ -1732,10 +1804,199 @@ impl Database {
         model.image_digest = Set(row.image_digest.clone());
         model.updated_at = Set(row.updated_at);
         let updated = model
-            .update(&self.conn)
+            .update(&txn)
             .await
             .context("failed to update project")?;
-        Ok(Some(project_row_from_model(updated)?))
+        Self::replace_project_locations_on(&txn, &row.project_id, &row.locations).await?;
+        txn.commit()
+            .await
+            .context("failed to commit project update")?;
+        let mut project = project_row_from_model(updated)?;
+        project.locations = row.locations.clone();
+        Ok(Some(project))
+    }
+
+    // ── Unified Project Locations (#5787) ─────────────────────────────
+
+    async fn replace_project_locations_on(
+        conn: &impl ConnectionTrait,
+        project_id: &str,
+        locations: &[ProjectLocation],
+    ) -> Result<()> {
+        project_locations::Entity::delete_many()
+            .filter(project_locations::Column::ProjectId.eq(project_id))
+            .exec(conn)
+            .await
+            .context("failed to clear project locations")?;
+        for loc in locations {
+            Self::insert_project_location_on(conn, loc).await?;
+        }
+        Ok(())
+    }
+
+    async fn insert_project_location_on(
+        conn: &impl ConnectionTrait,
+        loc: &ProjectLocation,
+    ) -> Result<()> {
+        let model = active_model_from_location(loc)?;
+        project_locations::Entity::insert(model)
+            .exec(conn)
+            .await
+            .context("failed to insert project location")?;
+        Ok(())
+    }
+
+    pub async fn list_project_locations(&self, project_id: &str) -> Result<Vec<ProjectLocation>> {
+        let rows = project_locations::Entity::find()
+            .filter(project_locations::Column::ProjectId.eq(project_id))
+            .order_by_desc(project_locations::Column::IsDefault)
+            .order_by_asc(project_locations::Column::CreatedAt)
+            .order_by_asc(project_locations::Column::LocationId)
+            .all(&self.conn)
+            .await
+            .context("failed to list project locations")?;
+        rows.into_iter().map(location_from_model).collect()
+    }
+
+    pub async fn get_project_location(
+        &self,
+        project_id: &str,
+        location_id: &str,
+    ) -> Result<Option<ProjectLocation>> {
+        let row = project_locations::Entity::find_by_id(location_id.to_owned())
+            .filter(project_locations::Column::ProjectId.eq(project_id))
+            .one(&self.conn)
+            .await
+            .context("failed to read project location")?;
+        row.map(location_from_model).transpose()
+    }
+
+    pub async fn insert_project_location(&self, loc: &ProjectLocation) -> Result<()> {
+        let txn = self
+            .conn
+            .begin()
+            .await
+            .context("failed to begin location insert")?;
+        if loc.is_default {
+            project_locations::Entity::update_many()
+                .col_expr(project_locations::Column::IsDefault, Expr::value(false))
+                .filter(project_locations::Column::ProjectId.eq(&loc.project_id))
+                .exec(&txn)
+                .await
+                .context("failed to clear previous default location")?;
+        }
+        Self::insert_project_location_on(&txn, loc).await?;
+        Self::sync_project_locations_json_on(&txn, &loc.project_id).await?;
+        txn.commit()
+            .await
+            .context("failed to commit location insert")?;
+        Ok(())
+    }
+
+    pub async fn update_project_location(
+        &self,
+        loc: &ProjectLocation,
+    ) -> Result<Option<ProjectLocation>> {
+        let txn = self
+            .conn
+            .begin()
+            .await
+            .context("failed to begin location update")?;
+        let Some(existing) = project_locations::Entity::find_by_id(loc.location_id.clone())
+            .filter(project_locations::Column::ProjectId.eq(&loc.project_id))
+            .one(&txn)
+            .await
+            .context("failed to load location for update")?
+        else {
+            return Ok(None);
+        };
+        if loc.is_default {
+            project_locations::Entity::update_many()
+                .col_expr(project_locations::Column::IsDefault, Expr::value(false))
+                .filter(project_locations::Column::ProjectId.eq(&loc.project_id))
+                .exec(&txn)
+                .await
+                .context("failed to clear previous default location")?;
+        }
+        let mut active = active_model_from_location(loc)?;
+        active.created_at = Set(existing.created_at);
+        let updated = active
+            .update(&txn)
+            .await
+            .context("failed to update project location")?;
+        Self::sync_project_locations_json_on(&txn, &loc.project_id).await?;
+        txn.commit()
+            .await
+            .context("failed to commit location update")?;
+        Ok(Some(location_from_model(updated)?))
+    }
+
+    pub async fn delete_project_location(
+        &self,
+        project_id: &str,
+        location_id: &str,
+    ) -> Result<bool> {
+        let txn = self
+            .conn
+            .begin()
+            .await
+            .context("failed to begin location delete")?;
+        let res = project_locations::Entity::delete_many()
+            .filter(project_locations::Column::ProjectId.eq(project_id))
+            .filter(project_locations::Column::LocationId.eq(location_id))
+            .exec(&txn)
+            .await
+            .context("failed to delete project location")?;
+        Self::sync_project_locations_json_on(&txn, project_id).await?;
+        txn.commit()
+            .await
+            .context("failed to commit location delete")?;
+        Ok(res.rows_affected > 0)
+    }
+
+    async fn sync_project_locations_json_on(
+        conn: &impl ConnectionTrait,
+        project_id: &str,
+    ) -> Result<()> {
+        let rows = project_locations::Entity::find()
+            .filter(project_locations::Column::ProjectId.eq(project_id))
+            .order_by_desc(project_locations::Column::IsDefault)
+            .order_by_asc(project_locations::Column::CreatedAt)
+            .order_by_asc(project_locations::Column::LocationId)
+            .all(conn)
+            .await
+            .context("failed to read locations for project sync")?;
+        let locs: Vec<ProjectLocation> = rows
+            .into_iter()
+            .map(location_from_model)
+            .collect::<Result<_>>()?;
+        let json =
+            serde_json::to_string(&locs).context("failed to encode project locations mirror")?;
+        projects::Entity::update_many()
+            .col_expr(projects::Column::LocationsJson, Expr::value(json))
+            .filter(projects::Column::ProjectId.eq(project_id))
+            .exec(conn)
+            .await
+            .context("failed to sync project locations_json")?;
+        Ok(())
+    }
+
+    /// List active Session bindings referencing `location_id` (#5787).
+    pub async fn list_active_bindings_for_location(
+        &self,
+        location_id: &str,
+    ) -> Result<Vec<SessionProjectBindingRow>> {
+        let rows = session_project_bindings::Entity::find()
+            .filter(session_project_bindings::Column::Associated.eq(true))
+            .filter(session_project_bindings::Column::LocationId.eq(location_id))
+            .order_by_asc(session_project_bindings::Column::SessionId)
+            .all(&self.conn)
+            .await
+            .context("failed to list active bindings for location")?;
+        Ok(rows
+            .into_iter()
+            .map(session_project_binding_row_from_model)
+            .collect())
     }
 
     /// Delete one Project by identity. Returns `true` if a row was removed.
@@ -1779,6 +2040,11 @@ impl Database {
             .exec(&txn)
             .await
             .context("failed to delete project")?;
+        project_locations::Entity::delete_many()
+            .filter(project_locations::Column::ProjectId.eq(project_id))
+            .exec(&txn)
+            .await
+            .context("failed to delete project locations")?;
         txn.commit()
             .await
             .context("failed to commit project deletion")?;
@@ -1848,6 +2114,15 @@ fn session_project_binding_row_from_model(
         model.associated,
         "only an active membership maps to a SessionProjectBindingRow"
     );
+    let checkout_mode = model.checkout_mode.as_deref().and_then(|s| match s {
+        "direct" => Some(SessionCheckoutMode::Direct),
+        "worktree" => Some(SessionCheckoutMode::Worktree),
+        _ => None,
+    });
+    let worktree = model
+        .worktree_json
+        .as_deref()
+        .and_then(|json| serde_json::from_str(json).ok());
     SessionProjectBindingRow {
         session_id: model.session_id,
         agent_id: model.agent_id,
@@ -1856,7 +2131,110 @@ fn session_project_binding_row_from_model(
         agent_created_at: model.agent_created_at,
         revision: u64::try_from(model.revision).unwrap_or(0),
         updated_at: model.updated_at,
+        location_id: model.location_id,
+        checkout_mode,
+        effective_working_dir: model.effective_working_dir,
+        worktree,
     }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct StoredManagedLocationConfig {
+    #[serde(default)]
+    lower_digests: Vec<String>,
+    #[serde(default)]
+    base_digest: Option<String>,
+    #[serde(default)]
+    toolchains: Vec<ManagedToolchainRequest>,
+}
+
+fn active_model_from_location(loc: &ProjectLocation) -> Result<project_locations::ActiveModel> {
+    let checkout_policy_json = serde_json::to_string(&loc.checkout_policy)
+        .context("failed to encode location checkout policy")?;
+    let (kind, agent_id, path, workspace_id, managed_config_json) = match &loc.kind {
+        LocationKind::Existing { agent_id, path } => (
+            "existing".to_string(),
+            agent_id.clone(),
+            Some(path.clone()),
+            None,
+            None,
+        ),
+        LocationKind::Managed {
+            agent_id,
+            workspace_id,
+            lower_digests,
+            base_digest,
+            toolchains,
+        } => {
+            let cfg = StoredManagedLocationConfig {
+                lower_digests: lower_digests.clone(),
+                base_digest: base_digest.clone(),
+                toolchains: toolchains.clone(),
+            };
+            let cfg_json =
+                serde_json::to_string(&cfg).context("failed to encode managed location config")?;
+            (
+                "managed".to_string(),
+                agent_id.clone(),
+                None, // Strictly never persist host cache path for Managed.
+                Some(workspace_id.clone()),
+                Some(cfg_json),
+            )
+        }
+    };
+    Ok(project_locations::ActiveModel {
+        location_id: Set(loc.location_id.clone()),
+        project_id: Set(loc.project_id.clone()),
+        name: Set(loc.name.clone()),
+        is_default: Set(loc.is_default),
+        kind: Set(kind),
+        agent_id: Set(agent_id),
+        path: Set(path),
+        workspace_id: Set(workspace_id),
+        managed_config_json: Set(managed_config_json),
+        checkout_policy_json: Set(checkout_policy_json),
+        created_at: Set(i64::try_from(loc.created_at).unwrap_or(0)),
+        updated_at: Set(i64::try_from(loc.updated_at).unwrap_or(0)),
+    })
+}
+
+fn location_from_model(model: project_locations::Model) -> Result<ProjectLocation> {
+    let checkout_policy: LocationCheckoutPolicy =
+        serde_json::from_str(&model.checkout_policy_json).unwrap_or_default();
+    let kind = match model.kind.as_str() {
+        "existing" => LocationKind::Existing {
+            agent_id: model.agent_id,
+            path: model.path.unwrap_or_default(),
+        },
+        "managed" => {
+            let cfg: StoredManagedLocationConfig = model
+                .managed_config_json
+                .as_deref()
+                .and_then(|json| serde_json::from_str(json).ok())
+                .unwrap_or_default();
+            LocationKind::Managed {
+                agent_id: model.agent_id,
+                workspace_id: model.workspace_id.unwrap_or_default(),
+                lower_digests: cfg.lower_digests,
+                base_digest: cfg.base_digest,
+                toolchains: cfg.toolchains,
+            }
+        }
+        other => anyhow::bail!(
+            "project location {} has unknown kind `{other}`",
+            model.location_id
+        ),
+    };
+    Ok(ProjectLocation {
+        location_id: model.location_id,
+        project_id: model.project_id,
+        name: model.name,
+        is_default: model.is_default,
+        kind,
+        checkout_policy,
+        created_at: u64::try_from(model.created_at).unwrap_or(0),
+        updated_at: u64::try_from(model.updated_at).unwrap_or(0),
+    })
 }
 
 fn encode_optional_project_json<T: serde::Serialize>(
@@ -1880,8 +2258,30 @@ fn project_row_from_model(model: projects::Model) -> Result<ProjectRow> {
                 .with_context(|| format!("project {project_id} has an undecodable source"))
         })
         .transpose()?;
-    let locations = serde_json::from_str(&model.locations_json)
-        .with_context(|| format!("project {project_id} has undecodable locations"))?;
+    let locations: Vec<ProjectLocation> =
+        serde_json::from_str::<Vec<ProjectLocation>>(&model.locations_json)
+            .or_else(|_| {
+                serde_json::from_str::<
+                    Vec<nession_protocol::contracts::project::v1::LegacyProjectLocation>,
+                >(&model.locations_json)
+                .map(|legacy| {
+                    let single = legacy.len() == 1;
+                    legacy
+                        .into_iter()
+                        .map(|loc| {
+                            ProjectLocation::from_legacy(
+                                &project_id,
+                                loc.agent_id,
+                                loc.path,
+                                single,
+                                u64::try_from(model.created_at).unwrap_or(0),
+                                u64::try_from(model.updated_at).unwrap_or(0),
+                            )
+                        })
+                        .collect()
+                })
+            })
+            .with_context(|| format!("project {project_id} has undecodable locations"))?;
     let session_defaults = model
         .session_defaults_json
         .as_deref()
@@ -2623,14 +3023,15 @@ mod tests {
                 reference: "main".to_owned(),
             }),
             locations: vec![
-                ProjectLocation {
-                    agent_id: "agent-a".to_owned(),
-                    path: "/srv/nession".to_owned(),
-                },
-                ProjectLocation {
-                    agent_id: "offline-agent".to_owned(),
-                    path: "/srv/nession-two".to_owned(),
-                },
+                ProjectLocation::from_legacy(id, "agent-a", "/srv/nession", true, 100, 100),
+                ProjectLocation::from_legacy(
+                    id,
+                    "offline-agent",
+                    "/srv/nession-two",
+                    false,
+                    100,
+                    100,
+                ),
             ],
             session_defaults: Some(ProjectSessionDefaults {
                 shell: Some("/bin/zsh".to_owned()),
@@ -2773,6 +3174,10 @@ mod tests {
             agent_created_at,
             revision: 1,
             updated_at: chrono::Utc::now().timestamp(),
+            location_id: None,
+            checkout_mode: None,
+            effective_working_dir: None,
+            worktree: None,
         }
     }
 
@@ -3454,7 +3859,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(
-            stored, winner,
+            stored, *winner,
             "the stored row matches the successful write"
         );
 
@@ -3512,7 +3917,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(stored, winner);
+        assert_eq!(stored, *winner);
 
         drop(first_db);
         drop(second_db);
@@ -3559,7 +3964,7 @@ mod tests {
                 assert_eq!(current_revision, 2, "the removal reports the set that won");
                 assert_eq!(
                     stored.expect("the winning set is stored"),
-                    row,
+                    *row,
                     "the winning set is not erased by the losing removal"
                 );
             }

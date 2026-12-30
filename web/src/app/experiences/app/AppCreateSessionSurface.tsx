@@ -16,7 +16,11 @@ import {
   type CreateEnvSelectionMode,
 } from '@/product/session/model/envSelection';
 import type { Project, ProjectLocation } from '@/product/project/types';
-import { ProjectLocationDetails } from '@/product/session/components/CreateSessionParts';
+import { locationAgentId } from '@/product/project/model/locationHelpers';
+import {
+  ProjectCheckoutModeSection,
+  ProjectLocationDetails,
+} from '@/product/session/components/CreateSessionParts';
 import {
   CreateSessionManagedFields,
   CreateSessionRuntimeChoice,
@@ -29,7 +33,7 @@ type CreateForm = ReturnType<typeof useCreateSessionForm>;
 
 function DoneButton({ testId, onClick }: { testId: string; onClick: () => void }) {
   return (
-    <Button type="button" data-testid={testId} className="min-h-11 w-full" onClick={onClick}>
+    <Button type="button" data-testid={testId} className="min-h-[length:var(--nession-control-lg)] w-full" onClick={onClick}>
       Done
     </Button>
   );
@@ -53,28 +57,28 @@ function AppCreateLocationPage({
       footer={<DoneButton testId="app-create-location-done" onClick={onBack} />}
     >
       {form.locations.map((location: ProjectLocation, index: number) => {
-        const agent = agents.find((candidate) => candidate.agent_id === location.agent_id);
+        const agent = agents.find((candidate) => candidate.agent_id === locationAgentId(location));
         const selected = index === form.locationIndex;
         return (
           <button
-            key={`${location.agent_id}:${location.path}`}
+            key={location.location_id}
             type="button"
             data-testid={`app-create-location-${index}`}
             aria-pressed={selected}
             className={cn(
-              'flex min-h-11 w-full items-start gap-2 rounded-[var(--nession-radius-surface)] border px-3 py-2 text-left',
+              'flex min-h-[length:var(--nession-control-lg)] w-full items-start gap-[var(--nession-shell-space-2)] rounded-[var(--nession-radius-surface)] border px-[var(--nession-shell-space-3)] py-[var(--nession-shell-space-2)] text-left',
               selected ? 'border-primary bg-primary/10' : 'border-input',
             )}
             onClick={() => form.setLocationIndex(index)}
           >
             <span
               className={cn(
-                'mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border',
+                'mt-[var(--nession-rhythm-field-stack)] flex size-[var(--nession-shell-space-4)] shrink-0 items-center justify-center rounded-full border',
                 selected ? 'border-primary bg-primary' : 'border-muted-foreground/40',
               )}
               aria-hidden
             >
-              {selected ? <Check className="size-3 text-primary-foreground" /> : null}
+              {selected ? <Check className="size-[var(--nession-shell-space-3)] text-primary-foreground" /> : null}
             </span>
             <ProjectLocationDetails location={location} agent={agent} showStatus />
           </button>
@@ -113,19 +117,19 @@ function AppCreateAgentPage({
             data-testid={`app-create-agent-${index}`}
             aria-pressed={selected}
             className={cn(
-              'flex min-h-11 w-full items-center gap-2 rounded-[var(--nession-radius-surface)] border px-3 py-2 text-left',
+              'flex min-h-[length:var(--nession-control-lg)] w-full items-center gap-[var(--nession-shell-space-2)] rounded-[var(--nession-radius-surface)] border px-[var(--nession-shell-space-3)] py-[var(--nession-shell-space-2)] text-left',
               selected ? 'border-primary bg-primary/10' : 'border-input',
             )}
             onClick={() => form.setAgentId(agent.agent_id)}
           >
             <span
               className={cn(
-                'flex size-4 shrink-0 items-center justify-center rounded-full border',
+                'flex size-[var(--nession-shell-space-4)] shrink-0 items-center justify-center rounded-full border',
                 selected ? 'border-primary bg-primary' : 'border-muted-foreground/40',
               )}
               aria-hidden
             >
-              {selected ? <Check className="size-3 text-primary-foreground" /> : null}
+              {selected ? <Check className="size-[var(--nession-shell-space-3)] text-primary-foreground" /> : null}
             </span>
             <span className={bodyAppClass}>{agentDisplayName(agent)}</span>
           </button>
@@ -154,7 +158,7 @@ function AppEnvModeChoice({
     <label
       data-testid={`app-env-mode-${value}`}
       className={cn(
-        'flex min-h-11 cursor-pointer items-start gap-3 rounded-[var(--nession-radius-surface)] border px-3 py-2 text-left',
+        'flex min-h-[length:var(--nession-control-lg)] cursor-pointer items-start gap-[var(--nession-shell-space-3)] rounded-[var(--nession-radius-surface)] border px-[var(--nession-shell-space-3)] py-[var(--nession-shell-space-2)] text-left',
         selected ? 'border-primary bg-primary/10' : 'border-input',
         disabled && 'cursor-not-allowed opacity-60',
       )}
@@ -166,9 +170,9 @@ function AppEnvModeChoice({
         checked={selected}
         disabled={disabled}
         onChange={() => onSelect(value)}
-        className="mt-1 size-4 accent-primary"
+        className="mt-[var(--nession-shell-space-1)] size-[var(--nession-shell-space-4)] accent-primary"
       />
-      <span className="flex min-w-0 flex-col gap-0.5">
+      <span className="flex min-w-0 flex-col gap-[var(--nession-rhythm-field-stack)]">
         <span className={bodyAppClass}>{title}</span>
         <span className={secondaryAppClass}>{description}</span>
       </span>
@@ -182,7 +186,7 @@ function AppEffectiveEnvPreview({ form }: { form: CreateForm }) {
   return (
     <div
       data-testid="app-env-effective-preview"
-      className="flex flex-col gap-1 rounded-[var(--nession-radius-surface)] border px-3 py-2"
+      className="flex flex-col gap-[var(--nession-shell-space-1)] rounded-[var(--nession-radius-surface)] border px-[var(--nession-shell-space-3)] py-[var(--nession-shell-space-2)]"
     >
       <span className={cn('text-muted-foreground', secondaryAppClass)}>
         Effective Session environment · {ENV_ORIGIN_LABEL[effectiveEnv.origin]}
@@ -192,14 +196,14 @@ function AppEffectiveEnvPreview({ form }: { form: CreateForm }) {
           No ENV files will be bound.
         </span>
       ) : (
-        <ol data-testid="app-env-effective-list" className="flex flex-col gap-0.5">
+        <ol data-testid="app-env-effective-list" className="flex flex-col gap-[var(--nession-rhythm-field-stack)]">
           {effectiveEnv.refs.map((ref, index) => (
             <li
               key={`${ref.name}-${index}`}
               data-testid={`app-env-effective-item-${index}`}
-              className={cn('flex min-w-0 items-baseline gap-1.5', bodyAppClass)}
+              className={cn('flex min-w-0 items-baseline gap-[var(--nession-rhythm-fact-stack)]', bodyAppClass)}
             >
-              <span className="w-4 shrink-0 text-muted-foreground">{index + 1}.</span>
+              <span className="w-[var(--nession-shell-space-4)] shrink-0 text-muted-foreground">{index + 1}.</span>
               <span className="min-w-0 break-words">{ref.name}</span>
               {unavailableEnv.some((candidate) => candidate.name === ref.name) ? (
                 <span className="shrink-0 text-destructive">missing</span>
@@ -234,7 +238,7 @@ function AppCreateEnvPage({
           <div
             role="radiogroup"
             aria-label="Session environment selection"
-            className="flex flex-col gap-2"
+            className="flex flex-col gap-[var(--nession-shell-space-2)]"
           >
             {ENV_MODE_OPTIONS.map((option) => (
               <AppEnvModeChoice
@@ -288,16 +292,16 @@ function ChooseRow({
   onClick: () => void;
 }) {
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex flex-col gap-[var(--nession-shell-space-2)]">
       <Label>{label}</Label>
       <button
         type="button"
         data-testid={testId}
-        className="flex min-h-11 w-full items-center justify-between gap-2 rounded-[var(--nession-radius-surface)] border px-3 py-2 text-left"
+        className="flex min-h-[length:var(--nession-control-lg)] w-full items-center justify-between gap-[var(--nession-shell-space-2)] rounded-[var(--nession-radius-surface)] border px-[var(--nession-shell-space-3)] py-[var(--nession-shell-space-2)] text-left"
         onClick={onClick}
       >
         <span className="min-w-0 flex-1">{value}</span>
-        <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+        <ChevronRight aria-hidden className="size-[var(--nession-shell-space-4)] shrink-0 text-muted-foreground" />
       </button>
     </div>
   );
@@ -333,6 +337,23 @@ function ProjectSessionFields({
             }
             onClick={() => onPhase('location')}
           />
+          {form.selectedLocation ? (
+            <ProjectCheckoutModeSection
+              location={form.selectedLocation}
+              checkoutMode={form.checkoutMode}
+              onCheckoutModeChange={form.setCheckoutMode}
+              worktreeBranch={form.worktreeBranch}
+              onWorktreeBranchChange={form.setWorktreeBranch}
+              worktreeBaseRef={form.worktreeBaseRef}
+              onWorktreeBaseRefChange={form.setWorktreeBaseRef}
+              worktreeSlug={form.worktreeSlug}
+              onWorktreeSlugChange={form.setWorktreeSlug}
+              attachWorktreePath={form.attachWorktreePath}
+              onAttachWorktreePathChange={form.setAttachWorktreePath}
+              availableWorktrees={form.availableWorktrees}
+              disabled={form.loading}
+            />
+          ) : null}
           {form.locationUnavailable ? (
             <p
               className={cn('text-destructive', secondaryAppClass)}
@@ -362,7 +383,7 @@ function AppCreateFields({
   onPhase: (phase: Phase) => void;
 }) {
   const selectedAgent = form.selectedLocation
-    ? agents.find((agent) => agent.agent_id === form.selectedLocation?.agent_id)
+    ? agents.find((agent) => agent.agent_id === locationAgentId(form.selectedLocation!))
     : undefined;
   const envSummary = project
     ? `${ENV_MODE_LABEL[form.envSelectionMode]} · ${
@@ -393,7 +414,7 @@ function AppCreateFields({
       className="flex flex-col gap-[var(--nession-shell-space-3)]"
       onSubmit={form.handleSubmit}
     >
-      <div className="flex flex-col gap-2">
+      <div className="flex flex-col gap-[var(--nession-shell-space-2)]">
         <Label htmlFor="name">Session Name</Label>
         <Input
           ref={form.nameInputRef}
@@ -436,7 +457,7 @@ function AppCreateFields({
         testId="app-session-env"
         label={project ? 'Environment' : 'Environment files'}
         value={
-          <span className="flex min-w-0 flex-col gap-0.5">
+          <span className="flex min-w-0 flex-col gap-[var(--nession-rhythm-field-stack)]">
             <span className={bodyAppClass}>
               {project ? 'Environment' : 'Environment files'}
             </span>
@@ -488,7 +509,7 @@ function AppCreateFormPage({
             type="button"
             data-testid="create-session-review"
             disabled={unavailable}
-            className="min-h-11 w-full"
+            className="min-h-[length:var(--nession-control-lg)] w-full"
             onClick={form.beginReview}
           >
             Review
@@ -498,7 +519,7 @@ function AppCreateFormPage({
             type="button"
             data-testid="create-session-submit"
             disabled={unavailable}
-            className="min-h-11 w-full"
+            className="min-h-[length:var(--nession-control-lg)] w-full"
             onClick={() => void form.submit()}
           >
             {form.loading ? 'Creating...' : 'Create Session'}

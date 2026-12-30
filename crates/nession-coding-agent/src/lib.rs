@@ -16,6 +16,7 @@ mod service_unified;
 pub mod skill_assets;
 pub mod tools;
 pub mod unified;
+pub mod workspace_trust;
 
 pub use endpoint::{dispatch_websocket, Endpoint};
 pub use event_stream::{conversation_scope, session_scope, CodingAgentEventStream};
@@ -34,6 +35,11 @@ pub use service::{CodingAgentService, MutationAuthority};
 pub use service_unified::observed_binding_from_runtime;
 mod terminal;
 pub use terminal::{TerminalAdapter, TerminalControl, TerminalInput};
+pub use workspace_trust::{
+    atomic_write_file, authorize_trust_path, resolve_config_file, with_advisory_flock,
+    TrustOutcome, UntrustOutcome, WorkspaceTrustAdapter, WorkspaceTrustContext,
+    WorkspaceTrustError,
+};
 
 #[cfg(test)]
 mod unified_tests;

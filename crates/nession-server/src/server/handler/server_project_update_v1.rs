@@ -60,12 +60,17 @@ impl ConnectionHandler {
         };
 
         let now = chrono::Utc::now().timestamp();
+        let locations = super::project::materialize_project_locations(
+            &payload.project_id,
+            normalized.locations,
+            u64::try_from(now).unwrap_or(0),
+        );
         let row = ProjectRow {
             project_id: payload.project_id,
             name: normalized.name,
             description: normalized.description,
             source: normalized.source,
-            locations: normalized.locations,
+            locations,
             session_defaults: normalized.session_defaults,
             image_digest: normalized.image_digest,
             // The DAO preserves the stored creation time; this value is unused.

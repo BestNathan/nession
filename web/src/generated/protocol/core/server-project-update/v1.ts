@@ -21,7 +21,7 @@ export const VERSION = 1;
 
 // ── Shapes ──
 
-export type ProjectUpdatePayload = { project_id: string, name: string, description?: string | null, source?: ProjectSource | null, locations: Array<ProjectLocation>, session_defaults?: ProjectSessionDefaults | null, image_digest?: string | null, };
+export type ProjectUpdatePayload = { project_id: string, name: string, description?: string | null, source?: ProjectSource | null, locations: Array<ProjectLocationInput>, session_defaults?: ProjectSessionDefaults | null, image_digest?: string | null, };
 export type ProjectUpdateResponsePayload = { success: boolean, project?: Project | null, error?: string | null, error_kind?: string | null, };
 export type Project = { 
 /**
@@ -41,7 +41,7 @@ description?: string | null,
  */
 source?: ProjectSource | null, 
 /**
- * Existing Locations the Project declares; may be empty.
+ * Unified Existing & Managed Locations the Project declares; may be empty.
  */
 locations: Array<ProjectLocation>, 
 /**
@@ -72,15 +72,6 @@ repository_url: string,
  * Branch name or full commit SHA the Project declares.
  */
 ref: string, };
-export type ProjectLocation = { 
-/**
- * The Agent node that owns the referenced directory.
- */
-agent_id: string, 
-/**
- * Absolute, user-owned directory path on that Agent.
- */
-path: string, };
 export type ProjectSessionDefaults = { 
 /**
  * Preferred shell reference for new Sessions, when the Project declares one.
@@ -96,11 +87,121 @@ env_profile_ids: Array<string>,
  * Preferred Sandbox policy reference for new Sessions, when declared.
  */
 sandbox_policy_ref?: string | null, };
+export type ProjectLocationInput = ProjectLocationDraft | LegacyProjectLocation;
+export type ProjectLocationDraft = { 
+/**
+ * Optional existing `loc-<uuid>` identity to preserve on whole-Project update.
+ */
+location_id?: string | null, 
+/**
+ * Optional human name; derived from path or workspace_id when omitted.
+ */
+name?: string | null, is_default: boolean, kind: LocationKind, checkout_policy: LocationCheckoutPolicy, };
+export type LegacyProjectLocation = { agent_id: string, path: string, };
+export type ProjectLocation = { 
+/**
+ * Stable Server-minted identity (`loc-<uuid>`).
+ */
+location_id: string, 
+/**
+ * Owning Project identity (`project-<uuid>`).
+ */
+project_id: string, 
+/**
+ * Human-readable Location name.
+ */
+name: string, 
+/**
+ * At most one Location per Project may be marked default.
+ */
+is_default: boolean, 
+/**
+ * Backing resource (`existing` or `managed`).
+ */
+kind: LocationKind, 
+/**
+ * Checkout and Git worktree policy.
+ */
+checkout_policy: LocationCheckoutPolicy, 
+/**
+ * Unix timestamp (seconds) when the Location was created.
+ */
+created_at: number, 
+/**
+ * Unix timestamp (seconds) of the last Location update.
+ */
+updated_at: number, };
+export type LocationKind = { "type": "existing", 
+/**
+ * The Agent node that owns the referenced directory.
+ */
+agent_id: string, 
+/**
+ * Absolute, user-owned directory path on that Agent.
+ */
+path: string, } | { "type": "managed", 
+/**
+ * The Agent node that owns the managed Workspace.
+ */
+agent_id: string, 
+/**
+ * Opaque Agent-minted Workspace identity (`ws_<uuid>`).
+ */
+workspace_id: string, 
+/**
+ * Ordered immutable EROFS lower digests (`sha256:<64 hex>`).
+ */
+lower_digests?: Array<string>, 
+/**
+ * Optional Base Runtime image digest (`sha256:<64 hex>`).
+ */
+base_digest?: string | null, 
+/**
+ * Optional read-only toolchain artifacts (`/opt/<name>`).
+ */
+toolchains?: Array<ManagedToolchainRequest>, };
+export type LocationCheckoutPolicy = { 
+/**
+ * Default checkout mode (`direct` for backward compatibility and non-Git dirs).
+ */
+default_mode: LocationCheckoutMode, 
+/**
+ * Three-level direct-root checkout protection.
+ */
+root_protection: RootProtection, 
+/**
+ * Optional override for where Nession-managed worktrees are created.
+ * Absent defaults to `~/.nession/worktrees/<location_id>/<slug>`.
+ */
+worktree_base_dir?: string | null, 
+/**
+ * Optional default base ref for new worktrees (e.g. `origin/main`).
+ */
+default_base_ref?: string | null, 
+/**
+ * Whether `new_worktree` must run `git fetch` first and fail closed if it fails.
+ */
+fetch_before_worktree: boolean, };
+export type LocationCheckoutMode = "direct" | "worktree";
+export type RootProtection = "none" | "warn" | "forbid_direct";
+export type ManagedToolchainRequest = { 
+/**
+ * `sha256:<64 lowercase hex>` of a ready Image Manager artifact.
+ */
+digest: string, 
+/**
+ * Optional user/Session override for the actual mount target.
+ *
+ * When absent, the resolved Manifest's advisory
+ * `io.nession.mount.default` proposes the target; when neither exists the
+ * create fails closed. The Sandbox owns the final target rule.
+ */
+target?: string | null, };
 
 // ── Operations ──
 
 /** The payload a caller sends. */
-export type ProjectUpdateCall = { project_id: string, name: string, description?: string | null, source?: ProjectSource | null, locations: Array<ProjectLocation>, session_defaults?: ProjectSessionDefaults | null, image_digest?: string | null, };
+export type ProjectUpdateCall = { project_id: string, name: string, description?: string | null, source?: ProjectSource | null, locations: Array<ProjectLocationInput>, session_defaults?: ProjectSessionDefaults | null, image_digest?: string | null, };
 
 /** The payload the provider answers with. */
 export type ProjectUpdateReply = { success: boolean, project?: Project | null, error?: string | null, error_kind?: string | null, };

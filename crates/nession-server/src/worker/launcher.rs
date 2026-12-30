@@ -44,9 +44,11 @@ pub struct WorkerLaunchOutcome {
 #[derive(Debug, Clone)]
 pub struct ResolvedWorkerTarget {
     pub project_id: Option<String>,
+    pub location_id: Option<String>,
+    pub checkout_mode: Option<nession_protocol::contracts::project::v1::LocationCheckoutMode>,
     pub project_row: Option<crate::db::ProjectRow>,
     pub agent_id: String,
-    pub working_dir: String,
+    pub working_dir: Option<String>,
     pub env_selection_mode: EnvSelectionMode,
     pub env_files: Vec<EnvFileRef>,
     /// Explicit Sandbox policy to forward on `ClientSessionCreatePayload`
@@ -69,78 +71,108 @@ impl WorkerLauncher {
         validate_worker_definition(worker)
             .map_err(|e| WorkerServiceError::new(e.kind, e.message))?;
 
-        let (project_id, project_row, agent_id, working_dir) = match &worker.target {
-            WorkerTarget::Project {
-                project_id,
-                agent_id,
-                path,
-            } => {
-                let project = db
-                    .get_project(project_id)
-                    .await
-                    .map_err(|e| {
-                        WorkerServiceError::new(
-                            WorkerErrorKind::Unavailable,
-                            format!("Failed to load Project `{project_id}`: {e}"),
-                        )
-                    })?
-                    .ok_or_else(|| {
-                        WorkerServiceError::new(
-                            WorkerErrorKind::NotFound,
-                            format!("Project `{project_id}` not found"),
-                        )
-                    })?;
+        let (project_id, location_id, checkout_mode, project_row, agent_id, working_dir) =
+            match &worker.target {
+                WorkerTarget::Project {
+                    project_id,
+                    location_id,
+                    checkout_mode,
+                    agent_id,
+                    path,
+                } => {
+                    let project = db
+                        .get_project(project_id)
+                        .await
+                        .map_err(|e| {
+                            WorkerServiceError::new(
+                                WorkerErrorKind::Unavailable,
+                                format!("Failed to load Project `{project_id}`: {e}"),
+                            )
+                        })?
+                        .ok_or_else(|| {
+                            WorkerServiceError::new(
+                                WorkerErrorKind::NotFound,
+                                format!("Project `{project_id}` not found"),
+                            )
+                        })?;
 
-                let matching: Vec<_> = project
-                    .locations
-                    .iter()
-                    .filter(|loc| {
-                        agent_id.as_deref().is_none_or(|a| loc.agent_id == a)
-                            && path.as_deref().is_none_or(|p| loc.path == p)
-                    })
-                    .collect();
-
-                let location = match matching.as_slice() {
-                    [only] => *only,
-                    [] => {
-                        return Err(WorkerServiceError::new(
-                            WorkerErrorKind::NotFound,
-                            format!(
-                                "Project `{project_id}` has no matching Existing Location for Worker `{}`",
-                                worker.worker_id
-                            ),
-                        ));
+                    let location = if let Some(loc_id) = location_id.as_deref() {
+                        project
+                        .locations
+                        .iter()
+                        .find(|loc| loc.location_id == loc_id)
+                        .ok_or_else(|| {
+                            WorkerServiceError::new(
+                                WorkerErrorKind::NotFound,
+                                format!("Project `{project_id}` has no Location `{loc_id}` for Worker `{}`", worker.worker_id),
+                            )
+                        })?
+                    } else {
+                        let matching: Vec<_> = project
+                            .locations
+                            .iter()
+                            .filter(|loc| {
+                                agent_id.as_deref().is_none_or(|a| loc.agent_id() == a)
+                                    && path
+                                        .as_deref()
+                                        .is_none_or(|p| loc.existing_path() == Some(p))
+                            })
+                            .collect();
+                        match matching.as_slice() {
+                        [only] => *only,
+                        [] => {
+                            return Err(WorkerServiceError::new(
+                                WorkerErrorKind::NotFound,
+                                format!(
+                                    "Project `{project_id}` has no matching Location for Worker `{}`",
+                                    worker.worker_id
+                                ),
+                            ));
+                        }
+                        many => many
+                            .iter()
+                            .copied()
+                            .find(|loc| loc.is_default)
+                            .ok_or_else(|| {
+                                WorkerServiceError::new(
+                                    WorkerErrorKind::Invalid,
+                                    format!(
+                                        "Project `{project_id}` declares multiple Locations; set target.location_id on Worker `{}`",
+                                        worker.worker_id
+                                    ),
+                                )
+                            })?,
                     }
-                    _ => {
+                    };
+                    (
+                        Some(project_id.clone()),
+                        Some(location.location_id.clone()),
+                        *checkout_mode,
+                        Some(project.clone()),
+                        location.agent_id().to_string(),
+                        location.existing_path().map(str::to_owned),
+                    )
+                }
+                WorkerTarget::Direct {
+                    agent_id,
+                    working_dir,
+                } => {
+                    if matches!(worker.env_selection, WorkerEnvSelection::InheritProject) {
                         return Err(WorkerServiceError::new(
                             WorkerErrorKind::Invalid,
-                            format!(
-                                "Project `{project_id}` declares multiple Existing Locations; set target.agent_id and target.path on Worker `{}`",
-                                worker.worker_id
-                            ),
+                            "env_selection `inherit_project` is forbidden on Direct targets",
                         ));
                     }
-                };
-                (
-                    Some(project_id.clone()),
-                    Some(project.clone()),
-                    location.agent_id.clone(),
-                    location.path.clone(),
-                )
-            }
-            WorkerTarget::Direct {
-                agent_id,
-                working_dir,
-            } => {
-                if matches!(worker.env_selection, WorkerEnvSelection::InheritProject) {
-                    return Err(WorkerServiceError::new(
-                        WorkerErrorKind::Invalid,
-                        "env_selection `inherit_project` is forbidden on Direct targets",
-                    ));
+                    (
+                        None,
+                        None,
+                        None,
+                        None,
+                        agent_id.clone(),
+                        Some(working_dir.clone()),
+                    )
                 }
-                (None, None, agent_id.clone(), working_dir.clone())
-            }
-        };
+            };
 
         let (env_selection_mode, env_files) = match &worker.env_selection {
             WorkerEnvSelection::InheritProject => (EnvSelectionMode::Inherit, Vec::new()),
@@ -190,6 +222,8 @@ impl WorkerLauncher {
 
         Ok(ResolvedWorkerTarget {
             project_id,
+            location_id,
+            checkout_mode,
             project_row,
             agent_id,
             working_dir,
@@ -426,7 +460,7 @@ impl WorkerLauncher {
             scope: None,
             agent_id: target.agent_id.clone(),
             name: session_name.clone(),
-            working_dir: Some(target.working_dir.clone()),
+            working_dir: target.working_dir.clone(),
             env_files: target.env_files.clone(),
             env_selection_mode: Some(target.env_selection_mode),
             sandbox: target.sandbox_policy.clone(),
@@ -441,6 +475,20 @@ impl WorkerLauncher {
                 ],
             }),
             parent: None,
+            location_id: target.location_id.clone(),
+            checkout: target.checkout_mode.map(|mode| match mode {
+                nession_protocol::contracts::project::v1::LocationCheckoutMode::Direct => {
+                    nession_protocol::contracts::session::v1::SessionCheckoutIntent::Direct
+                }
+                nession_protocol::contracts::project::v1::LocationCheckoutMode::Worktree => {
+                    nession_protocol::contracts::session::v1::SessionCheckoutIntent::NewWorktree {
+                        branch: format!("worker/{session_name}"),
+                        base_ref: None,
+                        slug: None,
+                        cleanup_policy: nession_protocol::contracts::project::v1::WorktreeCleanupPolicy::RemoveIfCleanOnKill,
+                    }
+                }
+            }),
         };
 
         let create_json = match serde_json::to_value(&create_payload) {

@@ -18,6 +18,14 @@ pub struct Model {
     /// keeps the last revision so it is never reused (#3661).
     pub associated: bool,
     pub updated_at: i64,
+    /// Optional unified Project Location (`loc-<uuid>`, #5787).
+    pub location_id: Option<String>,
+    /// Optional checkout mode (`direct` | `worktree`, #5787).
+    pub checkout_mode: Option<String>,
+    /// Effective working directory for `Existing`; strictly `None` for `Managed` (#5787).
+    pub effective_working_dir: Option<String>,
+    /// Optional JSON-encoded `SessionWorktreeBinding` (#5787).
+    pub worktree_json: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

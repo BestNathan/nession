@@ -101,7 +101,7 @@ impl ConnectionHandler {
                 worker_revision: worker.revision,
                 project_id: target.project_id,
                 agent_id: target.agent_id,
-                working_dir: target.working_dir,
+                working_dir: target.working_dir.unwrap_or_default(),
                 env_files,
                 env_snapshots,
                 sandbox_profile: worker.sandbox_profile,

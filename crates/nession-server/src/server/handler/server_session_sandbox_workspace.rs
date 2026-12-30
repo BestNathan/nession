@@ -97,13 +97,35 @@ impl super::ConnectionHandler {
             ),
             None => None,
         };
-        let project_location = project.as_ref().and_then(|project| {
-            project
-                .locations
-                .iter()
-                .find(|location| location.agent_id == agent_id)
-                .map(|location| location.path.clone())
-        });
+        // #5787: Resolve directly from the Session's bound `location_id` first
+        // (preserving all nession-sandbox / MountPlan / OverlayMountManager invariants).
+        // A Managed Location never exposes its host cache path and keeps
+        // `project_location: None` so the Agent binds the Managed Workspace.
+        let bound_location = match (&binding, &project) {
+            (Some(b), Some(p)) => b
+                .location_id
+                .as_deref()
+                .and_then(|loc_id| p.locations.iter().find(|l| l.location_id == loc_id)),
+            _ => None,
+        };
+        let project_location = if let Some(loc) = bound_location {
+            if loc.is_managed() {
+                None
+            } else {
+                binding
+                    .as_ref()
+                    .and_then(|b| b.effective_working_dir.clone())
+                    .or_else(|| loc.existing_path().map(str::to_owned))
+            }
+        } else {
+            project.as_ref().and_then(|project| {
+                project
+                    .locations
+                    .iter()
+                    .find(|location| location.agent_id() == agent_id && location.is_existing())
+                    .and_then(|location| location.existing_path().map(str::to_owned))
+            })
+        };
 
         match workspace {
             SandboxFilesystemWorkspace::Managed { .. } => {
