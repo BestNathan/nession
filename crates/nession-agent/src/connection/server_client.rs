@@ -5771,6 +5771,67 @@ core_routes!(agent, msg, responses;
                     });
                     responses.send(WsMessage::Text(response.to_string())).await?;
     }
+    "agent.timer.run-timeline" => "agent.timer.run-timeline" => 1 => Query => {
+                    let request_id = str_field(&msg.payload, "request_id");
+                    let reply = match serde_json::from_value::<
+                        nession_protocol::contracts::timer::v1::AgentTimerRunTimelinePayload,
+                    >(msg.payload.clone())
+                    {
+                        Ok(payload) => agent
+                            .timer_run_manager
+                            .run_timeline(&payload.timer_id, &payload.run_id),
+                        Err(e) => nession_protocol::contracts::timer::v1::AgentTimerRunTimelineResponsePayload {
+                            available: false,
+                            unavailable_reason: None,
+                            events: Vec::new(),
+                            truncated: false,
+                            quiet_terminal_count: None,
+                            error: Some(format!("malformed agent.timer.run-timeline payload: {e}")),
+                        },
+                    };
+                    let mut body = serde_json::to_value(&reply).unwrap_or_default();
+                    if let Some(obj) = body.as_object_mut() {
+                        obj.insert("request_id".into(), serde_json::Value::String(request_id));
+                        obj.insert("command".into(), serde_json::Value::String("timer.run-timeline".into()));
+                    }
+                    let response = serde_json::json!({
+                        "msg_type": "server.agent.command-response",
+                        "id": uuid::Uuid::new_v4().to_string(),
+                        "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                        "payload": body,
+                    });
+                    responses.send(WsMessage::Text(response.to_string())).await?;
+    }
+    "agent.timer.run-log" => "agent.timer.run-log" => 1 => Query => {
+                    let request_id = str_field(&msg.payload, "request_id");
+                    let reply = match serde_json::from_value::<
+                        nession_protocol::contracts::timer::v1::AgentTimerRunLogPayload,
+                    >(msg.payload.clone())
+                    {
+                        Ok(payload) => agent.timer_run_manager.run_log(&payload),
+                        Err(e) => nession_protocol::contracts::timer::v1::AgentTimerRunLogResponsePayload {
+                            available: false,
+                            unavailable_reason: None,
+                            chunks: Vec::new(),
+                            next_offset: 0,
+                            has_more: false,
+                            truncated: false,
+                            error: Some(format!("malformed agent.timer.run-log payload: {e}")),
+                        },
+                    };
+                    let mut body = serde_json::to_value(&reply).unwrap_or_default();
+                    if let Some(obj) = body.as_object_mut() {
+                        obj.insert("request_id".into(), serde_json::Value::String(request_id));
+                        obj.insert("command".into(), serde_json::Value::String("timer.run-log".into()));
+                    }
+                    let response = serde_json::json!({
+                        "msg_type": "server.agent.command-response",
+                        "id": uuid::Uuid::new_v4().to_string(),
+                        "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                        "payload": body,
+                    });
+                    responses.send(WsMessage::Text(response.to_string())).await?;
+    }
     "agent.telemetry.apply" => "agent.telemetry.apply" => 1 => Inline => {
                     let request_id = str_field(&msg.payload, "request_id");
                     let reply = match serde_json::from_value::<

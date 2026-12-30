@@ -920,7 +920,20 @@ async fn embedded_mcp_project_tools_use_server_ownership() {
     )
     .await;
     assert_eq!(project["isError"], false, "{project}");
-    assert_eq!(text_of(&project)["locations"][0]["path"], "/srv/project");
+    assert_eq!(
+        text_of(&project)["locations"][0]["kind"]["type"],
+        "existing"
+    );
+    assert_eq!(
+        text_of(&project)["locations"][0]["kind"]["path"],
+        "/srv/project"
+    );
+    assert!(
+        text_of(&project)["locations"][0]["location_id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("loc-")),
+        "{project}"
+    );
 
     let misplaced = call_tool(
         addr,

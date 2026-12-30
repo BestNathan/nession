@@ -94,9 +94,12 @@ async fn observe_via_adapter(
             next_cursor,
         } => {
             let mut outcome: Option<ExecutorObservation> = None;
+            let mut quiet_ticks: u32 = 0;
             for ev in events {
                 match ev {
-                    ObservedSessionEvent::QuietTerminal => {}
+                    ObservedSessionEvent::QuietTerminal => {
+                        quiet_ticks = quiet_ticks.saturating_add(1);
+                    }
                     ObservedSessionEvent::ExecutionRunning { .. } => {
                         outcome = Some(ExecutorObservation::Running {
                             session_meta: Some(ExecutorSessionMeta {
@@ -164,12 +167,26 @@ async fn observe_via_adapter(
                     }
                 }
             }
-            Ok(outcome.unwrap_or_else(|| ExecutorObservation::Running {
+            let mut obs = outcome.unwrap_or_else(|| ExecutorObservation::Running {
                 session_meta: Some(ExecutorSessionMeta {
                     event_cursor: Some(next_cursor),
                     ..Default::default()
                 }),
-            }))
+            });
+            if quiet_ticks > 0 {
+                match &mut obs {
+                    ExecutorObservation::Running { session_meta }
+                    | ExecutorObservation::WaitingAttention { session_meta, .. }
+                    | ExecutorObservation::Completed { session_meta, .. }
+                    | ExecutorObservation::Failed { session_meta, .. }
+                    | ExecutorObservation::Unknown { session_meta, .. } => {
+                        let meta = session_meta.get_or_insert_with(ExecutorSessionMeta::default);
+                        meta.quiet_terminal_ticks =
+                            meta.quiet_terminal_ticks.saturating_add(quiet_ticks);
+                    }
+                }
+            }
+            Ok(obs)
         }
         SessionEventPollResult::CursorExpired => {
             match adapter
@@ -490,8 +507,30 @@ impl TimerExecutorHandler for WorkerExecutionHandler {
                 ExecutorError::blocked(format!("invalid materialized sandbox_policy: {e}"))
             })?;
         }
+        let mut env_keys: Vec<String> = mat
+            .env_snapshots
+            .iter()
+            .flat_map(|snap| snap.vars.iter().map(|(k, _)| k.clone()))
+            .collect();
+        env_keys.sort();
+        env_keys.dedup();
+        let cfg = validate_worker_execution_config(&ctx.config)
+            .map_err(|e| ExecutorError::blocked(e.message))?;
+        let work_ref = cfg.work_ref.as_ref().or(mat.work_ref.as_ref());
+        let work_ref_status = Some(match work_ref {
+            Some(wr) => format!("present:{}", wr.canonical_string()),
+            None => "none".into(),
+        });
         Ok(ExecutorPrepareReceipt {
             prepared_ref: Some(format!("worker-{}@r{}", mat.worker_id, mat.worker_revision)),
+            env_keys,
+            work_ref_status,
+            detail: Some(format!(
+                "materialized {}@r{} ({})",
+                mat.worker_id,
+                mat.worker_revision,
+                mat.provider_id.as_str()
+            )),
         })
     }
 
@@ -644,7 +683,14 @@ impl TimerExecutorHandler for WorkerExecutionHandler {
                         keep_session: Some(false),
                         worker_id: Some(mat.worker_id),
                         worker_revision: Some(mat.worker_revision),
-                        work_ref: canonical_work_ref,
+                        work_ref: canonical_work_ref.clone(),
+                        working_dir: Some(mat.working_dir.clone()),
+                        sandbox_profile: mat.sandbox_profile.clone(),
+                        work_binding_status: Some(if canonical_work_ref.is_some() {
+                            "bound".into()
+                        } else {
+                            "none".into()
+                        }),
                         ..Default::default()
                     }),
                 })
@@ -679,7 +725,14 @@ impl TimerExecutorHandler for WorkerExecutionHandler {
                         keep_session: Some(false),
                         worker_id: Some(mat.worker_id),
                         worker_revision: Some(mat.worker_revision),
-                        work_ref: canonical_work_ref,
+                        work_ref: canonical_work_ref.clone(),
+                        working_dir: Some(mat.working_dir),
+                        sandbox_profile: mat.sandbox_profile,
+                        work_binding_status: Some(if canonical_work_ref.is_some() {
+                            "bound".into()
+                        } else {
+                            "none".into()
+                        }),
                         ..Default::default()
                     }),
                 })
@@ -965,7 +1018,12 @@ impl TimerExecutorHandler for SessionSubmitExecutionHandler {
                         event_cursor: initial_cursor,
                         cleanup_status: Some(TimerSessionCleanupStatus::NotApplicable),
                         keep_session: Some(true),
-                        work_ref: canonical_work_ref,
+                        work_ref: canonical_work_ref.clone(),
+                        work_binding_status: Some(if canonical_work_ref.is_some() {
+                            "bound".into()
+                        } else {
+                            "none".into()
+                        }),
                         ..Default::default()
                     }),
                 })
@@ -995,7 +1053,12 @@ impl TimerExecutorHandler for SessionSubmitExecutionHandler {
                         event_cursor: initial_cursor,
                         cleanup_status: Some(TimerSessionCleanupStatus::NotApplicable),
                         keep_session: Some(true),
-                        work_ref: canonical_work_ref,
+                        work_ref: canonical_work_ref.clone(),
+                        work_binding_status: Some(if canonical_work_ref.is_some() {
+                            "bound".into()
+                        } else {
+                            "none".into()
+                        }),
                         ..Default::default()
                     }),
                 })

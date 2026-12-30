@@ -191,4 +191,68 @@ describe('LocationDetail (#5787 SC-08)', () => {
     );
     expect(screen.queryByTestId('location-detail-path')).toBeNull();
   });
+
+  it('creates a worktree, handles refresh, edit, back, delete, and Managed worktrees tab', async () => {
+    const user = userEvent.setup();
+    const onBack = vi.fn();
+    const onEdit = vi.fn();
+    const onDeleted = vi.fn();
+    mocks.observeLocation.mockResolvedValue({
+      location_id: EXISTING.location_id,
+      availability: 'verified',
+      observed_at: 100,
+    });
+    mocks.listWorktrees.mockResolvedValue([]);
+    mocks.createWorktree.mockResolvedValue({ success: true });
+    mocks.deleteLocation.mockResolvedValue(undefined);
+
+    const { rerender } = render(
+      <LocationDetail
+        projectId={PROJECT_ID}
+        location={EXISTING}
+        agents={AGENTS}
+        sessions={[]}
+        onBack={onBack}
+        onEdit={onEdit}
+        onDeleted={onDeleted}
+      />,
+    );
+
+    await waitFor(() => expect(mocks.observeLocation).toHaveBeenCalledTimes(1));
+    await user.click(screen.getByTestId('location-detail-refresh'));
+    await waitFor(() => expect(mocks.observeLocation).toHaveBeenCalledTimes(2));
+
+    await user.click(screen.getByTestId('location-tab-trigger-worktrees'));
+    expect(screen.getByText('No Git worktrees reported for this Location.')).toBeInTheDocument();
+    await user.type(screen.getByTestId('location-worktree-branch-input'), 'feat/new-wt');
+    await user.click(screen.getByTestId('location-worktree-create'));
+    await waitFor(() =>
+      expect(mocks.createWorktree).toHaveBeenCalledWith(
+        expect.objectContaining({ branch: 'feat/new-wt' }),
+      ),
+    );
+    expect(screen.getByTestId('location-detail-notice')).toHaveTextContent(
+      'Created worktree for branch feat/new-wt.',
+    );
+
+    await user.click(screen.getByTestId('location-detail-edit'));
+    expect(onEdit).toHaveBeenCalledWith(EXISTING);
+    await user.click(screen.getByTestId('location-detail-back'));
+    expect(onBack).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByTestId('location-detail-delete'));
+    await waitFor(() => expect(onDeleted).toHaveBeenCalledTimes(1));
+
+    rerender(
+      <LocationDetail
+        projectId={PROJECT_ID}
+        location={MANAGED}
+        agents={AGENTS}
+        sessions={[]}
+        onBack={onBack}
+        onEdit={onEdit}
+      />,
+    );
+    await user.click(screen.getByTestId('location-tab-trigger-worktrees'));
+    expect(screen.getByText(/Git worktrees apply only to Existing Git locations/)).toBeInTheDocument();
+  });
 });

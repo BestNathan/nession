@@ -1723,6 +1723,32 @@ impl TimerService {
         })
     }
 
+    /// Fetch one sanitized durable run record from SQLite (`timer_runs`).
+    pub async fn get_run(
+        &self,
+        timer_id: &str,
+        run_id: &str,
+    ) -> std::result::Result<Option<TimerRunRecord>, TimerServiceError> {
+        let row = self
+            .conn()
+            .query_one_raw(Statement::from_sql_and_values(
+                DatabaseBackend::Sqlite,
+                "SELECT * FROM timer_runs WHERE timer_id = ? AND run_id = ?",
+                [timer_id.into(), run_id.into()],
+            ))
+            .await
+            .map_err(|e| {
+                TimerServiceError::new(
+                    TimerErrorKind::Unavailable,
+                    format!("timer_runs get failed: {e}"),
+                )
+            })?;
+        match row {
+            Some(r) => Ok(Some(decode_run_record(&r)?)),
+            None => Ok(None),
+        }
+    }
+
     async fn enrich_assignment_latest_run(&self, assignment: &mut TimerAssignment) {
         let row = self
             .conn()

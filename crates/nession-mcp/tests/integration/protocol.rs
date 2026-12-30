@@ -140,7 +140,24 @@ impl ClusterBackend for Recorder {
                 "name": "Test Project",
                 "description": null,
                 "source": null,
-                "locations": [{ "agent_id": "agent-1", "path": "/srv/project" }],
+                "locations": [{
+                    "location_id": "loc-00000000-0000-4000-8000-000000000001",
+                    "project_id": "project-123e4567-e89b-42d3-a456-426614174000",
+                    "name": "project",
+                    "is_default": true,
+                    "kind": {
+                        "type": "existing",
+                        "agent_id": "agent-1",
+                        "path": "/srv/project"
+                    },
+                    "checkout_policy": {
+                        "default_mode": "direct",
+                        "root_protection": "none",
+                        "fetch_before_worktree": false
+                    },
+                    "created_at": 1,
+                    "updated_at": 2
+                }],
                 "session_defaults": null,
                 "image_digest": null,
                 "created_at": 1,

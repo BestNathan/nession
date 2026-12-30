@@ -280,6 +280,8 @@ pub const SERVER_TIMER_RUNS: &str = "server.timer.runs";
 pub const SERVER_TIMER_TRIGGER: &str = "server.timer.trigger";
 pub const SERVER_TIMER_CANCEL_RUN: &str = "server.timer.cancel-run";
 pub const SERVER_TIMER_KEEP_SESSION: &str = "server.timer.keep-session";
+pub const SERVER_TIMER_RUN_TIMELINE: &str = "server.timer.run-timeline";
+pub const SERVER_TIMER_RUN_LOG: &str = "server.timer.run-log";
 
 /// Unified Coding Agent Protocol P0 units (#5710).
 pub const AGENT_CODING_AGENT_PROVIDERS: &str = "agent.coding-agent.providers";

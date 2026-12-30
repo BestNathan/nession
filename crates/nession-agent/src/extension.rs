@@ -1578,6 +1578,8 @@ mod tests {
         // expose the canonical Executor Registry and Run Manager controls.
         // Up by one for #5675: `agent.timer.keep-session` atomically detaches
         // managed Session lifecycle and fences auto-reclaim.
+        // Up by two for #5773: `agent.timer.{run-timeline,run-log}` serve
+        // Agent-local Run Timeline and on-demand paginated Execution Logs.
         // Up by three for #4851: `agent.telemetry.{apply,snapshot,status}` own
         // dynamic policy reconciliation and backend-free cumulative snapshots.
         // Up by twenty-two for #3251: twelve `agent.skills.*` units and ten
@@ -1587,7 +1589,7 @@ mod tests {
         // serve unified Project Location observation and 4-gate Git worktree lifecycle.
         assert_eq!(
             manifest.protocols.len(),
-            92,
+            94,
             "the surface is {:?}",
             manifest.protocols.keys().collect::<Vec<_>>()
         );

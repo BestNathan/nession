@@ -1,16 +1,20 @@
 use serde_json::json;
 
 use super::v1::{
-    validate_cron_expression, validate_execution_lease, validate_execution_policy,
-    validate_executor_binding, validate_placement_policy, validate_session_executor_config,
-    validate_timer_id, validate_timer_run_record, validate_timer_schedule, validate_timezone,
-    AgentTimerStatusResponsePayload, SessionCleanupPolicy, SessionExecutorConfig,
-    SessionExecutorMode, SessionPermissionScope, TimerConnectivityMode, TimerDefinition,
-    TimerDeploymentStatus, TimerErrorKind, TimerExecutionLease, TimerExecutionPolicy,
-    TimerExecutorAvailability, TimerExecutorBinding, TimerExecutorDescriptor,
-    TimerExecutorSideEffect, TimerMissedSlotPolicy, TimerMissingTargetPolicy, TimerOverlapPolicy,
-    TimerOwner, TimerPlacementPolicy, TimerProviderAvailability, TimerRunRecord, TimerRunStatus,
-    TimerSchedule, TimerSchedulerProviderInfo, TimerTriggerSource,
+    redact_secret_patterns, validate_cron_expression, validate_execution_lease,
+    validate_execution_policy, validate_executor_binding, validate_placement_policy,
+    validate_session_executor_config, validate_timer_id, validate_timer_run_event,
+    validate_timer_run_log_payload, validate_timer_run_record, validate_timer_run_timeline_payload,
+    validate_timer_schedule, validate_timezone, AgentTimerStatusResponsePayload,
+    SessionCleanupPolicy, SessionExecutorConfig, SessionExecutorMode, SessionPermissionScope,
+    TimerConnectivityMode, TimerDefinition, TimerDeploymentStatus, TimerErrorKind,
+    TimerExecutionLease, TimerExecutionPolicy, TimerExecutorAvailability, TimerExecutorBinding,
+    TimerExecutorDescriptor, TimerExecutorSideEffect, TimerMissedSlotPolicy,
+    TimerMissingTargetPolicy, TimerOverlapPolicy, TimerOwner, TimerPlacementPolicy,
+    TimerProviderAvailability, TimerRunEvent, TimerRunEventLevel, TimerRunEventMetadataEntry,
+    TimerRunEventStage, TimerRunRecord, TimerRunStatus, TimerSchedule, TimerSchedulerProviderInfo,
+    TimerTriggerSource, TIMER_LOG_DEFAULT_LIMIT_BYTES, TIMER_LOG_MAX_LIMIT_BYTES,
+    TIMER_LOG_MAX_TAIL_LINES, TIMER_TIMELINE_METADATA_MAX_KEYS, TIMER_TIMELINE_SUMMARY_MAX_CHARS,
 };
 
 #[test]
@@ -527,4 +531,90 @@ fn worker_execution_and_session_submit_execution_strict_contracts() {
         config: json!({ "profile": "safe" }),
     })
     .is_ok());
+}
+
+#[test]
+fn timer_run_observability_contracts_bounds_redaction_and_roundtrip() {
+    // Timeline & log request bounds
+    assert!(validate_timer_run_timeline_payload("timer-obs-1", "run-abc").is_ok());
+    assert!(validate_timer_run_timeline_payload("BAD ID", "run-abc").is_err());
+    assert!(validate_timer_run_timeline_payload("timer-obs-1", "").is_err());
+
+    assert!(validate_timer_run_log_payload(
+        "timer-obs-1",
+        "run-abc",
+        Some(TIMER_LOG_DEFAULT_LIMIT_BYTES),
+        Some(200),
+    )
+    .is_ok());
+    assert!(validate_timer_run_log_payload("timer-obs-1", "run-abc", Some(0), None).is_err());
+    assert!(validate_timer_run_log_payload(
+        "timer-obs-1",
+        "run-abc",
+        Some(TIMER_LOG_MAX_LIMIT_BYTES + 1),
+        None,
+    )
+    .is_err());
+    assert!(validate_timer_run_log_payload("timer-obs-1", "run-abc", None, Some(0)).is_err());
+    assert!(validate_timer_run_log_payload(
+        "timer-obs-1",
+        "run-abc",
+        None,
+        Some(TIMER_LOG_MAX_TAIL_LINES + 1),
+    )
+    .is_err());
+
+    // Redaction covers token prefixes, Bearer tokens, and key=value / key: value
+    let raw = "tok=sk-abc123 ghp_xyz999 Authorization: Bearer secret-jwt-val password=\"hunter2\" api_key=my_key ok=1";
+    let redacted = redact_secret_patterns(raw);
+    assert!(!redacted.contains("sk-abc123"), "got {redacted}");
+    assert!(!redacted.contains("ghp_xyz999"), "got {redacted}");
+    assert!(!redacted.contains("secret-jwt-val"), "got {redacted}");
+    assert!(!redacted.contains("hunter2"), "got {redacted}");
+    assert!(!redacted.contains("my_key"), "got {redacted}");
+    assert!(redacted.contains("[REDACTED]"), "got {redacted}");
+    assert!(redacted.contains("ok=1"), "got {redacted}");
+
+    // Event validation enforces bounds and forbids secret keys/values
+    let valid_event = TimerRunEvent {
+        seq: 1,
+        ts_ms: 1_700_000_000_000,
+        stage: TimerRunEventStage::Prepared,
+        level: TimerRunEventLevel::Info,
+        summary: "Materialized worker@r1".into(),
+        metadata: vec![TimerRunEventMetadataEntry {
+            key: "env_keys".into(),
+            value: "ANTHROPIC_API_KEY,GITHUB_TOKEN".into(),
+        }],
+        quiet_terminal_count: None,
+    };
+    assert!(validate_timer_run_event(&valid_event).is_ok());
+
+    let encoded = serde_json::to_string(&valid_event).unwrap();
+    let decoded: TimerRunEvent = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(decoded, valid_event);
+
+    let mut bad_secret_key = valid_event.clone();
+    bad_secret_key.metadata.push(TimerRunEventMetadataEntry {
+        key: "api_key".into(),
+        value: "safe".into(),
+    });
+    assert!(validate_timer_run_event(&bad_secret_key).is_err());
+
+    let mut bad_secret_val = valid_event.clone();
+    bad_secret_val.summary = "leaked ghp_secret123".into();
+    assert!(validate_timer_run_event(&bad_secret_val).is_err());
+
+    let mut too_long = valid_event.clone();
+    too_long.summary = "x".repeat(TIMER_TIMELINE_SUMMARY_MAX_CHARS + 1);
+    assert!(validate_timer_run_event(&too_long).is_err());
+
+    let mut too_many_meta = valid_event;
+    too_many_meta.metadata = (0..=TIMER_TIMELINE_METADATA_MAX_KEYS)
+        .map(|i| TimerRunEventMetadataEntry {
+            key: format!("k{i}"),
+            value: "v".into(),
+        })
+        .collect();
+    assert!(validate_timer_run_event(&too_many_meta).is_err());
 }

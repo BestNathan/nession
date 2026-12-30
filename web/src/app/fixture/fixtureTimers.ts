@@ -17,6 +17,11 @@ import {
 import { WIRE as PAUSE_WIRE } from '@/generated/protocol/core/server-timer-pause/v1';
 import { WIRE as RESUME_WIRE } from '@/generated/protocol/core/server-timer-resume/v1';
 import { WIRE as RUNS_WIRE } from '@/generated/protocol/core/server-timer-runs/v1';
+import { WIRE as RUN_LOG_WIRE } from '@/generated/protocol/core/server-timer-run-log/v1';
+import {
+  WIRE as RUN_TIMELINE_WIRE,
+  type TimerRunEvent,
+} from '@/generated/protocol/core/server-timer-run-timeline/v1';
 import { WIRE as TRIGGER_WIRE } from '@/generated/protocol/core/server-timer-trigger/v1';
 import {
   WIRE as UPDATE_WIRE,
@@ -28,17 +33,32 @@ import {
 } from '@/generated/protocol/core/server-worker-list/v1';
 import { FIXTURE_AGENTS } from './fixtureData';
 
+interface FixtureRunLogLine {
+  offset: number;
+  ts: string;
+  stage: string;
+  level: 'info' | 'warn' | 'error';
+  message: string;
+  text: string;
+}
+
 interface FixtureTimerState {
   timers: TimerSummary[];
   workers: WorkerDefinition[];
   runs: Record<string, TimerRunRecord[]>;
+  timelines: Record<string, { events: TimerRunEvent[]; truncated: boolean; quiet_terminal_count?: number; pruned?: boolean }>;
+  logs: Record<string, { lines: FixtureRunLogLine[]; truncated: boolean; pruned?: boolean }>;
   forceConflict: boolean;
   seq: number;
 }
 
+function fixtureOfflineAgentId(): string {
+  return FIXTURE_AGENTS.find((a) => a.status === 'offline')?.agent_id ?? 'sg-prod';
+}
+
 function seedWorkers(): WorkerDefinition[] {
   const onlineAgent = FIXTURE_AGENTS[0]?.agent_id ?? 'agent-alpha';
-  const offlineAgent = FIXTURE_AGENTS[1]?.agent_id ?? 'agent-beta';
+  const offlineAgent = fixtureOfflineAgentId();
   return [
     {
       worker_id: 'worker-audit',
@@ -244,100 +264,350 @@ function seedSessionSubmitTimer(onlineAgent: string): TimerSummary {
 
 function seedTimers(): TimerSummary[] {
   const onlineAgent = FIXTURE_AGENTS[0]?.agent_id ?? 'agent-alpha';
-  const offlineAgent = FIXTURE_AGENTS[1]?.agent_id ?? 'agent-beta';
+  const offlineAgent = fixtureOfflineAgentId();
   return [...seedWorkerTimers(onlineAgent, offlineAgent), seedSessionSubmitTimer(onlineAgent)];
+}
+
+function seedTimer01ActiveRuns(onlineAgent: string): TimerRunRecord[] {
+  return [
+    {
+      run_id: 'run-9102',
+      timer_id: 'timer-01',
+      agent_id: onlineAgent,
+      epoch: 1,
+      desired_revision: 3,
+      config_revision: 1,
+      planned_slot_ms: 1_735_005_600_000,
+      idempotency_key: 'slot:timer-01:1:1735005600000',
+      trigger_source: 'native_scheduler',
+      executor_type: 'worker_execution',
+      executor_version: 1,
+      status: 'running',
+      attempt: 1,
+      created_at_ms: 1_735_005_600_000,
+      started_at_ms: 1_735_005_600_120,
+      possible_external_side_effect: false,
+      exactly_once_guaranteed: false,
+      local_log_retained: true,
+      updated_at_ms: 1_735_005_652_000,
+      session_name: 'timer-run-9102',
+      session_instance_id: 'inst-9102',
+      runtime_instance_id: 'rt-9102',
+      worker_id: 'worker-audit',
+      worker_revision: 3,
+      work_ref: 'github_issue:BestNathan/nession#5771',
+      provider_id: 'codex',
+      business_outcome: 'Waiting for #5581 session completion event…',
+      cleanup_status: 'pending',
+      keep_session: false,
+    },
+    {
+      run_id: 'run-9103',
+      timer_id: 'timer-01',
+      agent_id: onlineAgent,
+      epoch: 1,
+      desired_revision: 3,
+      config_revision: 1,
+      planned_slot_ms: 1_735_009_200_000,
+      idempotency_key: 'slot:timer-01:1:1735009200000',
+      trigger_source: 'native_scheduler',
+      executor_type: 'worker_execution',
+      executor_version: 1,
+      status: 'scheduled',
+      attempt: 1,
+      created_at_ms: 1_735_005_620_000,
+      possible_external_side_effect: false,
+      exactly_once_guaranteed: false,
+      local_log_retained: false,
+      updated_at_ms: 1_735_005_620_000,
+      worker_id: 'worker-audit',
+      worker_revision: 3,
+      business_outcome: 'Queued behind active run-9102.',
+      cleanup_status: 'pending',
+      keep_session: false,
+    },
+  ];
+}
+
+function seedTimer01HistoryRuns(onlineAgent: string): TimerRunRecord[] {
+  return [
+    {
+      run_id: 'run-9100',
+      timer_id: 'timer-01',
+      agent_id: onlineAgent,
+      epoch: 1,
+      desired_revision: 3,
+      config_revision: 1,
+      planned_slot_ms: 1_734_990_000_000,
+      idempotency_key: 'slot:timer-01:1:1734990000000',
+      trigger_source: 'native_scheduler',
+      executor_type: 'worker_execution',
+      executor_version: 1,
+      status: 'completed',
+      attempt: 1,
+      created_at_ms: 1_734_990_000_000,
+      started_at_ms: 1_734_990_000_090,
+      finished_at_ms: 1_734_990_028_400,
+      possible_external_side_effect: false,
+      exactly_once_guaranteed: false,
+      local_log_retained: true,
+      updated_at_ms: 1_734_990_028_400,
+      session_name: 'timer-run-9100',
+      session_instance_id: 'inst-9100',
+      runtime_instance_id: 'rt-9100',
+      conversation_id: 'conv-9100',
+      worker_id: 'worker-audit',
+      worker_revision: 3,
+      work_ref: 'github_issue:BestNathan/nession#5773',
+      provider_id: 'claude-code',
+      business_outcome: 'Audit finished cleanly; Session reclaimed.',
+      cleanup_status: 'reclaimed',
+      keep_session: false,
+    },
+    {
+      run_id: 'run-9099',
+      timer_id: 'timer-01',
+      agent_id: onlineAgent,
+      epoch: 1,
+      desired_revision: 2,
+      config_revision: 1,
+      planned_slot_ms: 1_734_100_000_000,
+      idempotency_key: 'slot:timer-01:1:1734100000000',
+      trigger_source: 'native_scheduler',
+      executor_type: 'worker_execution',
+      executor_version: 1,
+      status: 'completed',
+      attempt: 1,
+      created_at_ms: 1_734_100_000_000,
+      started_at_ms: 1_734_100_000_100,
+      finished_at_ms: 1_734_100_012_000,
+      possible_external_side_effect: false,
+      exactly_once_guaranteed: false,
+      local_log_retained: false,
+      updated_at_ms: 1_734_100_012_000,
+      worker_id: 'worker-audit',
+      worker_revision: 2,
+      provider_id: 'codex',
+      business_outcome: 'Older completed run whose local log was pruned.',
+      cleanup_status: 'reclaimed',
+      keep_session: false,
+    },
+    {
+      run_id: 'run-8811',
+      timer_id: 'timer-01',
+      agent_id: onlineAgent,
+      epoch: 1,
+      desired_revision: 2,
+      config_revision: 1,
+      planned_slot_ms: 1_734_919_200_000,
+      idempotency_key: 'slot:timer-01:1:1734919200000',
+      trigger_source: 'native_scheduler',
+      executor_type: 'worker_execution',
+      executor_version: 1,
+      status: 'unknown',
+      attempt: 1,
+      created_at_ms: 1_734_919_200_000,
+      possible_external_side_effect: true,
+      exactly_once_guaranteed: false,
+      local_log_retained: true,
+      updated_at_ms: 1_734_919_260_000,
+      session_name: 'timer-run-8811',
+      session_instance_id: 'inst-8811',
+      runtime_instance_id: 'rt-8811',
+      worker_id: 'worker-audit',
+      worker_revision: 2,
+      provider_id: 'codex',
+      business_outcome: 'Lifecycle timeout reached with ambiguous stop receipt.',
+      cleanup_status: 'retained',
+      keep_session: false,
+      attention_reason: 'Confirm turn state before re-running',
+    },
+  ];
+}
+
+function seedTimer01Runs(onlineAgent: string): TimerRunRecord[] {
+  return [...seedTimer01ActiveRuns(onlineAgent), ...seedTimer01HistoryRuns(onlineAgent)];
+}
+
+function seedTimer02Runs(offlineAgent: string): TimerRunRecord[] {
+  return [
+    {
+      run_id: 'run-8201',
+      timer_id: 'timer-02',
+      agent_id: offlineAgent,
+      epoch: 1,
+      desired_revision: 1,
+      config_revision: 1,
+      planned_slot_ms: 1_734_950_000_000,
+      idempotency_key: 'slot:timer-02:1:1734950000000',
+      trigger_source: 'native_scheduler',
+      executor_type: 'worker_execution',
+      executor_version: 1,
+      status: 'failed',
+      attempt: 1,
+      created_at_ms: 1_734_950_000_000,
+      started_at_ms: 1_734_950_000_090,
+      finished_at_ms: 1_734_950_014_390,
+      error_reason: [
+        'provider enter refused: env profile claude-default.env missing required key',
+        'worker=worker-offline-check@r2 cwd=/srv/diag',
+        'session wk-diag-8201 retained for inspection (no token emitted)',
+      ].join('\n'),
+      possible_external_side_effect: false,
+      exactly_once_guaranteed: false,
+      local_log_retained: true,
+      updated_at_ms: 1_734_950_014_390,
+      session_name: 'wk-diag-8201',
+      session_instance_id: 'inst-8201',
+      worker_id: 'worker-offline-check',
+      worker_revision: 2,
+      provider_id: 'claude-code',
+      cleanup_status: 'retained',
+      keep_session: false,
+    },
+  ];
 }
 
 function seedRuns(): Record<string, TimerRunRecord[]> {
   const onlineAgent = FIXTURE_AGENTS[0]?.agent_id ?? 'agent-alpha';
+  const offlineAgent = fixtureOfflineAgentId();
   return {
-    'timer-01': [
-      {
-        run_id: 'run-9102',
-        timer_id: 'timer-01',
-        agent_id: onlineAgent,
-        epoch: 1,
-        desired_revision: 3,
-        config_revision: 1,
-        planned_slot_ms: 1_735_005_600_000,
-        idempotency_key: 'slot:timer-01:1:1735005600000',
-        trigger_source: 'native_scheduler',
-        executor_type: 'worker_execution',
-        executor_version: 1,
-        status: 'running',
-        attempt: 1,
-        created_at_ms: 1_735_005_600_000,
-        possible_external_side_effect: false,
-        exactly_once_guaranteed: false,
-        local_log_retained: true,
-        updated_at_ms: 1_735_005_610_000,
-        session_name: 'timer-run-9102',
-        session_instance_id: 'inst-9102',
-        runtime_instance_id: 'rt-9102',
-        worker_id: 'worker-audit',
-        worker_revision: 3,
-        work_ref: 'github_issue:BestNathan/nession#5771',
-        provider_id: 'codex',
-        business_outcome: 'Waiting for #5581 session completion event…',
-        cleanup_status: 'pending',
-        keep_session: false,
-      },
-      {
-        run_id: 'run-9103',
-        timer_id: 'timer-01',
-        agent_id: onlineAgent,
-        epoch: 1,
-        desired_revision: 3,
-        config_revision: 1,
-        planned_slot_ms: 1_735_009_200_000,
-        idempotency_key: 'slot:timer-01:1:1735009200000',
-        trigger_source: 'native_scheduler',
-        executor_type: 'worker_execution',
-        executor_version: 1,
-        status: 'scheduled',
-        attempt: 1,
-        created_at_ms: 1_735_005_620_000,
-        possible_external_side_effect: false,
-        exactly_once_guaranteed: false,
-        local_log_retained: false,
-        updated_at_ms: 1_735_005_620_000,
-        worker_id: 'worker-audit',
-        worker_revision: 3,
-        business_outcome: 'Queued behind active run-9102.',
-        cleanup_status: 'pending',
-        keep_session: false,
-      },
-      {
-        run_id: 'run-8811',
-        timer_id: 'timer-01',
-        agent_id: onlineAgent,
-        epoch: 1,
-        desired_revision: 2,
-        config_revision: 1,
-        planned_slot_ms: 1_734_919_200_000,
-        idempotency_key: 'slot:timer-01:1:1734919200000',
-        trigger_source: 'native_scheduler',
-        executor_type: 'worker_execution',
-        executor_version: 1,
-        status: 'unknown',
-        attempt: 1,
-        created_at_ms: 1_734_919_200_000,
-        possible_external_side_effect: true,
-        exactly_once_guaranteed: false,
-        local_log_retained: true,
-        updated_at_ms: 1_734_919_260_000,
-        session_name: 'timer-run-8811',
-        session_instance_id: 'inst-8811',
-        runtime_instance_id: 'rt-8811',
-        worker_id: 'worker-audit',
-        worker_revision: 2,
-        provider_id: 'codex',
-        business_outcome: 'Lifecycle timeout reached with ambiguous stop receipt.',
-        cleanup_status: 'retained',
-        keep_session: false,
-        attention_reason: 'Confirm turn state before re-running',
-      },
-    ],
+    'timer-01': seedTimer01Runs(onlineAgent),
+    'timer-02': seedTimer02Runs(offlineAgent),
+  };
+}
+
+function mkLogLines(items: Array<{ ts: string; stage: string; level: 'info' | 'warn' | 'error'; message: string }>): FixtureRunLogLine[] {
+  let offset = 0;
+  return items.map((item) => {
+    const text = `[${item.ts}] [${item.stage}] [${item.level}] ${item.message}`;
+    const line: FixtureRunLogLine = { offset, ...item, text };
+    offset += text.length + 1;
+    return line;
+  });
+}
+
+function seedTimelines(): FixtureTimerState['timelines'] {
+  return {
+    'run-9100': {
+      truncated: false,
+      quiet_terminal_count: 3,
+      events: [
+        { seq: 1, ts_ms: 1_734_990_000_090, stage: 'trigger_received', level: 'info', summary: 'Triggered by native_scheduler (lag_ms=90ms)', metadata: [{ key: 'trigger_source', value: 'native_scheduler' }, { key: 'lag_ms', value: '90' }] },
+        { seq: 2, ts_ms: 1_734_990_000_180, stage: 'policy_checked', level: 'info', summary: 'Epoch 1 valid · offline_allowed lease OK · overlap allowed', metadata: [{ key: 'epoch', value: '1' }, { key: 'overlap', value: 'allowed' }] },
+        { seq: 3, ts_ms: 1_734_990_000_420, stage: 'prepared', level: 'info', summary: 'materialized worker-audit@r3 (claude-code)', metadata: [{ key: 'env_keys', value: '[ANTHROPIC_API_KEY,GITHUB_TOKEN]' }, { key: 'work_ref_status', value: 'present:github_issue:BestNathan/nession#5773' }] },
+        { seq: 4, ts_ms: 1_734_990_001_900, stage: 'session_ready', level: 'info', summary: 'Session `timer-run-9100` verified and ready', metadata: [{ key: 'working_dir', value: '/srv/nession' }, { key: 'sandbox_profile', value: 'read_only' }] },
+        { seq: 5, ts_ms: 1_734_990_002_600, stage: 'prompt_submitted', level: 'info', summary: 'Prompt submitted (receipt=turn-9100-a)', metadata: [{ key: 'submission_receipt', value: 'turn-9100-a' }, { key: 'conversation_id', value: 'conv-9100' }, { key: 'work_binding_status', value: 'bound' }] },
+        { seq: 6, ts_ms: 1_734_990_018_000, stage: 'event_observed', level: 'warn', summary: 'Quiet terminal observed (collapsed count=3); never treated as completion', metadata: [{ key: 'quiet_terminal_collapsed', value: '3' }], quiet_terminal_count: 3 },
+        { seq: 7, ts_ms: 1_734_990_027_800, stage: 'event_observed', level: 'info', summary: 'Execution completed (#5581): Audit finished cleanly', metadata: [{ key: 'transition', value: 'completed' }] },
+        { seq: 8, ts_ms: 1_734_990_028_400, stage: 'finalized', level: 'info', summary: 'Finalized (completed) · cleanup: reclaimed', metadata: [{ key: 'cleanup', value: 'reclaimed' }] },
+      ],
+    },
+    'run-9102': {
+      truncated: false,
+      quiet_terminal_count: 2,
+      events: [
+        { seq: 1, ts_ms: 1_735_005_600_120, stage: 'trigger_received', level: 'info', summary: 'Triggered by native_scheduler (lag_ms=120ms)', metadata: [{ key: 'trigger_source', value: 'native_scheduler' }] },
+        { seq: 2, ts_ms: 1_735_005_600_260, stage: 'policy_checked', level: 'info', summary: 'Epoch 1 valid · offline_allowed lease OK · overlap allowed', metadata: [{ key: 'epoch', value: '1' }] },
+        { seq: 3, ts_ms: 1_735_005_600_610, stage: 'prepared', level: 'info', summary: 'materialized worker-audit@r3 (codex)', metadata: [{ key: 'env_keys', value: '[OPENAI_API_KEY]' }] },
+        { seq: 4, ts_ms: 1_735_005_602_000, stage: 'session_ready', level: 'info', summary: 'Session `timer-run-9102` verified and ready', metadata: [{ key: 'working_dir', value: '/srv/nession' }] },
+        { seq: 5, ts_ms: 1_735_005_602_800, stage: 'prompt_submitted', level: 'info', summary: 'Prompt submitted (receipt=turn-9102-a)', metadata: [{ key: 'submission_receipt', value: 'turn-9102-a' }] },
+        { seq: 6, ts_ms: 1_735_005_631_000, stage: 'event_observed', level: 'warn', summary: 'Quiet terminal observed (collapsed count=2); never treated as completion', metadata: [{ key: 'quiet_terminal_collapsed', value: '2' }], quiet_terminal_count: 2 },
+      ],
+    },
+    'run-9099': { events: [], truncated: false, pruned: true },
+  };
+}
+
+function seedLogs(): FixtureTimerState['logs'] {
+  return {
+    'run-9100': {
+      truncated: false,
+      lines: mkLogLines([
+        { ts: '2026-12-30T01:00:00.090Z', stage: 'trigger_received', level: 'info', message: 'source=native_scheduler lag_ms=90ms' },
+        { ts: '2026-12-30T01:00:00.420Z', stage: 'prepared', level: 'info', message: 'env_keys=[ANTHROPIC_API_KEY,GITHUB_TOKEN] token=[REDACTED]' },
+        { ts: '2026-12-30T01:00:18.000Z', stage: 'event_observed', level: 'warn', message: 'Quiet terminal observed (count=3); keeping status=running' },
+        { ts: '2026-12-30T01:00:25.100Z', stage: 'event_observed', level: 'error', message: 'Transient retry warning while checking remote ref (token=[REDACTED])' },
+        { ts: '2026-12-30T01:00:28.400Z', stage: 'finalized', level: 'info', message: 'Finalized completed cleanup=reclaimed' },
+      ]),
+    },
+    'run-9102': {
+      truncated: false,
+      lines: mkLogLines([
+        { ts: '2026-12-30T02:00:00.120Z', stage: 'trigger_received', level: 'info', message: 'source=native_scheduler lag_ms=120ms' },
+        { ts: '2026-12-30T02:00:00.610Z', stage: 'prepared', level: 'info', message: 'env_keys=[OPENAI_API_KEY] (values omitted)' },
+        { ts: '2026-12-30T02:00:31.000Z', stage: 'event_observed', level: 'warn', message: 'Quiet terminal observed (count=2); keeping status=running' },
+      ]),
+    },
+    'run-9099': { lines: [], truncated: false, pruned: true },
+  };
+}
+
+function isRunAgentOnline(state: FixtureTimerState, timerId: string, runId: string): boolean {
+  const run = (state.runs[timerId] ?? []).find((r) => r.run_id === runId);
+  return FIXTURE_AGENTS.find((a) => a.agent_id === run?.agent_id)?.status === 'online';
+}
+
+function handleRunTimelineRead(state: FixtureTimerState, payload: Record<string, unknown>): unknown {
+  const timerId = String(payload.timer_id ?? '');
+  const runId = String(payload.run_id ?? '');
+  if (!isRunAgentOnline(state, timerId, runId)) {
+    return { success: true, available: false, unavailable_reason: 'agent_offline', events: [], truncated: false };
+  }
+  const tl = state.timelines[runId];
+  if (!tl || tl.pruned) {
+    return { success: true, available: false, unavailable_reason: 'pruned_locally', events: [], truncated: false };
+  }
+  return {
+    success: true,
+    available: true,
+    events: [...tl.events],
+    truncated: tl.truncated,
+    quiet_terminal_count: tl.quiet_terminal_count ?? null,
+  };
+}
+
+function selectFixtureLogLines(log: FixtureTimerState['logs'][string], runId: string, payload: Record<string, unknown>): FixtureRunLogLine[] {
+  const cursor = typeof payload.cursor_offset === 'number' ? payload.cursor_offset : undefined;
+  const tail = typeof payload.tail_lines === 'number' ? payload.tail_lines : undefined;
+  if (cursor !== undefined && tail === undefined) {
+    if (runId === 'run-9102' && log.lines.length < 4) {
+      const prev = log.lines[log.lines.length - 1];
+      const nextOff = prev ? prev.offset + prev.text.length + 1 : 0;
+      const msg = 'Live tail tick observed (#5581 still running)';
+      const ts = '2026-12-30T02:00:52.000Z';
+      const line: FixtureRunLogLine = { offset: nextOff, ts, stage: 'event_observed', level: 'info', message: msg, text: `[${ts}] [event_observed] [info] ${msg}` };
+      log.lines.push(line);
+      return [line];
+    }
+    return log.lines.filter((l) => l.offset >= cursor);
+  }
+  if (cursor !== undefined && tail !== undefined) {
+    return log.lines.filter((l) => l.offset < cursor).slice(-tail);
+  }
+  return tail !== undefined ? log.lines.slice(-tail) : [...log.lines];
+}
+
+function handleRunLogRead(state: FixtureTimerState, payload: Record<string, unknown>): unknown {
+  const timerId = String(payload.timer_id ?? '');
+  const runId = String(payload.run_id ?? '');
+  if (!isRunAgentOnline(state, timerId, runId)) {
+    return { success: true, available: false, unavailable_reason: 'agent_offline', chunks: [], next_offset: 0, has_more: false, truncated: false };
+  }
+  const log = state.logs[runId];
+  if (!log || log.pruned) {
+    return { success: true, available: false, unavailable_reason: 'pruned_locally', chunks: [], next_offset: 0, has_more: false, truncated: false };
+  }
+  const lines = selectFixtureLogLines(log, runId, payload);
+  const last = log.lines[log.lines.length - 1];
+  const endOff = last ? last.offset + last.text.length + 1 : 0;
+  return {
+    success: true,
+    available: true,
+    chunks: lines.map((l) => ({ offset: l.offset, text: l.text, ts: l.ts, stage: l.stage, level: l.level, message: l.message })),
+    next_offset: endOff,
+    has_more: lines.length > 0 && lines[0].offset > 0,
+    truncated: log.truncated,
   };
 }
 
@@ -361,8 +631,13 @@ function handleRead(state: FixtureTimerState, type: string, payload: Record<stri
     };
   }
   if (type === RUNS_WIRE) {
-    const id = String(payload.timer_id ?? '');
-    return { success: true, runs: [...(state.runs[id] ?? [])] };
+    return { success: true, runs: [...(state.runs[String(payload.timer_id ?? '')] ?? [])] };
+  }
+  if (type === RUN_TIMELINE_WIRE) {
+    return handleRunTimelineRead(state, payload);
+  }
+  if (type === RUN_LOG_WIRE) {
+    return handleRunLogRead(state, payload);
   }
   return undefined;
 }
@@ -527,6 +802,8 @@ export function fixtureTimersSurface(search: string): PluginSurface {
     timers: scenario === 'empty' ? [] : seedTimers(),
     workers: seedWorkers(),
     runs: scenario === 'empty' ? {} : seedRuns(),
+    timelines: scenario === 'empty' ? {} : seedTimelines(),
+    logs: scenario === 'empty' ? {} : seedLogs(),
     forceConflict: scenario === 'conflict',
     seq: 100,
   };
