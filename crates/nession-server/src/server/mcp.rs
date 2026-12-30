@@ -424,6 +424,18 @@ impl ClusterBackend for ServerClusterBackend {
         let payload = serde_json::json!({ "operation_id": operation_id });
         dispatch_typed(self.handler.clone(), "server.image.pull.get", payload).await
     }
+
+    async fn image_pull_policy_get(
+        &self,
+    ) -> Result<nession_protocol::contracts::image::v1::ImagePullPolicyGetResponsePayload, ToolError>
+    {
+        dispatch_typed(
+            self.handler.clone(),
+            "server.image.pull.policy.get",
+            serde_json::json!({}),
+        )
+        .await
+    }
 }
 
 struct ServerNodeBackend {

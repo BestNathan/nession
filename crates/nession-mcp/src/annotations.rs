@@ -28,6 +28,7 @@ fn audited(name: &str) -> Option<(bool, bool, bool)> {
         | "nession_server_env_get"
         | "nession_server_session_env_binding_get"
         | "nession_server_image_list"
+        | "nession_server_image_pull_policy_get"
         | "nession_coding_agent_list_providers"
         | "nession_coding_agent_get_conversation"
         | "nession_coding_agent_permissions"

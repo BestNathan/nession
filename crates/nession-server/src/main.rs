@@ -68,6 +68,7 @@ async fn async_main(args: Vec<String>) -> anyhow::Result<()> {
                 "terminal_cols": config.terminal_cols,
                 "terminal_web_font_size": config.terminal_web_font_size,
                 "telemetry": config.telemetry.redacted_summary(),
+                "image_pull": config.image_pull.redacted_summary(),
             })
         );
         return Ok(());

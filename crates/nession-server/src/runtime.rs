@@ -127,6 +127,17 @@ pub async fn run(config: ServerConfig, ready: Readiness) -> anyhow::Result<()> {
         "Server telemetry initialized"
     );
 
+    let pull_policy_summary = config.image_pull.redacted_summary();
+    info!(
+        image_pull_enabled = pull_policy_summary.enabled,
+        image_pull_origins = ?pull_policy_summary.origins,
+        image_pull_redirect_hosts = ?pull_policy_summary.redirect_hosts,
+        image_pull_proxy_configured = pull_policy_summary.proxy_configured,
+        image_pull_https_proxy_configured = pull_policy_summary.https_proxy_configured,
+        image_pull_no_proxy_configured = pull_policy_summary.no_proxy_configured,
+        "Server OCI pull policy initialized"
+    );
+
     // Ensure component directories exist
     nession_common::paths::ensure_component_dirs()
         .context("failed to create nession component directories")?;

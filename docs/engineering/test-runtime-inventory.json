@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 23,
-    "entries": 2424,
-    "references": 1537,
+    "entries": 2426,
+    "references": 1547,
     "unresolved": 0
   },
   "crates": [
@@ -1436,7 +1436,7 @@
       "file": "crates/nession-cli/src/args.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1394
+      "line": 1400
     },
     {
       "file": "crates/nession-cli/src/commands/agent/doctor.rs",
@@ -1454,7 +1454,7 @@
       "file": "crates/nession-cli/src/commands/mod.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 760
+      "line": 766
     },
     {
       "file": "crates/nession-cli/src/commands/server/start.rs",
@@ -1484,7 +1484,7 @@
       "file": "crates/nession-cli/src/configuration/mod.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1412
+      "line": 1420
     },
     {
       "file": "crates/nession-cli/src/connection/mod.rs",
@@ -2018,7 +2018,7 @@
       "file": "crates/nession-common/src/config.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 812
+      "line": 1054
     },
     {
       "file": "crates/nession-common/src/display_name.rs",
@@ -2714,7 +2714,7 @@
       "file": "crates/nession-mcp/src/annotations.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 97
+      "line": 98
     },
     {
       "file": "crates/nession-mcp/src/canonical.rs",
@@ -2816,7 +2816,7 @@
       "file": "crates/nession-mcp/src/tools/mod.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 624
+      "line": 652
     },
     {
       "file": "crates/nession-mcp/src/tools/nession_agent_get_session_metadata.rs",
@@ -2877,6 +2877,12 @@
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 71
+    },
+    {
+      "file": "crates/nession-mcp/src/tools/nession_server_image_pull_policy_get.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 93
     },
     {
       "file": "crates/nession-mcp/src/tools/nession_server_list_agents.rs",
@@ -2966,7 +2972,7 @@
       "file": "crates/nession-persistence-probes/src/image_persist.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 156
+      "line": 159
     },
     {
       "file": "crates/nession-protocol-codegen/src/lib.rs",
@@ -3434,7 +3440,7 @@
       "file": "crates/nession-server/src/image/pull.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 974
+      "line": 1068
     },
     {
       "file": "crates/nession-server/src/image/registry.rs",
@@ -3830,7 +3836,7 @@
       "file": "crates/nession-server/src/server/websocket.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 4673
+      "line": 4674
     },
     {
       "file": "crates/nession-server/src/timer/mod.rs",
@@ -3894,6 +3900,12 @@
     },
     {
       "file": "crates/nession-server/tests/integration/image_build_restart.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 1
+    },
+    {
+      "file": "crates/nession-server/tests/integration/image_pull_policy.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 1
@@ -15217,7 +15229,7 @@
     },
     {
       "file": "crates/nession-cli/src/configuration/mod.rs",
-      "line": 1677,
+      "line": 1695,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -15226,7 +15238,7 @@
     },
     {
       "file": "crates/nession-cli/src/configuration/mod.rs",
-      "line": 1689,
+      "line": 1707,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -15235,7 +15247,7 @@
     },
     {
       "file": "crates/nession-cli/src/configuration/mod.rs",
-      "line": 1738,
+      "line": 1756,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -15244,7 +15256,7 @@
     },
     {
       "file": "crates/nession-cli/src/configuration/mod.rs",
-      "line": 1739,
+      "line": 1757,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -15253,7 +15265,7 @@
     },
     {
       "file": "crates/nession-cli/src/configuration/mod.rs",
-      "line": 1740,
+      "line": 1758,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -15262,7 +15274,7 @@
     },
     {
       "file": "crates/nession-cli/src/configuration/mod.rs",
-      "line": 1741,
+      "line": 1759,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -15271,7 +15283,7 @@
     },
     {
       "file": "crates/nession-cli/src/configuration/mod.rs",
-      "line": 1807,
+      "line": 1825,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -15280,7 +15292,7 @@
     },
     {
       "file": "crates/nession-cli/src/configuration/mod.rs",
-      "line": 1813,
+      "line": 1831,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -15289,7 +15301,7 @@
     },
     {
       "file": "crates/nession-cli/src/configuration/mod.rs",
-      "line": 1910,
+      "line": 1928,
       "kind": "fixed-tmp-path",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -15298,7 +15310,7 @@
     },
     {
       "file": "crates/nession-cli/src/configuration/mod.rs",
-      "line": 1944,
+      "line": 1962,
       "kind": "fixed-tmp-path",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -15307,7 +15319,7 @@
     },
     {
       "file": "crates/nession-cli/src/configuration/mod.rs",
-      "line": 1961,
+      "line": 1979,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -15316,7 +15328,7 @@
     },
     {
       "file": "crates/nession-cli/src/configuration/mod.rs",
-      "line": 1965,
+      "line": 1983,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -15325,7 +15337,7 @@
     },
     {
       "file": "crates/nession-cli/src/configuration/mod.rs",
-      "line": 1986,
+      "line": 2004,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -15334,7 +15346,7 @@
     },
     {
       "file": "crates/nession-cli/src/configuration/mod.rs",
-      "line": 1992,
+      "line": 2010,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -16612,7 +16624,7 @@
     },
     {
       "file": "crates/nession-client/tests/mock_server.rs",
-      "line": 2218,
+      "line": 2251,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -16621,7 +16633,7 @@
     },
     {
       "file": "crates/nession-client/tests/mock_server.rs",
-      "line": 2373,
+      "line": 2406,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -16720,7 +16732,7 @@
     },
     {
       "file": "crates/nession-common/src/config.rs",
-      "line": 880,
+      "line": 1122,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -16729,7 +16741,7 @@
     },
     {
       "file": "crates/nession-common/src/config.rs",
-      "line": 883,
+      "line": 1125,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -16738,7 +16750,7 @@
     },
     {
       "file": "crates/nession-common/src/config.rs",
-      "line": 915,
+      "line": 1157,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -16747,7 +16759,7 @@
     },
     {
       "file": "crates/nession-common/src/config.rs",
-      "line": 917,
+      "line": 1159,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -16756,7 +16768,7 @@
     },
     {
       "file": "crates/nession-common/src/config.rs",
-      "line": 924,
+      "line": 1166,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -16765,7 +16777,7 @@
     },
     {
       "file": "crates/nession-common/src/config.rs",
-      "line": 926,
+      "line": 1168,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -16774,7 +16786,7 @@
     },
     {
       "file": "crates/nession-common/src/config.rs",
-      "line": 953,
+      "line": 1195,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -16783,7 +16795,7 @@
     },
     {
       "file": "crates/nession-common/src/config.rs",
-      "line": 966,
+      "line": 1208,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -16792,7 +16804,7 @@
     },
     {
       "file": "crates/nession-common/src/config.rs",
-      "line": 990,
+      "line": 1232,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -16801,7 +16813,7 @@
     },
     {
       "file": "crates/nession-common/src/config.rs",
-      "line": 1003,
+      "line": 1245,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -16810,7 +16822,7 @@
     },
     {
       "file": "crates/nession-common/src/config.rs",
-      "line": 1044,
+      "line": 1286,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -16819,7 +16831,7 @@
     },
     {
       "file": "crates/nession-common/src/config.rs",
-      "line": 1053,
+      "line": 1295,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -16828,7 +16840,7 @@
     },
     {
       "file": "crates/nession-common/src/config.rs",
-      "line": 1172,
+      "line": 1414,
       "kind": "server-db",
       "effect": "resolve/read",
       "disposition": "test-runtime-root",
@@ -16837,7 +16849,7 @@
     },
     {
       "file": "crates/nession-common/src/config.rs",
-      "line": 1354,
+      "line": 1596,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -16846,11 +16858,47 @@
     },
     {
       "file": "crates/nession-common/src/config.rs",
-      "line": 1369,
+      "line": 1611,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
       "reference": "listen_address = \"127.0.0.1:18080\"",
+      "replacement": "serialized path string, not a resolved host resource"
+    },
+    {
+      "file": "crates/nession-common/src/config.rs",
+      "line": 1682,
+      "kind": "fixed-port",
+      "effect": "resolve/read",
+      "disposition": "path-string-fixture",
+      "reference": "origins = [\\\"ghcr.io/bestnathan/\\\", \\\"http://127.0.0.1:5000/team/\\\"]\\n\\",
+      "replacement": "serialized path string, not a resolved host resource"
+    },
+    {
+      "file": "crates/nession-common/src/config.rs",
+      "line": 1690,
+      "kind": "fixed-port",
+      "effect": "resolve/read",
+      "disposition": "path-string-fixture",
+      "reference": "\"http://127.0.0.1:5000/team/\".to_string()",
+      "replacement": "serialized path string, not a resolved host resource"
+    },
+    {
+      "file": "crates/nession-common/src/config.rs",
+      "line": 1845,
+      "kind": "fixed-port",
+      "effect": "resolve/read",
+      "disposition": "path-string-fixture",
+      "reference": "ImagePullConfig::redact_origin_entry(\"http://u:p@127.0.0.1:5000/team/#f\"),",
+      "replacement": "serialized path string, not a resolved host resource"
+    },
+    {
+      "file": "crates/nession-common/src/config.rs",
+      "line": 1846,
+      "kind": "fixed-port",
+      "effect": "resolve/read",
+      "disposition": "path-string-fixture",
+      "reference": "Some(\"http://127.0.0.1:5000/team/\".to_string())",
       "replacement": "serialized path string, not a resolved host resource"
     },
     {
@@ -18439,7 +18487,7 @@
     },
     {
       "file": "crates/nession-mcp/tests/integration/protocol.rs",
-      "line": 705,
+      "line": 725,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -18448,7 +18496,7 @@
     },
     {
       "file": "crates/nession-mcp/tests/integration/protocol.rs",
-      "line": 711,
+      "line": 731,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -18457,7 +18505,7 @@
     },
     {
       "file": "crates/nession-mcp/tests/integration/protocol.rs",
-      "line": 1847,
+      "line": 1869,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -18466,7 +18514,7 @@
     },
     {
       "file": "crates/nession-mcp/tests/integration/protocol.rs",
-      "line": 1853,
+      "line": 1875,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -18475,7 +18523,7 @@
     },
     {
       "file": "crates/nession-mcp/tests/integration/protocol.rs",
-      "line": 2033,
+      "line": 2055,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -18484,7 +18532,7 @@
     },
     {
       "file": "crates/nession-mcp/tests/integration/protocol.rs",
-      "line": 2079,
+      "line": 2101,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -18493,7 +18541,7 @@
     },
     {
       "file": "crates/nession-mcp/tests/integration/protocol.rs",
-      "line": 2664,
+      "line": 2686,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -18502,7 +18550,7 @@
     },
     {
       "file": "crates/nession-mcp/tests/integration/protocol.rs",
-      "line": 2667,
+      "line": 2689,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -19159,7 +19207,7 @@
     },
     {
       "file": "crates/nession-server/src/image/mod.rs",
-      "line": 1342,
+      "line": 1348,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -19168,7 +19216,7 @@
     },
     {
       "file": "crates/nession-server/src/image/mod.rs",
-      "line": 3930,
+      "line": 3936,
       "kind": "delete",
       "effect": "delete",
       "disposition": "test-runtime-root",
@@ -19177,7 +19225,7 @@
     },
     {
       "file": "crates/nession-server/src/image/mod.rs",
-      "line": 5442,
+      "line": 5449,
       "kind": "delete",
       "effect": "delete",
       "disposition": "test-runtime-root",
@@ -19204,7 +19252,7 @@
     },
     {
       "file": "crates/nession-server/src/image/pull.rs",
-      "line": 1063,
+      "line": 1157,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -19213,7 +19261,7 @@
     },
     {
       "file": "crates/nession-server/src/image/pull.rs",
-      "line": 1194,
+      "line": 1288,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -19222,7 +19270,7 @@
     },
     {
       "file": "crates/nession-server/src/image/pull.rs",
-      "line": 1248,
+      "line": 1342,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -19303,7 +19351,7 @@
     },
     {
       "file": "crates/nession-server/src/server/websocket.rs",
-      "line": 6239,
+      "line": 6241,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -19312,7 +19360,7 @@
     },
     {
       "file": "crates/nession-server/src/server/websocket.rs",
-      "line": 6301,
+      "line": 6303,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -19321,7 +19369,7 @@
     },
     {
       "file": "crates/nession-server/src/server/websocket.rs",
-      "line": 6387,
+      "line": 6389,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -19330,7 +19378,7 @@
     },
     {
       "file": "crates/nession-server/src/server/websocket.rs",
-      "line": 6967,
+      "line": 6969,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -19573,11 +19621,38 @@
     },
     {
       "file": "crates/nession-server/tests/integration/image_build_restart.rs",
-      "line": 155,
+      "line": 156,
       "kind": "delete",
       "effect": "delete",
       "disposition": "test-runtime-root",
       "reference": "std::fs::remove_dir_all(&source)?;",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-server/tests/integration/image_pull_policy.rs",
+      "line": 28,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let toml_out = Command::new(bin)",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-server/tests/integration/image_pull_policy.rs",
+      "line": 70,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let env_out = Command::new(bin)",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-server/tests/integration/image_pull_policy.rs",
+      "line": 105,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let cleared_out = Command::new(bin)",
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {
@@ -19699,7 +19774,7 @@
     },
     {
       "file": "crates/nession-server/tests/integration/mcp.rs",
-      "line": 644,
+      "line": 645,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -19708,7 +19783,7 @@
     },
     {
       "file": "crates/nession-server/tests/integration/mcp.rs",
-      "line": 784,
+      "line": 785,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -19717,7 +19792,7 @@
     },
     {
       "file": "crates/nession-server/tests/integration/mcp.rs",
-      "line": 1048,
+      "line": 1049,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -19726,7 +19801,7 @@
     },
     {
       "file": "crates/nession-server/tests/integration/mcp.rs",
-      "line": 1088,
+      "line": 1089,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -19735,7 +19810,7 @@
     },
     {
       "file": "crates/nession-server/tests/integration/mcp.rs",
-      "line": 1175,
+      "line": 1176,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -19744,11 +19819,38 @@
     },
     {
       "file": "crates/nession-server/tests/integration/mcp.rs",
-      "line": 1391,
+      "line": 1392,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
       "reference": "tasks.push(tokio::spawn(serve(agent_id, world(agent_id), sink, stream)));",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-server/tests/integration/mcp.rs",
+      "line": 1512,
+      "kind": "temp-dir",
+      "effect": "resolve/read",
+      "disposition": "test-runtime-root",
+      "reference": "image_blob_dir: std::env::temp_dir()",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-server/tests/integration/mcp.rs",
+      "line": 1517,
+      "kind": "temp-dir",
+      "effect": "resolve/read",
+      "disposition": "test-runtime-root",
+      "reference": "image_build_dir: std::env::temp_dir()",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-server/tests/integration/mcp.rs",
+      "line": 1535,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let handle = tokio::spawn(async move {",
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {
@@ -20779,7 +20881,7 @@
     },
     {
       "file": "crates/nession-workspace-tests/tests/integration/standalone.rs",
-      "line": 3921,
+      "line": 3922,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -20788,7 +20890,7 @@
     },
     {
       "file": "crates/nession-workspace-tests/tests/integration/standalone.rs",
-      "line": 4742,
+      "line": 4743,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -20797,7 +20899,7 @@
     },
     {
       "file": "crates/nession-workspace-tests/tests/integration/standalone.rs",
-      "line": 5931,
+      "line": 5932,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -20806,7 +20908,7 @@
     },
     {
       "file": "crates/nession-workspace-tests/tests/integration/standalone.rs",
-      "line": 6882,
+      "line": 6883,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
