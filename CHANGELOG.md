@@ -2200,3 +2200,10 @@
 - Categories: architecture, protocol, server, web, agent, storage, security
 - Reason: Add reciprocal cross-link to Timer multi-execution architecture and end-to-end lifecycle (#5771, PR #5783) and note that #5771 is delivered while #5773 remains separate
 - Source: https://github.com/BestNathan/nession/issues/5771
+
+## 2026-12-30T08:31:42Z | update | Global EROFS Image Manager
+- Path: topics/engineering/global-erofs-image-manager.md
+- Topic: engineering
+- Categories: architecture, erofs, images, server, storage, security, agent, workspace, sandbox, registry
+- Reason: Record #5789 (PR #5795, main 82ea3492b436fd8d65dde130e1a9ae17eefd64ca): native Linux host EROFS FUSE readiness truth reporting via single nession_erofs::mount::probe_detailed() owner, optional mount_runtime_ready/reason/missing fields on AgentImageMountsResponse/nession_agent_mounts/CLI, strictly read-only nession agent doctor host/FUSE/cache diagnostics, and owner decision 1=B (no third-party erofsfuse bundling; remediation via deploy/build-erofs-utils.sh)
+- Source: https://github.com/BestNathan/nession/issues/5789
