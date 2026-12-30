@@ -61,6 +61,21 @@ import {
   type TimerRunsListResponsePayload,
 } from '@/generated/protocol/core/server-timer-runs/v1';
 import {
+  WIRE as RUN_LOG_WIRE,
+  type TimerRunLogChunk,
+  type TimerRunLogPayload,
+  type TimerRunLogResponsePayload,
+} from '@/generated/protocol/core/server-timer-run-log/v1';
+import {
+  WIRE as RUN_TIMELINE_WIRE,
+  type TimerRunEvent,
+  type TimerRunEventLevel,
+  type TimerRunEventMetadataEntry,
+  type TimerRunEventStage,
+  type TimerRunObservabilityUnavailableReason,
+  type TimerRunTimelineResponsePayload,
+} from '@/generated/protocol/core/server-timer-run-timeline/v1';
+import {
   WIRE as TRIGGER_WIRE,
   type TimerTriggerNowResponsePayload,
 } from '@/generated/protocol/core/server-timer-trigger/v1';
@@ -100,8 +115,17 @@ export type {
   TimerMutationResponsePayload,
   TimerOwner,
   TimerPlacementPolicy,
+  TimerRunEvent,
+  TimerRunEventLevel,
+  TimerRunEventMetadataEntry,
+  TimerRunEventStage,
+  TimerRunLogChunk,
+  TimerRunLogPayload,
+  TimerRunLogResponsePayload,
+  TimerRunObservabilityUnavailableReason,
   TimerRunRecord,
   TimerRunStatus,
+  TimerRunTimelineResponsePayload,
   TimerRunsListResponsePayload,
   TimerSchedule,
   TimerSessionCleanupStatus,
@@ -226,6 +250,17 @@ export class TimerPlugin implements TransportPlugin {
       timer_id: timerId,
       run_id: runId,
     });
+  }
+
+  async runTimeline(timerId: string, runId: string): Promise<TimerRunTimelineResponsePayload> {
+    return this.requireConnection().request<TimerRunTimelineResponsePayload>(RUN_TIMELINE_WIRE, {
+      timer_id: timerId,
+      run_id: runId,
+    });
+  }
+
+  async runLog(payload: TimerRunLogPayload): Promise<TimerRunLogResponsePayload> {
+    return this.requireConnection().request<TimerRunLogResponsePayload>(RUN_LOG_WIRE, payload);
   }
 
   subscribeChanged(handler: (payload: unknown) => void): () => void {

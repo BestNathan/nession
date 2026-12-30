@@ -221,6 +221,7 @@ pub const SERVER_IMAGE_GET: &str = "server.image.get";
 pub const SERVER_IMAGE_PULL_RESOLVE: &str = "server.image.pull.resolve";
 pub const SERVER_IMAGE_PULL_SUBMIT: &str = "server.image.pull.submit";
 pub const SERVER_IMAGE_PULL_GET: &str = "server.image.pull.get";
+pub const SERVER_IMAGE_PULL_POLICY_GET: &str = "server.image.pull.policy.get";
 
 /// Agent-wide physical image mount pool & Session virtual mount units (#4887, #4930).
 pub const SERVER_AGENT_IMAGE_MOUNT: &str = "server.agent.image.mount";
@@ -280,6 +281,8 @@ pub const SERVER_TIMER_RUNS: &str = "server.timer.runs";
 pub const SERVER_TIMER_TRIGGER: &str = "server.timer.trigger";
 pub const SERVER_TIMER_CANCEL_RUN: &str = "server.timer.cancel-run";
 pub const SERVER_TIMER_KEEP_SESSION: &str = "server.timer.keep-session";
+pub const SERVER_TIMER_RUN_TIMELINE: &str = "server.timer.run-timeline";
+pub const SERVER_TIMER_RUN_LOG: &str = "server.timer.run-log";
 
 /// Unified Coding Agent Protocol P0 units (#5710).
 pub const AGENT_CODING_AGENT_PROVIDERS: &str = "agent.coding-agent.providers";

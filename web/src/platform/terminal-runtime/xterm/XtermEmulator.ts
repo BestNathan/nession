@@ -7,6 +7,7 @@ import {
   readLogicalLine,
   logicalLinePoint,
   cellClientRect,
+  spanClientRects,
   readModeSnapshot,
   cellSizeOf,
   type LogicalTerminalLine,
@@ -21,6 +22,7 @@ import type { PixelSize } from '../grid';
 import type {
   TerminalBufferSnapshot,
   TerminalCellSize,
+  TerminalClientRect,
   TerminalClipboardHost,
   TerminalDisposable,
   TerminalEmulator,
@@ -131,6 +133,7 @@ export class XtermEmulator implements TerminalEmulator {
   private readonly clearListeners = new Set<() => void>();
   private modeDisposables: TerminalDisposable[] = [];
   private osc8Disposable: TerminalDisposable | null = null;
+  private osc8ClearDisposable: TerminalDisposable | null = null;
   private modeSignature: string;
   private currentBufferGeneration = 1;
   private lastBufferKind: 'normal' | 'alternate' = 'normal';
@@ -143,7 +146,7 @@ export class XtermEmulator implements TerminalEmulator {
   } | null = null;
   private readonly osc8ByBuffer: Record<
     'normal' | 'alternate',
-    Map<number, { startCell: number; endCell: number; uri: string; id?: string }[]>
+    Map<number, { startCell: number; endCell: number; uri: string; id?: string; textSnapshot?: string }[]>
   > = { normal: new Map(), alternate: new Map() };
   /**
    * Product matchers, kept beside the xterm link providers (#3187). xterm's
@@ -211,8 +214,22 @@ export class XtermEmulator implements TerminalEmulator {
     this.modeDisposables = [
       this.terminal.onWriteParsed(() => this.notifyModeChange()),
       this.terminal.buffer.onBufferChange(() => this.handleBufferKindChange()),
+      this.terminal.onResize(() => this.invalidateAllOsc8()),
     ];
     this.installOsc8Observer();
+  }
+
+  private invalidateBufferOsc8(buffer: 'normal' | 'alternate'): void {
+    if (this.activeOsc8?.buffer === buffer) {
+      this.activeOsc8 = null;
+    }
+    this.osc8ByBuffer[buffer].clear();
+  }
+
+  private invalidateAllOsc8(): void {
+    this.activeOsc8 = null;
+    this.osc8ByBuffer.normal.clear();
+    this.osc8ByBuffer.alternate.clear();
   }
 
   private handleBufferKindChange(): void {
@@ -242,7 +259,7 @@ export class XtermEmulator implements TerminalEmulator {
         this.recordActiveOsc8End(absLine, cell);
         this.activeOsc8 = null;
       }
-      if (uri.length > 0 && /^https?:\/\//i.test(uri)) {
+      if (uri.length > 0 && /^(?:https?|file):\/\//i.test(uri)) {
         const idMatch = /(?:^|:)id=([^:]+)/.exec(rawParams);
         this.activeOsc8 = {
           buffer: buf.type,
@@ -255,24 +272,70 @@ export class XtermEmulator implements TerminalEmulator {
       // Return false so xterm keeps normal rendering metadata without hijacking clicks.
       return false;
     });
+    this.osc8ClearDisposable = this.terminal.parser.registerCsiHandler(
+      { final: 'J' },
+      (params) => {
+        if (params[0] === 2 || params[0] === 3) {
+          this.invalidateBufferOsc8(this.terminal.buffer.active.type);
+        }
+        return false;
+      },
+    );
+  }
+
+  private readOsc8TextSnapshot(bufferLine: number, startCell: number, endCell: number): string {
+    const line = this.terminal.buffer.active.getLine(bufferLine - 1);
+    if (!line) { return ''; }
+    const limit = Math.min(endCell, line.length, this.terminal.cols);
+    let text = '';
+    for (let cell = startCell; cell < limit; cell += 1) {
+      const bufferCell = line.getCell(cell);
+      if (!bufferCell || bufferCell.getWidth() === 0) { continue; }
+      text += bufferCell.getChars() || ' ';
+    }
+    return text.trimEnd();
   }
 
   private recordActiveOsc8End(endBufferLine: number, endCell: number): void {
     const active = this.activeOsc8;
-    if (!active) { return; }
+    if (!active || endBufferLine < active.startBufferLine) { return; }
     const store = this.osc8ByBuffer[active.buffer];
     for (let line = active.startBufferLine; line <= endBufferLine; line += 1) {
       const start = line === active.startBufferLine ? active.startCell : 0;
       const end = line === endBufferLine ? endCell : this.terminal.cols;
       if (end <= start) { continue; }
       const existing = store.get(line) ?? [];
-      existing.push({
+      const next: { startCell: number; endCell: number; uri: string; id?: string; textSnapshot?: string }[] = [];
+      for (const entry of existing) {
+        if (entry.endCell <= start || entry.startCell >= end) {
+          next.push(entry);
+          continue;
+        }
+        if (entry.startCell < start) {
+          next.push({
+            ...entry,
+            endCell: start,
+            textSnapshot: this.readOsc8TextSnapshot(line, entry.startCell, start),
+          });
+        }
+        if (entry.endCell > end) {
+          next.push({
+            ...entry,
+            startCell: end,
+            textSnapshot: this.readOsc8TextSnapshot(line, end, entry.endCell),
+          });
+        }
+      }
+      const textSnapshot = this.readOsc8TextSnapshot(line, start, end);
+      next.push({
         startCell: start,
         endCell: end,
         uri: active.uri,
         ...(active.id ? { id: active.id } : {}),
+        ...(textSnapshot.length > 0 ? { textSnapshot } : {}),
       });
-      store.set(line, existing);
+      next.sort((a, b) => a.startCell - b.startCell);
+      store.set(line, next);
     }
     if (store.size > 500) {
       const drop = store.size - 250;
@@ -294,15 +357,35 @@ export class XtermEmulator implements TerminalEmulator {
     for (let bLine = line.startBufferLine; bLine <= line.endBufferLine; bLine += 1) {
       const entries = store.get(bLine);
       if (!entries || entries.length === 0) { continue; }
+      const kept: typeof entries = [];
+      let evicted = false;
       for (const entry of entries) {
         const range = this.findOsc8CellRange(line, bLine, entry.startCell, entry.endCell);
-        if (range) {
-          spans.push({
-            start: range.start,
-            end: range.end,
-            uri: entry.uri,
-            ...(entry.id ? { id: entry.id } : {}),
-          });
+        if (!range) {
+          kept.push(entry);
+          continue;
+        }
+        if (
+          entry.textSnapshot !== undefined &&
+          entry.textSnapshot.length > 0 &&
+          line.text.slice(range.start, range.end) !== entry.textSnapshot
+        ) {
+          evicted = true;
+          continue;
+        }
+        kept.push(entry);
+        spans.push({
+          start: range.start,
+          end: range.end,
+          uri: entry.uri,
+          ...(entry.id ? { id: entry.id } : {}),
+        });
+      }
+      if (evicted) {
+        if (kept.length > 0) {
+          store.set(bLine, kept);
+        } else {
+          store.delete(bLine);
         }
       }
     }
@@ -468,9 +551,9 @@ export class XtermEmulator implements TerminalEmulator {
     this.clearListeners.clear();
     this.osc8Disposable?.dispose();
     this.osc8Disposable = null;
-    this.activeOsc8 = null;
-    this.osc8ByBuffer.normal.clear();
-    this.osc8ByBuffer.alternate.clear();
+    this.osc8ClearDisposable?.dispose();
+    this.osc8ClearDisposable = null;
+    this.invalidateAllOsc8();
     for (const disposable of this.modeDisposables) {
       disposable.dispose();
     }
@@ -622,11 +705,32 @@ export class XtermEmulator implements TerminalEmulator {
         text: point.line.text,
         osc8Spans,
         visible,
+        cols: this.terminal.cols,
       },
       offset: point.offset,
       anchorRect,
       ...(osc8Span ? { osc8Span } : {}),
     };
+  }
+
+  spanClientRects(
+    startBufferLine: number,
+    startOffset: number,
+    endOffset: number,
+  ): readonly TerminalClientRect[] {
+    const buffer = this.terminal.buffer.active;
+    if (startBufferLine < 1 || startBufferLine > buffer.length) {
+      return [];
+    }
+    let startLine = startBufferLine;
+    while (startLine > 1 && buffer.getLine(startLine - 1)?.isWrapped === true) {
+      startLine -= 1;
+    }
+    const line = readLogicalLine(this.terminal, startLine);
+    if (line.text.length === 0) {
+      return [];
+    }
+    return spanClientRects(this.terminal, line, startOffset, endOffset);
   }
 
   scrollToBufferLine(bufferLineNumber: number): void {

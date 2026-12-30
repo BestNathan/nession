@@ -995,7 +995,7 @@ async fn standalone_query_token_authentication_is_opt_in() {
             .as_array()
             .expect("tools")
             .len(),
-        24
+        25
     );
 
     for target in [
@@ -1070,7 +1070,7 @@ async fn standalone_routes_agent_session_tools_through_the_server() {
 
     let session = initialize_with(mcp_addr, MCP_TOKEN).await;
     let tools = tools_of(mcp_addr, MCP_TOKEN).await;
-    assert_eq!(tools.as_array().expect("tools").len(), 24);
+    assert_eq!(tools.as_array().expect("tools").len(), 25);
 
     let agents = call_tool(
         mcp_addr,
@@ -3743,7 +3743,7 @@ async fn all_three_hosts_share_one_tool_catalog() {
     let agent_tools = tools_of(agent_addr, AGENT_TOKEN).await;
     let standalone_tools = tools_of(standalone_addr, MCP_TOKEN).await;
 
-    assert_eq!(server_tools.as_array().expect("tools").len(), 24);
+    assert_eq!(server_tools.as_array().expect("tools").len(), 25);
     let names: Vec<_> = server_tools
         .as_array()
         .expect("tools")
@@ -3768,6 +3768,7 @@ async fn all_three_hosts_share_one_tool_catalog() {
             "nession_server_session_env_binding_reapply",
             "nession_server_image_list",
             "nession_server_image_pull",
+            "nession_server_image_pull_policy_get",
             "nession_agent_list_sessions",
             "nession_agent_kill_session",
             "nession_agent_session_capture",
@@ -4341,7 +4342,7 @@ async fn catalog_revision_and_list_changed_are_explicit_and_runtime_state_does_n
 
     let first = legacy.list_tools(None).await.expect("tools/list");
     let first_revision = catalog_revision(&first);
-    assert_eq!(first.tools.len(), 24);
+    assert_eq!(first.tools.len(), 25);
 
     // Reading and calling do not alter the catalog generation.
     let _ = legacy
@@ -4350,7 +4351,7 @@ async fn catalog_revision_and_list_changed_are_explicit_and_runtime_state_does_n
         .expect("tools/call");
     let stable = legacy.list_tools(None).await.expect("tools/list");
     assert_eq!(catalog_revision(&stable), first_revision);
-    assert_eq!(stable.tools.len(), 24);
+    assert_eq!(stable.tools.len(), 25);
 
     // Ordinary Session runtime work is not a catalog event either.
     let _ = legacy
@@ -4371,7 +4372,7 @@ async fn catalog_revision_and_list_changed_are_explicit_and_runtime_state_does_n
         .expect("session create");
     let after_session = legacy.list_tools(None).await.expect("tools/list");
     assert_eq!(catalog_revision(&after_session), first_revision);
-    assert_eq!(after_session.tools.len(), 24);
+    assert_eq!(after_session.tools.len(), 25);
 
     // Installing a manifest is an explicit catalog change: the connected
     // legacy session receives the list-change notification and the next list
@@ -6298,11 +6299,11 @@ async fn standalone_dynamic_37_to_60_chrome_discovery_notifies_list_changed_and_
     );
     let first = legacy.list_tools(None).await.expect("initial tools/list");
     let first_rev = catalog_revision(&first);
-    assert_eq!(first.tools.len(), 39);
+    assert_eq!(first.tools.len(), 40);
     assert!(first.tools.iter().all(|t| !t.name.contains("chrome")));
 
     // 3. Dynamically register a Chrome-capable Agent with the 24 real canonical
-    //    Chrome tools (+24 Chrome tools -> 63 total).
+    //    Chrome tools (+24 Chrome tools -> 64 total).
     let chrome_tools: Vec<Value> = canonical
         .tools()
         .filter(|t| t.descriptor.name.starts_with("nession_chrome_"))
@@ -6320,7 +6321,7 @@ async fn standalone_dynamic_37_to_60_chrome_discovery_notifies_list_changed_and_
     // notifications/tools/list_changed to the already-connected legacy session.
     tokio::time::timeout(Duration::from_secs(20), changed_rx.recv())
         .await
-        .expect("standalone must emit notifications/tools/list_changed on 39->63 transition")
+        .expect("standalone must emit notifications/tools/list_changed on 40->64 transition")
         .expect("notification channel must remain open");
 
     let updated = legacy.list_tools(None).await.expect("updated tools/list");
@@ -6329,7 +6330,7 @@ async fn standalone_dynamic_37_to_60_chrome_discovery_notifies_list_changed_and_
         updated_rev > first_rev,
         "catalog revision must advance ({updated_rev} <= {first_rev})"
     );
-    assert_eq!(updated.tools.len(), 63);
+    assert_eq!(updated.tools.len(), 64);
     assert_eq!(
         updated
             .tools
@@ -6339,7 +6340,7 @@ async fn standalone_dynamic_37_to_60_chrome_discovery_notifies_list_changed_and_
         24
     );
 
-    // 4. Fresh modern stateless client also observes all 63 tools and updated revision.
+    // 4. Fresh modern stateless client also observes all 64 tools and updated revision.
     let modern = ()
         .serve_with_lifecycle(
             StreamableHttpClientTransport::from_config(
@@ -6353,7 +6354,7 @@ async fn standalone_dynamic_37_to_60_chrome_discovery_notifies_list_changed_and_
         .expect("modern client on standalone");
     let modern_tools = modern.list_tools(None).await.expect("modern tools/list");
     assert_eq!(catalog_revision(&modern_tools), updated_rev);
-    assert_eq!(modern_tools.tools.len(), 63);
+    assert_eq!(modern_tools.tools.len(), 64);
 
     modern.cancel().await.expect("cancel modern");
     legacy.cancel().await.expect("cancel legacy");
@@ -7207,7 +7208,7 @@ async fn standalone_cold_boot_converges_without_waiting_for_60s_poll() {
     .expect("legacy client on standalone");
 
     let initial = legacy.list_tools(None).await.expect("initial tools/list");
-    assert_eq!(initial.tools.len(), 24);
+    assert_eq!(initial.tools.len(), 25);
     let initial_fp = initial
         .meta
         .as_ref()

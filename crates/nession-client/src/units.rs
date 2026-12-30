@@ -157,6 +157,10 @@ impl UnitRequest for nession_protocol::contracts::image::v1::ImagePullGetPayload
     type Reply = nession_protocol::contracts::image::v1::ImagePullGetResponsePayload;
 }
 
+impl UnitRequest for nession_protocol::contracts::image::v1::ImagePullPolicyGetPayload {
+    type Reply = nession_protocol::contracts::image::v1::ImagePullPolicyGetResponsePayload;
+}
+
 impl UnitRequest for nession_protocol::contracts::image::v1::ClientAgentImageMountPayload {
     type Reply = nession_protocol::contracts::image::v1::AgentImageMountResponse;
 }
@@ -1190,6 +1194,21 @@ impl ClientConnection {
         .await
     }
 
+    /// `server.image.pull.policy.get` — read the Server's redacted effective
+    /// OCI pull policy (#5790).
+    pub async fn get_image_pull_policy(
+        &mut self,
+    ) -> Result<
+        nession_protocol::contracts::image::v1::ImagePullPolicyGetResponsePayload,
+        ClientError,
+    > {
+        self.request(proto_msg(
+            wire::SERVER_IMAGE_PULL_POLICY_GET,
+            nession_protocol::contracts::image::v1::ImagePullPolicyGetPayload {},
+        ))
+        .await
+    }
+
     /// `server.agent.image.mount` — mount an image into an Agent's shared pool (#4930).
     pub async fn agent_image_mount(
         &mut self,
@@ -1388,6 +1407,26 @@ impl ClientConnection {
             .await
     }
 
+    /// `server.timer.run-timeline` — read Agent-local Run Timeline on demand (#5773).
+    pub async fn timer_run_timeline(
+        &mut self,
+        payload: nession_protocol::contracts::timer::v1::TimerRunTimelinePayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerRunTimelineResponsePayload, ClientError>
+    {
+        self.request(proto_msg(wire::SERVER_TIMER_RUN_TIMELINE, payload))
+            .await
+    }
+
+    /// `server.timer.run-log` — read Agent-local Execution Log on demand (#5773).
+    pub async fn timer_run_log(
+        &mut self,
+        payload: nession_protocol::contracts::timer::v1::TimerRunLogPayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerRunLogResponsePayload, ClientError>
+    {
+        self.request(proto_msg(wire::SERVER_TIMER_RUN_LOG, payload))
+            .await
+    }
+
     // ── Unified Coding Agent Protocol P0 consumers (#5710) ───────────────
 
     pub async fn coding_agent_providers_v3(
@@ -1510,6 +1549,12 @@ impl UnitRequest for nession_protocol::contracts::timer::v1::TimerCreatePayload 
 }
 impl UnitRequest for nession_protocol::contracts::timer::v1::TimerKeepSessionPayload {
     type Reply = nession_protocol::contracts::timer::v1::TimerKeepSessionResponsePayload;
+}
+impl UnitRequest for nession_protocol::contracts::timer::v1::TimerRunTimelinePayload {
+    type Reply = nession_protocol::contracts::timer::v1::TimerRunTimelineResponsePayload;
+}
+impl UnitRequest for nession_protocol::contracts::timer::v1::TimerRunLogPayload {
+    type Reply = nession_protocol::contracts::timer::v1::TimerRunLogResponsePayload;
 }
 impl UnitRequest for nession_protocol::contracts::timer::v1::TimerGetPayload {
     type Reply = nession_protocol::contracts::timer::v1::TimerGetResponsePayload;

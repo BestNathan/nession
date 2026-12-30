@@ -59,6 +59,12 @@ pub struct ExecutorInvocationContext {
 #[derive(Debug, Clone, Default)]
 pub struct ExecutorPrepareReceipt {
     pub prepared_ref: Option<String>,
+    /// Sorted unique ENV variable key names only (values are never logged, #5773).
+    pub env_keys: Vec<String>,
+    /// `work_ref` augmentation status (`present:<ref>` or `none`, #5773).
+    pub work_ref_status: Option<String>,
+    /// Concise non-secret detail line for the `prepared` Timeline stage (#5773).
+    pub detail: Option<String>,
 }
 
 /// Optional Session & managed-lifecycle lineage returned by Session-aware
@@ -80,6 +86,11 @@ pub struct ExecutorSessionMeta {
     pub worker_revision: Option<u64>,
     pub runtime_instance_id: Option<String>,
     pub work_ref: Option<String>,
+    // ── Agent-local Timeline metadata (#5773) ───────────────────────────
+    pub working_dir: Option<String>,
+    pub sandbox_profile: Option<String>,
+    pub work_binding_status: Option<String>,
+    pub quiet_terminal_ticks: u32,
 }
 
 /// Outcome returned by [`TimerExecutorHandler::start`].

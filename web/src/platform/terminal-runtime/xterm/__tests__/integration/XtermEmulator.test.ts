@@ -282,4 +282,48 @@ describe('XtermEmulator', () => {
       registration.dispose();
     });
   });
+
+  describe('OSC 8 file:// & lifecycle (#5793 SC-03)', () => {
+    async function writeSeq(data: string): Promise<void> {
+      await new Promise<void>((resolve) => instance.terminal.write(data, () => resolve()));
+    }
+
+    it('projects OSC 8 file:// links, evicts on overwrite/CSI 2J/resize/clear, and replaces overlapping ranges', async () => {
+      const host = document.createElement('div');
+      document.body.appendChild(host);
+      instance.mount(host);
+
+      // Emit OSC 8 file:// link.
+      await writeSeq('\x1b]8;;file:///repo/src/main.rs#L10\x07main.rs\x1b]8;;\x07');
+      const initial = instance.readLogicalLineAt(1);
+      expect(initial?.osc8Spans).toEqual([
+        { start: 0, end: 7, uri: 'file:///repo/src/main.rs#L10' },
+      ]);
+
+      // Replace overlapping cell range with a new OSC 8 link.
+      await writeSeq('\r\x1b]8;;https://example.org/new\x07newlink\x1b]8;;\x07');
+      const replaced = instance.readLogicalLineAt(1);
+      expect(replaced?.osc8Spans).toEqual([
+        { start: 0, end: 7, uri: 'https://example.org/new' },
+      ]);
+
+      // Plain text overwrite invalidates stale OSC 8 snapshot.
+      await writeSeq('\rxxxxxxx');
+      expect(instance.readLogicalLineAt(1)?.osc8Spans).toEqual([]);
+
+      // CSI 2J clears buffer OSC 8 spans.
+      await writeSeq('\x1b[2J\x1b[H\x1b]8;;file:///repo/b.rs\x07b.rs\x1b]8;;\x07');
+      expect(instance.readLogicalLineAt(1)?.osc8Spans).toHaveLength(1);
+      await writeSeq('\x1b[2J\x1b[Hplain');
+      expect(instance.readLogicalLineAt(1)?.osc8Spans).toEqual([]);
+
+      // Resize invalidates all cached OSC 8 cell coordinates.
+      await writeSeq('\x1b]8;;file:///repo/c.rs\x07c.rs\x1b]8;;\x07');
+      expect(instance.readLogicalLineAt(1)?.osc8Spans).toHaveLength(1);
+      instance.resize(60, 20);
+      expect(instance.readLogicalLineAt(1)?.osc8Spans).toEqual([]);
+
+      host.remove();
+    });
+  });
 });

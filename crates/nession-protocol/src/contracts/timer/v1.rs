@@ -48,6 +48,20 @@ pub const TIMER_RUNS_LIST_MAX_LIMIT: u32 = 200;
 pub const TIMER_ID_PREFIX: &str = "timer-";
 pub const TIMER_RUN_ID_PREFIX: &str = "run-";
 
+// ── Agent-local Run Timeline & On-demand Log Bounds (#5773) ─────────────
+
+pub const TIMER_TIMELINE_MAX_EVENTS: usize = 64;
+pub const TIMER_TIMELINE_SUMMARY_MAX_CHARS: usize = 512;
+pub const TIMER_TIMELINE_METADATA_MAX_KEYS: usize = 16;
+pub const TIMER_TIMELINE_METADATA_VALUE_MAX_CHARS: usize = 256;
+pub const TIMER_LOG_MAX_BYTES: usize = 256 * 1024;
+pub const TIMER_LOG_DEFAULT_LIMIT_BYTES: u32 = 32 * 1024;
+pub const TIMER_LOG_MAX_LIMIT_BYTES: u32 = 128 * 1024;
+pub const TIMER_LOG_MAX_TAIL_LINES: u32 = 1000;
+pub const TIMER_LOG_MAX_RETENTION_RUNS: usize = 200;
+pub const TIMER_LOG_MAX_RETENTION_DAYS: i64 = 7;
+pub const TIMER_FAILURE_SUMMARY_MAX_CONTEXT_LINES: usize = 3;
+
 // ── P0 Session Executor Constants (#5675) ───────────────────────────────
 
 pub const SESSION_EXECUTOR_TYPE: &str = "session";
@@ -1555,6 +1569,268 @@ pub struct AgentTimerKeepSessionResponsePayload {
     pub error: Option<String>,
 }
 
+// ── Agent-local Run Timeline & On-demand Execution Logs (#5773) ─────────
+
+/// Ordered lifecycle stage recorded inside an Agent-local Run Timeline (#5773).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimerRunEventStage {
+    TriggerReceived,
+    PolicyChecked,
+    Prepared,
+    SessionReady,
+    PromptSubmitted,
+    EventObserved,
+    UserAction,
+    TimeoutTriggered,
+    Finalized,
+}
+
+impl TimerRunEventStage {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::TriggerReceived => "trigger_received",
+            Self::PolicyChecked => "policy_checked",
+            Self::Prepared => "prepared",
+            Self::SessionReady => "session_ready",
+            Self::PromptSubmitted => "prompt_submitted",
+            Self::EventObserved => "event_observed",
+            Self::UserAction => "user_action",
+            Self::TimeoutTriggered => "timeout_triggered",
+            Self::Finalized => "finalized",
+        }
+    }
+}
+
+/// Severity level for Timeline events and structured Execution Log lines (#5773).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimerRunEventLevel {
+    Info,
+    Warn,
+    Error,
+}
+
+impl TimerRunEventLevel {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Info => "info",
+            Self::Warn => "warn",
+            Self::Error => "error",
+        }
+    }
+
+    pub fn parse_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "warn" | "warning" => Self::Warn,
+            "error" | "err" => Self::Error,
+            _ => Self::Info,
+        }
+    }
+}
+
+/// Honest reason why an Agent-local Run Timeline or Execution Log is unavailable.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimerRunObservabilityUnavailableReason {
+    AgentOffline,
+    PrunedLocally,
+    NotFound,
+    CapabilityUnavailable,
+}
+
+impl TimerRunObservabilityUnavailableReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AgentOffline => "agent_offline",
+            Self::PrunedLocally => "pruned_locally",
+            Self::NotFound => "not_found",
+            Self::CapabilityUnavailable => "capability_unavailable",
+        }
+    }
+}
+
+/// Key-only/sanitized metadata entry attached to a [`TimerRunEvent`] (#5773).
+/// Uses ordered `{ key, value }` rows so TypeScript codegen emits clean types.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerRunEventMetadataEntry {
+    pub key: String,
+    pub value: String,
+}
+
+/// One structured event inside an Agent-local Run Timeline (`0600`, max 64
+/// events/run preserving head + tail with `truncated = true`, never stored in
+/// Server SQLite).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerRunEvent {
+    pub seq: u32,
+    pub ts_ms: i64,
+    pub stage: TimerRunEventStage,
+    pub level: TimerRunEventLevel,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub metadata: Vec<TimerRunEventMetadataEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_terminal_count: Option<u32>,
+}
+
+/// One sanitized structured line chunk from an Agent-local `<run_id>.log` (#5773).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerRunLogChunk {
+    pub offset: u64,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ts: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<TimerRunEventLevel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// `server.timer.run-timeline` request (relayed on demand to assigned Agent).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerRunTimelinePayload {
+    pub timer_id: String,
+    pub run_id: String,
+}
+
+/// `server.timer.run-timeline` reply.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerRunTimelineResponsePayload {
+    pub success: bool,
+    pub available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable_reason: Option<TimerRunObservabilityUnavailableReason>,
+    #[serde(default)]
+    pub events: Vec<TimerRunEvent>,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_terminal_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<TimerErrorKind>,
+}
+
+/// `agent.timer.run-timeline` request.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentTimerRunTimelinePayload {
+    pub timer_id: String,
+    pub run_id: String,
+}
+
+/// `agent.timer.run-timeline` reply.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentTimerRunTimelineResponsePayload {
+    pub available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable_reason: Option<TimerRunObservabilityUnavailableReason>,
+    #[serde(default)]
+    pub events: Vec<TimerRunEvent>,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_terminal_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// `server.timer.run-log` request (on-demand paginated/tail read relay).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerRunLogPayload {
+    pub timer_id: String,
+    pub run_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor_offset: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_bytes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tail_lines: Option<u32>,
+}
+
+/// `server.timer.run-log` reply.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerRunLogResponsePayload {
+    pub success: bool,
+    pub available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable_reason: Option<TimerRunObservabilityUnavailableReason>,
+    #[serde(default)]
+    pub chunks: Vec<TimerRunLogChunk>,
+    #[serde(default)]
+    pub next_offset: u64,
+    #[serde(default)]
+    pub has_more: bool,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<TimerErrorKind>,
+}
+
+/// `agent.timer.run-log` request.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentTimerRunLogPayload {
+    pub timer_id: String,
+    pub run_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor_offset: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_bytes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tail_lines: Option<u32>,
+}
+
+/// `agent.timer.run-log` reply.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentTimerRunLogResponsePayload {
+    pub available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable_reason: Option<TimerRunObservabilityUnavailableReason>,
+    #[serde(default)]
+    pub chunks: Vec<TimerRunLogChunk>,
+    #[serde(default)]
+    pub next_offset: u64,
+    #[serde(default)]
+    pub has_more: bool,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 // ── Deterministic Validators ────────────────────────────────────────────
 
 /// Canonical Timer ID validator: lowercase ASCII slug matching
@@ -2373,15 +2649,7 @@ fn reject_raw_secrets(value: &Value, path: &str) -> Result<(), TimerValidationEr
             }
         }
         Value::String(s) => {
-            for prefix in [
-                "sk-",
-                "ghp_",
-                "github_pat_",
-                "glpat-",
-                "xoxb-",
-                "xoxp-",
-                "AKIA",
-            ] {
+            for prefix in SECRET_TOKEN_PREFIXES {
                 if s.contains(prefix) {
                     return Err(TimerValidationError::invalid(format!(
                         "raw credential pattern detected in {path}"
@@ -2390,6 +2658,273 @@ fn reject_raw_secrets(value: &Value, path: &str) -> Result<(), TimerValidationEr
             }
         }
         _ => {}
+    }
+    Ok(())
+}
+
+/// Canonical credential token prefixes redacted on write & read and rejected
+/// in sanitized wire contracts (#3809 / #5773).
+pub const SECRET_TOKEN_PREFIXES: &[&str] = &[
+    "sk-",
+    "ghp_",
+    "github_pat_",
+    "glpat-",
+    "xoxb-",
+    "xoxp-",
+    "AKIA",
+];
+
+/// Forbidden metadata/config key names whose values must never be persisted or
+/// surfaced in Timelines, Execution Logs, or Server summaries.
+pub fn is_forbidden_secret_key(key: &str) -> bool {
+    matches!(
+        key.trim().to_ascii_lowercase().as_str(),
+        "password"
+            | "secret"
+            | "api_key"
+            | "apikey"
+            | "access_token"
+            | "auth_token"
+            | "private_key"
+            | "authorization"
+            | "bearer"
+            | "client_secret"
+            | "raw_command"
+            | "shell_command"
+    )
+}
+
+const SECRET_ASSIGNMENT_KEYS: &[&str] = &[
+    "password",
+    "secret",
+    "api_key",
+    "apikey",
+    "access_token",
+    "auth_token",
+    "private_key",
+    "client_secret",
+    "authorization",
+];
+
+/// Redact known credential token prefixes, `Bearer <token>` segments, and
+/// `key=value` / `key: value` secret assignments with `[REDACTED]` (#5773).
+/// Applied on both write and read paths for Agent-local Timelines and Logs as
+/// well as Server-bound 3-line failure summaries.
+pub fn redact_secret_patterns(input: &str) -> String {
+    let mut out = input.to_string();
+
+    // 1. Token prefixes (`sk-...`, `ghp_...`, `AKIA...`, etc.).
+    for prefix in SECRET_TOKEN_PREFIXES {
+        let mut search_from = 0usize;
+        while search_from < out.len() {
+            let Some(rel) = out[search_from..].find(prefix) else {
+                break;
+            };
+            let idx = search_from + rel;
+            let end = out[idx..]
+                .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';' | ')'))
+                .map_or(out.len(), |offset| idx + offset);
+            out.replace_range(idx..end, "[REDACTED]");
+            search_from = idx + "[REDACTED]".len();
+        }
+    }
+
+    // 2. Case-insensitive `Bearer <token>`.
+    out = redact_bearer_tokens(&out);
+
+    // 3. Case-insensitive `secret_key=<value>` / `secret_key: <value>`.
+    for key in SECRET_ASSIGNMENT_KEYS {
+        out = redact_key_assignments(&out, key);
+    }
+
+    out
+}
+
+fn redact_bearer_tokens(input: &str) -> String {
+    let mut result = String::with_capacity(input.len());
+    let mut cursor = 0usize;
+    let lower = input.to_ascii_lowercase();
+    let needle = "bearer ";
+    while cursor < input.len() {
+        let Some(rel) = lower[cursor..].find(needle) else {
+            result.push_str(&input[cursor..]);
+            break;
+        };
+        let match_start = cursor + rel;
+        let is_word_start = match_start == 0
+            || !input[..match_start]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+        let token_start = match_start + needle.len();
+        if !is_word_start || token_start >= input.len() {
+            result.push_str(&input[cursor..token_start]);
+            cursor = token_start;
+            continue;
+        }
+        result.push_str(&input[cursor..token_start]);
+        let trimmed_offset = input[token_start..]
+            .find(|c: char| !c.is_whitespace())
+            .unwrap_or(0);
+        let val_start = token_start + trimmed_offset;
+        result.push_str(&input[token_start..val_start]);
+        let val_end = input[val_start..]
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';'))
+            .map_or(input.len(), |off| val_start + off);
+        if val_end > val_start {
+            result.push_str("[REDACTED]");
+            cursor = val_end;
+        } else {
+            cursor = val_start;
+        }
+    }
+    result
+}
+
+fn redact_key_assignments(input: &str, key: &str) -> String {
+    let mut result = String::with_capacity(input.len());
+    let mut cursor = 0usize;
+    let lower = input.to_ascii_lowercase();
+    while cursor < input.len() {
+        let Some(rel) = lower[cursor..].find(key) else {
+            result.push_str(&input[cursor..]);
+            break;
+        };
+        let match_start = cursor + rel;
+        let after_key = match_start + key.len();
+        let is_word_start = match_start == 0
+            || !input[..match_start]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+        let rest = &input[after_key..];
+        let sep_len = if let Some(after_eq) = rest.strip_prefix('=') {
+            if after_eq.is_empty() {
+                0
+            } else {
+                1
+            }
+        } else if let Some(after_colon) = rest.strip_prefix(':') {
+            if after_colon.starts_with(' ') || !after_colon.is_empty() {
+                1
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+        if !is_word_start || sep_len == 0 {
+            result.push_str(&input[cursor..after_key]);
+            cursor = after_key;
+            continue;
+        }
+        let val_region_start = after_key + sep_len;
+        let ws_len = input[val_region_start..]
+            .find(|c: char| !c.is_whitespace() || c == '\n')
+            .unwrap_or(0);
+        let val_start = val_region_start + ws_len;
+        result.push_str(&input[cursor..val_start]);
+        if input[val_start..].starts_with('\n') || val_start >= input.len() {
+            cursor = val_start;
+            continue;
+        }
+        // Handle quoted value or unquoted token.
+        let val_end = if let Some(q) = input[val_start..]
+            .chars()
+            .next()
+            .filter(|c| *c == '"' || *c == '\'')
+        {
+            let inner = val_start + q.len_utf8();
+            input[inner..]
+                .find(q)
+                .map_or(input.len(), |off| inner + off + q.len_utf8())
+        } else {
+            input[val_start..]
+                .find(|c: char| c.is_whitespace() || matches!(c, ',' | ';'))
+                .map_or(input.len(), |off| val_start + off)
+        };
+        if val_end > val_start {
+            result.push_str("[REDACTED]");
+            cursor = val_end;
+        } else {
+            cursor = val_start;
+        }
+    }
+    result
+}
+
+/// Validate a `server.timer.run-timeline` or `agent.timer.run-timeline` request.
+pub fn validate_timer_run_timeline_payload(
+    timer_id: &str,
+    run_id: &str,
+) -> Result<(), TimerValidationError> {
+    validate_timer_id(timer_id)?;
+    validate_non_empty_bounded(run_id, TIMER_RUN_ID_MAX_CHARS, "run_id")
+}
+
+/// Validate a `server.timer.run-log` or `agent.timer.run-log` request.
+pub fn validate_timer_run_log_payload(
+    timer_id: &str,
+    run_id: &str,
+    limit_bytes: Option<u32>,
+    tail_lines: Option<u32>,
+) -> Result<(), TimerValidationError> {
+    validate_timer_id(timer_id)?;
+    validate_non_empty_bounded(run_id, TIMER_RUN_ID_MAX_CHARS, "run_id")?;
+    if let Some(limit) = limit_bytes {
+        if limit == 0 || limit > TIMER_LOG_MAX_LIMIT_BYTES {
+            return Err(TimerValidationError::invalid(format!(
+                "limit_bytes must be in 1..={TIMER_LOG_MAX_LIMIT_BYTES}"
+            )));
+        }
+    }
+    if let Some(tail) = tail_lines {
+        if tail == 0 || tail > TIMER_LOG_MAX_TAIL_LINES {
+            return Err(TimerValidationError::invalid(format!(
+                "tail_lines must be in 1..={TIMER_LOG_MAX_TAIL_LINES}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Validate a [`TimerRunEvent`] for size, metadata count, forbidden keys, and
+/// raw credential patterns (#5773).
+pub fn validate_timer_run_event(event: &TimerRunEvent) -> Result<(), TimerValidationError> {
+    if event.summary.trim().is_empty() {
+        return Err(TimerValidationError::invalid(
+            "timeline event summary must not be empty",
+        ));
+    }
+    if event.summary.chars().count() > TIMER_TIMELINE_SUMMARY_MAX_CHARS {
+        return Err(TimerValidationError::invalid(format!(
+            "timeline event summary must be at most {TIMER_TIMELINE_SUMMARY_MAX_CHARS} characters"
+        )));
+    }
+    reject_raw_secrets(&Value::String(event.summary.clone()), "event.summary")?;
+    if event.metadata.len() > TIMER_TIMELINE_METADATA_MAX_KEYS {
+        return Err(TimerValidationError::invalid(format!(
+            "timeline event metadata must have at most {TIMER_TIMELINE_METADATA_MAX_KEYS} entries"
+        )));
+    }
+    for entry in &event.metadata {
+        validate_non_empty_bounded(&entry.key, TIMER_EXECUTOR_TYPE_MAX_CHARS, "metadata.key")?;
+        if is_forbidden_secret_key(&entry.key) {
+            return Err(TimerValidationError::invalid(format!(
+                "forbidden secret metadata key `{}` is not permitted in timeline event",
+                entry.key
+            )));
+        }
+        if entry.value.chars().count() > TIMER_TIMELINE_METADATA_VALUE_MAX_CHARS {
+            return Err(TimerValidationError::invalid(format!(
+                "timeline event metadata value for `{}` exceeds {TIMER_TIMELINE_METADATA_VALUE_MAX_CHARS} characters",
+                entry.key
+            )));
+        }
+        reject_raw_secrets(
+            &Value::String(entry.value.clone()),
+            &format!("event.metadata.{}", entry.key),
+        )?;
     }
     Ok(())
 }

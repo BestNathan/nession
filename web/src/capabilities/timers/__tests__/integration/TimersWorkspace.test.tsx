@@ -100,4 +100,78 @@ describe('TimersWorkspace', () => {
     await user.click(screen.getByTestId('timer-form-submit'));
     expect(await screen.findByTestId('timer-form-error')).toHaveTextContent(/Revision conflict/i);
   });
+
+  it('fetches Execution Log strictly on demand, renders Timeline/quiet_terminal/drill-down, and degrades honestly (#5773)', async () => {
+    const user = userEvent.setup();
+    const setPush = vi.fn();
+    const onToolChange = vi.fn();
+    const baseSurface = fixtureTimersSurface('');
+    const seenWires: string[] = [];
+    const wrappedSurface = {
+      ...baseSurface,
+      request: async <T,>(type: string, payload: Record<string, unknown>): Promise<T> => {
+        seenWires.push(type);
+        return baseSurface.request<T>(type, payload); // not-protocol: test spy forwarding wires to fixture surface
+      },
+    };
+    release = timersApi.install(wrappedSurface);
+    render(
+      <TimersWorkspace
+        ctx={{ ...makeCtx('web'), onToolChange }}
+        depth={{ setPush }}
+      />,
+    );
+
+    // 1. Open reclaimed run-9100 -> Timeline loads, Log RPC is NOT called yet.
+    await user.click(await screen.findByTestId('timer-row-timer-01'));
+    await user.click(screen.getByTestId('timer-tab-runs'));
+    await user.click(await screen.findByTestId('timer-run-card-run-9100'));
+
+    expect(await screen.findByTestId('timer-run-timeline-panel')).toBeInTheDocument();
+    expect(screen.getByTestId('timer-run-quiet-terminal-chip')).toHaveTextContent(/quiet_terminal ×3/i);
+    expect(screen.getByTestId('timer-run-view-conversation')).toBeInTheDocument();
+    expect(seenWires).toContain('server.timer.run-timeline');
+    expect(seenWires).not.toContain('server.timer.run-log');
+
+    await user.click(screen.getByTestId('timer-run-view-conversation'));
+    expect(onToolChange).toHaveBeenCalledWith('claude-code');
+
+    // 2. Open Log tab -> fetches server.timer.run-log on demand, shows [REDACTED], filters errors.
+    await user.click(screen.getByTestId('timer-run-tab-log'));
+    expect(await screen.findByTestId('timer-run-log-panel')).toBeInTheDocument();
+    expect(seenWires).toContain('server.timer.run-log');
+    expect(screen.getByTestId('timer-run-log-lines')).toHaveTextContent(/\[REDACTED\]/);
+    await user.selectOptions(screen.getByTestId('timer-run-log-level-filter'), 'error');
+    expect(screen.getByTestId('timer-run-log-lines')).toHaveTextContent(/Transient retry warning/);
+    expect(screen.getByTestId('timer-run-log-lines')).not.toHaveTextContent(/source=native_scheduler/);
+
+    // 3. Open pruned run-9099 -> honest pruned_locally notice.
+    await user.click(screen.getByTestId('timer-run-detail-back'));
+    await user.click(await screen.findByTestId('timer-run-card-run-9099'));
+    expect(await screen.findByTestId('timer-run-timeline-unavailable')).toHaveTextContent(/pruned_locally/i);
+
+    // 4. Open offline timer-02 / run-8201 -> agent_offline notice while 3-line Server summary stays visible.
+    await user.click(screen.getByTestId('timer-run-detail-back'));
+    await user.click(screen.getByTestId('timer-detail-back'));
+    await user.click(await screen.findByTestId('timer-row-timer-02'));
+    await user.click(screen.getByTestId('timer-tab-runs'));
+    await user.click(await screen.findByTestId('timer-run-card-run-8201'));
+    expect(await screen.findByTestId('timer-run-failure-summary')).toHaveTextContent(/provider enter refused/i);
+    expect(await screen.findByTestId('timer-run-timeline-unavailable')).toHaveTextContent(/agent_offline/i);
+    expect(screen.getByTestId('timer-run-open-session')).toBeInTheDocument();
+  });
+
+  it('pushes run_id onto single AppPageHeader depth in App mode (#5773)', async () => {
+    const user = userEvent.setup();
+    const setPush = vi.fn();
+    release = timersApi.install(fixtureTimersSurface(''));
+    render(<TimersWorkspace ctx={makeCtx('app')} depth={{ setPush }} />);
+
+    await user.click(await screen.findByTestId('timer-row-timer-01'));
+    await user.click(screen.getByTestId('timer-tab-runs'));
+    await user.click(await screen.findByTestId('timer-run-card-run-9102'));
+    expect(await screen.findByTestId('timer-run-detail-view')).toBeInTheDocument();
+    expect(screen.queryByTestId('timer-run-detail-back')).toBeNull();
+    expect(setPush).toHaveBeenCalledWith(expect.objectContaining({ title: 'run-9102' }));
+  });
 });

@@ -4900,6 +4900,30 @@ wires: &["server.commands.update"],
         },
         Unit {
             owner: "core",
+            id: "server.image.pull.policy.get",
+            version: 1,
+            wires: &["server.image.pull.policy.get"],
+            decls: vec![
+                decl_of::<nession_protocol::contracts::image::v1::ImagePullPolicyGetPayload>(cfg),
+                decl_of::<nession_protocol::contracts::image::v1::ImagePullPolicyGetResponsePayload>(
+                    cfg,
+                ),
+                decl_of::<nession_protocol::contracts::image::v1::ImagePullPolicySummary>(cfg),
+                decl_of::<nession_protocol::contracts::image::v1::ImagePullErrorKind>(cfg),
+            ],
+            request: Some((
+                "ImagePullPolicyGetCall",
+                nession_protocol::contracts::image::v1::ImagePullPolicyGetPayload::inline,
+                schema_of::<nession_protocol::contracts::image::v1::ImagePullPolicyGetPayload>,
+            )),
+            response: Some((
+                "ImagePullPolicyGetReply",
+                nession_protocol::contracts::image::v1::ImagePullPolicyGetResponsePayload::inline,
+                schema_of::<nession_protocol::contracts::image::v1::ImagePullPolicyGetResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
             id: "agent.terminal.output.applied",
             version: 1,
             wires: &["agent.terminal.output.applied"],
@@ -6657,6 +6681,118 @@ fn timer_units(cfg: &ts_rs::Config) -> Vec<Unit> {
                 "AgentTimerKeepSessionReply",
                 timer::AgentTimerKeepSessionResponsePayload::inline,
                 schema_of::<timer::AgentTimerKeepSessionResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.timer.run-timeline",
+            version: 1,
+            wires: &["server.timer.run-timeline"],
+            decls: {
+                let mut d = common_decls();
+                d.push(decl_of::<timer::TimerRunEventStage>(cfg));
+                d.push(decl_of::<timer::TimerRunEventLevel>(cfg));
+                d.push(decl_of::<timer::TimerRunObservabilityUnavailableReason>(
+                    cfg,
+                ));
+                d.push(decl_of::<timer::TimerRunEventMetadataEntry>(cfg));
+                d.push(decl_of::<timer::TimerRunEvent>(cfg));
+                d.push(decl_of::<timer::TimerRunTimelinePayload>(cfg));
+                d.push(decl_of::<timer::TimerRunTimelineResponsePayload>(cfg));
+                d
+            },
+            request: Some((
+                "TimerRunTimelineCall",
+                timer::TimerRunTimelinePayload::inline,
+                schema_of::<timer::TimerRunTimelinePayload>,
+            )),
+            response: Some((
+                "TimerRunTimelineReply",
+                timer::TimerRunTimelineResponsePayload::inline,
+                schema_of::<timer::TimerRunTimelineResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "agent.timer.run-timeline",
+            version: 1,
+            wires: &["agent.timer.run-timeline"],
+            decls: {
+                let mut d = common_decls();
+                d.push(decl_of::<timer::TimerRunEventStage>(cfg));
+                d.push(decl_of::<timer::TimerRunEventLevel>(cfg));
+                d.push(decl_of::<timer::TimerRunObservabilityUnavailableReason>(
+                    cfg,
+                ));
+                d.push(decl_of::<timer::TimerRunEventMetadataEntry>(cfg));
+                d.push(decl_of::<timer::TimerRunEvent>(cfg));
+                d.push(decl_of::<timer::AgentTimerRunTimelinePayload>(cfg));
+                d.push(decl_of::<timer::AgentTimerRunTimelineResponsePayload>(cfg));
+                d
+            },
+            request: Some((
+                "AgentTimerRunTimelineCall",
+                timer::AgentTimerRunTimelinePayload::inline,
+                schema_of::<timer::AgentTimerRunTimelinePayload>,
+            )),
+            response: Some((
+                "AgentTimerRunTimelineReply",
+                timer::AgentTimerRunTimelineResponsePayload::inline,
+                schema_of::<timer::AgentTimerRunTimelineResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.timer.run-log",
+            version: 1,
+            wires: &["server.timer.run-log"],
+            decls: {
+                let mut d = common_decls();
+                d.push(decl_of::<timer::TimerRunEventLevel>(cfg));
+                d.push(decl_of::<timer::TimerRunObservabilityUnavailableReason>(
+                    cfg,
+                ));
+                d.push(decl_of::<timer::TimerRunLogChunk>(cfg));
+                d.push(decl_of::<timer::TimerRunLogPayload>(cfg));
+                d.push(decl_of::<timer::TimerRunLogResponsePayload>(cfg));
+                d
+            },
+            request: Some((
+                "TimerRunLogCall",
+                timer::TimerRunLogPayload::inline,
+                schema_of::<timer::TimerRunLogPayload>,
+            )),
+            response: Some((
+                "TimerRunLogReply",
+                timer::TimerRunLogResponsePayload::inline,
+                schema_of::<timer::TimerRunLogResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "agent.timer.run-log",
+            version: 1,
+            wires: &["agent.timer.run-log"],
+            decls: {
+                let mut d = common_decls();
+                d.push(decl_of::<timer::TimerRunEventLevel>(cfg));
+                d.push(decl_of::<timer::TimerRunObservabilityUnavailableReason>(
+                    cfg,
+                ));
+                d.push(decl_of::<timer::TimerRunLogChunk>(cfg));
+                d.push(decl_of::<timer::AgentTimerRunLogPayload>(cfg));
+                d.push(decl_of::<timer::AgentTimerRunLogResponsePayload>(cfg));
+                d
+            },
+            request: Some((
+                "AgentTimerRunLogCall",
+                timer::AgentTimerRunLogPayload::inline,
+                schema_of::<timer::AgentTimerRunLogPayload>,
+            )),
+            response: Some((
+                "AgentTimerRunLogReply",
+                timer::AgentTimerRunLogResponsePayload::inline,
+                schema_of::<timer::AgentTimerRunLogResponsePayload>,
             )),
         },
         Unit {

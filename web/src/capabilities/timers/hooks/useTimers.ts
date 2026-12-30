@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   timersApi,
+  type TimerRunLogPayload,
+  type TimerRunLogResponsePayload,
   type TimerRunRecord,
+  type TimerRunTimelineResponsePayload,
   type TimerSummary,
   type WorkerDefinition,
 } from '../TimerPlugin';
@@ -25,6 +28,8 @@ export interface UseTimersResult {
   triggerNow: (timerId: string) => Promise<{ ok: boolean; error?: string; run?: TimerRunRecord }>;
   cancelRun: (timerId: string, runId: string) => Promise<{ ok: boolean; error?: string }>;
   keepSession: (timerId: string, runId: string) => Promise<{ ok: boolean; error?: string }>;
+  loadRunTimeline: (timerId: string, runId: string) => Promise<TimerRunTimelineResponsePayload>;
+  loadRunLog: (payload: TimerRunLogPayload) => Promise<TimerRunLogResponsePayload>;
 }
 
 function useTimerRunActions(
@@ -76,7 +81,15 @@ function useTimerRunActions(
     }
   }, [loadRuns, setMutating]);
 
-  return { triggerNow, cancelRun, keepSession };
+  const loadRunTimeline = useCallback(async (timerId: string, runId: string) => {
+    return timersApi.runTimeline(timerId, runId);
+  }, []);
+
+  const loadRunLog = useCallback(async (payload: TimerRunLogPayload) => {
+    return timersApi.runLog(payload);
+  }, []);
+
+  return { triggerNow, cancelRun, keepSession, loadRunTimeline, loadRunLog };
 }
 
 function useTimerCrudActions(

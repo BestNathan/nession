@@ -15,7 +15,17 @@ export interface ReferenceScope {
   readonly contextRevision: number;
 }
 
-/** UTF-16 half-open span inside one observed logical line. */
+/** Segment of a multi-row stitched span mapped back to one logical line (#5793). */
+export interface ContentSpanSegment {
+  readonly logicalLineId: string;
+  readonly revision: number;
+  readonly startBufferLine: number;
+  readonly endBufferLine: number;
+  readonly start: number;
+  readonly end: number;
+}
+
+/** UTF-16 half-open span inside one observed logical line (or stitched segments). */
 export interface ContentSpan {
   readonly buffer: 'normal' | 'alternate';
   readonly generation: number;
@@ -25,17 +35,24 @@ export interface ContentSpan {
   readonly endBufferLine: number;
   readonly start: number;
   readonly end: number;
+  readonly segments?: readonly ContentSpanSegment[];
 }
 
 export type ReferenceCandidateKind = 'path' | 'url' | 'osc8';
+export type PathConfidence = 'explicit' | 'high' | 'ambiguous';
 
 export interface PathCandidateHints {
   readonly rawPath: string;
   readonly normalizedPath: string;
   readonly line?: number;
   readonly column?: number;
+  readonly endLine?: number;
+  readonly endColumn?: number;
   readonly isAbsolute: boolean;
   readonly isHomePath: boolean;
+  readonly confidence?: PathConfidence;
+  readonly diffPrefix?: 'a' | 'b';
+  readonly sourceKind?: 'path' | 'file-uri' | 'osc8-file';
 }
 
 export interface UrlCandidateHints {
@@ -232,6 +249,7 @@ export interface ReferenceHitResult {
   readonly occurrence: ReferenceOccurrence;
   readonly matches: readonly ReferenceMatch[];
   readonly anchorRect: TerminalClientRect;
+  readonly highlightRects?: readonly TerminalClientRect[];
 }
 
 export function buildScopeKey(scope: ReferenceScope): string {

@@ -28,11 +28,14 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use nession_protocol::contracts::timer::v1::{
-    AgentTimerCancelRunResponsePayload, AgentTimerKeepSessionResponsePayload,
-    AgentTimerRunNowPayload, AgentTimerRunNowResponsePayload, TimerConnectivityMode,
-    TimerDesiredItem, TimerExecutionLease, TimerMissedSlotPolicy, TimerMissingTargetPolicy,
-    TimerOverlapPolicy, TimerPlacementPolicy, TimerRunRecord, TimerRunStatus,
-    TimerSessionCleanupStatus, TimerTriggerSource, TIMER_RUN_ID_PREFIX, TIMER_SUMMARY_MAX_CHARS,
+    redact_secret_patterns, AgentTimerCancelRunResponsePayload,
+    AgentTimerKeepSessionResponsePayload, AgentTimerRunLogPayload, AgentTimerRunLogResponsePayload,
+    AgentTimerRunNowPayload, AgentTimerRunNowResponsePayload, AgentTimerRunTimelineResponsePayload,
+    TimerConnectivityMode, TimerDesiredItem, TimerExecutionLease, TimerMissedSlotPolicy,
+    TimerMissingTargetPolicy, TimerOverlapPolicy, TimerPlacementPolicy, TimerRunEventLevel,
+    TimerRunEventStage, TimerRunRecord, TimerRunStatus, TimerSessionCleanupStatus,
+    TimerTriggerSource, TIMER_FAILURE_SUMMARY_MAX_CONTEXT_LINES, TIMER_RUN_ID_PREFIX,
+    TIMER_SUMMARY_MAX_CHARS,
 };
 use nession_protocol::contracts::worker::prompt_composer::ResolvedWorkContext;
 use serde::{Deserialize, Serialize};
@@ -43,6 +46,7 @@ use super::executor::{
     ExecutorInvocationContext, ExecutorObservation, ExecutorObserveContext, ExecutorRegistry,
     ExecutorSessionMeta, ExecutorStartReceipt, ExecutorValidationContext,
 };
+use super::observability::{build_failure_summary, format_env_keys, TimerRunObservabilityStore};
 use super::trigger::{DurableTriggerQueue, TimerTriggerRecord};
 use super::AgentTimerStore;
 
@@ -134,7 +138,7 @@ pub struct TimerRunManager {
     session_checker: Arc<dyn SessionInstanceChecker>,
     trigger_queue: Option<DurableTriggerQueue>,
     journal_path: Option<PathBuf>,
-    log_dir: Option<PathBuf>,
+    observability: TimerRunObservabilityStore,
     server_connected: AtomicBool,
     inner: Mutex<PersistedJournal>,
 }
@@ -168,6 +172,7 @@ impl TimerRunManager {
         if let Some(dir) = &log_dir {
             let _ = fs::create_dir_all(dir);
         }
+        let observability = TimerRunObservabilityStore::new(log_dir);
         Self {
             agent_id,
             timer_store,
@@ -175,7 +180,7 @@ impl TimerRunManager {
             session_checker,
             trigger_queue,
             journal_path,
-            log_dir,
+            observability,
             server_connected: AtomicBool::new(false),
             inner: Mutex::new(state),
         }
@@ -512,11 +517,54 @@ impl TimerRunManager {
 
         let updated = self.update_run(run_id, |r| {
             r.status = next_status;
-            r.error_reason = sanitize_text(reason.as_deref());
+            r.error_reason = if matches!(
+                next_status,
+                TimerRunStatus::Failed | TimerRunStatus::Blocked
+            ) {
+                let ctx_lines = self
+                    .observability
+                    .recent_context_lines(run_id, TIMER_FAILURE_SUMMARY_MAX_CONTEXT_LINES);
+                build_failure_summary(reason.as_deref().unwrap_or("cancelled"), &ctx_lines)
+            } else {
+                sanitize_text(reason.as_deref())
+            };
             r.possible_external_side_effect = possible_effect;
             r.finished_at_ms = Some(now_ms);
             r.updated_at_ms = now_ms;
         });
+        let level = if next_status == TimerRunStatus::Cancelled {
+            TimerRunEventLevel::Info
+        } else {
+            TimerRunEventLevel::Warn
+        };
+        let outcome_str = if next_status == TimerRunStatus::Cancelled {
+            "stopped"
+        } else {
+            "ambiguous"
+        };
+        let msg = format!(
+            "User cancel outcome={outcome_str}: {}",
+            reason.as_deref().unwrap_or("none")
+        );
+        self.observability.record_event(
+            run_id,
+            now_ms,
+            TimerRunEventStage::UserAction,
+            level,
+            &msg,
+            vec![
+                ("action", "cancel".into()),
+                ("outcome", outcome_str.into()),
+                ("status", next_status.as_str().into()),
+            ],
+        );
+        let _ = self.observability.append_log(
+            run_id,
+            now_ms,
+            TimerRunEventStage::UserAction,
+            level,
+            &msg,
+        );
 
         AgentTimerCancelRunResponsePayload {
             accepted: updated.is_some(),
@@ -564,28 +612,107 @@ impl TimerRunManager {
             .await;
 
         match obs {
-            Ok(ExecutorObservation::Running { session_meta }) => self.update_run(run_id, |r| {
-                r.status = TimerRunStatus::Running;
-                apply_session_meta(r, session_meta.as_ref());
-                r.attention_reason = None;
-                r.updated_at_ms = now_ms;
-            }),
+            Ok(ExecutorObservation::Running { session_meta }) => {
+                if let Some(ticks) = session_meta
+                    .as_ref()
+                    .map(|m| m.quiet_terminal_ticks)
+                    .filter(|t| *t > 0)
+                {
+                    self.observability
+                        .record_quiet_terminal(run_id, now_ms, ticks);
+                    let _ = self.observability.append_log(
+                        run_id,
+                        now_ms,
+                        TimerRunEventStage::EventObserved,
+                        TimerRunEventLevel::Warn,
+                        &format!("Quiet terminal observed (ticks={ticks}); keeping status=running"),
+                    );
+                }
+                self.update_run(run_id, |r| {
+                    r.status = TimerRunStatus::Running;
+                    apply_session_meta(r, session_meta.as_ref());
+                    r.attention_reason = None;
+                    r.updated_at_ms = now_ms;
+                })
+            }
             Ok(ExecutorObservation::WaitingAttention {
                 reason,
                 session_meta,
-            }) => self.update_run(run_id, |r| {
-                r.status = TimerRunStatus::WaitingAttention;
-                apply_session_meta(r, session_meta.as_ref());
-                r.attention_reason = sanitize_text(Some(&reason));
-                r.updated_at_ms = now_ms;
-            }),
+            }) => {
+                if let Some(ticks) = session_meta
+                    .as_ref()
+                    .map(|m| m.quiet_terminal_ticks)
+                    .filter(|t| *t > 0)
+                {
+                    self.observability
+                        .record_quiet_terminal(run_id, now_ms, ticks);
+                }
+                let msg = format!("Waiting attention (#5581): {reason}");
+                self.observability.record_event(
+                    run_id,
+                    now_ms,
+                    TimerRunEventStage::EventObserved,
+                    TimerRunEventLevel::Warn,
+                    &msg,
+                    vec![("transition", "waiting_attention".into())],
+                );
+                let _ = self.observability.append_log(
+                    run_id,
+                    now_ms,
+                    TimerRunEventStage::EventObserved,
+                    TimerRunEventLevel::Warn,
+                    &msg,
+                );
+                self.update_run(run_id, |r| {
+                    r.status = TimerRunStatus::WaitingAttention;
+                    apply_session_meta(r, session_meta.as_ref());
+                    r.attention_reason = sanitize_text(Some(&reason));
+                    r.updated_at_ms = now_ms;
+                })
+            }
             Ok(ExecutorObservation::Completed {
                 result_ref,
                 result_summary,
                 raw_log,
                 session_meta,
             }) => {
+                if let Some(ticks) = session_meta
+                    .as_ref()
+                    .map(|m| m.quiet_terminal_ticks)
+                    .filter(|t| *t > 0)
+                {
+                    self.observability
+                        .record_quiet_terminal(run_id, now_ms, ticks);
+                }
                 let retained = self.write_local_log(run_id, raw_log.as_deref());
+                let comp_msg = format!(
+                    "Execution completed (#5581){}",
+                    result_summary
+                        .as_deref()
+                        .map(|s| format!(": {s}"))
+                        .unwrap_or_default()
+                );
+                self.observability.record_event(
+                    run_id,
+                    now_ms,
+                    TimerRunEventStage::EventObserved,
+                    TimerRunEventLevel::Info,
+                    &comp_msg,
+                    vec![
+                        ("transition", "completed".into()),
+                        (
+                            "result_ref",
+                            result_ref.clone().unwrap_or_else(|| "none".into()),
+                        ),
+                    ],
+                );
+                let _ = self.observability.append_log(
+                    run_id,
+                    now_ms,
+                    TimerRunEventStage::EventObserved,
+                    TimerRunEventLevel::Info,
+                    &comp_msg,
+                );
                 // Re-read keep_session right before finalize to avoid racing an
                 // atomic keep_session call that landed during observe() (#5771).
                 let keep_flag = self
@@ -606,6 +733,26 @@ impl TimerRunManager {
                     })
                     .await
                     .unwrap_or_default();
+                let fin_label =
+                    format_cleanup_decision(fin.cleanup_status, fin.cleanup_note.as_deref());
+                self.observability.record_event(
+                    run_id,
+                    now_ms,
+                    TimerRunEventStage::Finalized,
+                    TimerRunEventLevel::Info,
+                    &format!("Finalized (completed) · cleanup: {fin_label}"),
+                    vec![
+                        ("status", "completed".into()),
+                        ("cleanup", fin_label.clone()),
+                    ],
+                );
+                let _ = self.observability.append_log(
+                    run_id,
+                    now_ms,
+                    TimerRunEventStage::Finalized,
+                    TimerRunEventLevel::Info,
+                    &format!("Finalized completed cleanup={fin_label}"),
+                );
                 self.update_run(run_id, |r| {
                     r.status = TimerRunStatus::Completed;
                     r.result_ref = sanitize_text(final_ref.as_deref());
@@ -625,7 +772,31 @@ impl TimerRunManager {
                 raw_log,
                 session_meta,
             }) => {
+                if let Some(ticks) = session_meta
+                    .as_ref()
+                    .map(|m| m.quiet_terminal_ticks)
+                    .filter(|t| *t > 0)
+                {
+                    self.observability
+                        .record_quiet_terminal(run_id, now_ms, ticks);
+                }
                 let retained = self.write_local_log(run_id, raw_log.as_deref());
+                let fail_msg = format!("Execution failed (#5581): {reason}");
+                self.observability.record_event(
+                    run_id,
+                    now_ms,
+                    TimerRunEventStage::EventObserved,
+                    TimerRunEventLevel::Error,
+                    &fail_msg,
+                    vec![("transition", "failed".into())],
+                );
+                let _ = self.observability.append_log(
+                    run_id,
+                    now_ms,
+                    TimerRunEventStage::EventObserved,
+                    TimerRunEventLevel::Error,
+                    &fail_msg,
+                );
                 let fin = handler
                     .finalize(&ExecutorFinalizeContext {
                         run_id: existing.run_id.clone(),
@@ -637,9 +808,30 @@ impl TimerRunManager {
                     })
                     .await
                     .unwrap_or_default();
+                let fin_label =
+                    format_cleanup_decision(fin.cleanup_status, fin.cleanup_note.as_deref());
+                self.observability.record_event(
+                    run_id,
+                    now_ms,
+                    TimerRunEventStage::Finalized,
+                    TimerRunEventLevel::Warn,
+                    &format!("Finalized (failed) · cleanup: {fin_label}"),
+                    vec![("status", "failed".into()), ("cleanup", fin_label.clone())],
+                );
+                let _ = self.observability.append_log(
+                    run_id,
+                    now_ms,
+                    TimerRunEventStage::Finalized,
+                    TimerRunEventLevel::Warn,
+                    &format!("Finalized failed cleanup={fin_label}"),
+                );
+                let ctx_lines = self
+                    .observability
+                    .recent_context_lines(run_id, TIMER_FAILURE_SUMMARY_MAX_CONTEXT_LINES);
+                let summary = build_failure_summary(&reason, &ctx_lines);
                 self.update_run(run_id, |r| {
                     r.status = TimerRunStatus::Failed;
-                    r.error_reason = sanitize_text(Some(&reason));
+                    r.error_reason = summary;
                     r.local_log_retained = r.local_log_retained || retained;
                     apply_session_meta(r, session_meta.as_ref());
                     if let Some(cs) = fin.cleanup_status {
@@ -652,21 +844,57 @@ impl TimerRunManager {
             Ok(ExecutorObservation::Unknown {
                 reason,
                 session_meta,
-            }) => self.update_run(run_id, |r| {
-                r.status = TimerRunStatus::Unknown;
-                r.error_reason = sanitize_text(Some(&reason));
-                r.possible_external_side_effect = true;
-                apply_session_meta(r, session_meta.as_ref());
-                r.finished_at_ms = Some(now_ms);
-                r.updated_at_ms = now_ms;
-            }),
-            Err(err) => self.update_run(run_id, |r| {
-                r.status = TimerRunStatus::Unknown;
-                r.error_reason = sanitize_text(Some(&err.message));
-                r.possible_external_side_effect = true;
-                r.finished_at_ms = Some(now_ms);
-                r.updated_at_ms = now_ms;
-            }),
+            }) => {
+                let msg = format!("Observation returned unknown state: {reason}");
+                self.observability.record_event(
+                    run_id,
+                    now_ms,
+                    TimerRunEventStage::EventObserved,
+                    TimerRunEventLevel::Warn,
+                    &msg,
+                    vec![("transition", "unknown".into())],
+                );
+                let _ = self.observability.append_log(
+                    run_id,
+                    now_ms,
+                    TimerRunEventStage::EventObserved,
+                    TimerRunEventLevel::Warn,
+                    &msg,
+                );
+                self.update_run(run_id, |r| {
+                    r.status = TimerRunStatus::Unknown;
+                    r.error_reason = sanitize_text(Some(&reason));
+                    r.possible_external_side_effect = true;
+                    apply_session_meta(r, session_meta.as_ref());
+                    r.finished_at_ms = Some(now_ms);
+                    r.updated_at_ms = now_ms;
+                })
+            }
+            Err(err) => {
+                let msg = format!("Observation error: {}", err.message);
+                self.observability.record_event(
+                    run_id,
+                    now_ms,
+                    TimerRunEventStage::EventObserved,
+                    TimerRunEventLevel::Error,
+                    &msg,
+                    vec![("transition", "error".into())],
+                );
+                let _ = self.observability.append_log(
+                    run_id,
+                    now_ms,
+                    TimerRunEventStage::EventObserved,
+                    TimerRunEventLevel::Error,
+                    &msg,
+                );
+                self.update_run(run_id, |r| {
+                    r.status = TimerRunStatus::Unknown;
+                    r.error_reason = sanitize_text(Some(&err.message));
+                    r.possible_external_side_effect = true;
+                    r.finished_at_ms = Some(now_ms);
+                    r.updated_at_ms = now_ms;
+                })
+            }
         }
     }
 
@@ -717,6 +945,24 @@ impl TimerRunManager {
         {
             let _ = handler.on_keep_session(run_id).await;
         }
+        self.observability.record_event(
+            run_id,
+            now_ms,
+            TimerRunEventStage::UserAction,
+            TimerRunEventLevel::Info,
+            "User invoked keep_session; detached managed Session and fenced reclaim",
+            vec![
+                ("action", "keep_session".into()),
+                ("cleanup", "detached_keep_session".into()),
+            ],
+        );
+        let _ = self.observability.append_log(
+            run_id,
+            now_ms,
+            TimerRunEventStage::UserAction,
+            TimerRunEventLevel::Info,
+            "keep_session set atomically; auto-reclaim fenced",
+        );
 
         AgentTimerKeepSessionResponsePayload {
             accepted: updated.is_some(),
@@ -754,13 +1000,31 @@ impl TimerRunManager {
 
     /// Local-only diagnostic raw log path for a run (never sent raw to Server).
     pub fn local_log_path(&self, run_id: &str) -> Option<PathBuf> {
-        let dir = self.log_dir.as_ref()?;
-        let path = dir.join(format!("{run_id}.log"));
-        if path.exists() {
-            Some(path)
-        } else {
-            None
-        }
+        self.observability.log_path(run_id)
+    }
+
+    /// Read Agent-local Execution Timeline (`0600`, read-time redacted, #5773).
+    pub fn run_timeline(
+        &self,
+        timer_id: &str,
+        run_id: &str,
+    ) -> AgentTimerRunTimelineResponsePayload {
+        let known = self
+            .inner
+            .lock()
+            .ok()
+            .is_some_and(|g| g.runs.get(run_id).is_some_and(|r| r.timer_id == timer_id));
+        self.observability.read_timeline(run_id, known)
+    }
+
+    /// Read Agent-local Execution Log (`0600`, read-time redacted, paginated/tail, #5773).
+    pub fn run_log(&self, payload: &AgentTimerRunLogPayload) -> AgentTimerRunLogResponsePayload {
+        let known = self.inner.lock().ok().is_some_and(|g| {
+            g.runs
+                .get(&payload.run_id)
+                .is_some_and(|r| r.timer_id == payload.timer_id)
+        });
+        self.observability.read_log(payload, known)
     }
 
     /// Inspect a single durable run record from the Agent journal.
@@ -870,12 +1134,49 @@ impl TimerRunManager {
                     existing.submission_receipt.is_some(),
                 ),
             };
+            let outcome_label = if next_status == TimerRunStatus::Failed {
+                "stopped"
+            } else {
+                "ambiguous"
+            };
+            let timeout_msg =
+                format!("Timeout triggered after {timeout_secs}s ({outcome_label}): {reason}");
+            self.observability.record_event(
+                &existing.run_id,
+                now_ms,
+                TimerRunEventStage::TimeoutTriggered,
+                if next_status == TimerRunStatus::Failed {
+                    TimerRunEventLevel::Error
+                } else {
+                    TimerRunEventLevel::Warn
+                },
+                &timeout_msg,
+                vec![
+                    ("timeout_seconds", timeout_secs.to_string()),
+                    ("outcome", outcome_label.into()),
+                ],
+            );
+            let _ = self.observability.append_log(
+                &existing.run_id,
+                now_ms,
+                TimerRunEventStage::TimeoutTriggered,
+                TimerRunEventLevel::Error,
+                &timeout_msg,
+            );
+            let ctx_lines = self
+                .observability
+                .recent_context_lines(&existing.run_id, TIMER_FAILURE_SUMMARY_MAX_CONTEXT_LINES);
+            let summary = if next_status == TimerRunStatus::Failed {
+                build_failure_summary(&reason, &ctx_lines)
+            } else {
+                sanitize_text(Some(&reason))
+            };
             if let Some(rec) = self.update_run(&existing.run_id, |r| {
                 if r.status.is_terminal() {
                     return;
                 }
                 r.status = next_status;
-                r.error_reason = sanitize_text(Some(&reason));
+                r.error_reason = summary;
                 r.possible_external_side_effect = possible_effect;
                 r.exactly_once_guaranteed = false;
                 r.finished_at_ms = Some(now_ms);
@@ -1292,6 +1593,65 @@ impl TimerRunManager {
         if let Some(existing) = self.insert_run_if_absent(initial.clone()) {
             return existing;
         }
+        let lag_ms = now_ms.saturating_sub(trigger.planned_slot_ms).max(0);
+        self.observability.record_event(
+            &run_id,
+            now_ms,
+            TimerRunEventStage::TriggerReceived,
+            TimerRunEventLevel::Info,
+            &format!("Triggered by {} (lag_ms={lag_ms}ms)", source.as_str()),
+            vec![
+                ("trigger_source", source.as_str().into()),
+                ("planned_slot_ms", trigger.planned_slot_ms.to_string()),
+                ("lag_ms", lag_ms.to_string()),
+            ],
+        );
+        let _ = self.observability.append_log(
+            &run_id,
+            now_ms,
+            TimerRunEventStage::TriggerReceived,
+            TimerRunEventLevel::Info,
+            &format!(
+                "source={} planned_slot_ms={} lag_ms={lag_ms}ms",
+                source.as_str(),
+                trigger.planned_slot_ms
+            ),
+        );
+        let conn_label = match &def.execution_policy.connectivity_mode {
+            TimerConnectivityMode::OnlineRequired => "online_required",
+            TimerConnectivityMode::OfflineAllowed { .. } => "offline_allowed",
+        };
+        let overlap_label = match &def.execution_policy.overlap {
+            TimerOverlapPolicy::Skip => "skip",
+            TimerOverlapPolicy::Queue { .. } => "queue",
+            TimerOverlapPolicy::BoundedCatchUp { .. } => "bounded_catch_up",
+        };
+        self.observability.record_event(
+            &run_id,
+            now_ms,
+            TimerRunEventStage::PolicyChecked,
+            TimerRunEventLevel::Info,
+            &format!(
+                "Epoch {} valid · {conn_label} lease OK · overlap allowed ({overlap_label})",
+                desired.epoch
+            ),
+            vec![
+                ("epoch", desired.epoch.to_string()),
+                ("connectivity", conn_label.into()),
+                ("overlap", "allowed".into()),
+                ("overlap_policy", overlap_label.into()),
+            ],
+        );
+        let _ = self.observability.append_log(
+            &run_id,
+            now_ms,
+            TimerRunEventStage::PolicyChecked,
+            TimerRunEventLevel::Info,
+            &format!(
+                "epoch={} connectivity={conn_label} overlap=allowed policy={overlap_label}",
+                desired.epoch
+            ),
+        );
 
         self.execute_run_record(
             &run_id,
@@ -1400,28 +1760,91 @@ impl TimerRunManager {
             resolved_work_context,
         };
 
-        if let Err(err) = handler.prepare(&inv_ctx).await {
-            let local_log = self.write_local_log(run_id, err.raw_log.as_deref());
-            let end_ms = chrono::Utc::now().timestamp_millis();
-            return self
-                .update_run(run_id, |r| {
-                    r.status = if err.blocking {
-                        TimerRunStatus::Blocked
-                    } else {
-                        TimerRunStatus::Failed
-                    };
-                    r.error_reason = sanitize_text(Some(&err.message));
-                    r.possible_external_side_effect = err.possible_external_side_effect;
-                    r.local_log_retained = local_log;
-                    r.finished_at_ms = Some(end_ms);
-                    r.updated_at_ms = end_ms;
-                })
-                .unwrap_or(fallback_run);
-        }
+        let prep_receipt = match handler.prepare(&inv_ctx).await {
+            Ok(receipt) => receipt,
+            Err(err) => {
+                let prep_ts = chrono::Utc::now().timestamp_millis();
+                let local_log = self.write_local_log(run_id, err.raw_log.as_deref());
+                let _ = self.observability.append_log(
+                    run_id,
+                    prep_ts,
+                    TimerRunEventStage::Prepared,
+                    TimerRunEventLevel::Error,
+                    &format!("prepare failed: {}", err.message),
+                );
+                self.observability.record_event(
+                    run_id,
+                    prep_ts,
+                    TimerRunEventStage::Prepared,
+                    TimerRunEventLevel::Error,
+                    &format!("Prepare failed: {}", err.message),
+                    vec![(
+                        "status",
+                        if err.blocking { "blocked" } else { "failed" }.into(),
+                    )],
+                );
+                let ctx_lines = self
+                    .observability
+                    .recent_context_lines(run_id, TIMER_FAILURE_SUMMARY_MAX_CONTEXT_LINES);
+                let summary = build_failure_summary(&err.message, &ctx_lines);
+                return self
+                    .update_run(run_id, |r| {
+                        r.status = if err.blocking {
+                            TimerRunStatus::Blocked
+                        } else {
+                            TimerRunStatus::Failed
+                        };
+                        r.error_reason = summary;
+                        r.possible_external_side_effect = err.possible_external_side_effect;
+                        r.local_log_retained = local_log;
+                        r.finished_at_ms = Some(prep_ts);
+                        r.updated_at_ms = prep_ts;
+                    })
+                    .unwrap_or(fallback_run);
+            }
+        };
+
+        let prep_ts = chrono::Utc::now().timestamp_millis();
+        let env_keys_str = format_env_keys(&prep_receipt.env_keys);
+        let work_ref_str = prep_receipt
+            .work_ref_status
+            .clone()
+            .unwrap_or_else(|| "none".into());
+        let prep_summary = prep_receipt.detail.clone().unwrap_or_else(|| {
+            format!(
+                "Prepared {} v{} (env_keys={env_keys_str}, work_ref={work_ref_str})",
+                def.executor.executor_type, def.executor.executor_version
+            )
+        });
+        self.observability.record_event(
+            run_id,
+            prep_ts,
+            TimerRunEventStage::Prepared,
+            TimerRunEventLevel::Info,
+            &prep_summary,
+            vec![
+                (
+                    "executor",
+                    format!(
+                        "{}@v{}",
+                        def.executor.executor_type, def.executor.executor_version
+                    ),
+                ),
+                ("env_keys", env_keys_str.clone()),
+                ("work_ref_status", work_ref_str.clone()),
+            ],
+        );
+        let _ = self.observability.append_log(
+            run_id,
+            prep_ts,
+            TimerRunEventStage::Prepared,
+            TimerRunEventLevel::Info,
+            &format!("{prep_summary} env_keys={env_keys_str} work_ref={work_ref_str}"),
+        );
 
         let _ = self.update_run(run_id, |r| {
             r.status = TimerRunStatus::Starting;
-            r.updated_at_ms = chrono::Utc::now().timestamp_millis();
+            r.updated_at_ms = prep_ts;
         });
 
         let timeout = Duration::from_secs(def.execution_policy.timeout_seconds.max(1));
@@ -1437,6 +1860,13 @@ impl TimerRunManager {
                 session_meta,
             })) => {
                 let retained = self.write_local_log(run_id, raw_log.as_deref());
+                record_session_and_submit_events(
+                    &self.observability,
+                    run_id,
+                    end_ms,
+                    &submission_receipt,
+                    session_meta.as_ref(),
+                );
                 let keep_flag = session_meta
                     .as_ref()
                     .and_then(|m| m.keep_session)
@@ -1452,6 +1882,26 @@ impl TimerRunManager {
                     })
                     .await
                     .unwrap_or_default();
+                let fin_label =
+                    format_cleanup_decision(fin.cleanup_status, fin.cleanup_note.as_deref());
+                self.observability.record_event(
+                    run_id,
+                    end_ms,
+                    TimerRunEventStage::Finalized,
+                    TimerRunEventLevel::Info,
+                    &format!("Finalized (completed) · cleanup: {fin_label}"),
+                    vec![
+                        ("status", "completed".into()),
+                        ("cleanup", fin_label.clone()),
+                    ],
+                );
+                let _ = self.observability.append_log(
+                    run_id,
+                    end_ms,
+                    TimerRunEventStage::Finalized,
+                    TimerRunEventLevel::Info,
+                    &format!("Finalized completed cleanup={fin_label}"),
+                );
                 self.update_run(run_id, |r| {
                     r.submission_receipt = Some(submission_receipt);
                     r.result_ref = sanitize_text(result_ref.as_deref());
@@ -1471,15 +1921,23 @@ impl TimerRunManager {
                 submission_receipt,
                 external_ref,
                 session_meta,
-            })) => self
-                .update_run(run_id, |r| {
+            })) => {
+                record_session_and_submit_events(
+                    &self.observability,
+                    run_id,
+                    end_ms,
+                    &submission_receipt,
+                    session_meta.as_ref(),
+                );
+                self.update_run(run_id, |r| {
                     r.submission_receipt = Some(submission_receipt);
                     r.result_ref = sanitize_text(external_ref.as_deref());
                     apply_session_meta(r, session_meta.as_ref());
                     r.status = TimerRunStatus::Running;
                     r.updated_at_ms = end_ms;
                 })
-                .unwrap_or(fallback_run),
+                .unwrap_or(fallback_run)
+            }
             Ok(Err(err)) => {
                 let retained = self.write_local_log(run_id, err.raw_log.as_deref());
                 let status = if err.possible_external_side_effect {
@@ -1489,9 +1947,33 @@ impl TimerRunManager {
                 } else {
                     TimerRunStatus::Failed
                 };
+                let _ = self.observability.append_log(
+                    run_id,
+                    end_ms,
+                    TimerRunEventStage::SessionReady,
+                    TimerRunEventLevel::Error,
+                    &format!("start failed ({}): {}", status.as_str(), err.message),
+                );
+                self.observability.record_event(
+                    run_id,
+                    end_ms,
+                    TimerRunEventStage::SessionReady,
+                    TimerRunEventLevel::Error,
+                    &format!("Execution start failed: {}", err.message),
+                    vec![("status", status.as_str().into())],
+                );
+                let ctx_lines = self
+                    .observability
+                    .recent_context_lines(run_id, TIMER_FAILURE_SUMMARY_MAX_CONTEXT_LINES);
+                let summary = if matches!(status, TimerRunStatus::Failed | TimerRunStatus::Blocked)
+                {
+                    build_failure_summary(&err.message, &ctx_lines)
+                } else {
+                    sanitize_text(Some(&err.message))
+                };
                 self.update_run(run_id, |r| {
                     r.status = status;
-                    r.error_reason = sanitize_text(Some(&err.message));
+                    r.error_reason = summary;
                     r.possible_external_side_effect = err.possible_external_side_effect;
                     r.local_log_retained = retained;
                     r.finished_at_ms = Some(end_ms);
@@ -1533,9 +2015,43 @@ impl TimerRunManager {
                         true,
                     ),
                 };
+                let outcome_label = if status == TimerRunStatus::Failed {
+                    "stopped"
+                } else {
+                    "ambiguous"
+                };
+                self.observability.record_event(
+                    run_id,
+                    end_ms,
+                    TimerRunEventStage::TimeoutTriggered,
+                    TimerRunEventLevel::Error,
+                    &format!("Timeout during start ({outcome_label}): {reason}"),
+                    vec![
+                        (
+                            "timeout_seconds",
+                            def.execution_policy.timeout_seconds.to_string(),
+                        ),
+                        ("outcome", outcome_label.into()),
+                    ],
+                );
+                let _ = self.observability.append_log(
+                    run_id,
+                    end_ms,
+                    TimerRunEventStage::TimeoutTriggered,
+                    TimerRunEventLevel::Error,
+                    &format!("start timeout outcome={outcome_label}: {reason}"),
+                );
+                let ctx_lines = self
+                    .observability
+                    .recent_context_lines(run_id, TIMER_FAILURE_SUMMARY_MAX_CONTEXT_LINES);
+                let summary = if status == TimerRunStatus::Failed {
+                    build_failure_summary(&reason, &ctx_lines)
+                } else {
+                    sanitize_text(Some(&reason))
+                };
                 self.update_run(run_id, |r| {
                     r.status = status;
-                    r.error_reason = sanitize_text(Some(&reason));
+                    r.error_reason = summary;
                     r.possible_external_side_effect = possible_effect;
                     r.finished_at_ms = Some(end_ms);
                     r.updated_at_ms = end_ms;
@@ -1606,6 +2122,39 @@ impl TimerRunManager {
         if let Some(existing) = self.insert_run_if_absent(run.clone()) {
             return existing;
         }
+        let lag_ms = now_ms.saturating_sub(trigger.planned_slot_ms).max(0);
+        self.observability.record_event(
+            &run.run_id,
+            now_ms,
+            TimerRunEventStage::TriggerReceived,
+            TimerRunEventLevel::Info,
+            &format!("Triggered by {} (lag_ms={lag_ms}ms)", source.as_str()),
+            vec![
+                ("trigger_source", source.as_str().into()),
+                ("planned_slot_ms", trigger.planned_slot_ms.to_string()),
+                ("lag_ms", lag_ms.to_string()),
+            ],
+        );
+        let level = if matches!(status, TimerRunStatus::Failed | TimerRunStatus::Blocked) {
+            TimerRunEventLevel::Error
+        } else {
+            TimerRunEventLevel::Warn
+        };
+        let _ = self.observability.append_log(
+            &run.run_id,
+            now_ms,
+            TimerRunEventStage::PolicyChecked,
+            level,
+            &format!("{}: {reason}", status.as_str()),
+        );
+        self.observability.record_event(
+            &run.run_id,
+            now_ms,
+            TimerRunEventStage::PolicyChecked,
+            level,
+            &format!("Short-circuited ({}): {reason}", status.as_str()),
+            vec![("status", status.as_str().into())],
+        );
         run
     }
 
@@ -1625,6 +2174,28 @@ impl TimerRunManager {
         guard.runs.insert(id.clone(), run);
         guard.pending_reports.insert(id);
         prune_journal_locked(&mut guard);
+        let active_ids: BTreeSet<String> = guard
+            .runs
+            .iter()
+            .filter(|(_, r)| r.status.is_active())
+            .map(|(id, _)| id.clone())
+            .collect();
+        let terminal: Vec<(String, i64)> = guard
+            .runs
+            .iter()
+            .filter(|(_, r)| r.status.is_terminal())
+            .map(|(id, r)| (id.clone(), r.finished_at_ms.unwrap_or(r.updated_at_ms)))
+            .collect();
+        let pruned_ids = self.observability.prune_runs(
+            &active_ids,
+            &terminal,
+            chrono::Utc::now().timestamp_millis(),
+        );
+        for pruned_id in pruned_ids {
+            if let Some(r) = guard.runs.get_mut(&pruned_id) {
+                r.local_log_retained = false;
+            }
+        }
         self.persist_locked(&guard);
         None
     }
@@ -1643,27 +2214,16 @@ impl TimerRunManager {
     }
 
     fn write_local_log(&self, run_id: &str, raw_log: Option<&str>) -> bool {
-        let (Some(dir), Some(content)) = (&self.log_dir, raw_log) else {
+        let Some(content) = raw_log else {
             return false;
         };
-        if fs::create_dir_all(dir).is_err() {
-            return false;
-        }
-        let path = dir.join(format!("{run_id}.log"));
-        let Ok(mut file) = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&path)
-        else {
-            return false;
-        };
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
-        }
-        file.write_all(content.as_bytes()).is_ok()
+        self.observability.append_raw_log_lines(
+            run_id,
+            chrono::Utc::now().timestamp_millis(),
+            TimerRunEventStage::EventObserved,
+            TimerRunEventLevel::Info,
+            content,
+        )
     }
 
     fn persist_locked(&self, state: &PersistedJournal) {
@@ -1773,30 +2333,102 @@ fn validate_lease_match(
     Ok(())
 }
 
+fn format_cleanup_decision(
+    status: Option<TimerSessionCleanupStatus>,
+    note: Option<&str>,
+) -> String {
+    match (status, note) {
+        (Some(st), Some(n)) if !n.trim().is_empty() => format!("{}({n})", st.as_str()),
+        (Some(st), _) => st.as_str().to_string(),
+        (None, Some(n)) => n.to_string(),
+        (None, None) => "not_applicable".into(),
+    }
+}
+
+fn record_session_and_submit_events(
+    obs: &TimerRunObservabilityStore,
+    run_id: &str,
+    ts_ms: i64,
+    submission_receipt: &str,
+    session_meta: Option<&ExecutorSessionMeta>,
+) {
+    let mut sess_meta = Vec::new();
+    if let Some(m) = session_meta {
+        if let Some(s) = &m.session_name {
+            sess_meta.push(("session_name", s.clone()));
+        }
+        if let Some(i) = &m.session_instance_id {
+            sess_meta.push(("instance_id", i.clone()));
+        }
+        if let Some(rt) = &m.runtime_instance_id {
+            sess_meta.push(("runtime_instance_id", rt.clone()));
+        }
+        if let Some(cwd) = &m.working_dir {
+            sess_meta.push(("working_dir", cwd.clone()));
+        }
+        if let Some(sb) = &m.sandbox_profile {
+            sess_meta.push(("sandbox_profile", sb.clone()));
+        }
+    }
+    let sess_summary = match session_meta.and_then(|m| m.session_name.as_deref()) {
+        Some(name) => format!("Session `{name}` verified and ready"),
+        None => "Executor ready without managed Session".into(),
+    };
+    obs.record_event(
+        run_id,
+        ts_ms,
+        TimerRunEventStage::SessionReady,
+        TimerRunEventLevel::Info,
+        &sess_summary,
+        sess_meta,
+    );
+    let _ = obs.append_log(
+        run_id,
+        ts_ms,
+        TimerRunEventStage::SessionReady,
+        TimerRunEventLevel::Info,
+        &sess_summary,
+    );
+
+    let mut sub_meta = vec![("submission_receipt", submission_receipt.to_string())];
+    if let Some(m) = session_meta {
+        if let Some(turn) = &m.native_turn_ref {
+            sub_meta.push(("native_turn_ref", turn.clone()));
+        }
+        if let Some(conv) = &m.conversation_id {
+            sub_meta.push(("conversation_id", conv.clone()));
+        }
+        if let Some(wb) = &m.work_binding_status {
+            sub_meta.push(("work_binding_status", wb.clone()));
+        }
+    }
+    let sub_summary = format!("Prompt submitted (receipt={submission_receipt})");
+    obs.record_event(
+        run_id,
+        ts_ms,
+        TimerRunEventStage::PromptSubmitted,
+        TimerRunEventLevel::Info,
+        &sub_summary,
+        sub_meta,
+    );
+    let _ = obs.append_log(
+        run_id,
+        ts_ms,
+        TimerRunEventStage::PromptSubmitted,
+        TimerRunEventLevel::Info,
+        &sub_summary,
+    );
+}
+
 /// Sanitize summaries/error strings before persistence/wire projection: strip
-/// known credential prefixes and enforce length bounds.
+/// known credential patterns via canonical [`redact_secret_patterns`] and
+/// enforce [`TIMER_SUMMARY_MAX_CHARS`].
 pub fn sanitize_text(input: Option<&str>) -> Option<String> {
     let raw = input?.trim();
     if raw.is_empty() {
         return None;
     }
-    let mut sanitized = raw.to_string();
-    for prefix in [
-        "sk-",
-        "ghp_",
-        "github_pat_",
-        "glpat-",
-        "xoxb-",
-        "xoxp-",
-        "AKIA",
-    ] {
-        while let Some(idx) = sanitized.find(prefix) {
-            let end = sanitized[idx..]
-                .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';'))
-                .map_or(sanitized.len(), |offset| idx + offset);
-            sanitized.replace_range(idx..end, "[REDACTED]");
-        }
-    }
+    let mut sanitized = redact_secret_patterns(raw);
     if sanitized.chars().count() > TIMER_SUMMARY_MAX_CHARS {
         sanitized = sanitized.chars().take(TIMER_SUMMARY_MAX_CHARS).collect();
     }
@@ -2079,10 +2711,21 @@ mod tests {
         assert!(!r1.exactly_once_guaranteed);
         assert_eq!(r1.result_summary.as_deref(), Some("ok [REDACTED]"));
         assert!(r1.local_log_retained);
-        assert_eq!(
-            fs::read_to_string(mgr.local_log_path(&r1.run_id).unwrap()).unwrap(),
-            "full raw diagnostic log line"
+        let log_path = mgr.local_log_path(&r1.run_id).unwrap();
+        let disk_log = fs::read_to_string(&log_path).unwrap();
+        assert!(
+            disk_log.contains("full raw diagnostic log line"),
+            "got: {disk_log}"
         );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&log_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        let tl = mgr.run_timeline(&r1.timer_id, &r1.run_id);
+        assert!(tl.available);
+        assert!(!tl.events.is_empty());
         assert_eq!(mgr.pending_reports().len(), 1);
         mgr.ack_reported(std::slice::from_ref(&r1.run_id));
         assert!(mgr.pending_reports().is_empty());

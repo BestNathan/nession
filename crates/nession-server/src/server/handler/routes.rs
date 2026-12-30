@@ -314,6 +314,8 @@ server_routes!(handler, msg, payload;
     "server.timer.trigger" => "server.timer.trigger" => 1 => Key(timer_by_id(payload)) => handler.handle_client_timer_trigger(msg).await,
     "server.timer.cancel-run" => "server.timer.cancel-run" => 1 => Key(timer_by_id(payload)) => handler.handle_client_timer_cancel_run(msg).await,
     "server.timer.keep-session" => "server.timer.keep-session" => 1 => Key(timer_by_id(payload)) => handler.handle_client_timer_keep_session(msg).await,
+    "server.timer.run-timeline" => "server.timer.run-timeline" => 1 => Query => handler.handle_client_timer_run_timeline(msg).await,
+    "server.timer.run-log" => "server.timer.run-log" => 1 => Query => handler.handle_client_timer_run_log(msg).await,
     "server.agent.timer-observed" => "server.agent.timer-observed" => 1 => Inline => handler.handle_agent_timer_observed(msg).await,
     "server.agent.timer-runs" => "server.agent.timer-runs" => 1 => Inline => handler.handle_agent_timer_runs(msg).await,
     // Server-owned reusable Worker V1 templates (#5770).
@@ -349,6 +351,7 @@ server_routes!(handler, msg, payload;
     "server.image.pull.resolve" => "server.image.pull.resolve" => 1 => Query => handler.handle_client_image_pull_resolve(msg).await,
     "server.image.pull.submit" => "server.image.pull.submit" => 1 => Inline => handler.handle_client_image_pull_submit(msg).await,
     "server.image.pull.get" => "server.image.pull.get" => 1 => Query => handler.handle_client_image_pull_get(msg).await,
+    "server.image.pull.policy.get" => "server.image.pull.policy.get" => 1 => Query => handler.handle_client_image_pull_policy_get(msg).await,
     // Session-scoped EROFS Image mounts & usage observation (#4887, #4930).
     "server.session.image.mount" => "server.session.image.mount" => 1 => Key(session_by_id(payload)) => handler.handle_client_session_image_mount(msg).await,
     "server.session.image.unmount" => "server.session.image.unmount" => 1 => Key(session_by_id(payload)) => handler.handle_client_session_image_unmount(msg).await,
