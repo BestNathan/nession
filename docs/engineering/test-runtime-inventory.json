@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 23,
-    "entries": 2421,
-    "references": 1530,
+    "entries": 2423,
+    "references": 1537,
     "unresolved": 0
   },
   "crates": [
@@ -1805,6 +1805,12 @@
       "line": 1
     },
     {
+      "file": "crates/nession-cli/tests/integration/image_commands.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 1
+    },
+    {
       "file": "crates/nession-cli/tests/integration/install_bridge.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
@@ -2960,7 +2966,7 @@
       "file": "crates/nession-protocol-codegen/src/lib.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 281
+      "line": 304
     },
     {
       "file": "crates/nession-protocol/src/contracts/agent/mod.rs",
@@ -3818,7 +3824,7 @@
       "file": "crates/nession-server/src/server/websocket.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 4668
+      "line": 4673
     },
     {
       "file": "crates/nession-server/src/timer/mod.rs",
@@ -4128,6 +4134,12 @@
     },
     {
       "file": "crates/nession-workspace-tests/tests/integration/full_chain.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 1
+    },
+    {
+      "file": "crates/nession-workspace-tests/tests/integration/image_library_unification.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 1
@@ -16115,6 +16127,42 @@
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {
+      "file": "crates/nession-cli/tests/integration/image_commands.rs",
+      "line": 109,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let handle = tokio::spawn(async move {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-cli/tests/integration/image_commands.rs",
+      "line": 115,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "tokio::spawn(async move {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-cli/tests/integration/image_commands.rs",
+      "line": 163,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "Command::new(BIN)",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-cli/tests/integration/image_commands.rs",
+      "line": 204,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let server_task = tokio::spawn(async move {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
       "file": "crates/nession-cli/tests/integration/install_bridge.rs",
       "line": 122,
       "kind": "process-spawn",
@@ -18384,7 +18432,7 @@
     },
     {
       "file": "crates/nession-mcp/tests/integration/protocol.rs",
-      "line": 649,
+      "line": 705,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -18393,7 +18441,7 @@
     },
     {
       "file": "crates/nession-mcp/tests/integration/protocol.rs",
-      "line": 655,
+      "line": 711,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -18402,7 +18450,7 @@
     },
     {
       "file": "crates/nession-mcp/tests/integration/protocol.rs",
-      "line": 1786,
+      "line": 1847,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -18411,7 +18459,7 @@
     },
     {
       "file": "crates/nession-mcp/tests/integration/protocol.rs",
-      "line": 1792,
+      "line": 1853,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -18420,7 +18468,7 @@
     },
     {
       "file": "crates/nession-mcp/tests/integration/protocol.rs",
-      "line": 1972,
+      "line": 2033,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -18429,7 +18477,7 @@
     },
     {
       "file": "crates/nession-mcp/tests/integration/protocol.rs",
-      "line": 2018,
+      "line": 2079,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -18438,7 +18486,7 @@
     },
     {
       "file": "crates/nession-mcp/tests/integration/protocol.rs",
-      "line": 2603,
+      "line": 2664,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -18447,7 +18495,7 @@
     },
     {
       "file": "crates/nession-mcp/tests/integration/protocol.rs",
-      "line": 2606,
+      "line": 2667,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -19113,7 +19161,7 @@
     },
     {
       "file": "crates/nession-server/src/image/mod.rs",
-      "line": 3644,
+      "line": 3930,
       "kind": "delete",
       "effect": "delete",
       "disposition": "test-runtime-root",
@@ -19122,7 +19170,7 @@
     },
     {
       "file": "crates/nession-server/src/image/mod.rs",
-      "line": 5156,
+      "line": 5442,
       "kind": "delete",
       "effect": "delete",
       "disposition": "test-runtime-root",
@@ -19248,7 +19296,7 @@
     },
     {
       "file": "crates/nession-server/src/server/websocket.rs",
-      "line": 6234,
+      "line": 6239,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -19257,7 +19305,7 @@
     },
     {
       "file": "crates/nession-server/src/server/websocket.rs",
-      "line": 6296,
+      "line": 6301,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -19266,7 +19314,7 @@
     },
     {
       "file": "crates/nession-server/src/server/websocket.rs",
-      "line": 6382,
+      "line": 6387,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -19275,7 +19323,7 @@
     },
     {
       "file": "crates/nession-server/src/server/websocket.rs",
-      "line": 6962,
+      "line": 6967,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -20435,8 +20483,35 @@
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {
+      "file": "crates/nession-workspace-tests/tests/integration/image_library_unification.rs",
+      "line": 319,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let handle = tokio::spawn(async move {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-workspace-tests/tests/integration/image_library_unification.rs",
+      "line": 371,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let task = tokio::spawn(async move {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-workspace-tests/tests/integration/image_library_unification.rs",
+      "line": 487,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let server_task = tokio::spawn(async move {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
       "file": "crates/nession-workspace-tests/tests/integration/main.rs",
-      "line": 181,
+      "line": 182,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -20445,7 +20520,7 @@
     },
     {
       "file": "crates/nession-workspace-tests/tests/integration/main.rs",
-      "line": 185,
+      "line": 186,
       "kind": "delete",
       "effect": "delete",
       "disposition": "test-runtime-root",

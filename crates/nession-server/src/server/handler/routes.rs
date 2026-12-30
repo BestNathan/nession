@@ -326,10 +326,13 @@ server_routes!(handler, msg, payload;
     // Global image manager (#3022). Build is a bounded worker on the
     // connection's inline lane; reads are queries; a grant is a small write.
     "server.image.build" => "server.image.build" => 1 => Inline => handler.handle_client_image_build(msg).await,
+    // Legacy image registry reads (superseded by `server.image.library.*`, #5791).
+    // Retained only for historical backward compatibility with older clients.
     "server.image.list" => "server.image.list" => 1 => Query => handler.handle_client_image_list(msg).await,
     "server.image.get" => "server.image.get" => 1 => Query => handler.handle_client_image_get(msg).await,
-    // Server Catalog Library and mutable Tag lifecycle (#3799). Reads are
+    // Server Catalog Library and mutable Tag lifecycle (#3799, #5791). Reads are
     // queries; Tag mutations are small CAS-guarded catalog writes.
+    "server.image.library.get" => "server.image.library.get" => 1 => Query => handler.handle_client_image_library_get(msg).await,
     "server.image.library.list" => "server.image.library.list" => 1 => Query => handler.handle_client_image_library_list(msg).await,
     "server.image.impact.get" => "server.image.impact.get" => 1 => Query => handler.handle_client_image_impact_get(msg).await,
     "server.image.tag.set" => "server.image.tag.set" => 1 => Inline => handler.handle_client_image_tag_set(msg).await,

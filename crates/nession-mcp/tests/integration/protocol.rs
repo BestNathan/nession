@@ -254,12 +254,68 @@ impl ClusterBackend for Recorder {
         typed(json!({ "success": true, "binding": null, "warnings": [] }))
     }
 
-    async fn image_list(
+    async fn image_library_list(
         &self,
-        _payload: nession_protocol::contracts::image::v1::ImageListPayload,
-    ) -> Result<nession_protocol::contracts::image::v1::ImageListResponsePayload, ToolError> {
-        self.push("cluster.image_list".to_string());
-        typed(json!({ "images": [], "total": 0, "has_more": false }))
+        payload: nession_protocol::contracts::image::v1::ImageLibraryListPayload,
+    ) -> Result<nession_protocol::contracts::image::v1::ImageLibraryListResponsePayload, ToolError>
+    {
+        self.push(format!("cluster.image_library_list:{}", payload.repository));
+        typed(json!({ "success": true, "entries": [], "total": 0 }))
+    }
+
+    async fn image_library_get(
+        &self,
+        payload: nession_protocol::contracts::image::v1::ImageLibraryGetPayload,
+    ) -> Result<nession_protocol::contracts::image::v1::ImageLibraryGetResponsePayload, ToolError>
+    {
+        self.push(format!("cluster.image_library_get:{}", payload.reference));
+        let manifest_digest =
+            "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let layer_digest =
+            "sha256:1111111111111111111111111111111111111111111111111111111111111111";
+        typed(json!({
+            "success": true,
+            "entry": {
+                "image": {
+                    "image_id": manifest_digest,
+                    "digest": manifest_digest,
+                    "size_bytes": 4096,
+                    "source": {
+                        "kind": "local_directory",
+                        "path": "ghcr.io/bestnathan/nession-toolchain:jq-1.8.1"
+                    },
+                    "packaging": {
+                        "compression": "none",
+                        "block_size": 4096,
+                        "fixed_timestamp": 0,
+                        "fixed_uuid": "11111111-1111-4111-8111-111111111111"
+                    },
+                    "status": "ready",
+                    "alias": "jq-1.8.1",
+                    "aliases": ["jq-1.8.1"],
+                    "created_at": 1700000000,
+                    "updated_at": 1700000000
+                },
+                "repository": "bestnathan/nession-toolchain",
+                "tags": ["jq-1.8.1"],
+                "manifest_digest": manifest_digest,
+                "media_type": "application/vnd.oci.image.manifest.v1+json",
+                "kind": "manifest",
+                "image_kind": "tool",
+                "platform": "linux/amd64",
+                "representation": "single_layer",
+                "layers": [
+                    {
+                        "digest": layer_digest,
+                        "media_type": "application/vnd.erofs",
+                        "size_bytes": 4096,
+                        "role": "layer"
+                    }
+                ],
+                "closure": [layer_digest],
+                "origin_ref": "ghcr.io/bestnathan/nession-toolchain:jq-1.8.1"
+            }
+        }))
     }
 
     async fn image_pull_resolve(
@@ -1280,6 +1336,10 @@ async fn every_successful_tool_call_returns_declared_structured_content() {
         ),
         ("nession_server_image_list", json!({})),
         (
+            "nession_server_image_list",
+            json!({ "image_ref": "bestnathan/nession-toolchain:jq-1.8.1" }),
+        ),
+        (
             "nession_server_image_pull",
             json!({ "oci_ref": "ghcr.io/bestnathan/nession-toolchain:latest" }),
         ),
@@ -1383,8 +1443,9 @@ async fn a_refused_argument_result_carries_no_structured_content() {
     assert_eq!(refused.status, 200, "{}", refused.body);
     let result = &refused.json()["result"];
     assert_eq!(result["isError"], true);
-    assert!(
-        result.get("structuredContent").is_none(),
+    assert_eq!(
+        result.get("structuredContent"),
+        None,
         "an error result must not masquerade as a conforming success output"
     );
 }
