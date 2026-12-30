@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { act, renderHook } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import type {
   TerminalControlRole,
   TerminalControlState,
@@ -17,6 +17,7 @@ import { TerminalController } from '@/platform/terminal-runtime/controller/Termi
 import type { TerminalTransport } from '@/platform/terminal-runtime/transport/TerminalTransport';
 import { ConnectionManager } from '@/platform/terminal-runtime/ConnectionManager';
 import type { SessionRuntime } from '@/platform/session-runtime/SessionRuntime';
+import { TerminalPane } from '@/product/terminal/TerminalPane';
 import { inputDropAtomFamily } from '@/product/terminal/state/ui';
 import type { TerminalSession } from '@/product/terminal/state/session';
 
@@ -681,5 +682,50 @@ describe('useTerminalOrchestration', () => {
     expect(view.result.current.inputDrop).toBeNull();
 
     view.unmount();
+  });
+
+  it('wires TerminalPane Retry button to runtime.retry() instead of resumeOnForeground() (#5806)', () => {
+    const retry = vi.fn().mockResolvedValue(undefined);
+    const resumeOnForeground = vi.fn();
+    deps.runtime = {
+      retry,
+      resumeOnForeground,
+      subscribeTransportSwap: () => () => {},
+      subscribeRuntimeEvents: () => () => {},
+      setTransportReady: () => {},
+      updateViewportSize: () => {},
+    } as unknown as SessionRuntime;
+    deps.snapshot = { phase: 'failed', reconnectCount: 0 };
+
+    const store = createStore();
+    store.set(sessionIdAtom, 'agent:s1');
+    store.set(sessionNameAtom, 's1');
+    store.set(attachInfoAtom, makeAttachInfo());
+
+    function Harness() {
+      const orchestration = useTerminalOrchestration({ onError: vi.fn() });
+      return (
+        <TerminalPane
+          sessionId={orchestration.sessionId}
+          controller={orchestration.controller}
+          terminalState={orchestration.terminalState}
+          viewportReady={orchestration.viewportReady}
+          onRetry={orchestration.onRetry}
+          inputDisabled={orchestration.inputDisabled}
+        />
+      );
+    }
+
+    const { rerender } = render(<Harness />, { wrapper: wrapper(store) });
+    expect(screen.getByRole('status')).toHaveTextContent('Terminal connection unavailable');
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(retry).toHaveBeenCalledOnce();
+    expect(resumeOnForeground).not.toHaveBeenCalled();
+
+    act(() => {
+      deps.snapshot = { phase: 'attached', reconnectCount: 0 };
+    });
+    rerender(<Harness />);
+    expect(screen.queryByText('Terminal connection unavailable')).not.toBeInTheDocument();
   });
 });

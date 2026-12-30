@@ -1,4 +1,9 @@
-import { SessionRuntime, type RuntimeMirrorSnapshot, type SessionRuntimeConfig } from '@/platform/session-runtime/SessionRuntime';
+import {
+  SessionRuntime,
+  type RouteCommitFence,
+  type RuntimeMirrorSnapshot,
+  type SessionRuntimeConfig,
+} from '@/platform/session-runtime/SessionRuntime';
 
 /** One acquire() lease. release() is idempotent and generation-safe. */
 export interface SessionRuntimeLease {
@@ -10,7 +15,7 @@ interface RegistryEntry {
   runtime: SessionRuntime;
   /** Live lease ids issued against THIS entry generation. */
   leases: Set<number>;
-  routeCommitFence: { pending: boolean };
+  routeCommitFence: RouteCommitFence;
 }
 
 /** Defer dispose one macrotask so React StrictMode effect replay can re-acquire. */
@@ -18,7 +23,7 @@ const DISPOSE_DEFER_MS = 0;
 
 export class SessionRuntimeRegistry {
   private readonly entries = new Map<string, RegistryEntry>();
-  private readonly unconfirmedCommits = new Map<string, { pending: boolean }>();
+  private readonly unconfirmedCommits = new Map<string, RouteCommitFence>();
   private readonly pendingDispose = new Map<string, ReturnType<typeof setTimeout>>();
   /** Registry-global monotone lease id — stale ids from a replaced entry never collide. */
   private nextLeaseId = 1;
