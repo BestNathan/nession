@@ -326,3 +326,34 @@ $NESSION_HOME/
   (explicit `owner_type`, `agent_id`, `request_id`, `expected_instance_id`,
   `expected_revision`, and `binding_id`; works over both Server-routed and
   direct-Agent transports).
+
+## Native Linux host EROFS FUSE readiness & `agent doctor` (#5789)
+
+Ubuntu 22.04 and Debian 12 distribution `erofs-utils` packages do not ship
+`erofsfuse`. Per owner decision (`1=B`), native Nession GitHub Release archives
+do **not** bundle third-party `erofsfuse` binaries; unprivileged FUSE mount
+operations stay fail-closed with no kernel loop-mount or extraction fallback.
+
+- **Single probe owner**: On Linux, the Agent reuses
+  `nession_erofs::mount::probe_detailed()` (which also backs
+  `nession_erofs::mount::probe()`) to inspect `erofsfuse`, `fusermount3` /
+  `fusermount`, and `/dev/fuse` read/write access. Non-Linux hosts report
+  honest platform-unsupported status rather than fabricated readiness.
+- **Startup log**: Agent startup emits one log line (`INFO` when ready or on
+  non-Linux platforms; `WARN` naming the exact missing prerequisites and
+  `deploy/build-erofs-utils.sh` when unavailable on Linux). Missing FUSE
+  helpers never block Agent startup or normal non-mount tmux Sessions.
+- **Readiness truth on mount observation**: `AgentImageMountsResponse`
+  (`agent.image.mounts`, `server.agent.image.mounts`, MCP
+  `nession_agent_mounts`, and CLI `nession agent mounts`) includes optional
+  `mount_runtime_ready`, `mount_runtime_reason`, and `mount_runtime_missing`
+  fields so callers see upfront whether physical EROFS mounts can succeed
+  before attempting a mount.
+- **Read-only host diagnostics**: `nession agent doctor` (text and `--json`)
+  reports basic host facts (`os`, `arch`, `NESSION_HOME`, `PATH` `tmux`
+  availability), EROFS FUSE readiness (`erofsfuse`, `fusermount`, `/dev/fuse`),
+  and resolved EROFS cache directory existence/writability/ephemeral-fs checks
+  alongside existing MCP Tool manifest diagnostics. It never creates
+  directories, writes probe files, or spawns `tmux`. When `erofsfuse` is
+  missing on Linux, it prints remediation pointing to
+  `deploy/build-erofs-utils.sh`.

@@ -360,6 +360,8 @@ pub async fn run(
         );
         #[cfg(target_os = "linux")]
         let shared_mount_manager = {
+            let mount_settings = nession_erofs::mount::default_settings();
+            crate::erofs_readiness::log_startup_readiness(&mount_settings);
             let image_root = config
                 .effective_erofs_storage_dir()
                 .ok()
@@ -370,11 +372,13 @@ pub async fn run(
                 &mount_paths,
                 &agent_id,
                 image_root.as_deref(),
-                std::path::Path::new("erofsfuse"),
-                std::path::Path::new("fusermount3"),
+                &mount_settings.erofsfuse,
+                &mount_settings.fusermount,
                 erofs_cache.clone(),
             )
         };
+        #[cfg(not(target_os = "linux"))]
+        crate::erofs_readiness::log_startup_readiness();
         #[cfg(target_os = "linux")]
         let sandbox = crate::sandbox_runtime::SandboxRuntime::from_config_with_mount_manager(
             &config,
