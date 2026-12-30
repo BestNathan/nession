@@ -10,6 +10,7 @@ import {
   formatRunDuration,
   formatScheduleLabel,
   formatStepDeltaMs,
+  formatTimelineStageLabel,
   formatUnavailableNotice,
   getRunDrillDown,
   parseSessionSubmitExecutionConfig,
@@ -258,6 +259,21 @@ describe('timer multi-execution model', () => {
 
     expect(formatUnavailableNotice('agent_offline').title).toMatch(/Agent offline/i);
     expect(formatUnavailableNotice('pruned_locally').title).toMatch(/Pruned locally/i);
+    expect(formatUnavailableNotice('capability_unavailable').title).toMatch(/upgrade required/i);
+    expect(formatUnavailableNotice('not_found').title).toMatch(/Unavailable on Agent/i);
+
+    expect(formatTimelineStageLabel('trigger_received')).toBe('Trigger received');
+    expect(formatTimelineStageLabel('policy_checked')).toBe('Policy checked');
+    expect(formatTimelineStageLabel('prepared')).toBe('Prepared');
+    expect(formatTimelineStageLabel('session_ready')).toBe('Session ready');
+    expect(formatTimelineStageLabel('prompt_submitted')).toBe('Prompt submitted');
+    expect(formatTimelineStageLabel('event_observed')).toBe('Event observed');
+    expect(formatTimelineStageLabel('user_action')).toBe('User action');
+    expect(formatTimelineStageLabel('timeout_triggered')).toBe('Timeout triggered');
+    expect(formatTimelineStageLabel('finalized')).toBe('Finalized');
+    expect(formatTimelineStageLabel('custom_stage')).toBe('custom_stage');
+    expect(formatRunDuration({ created_at_ms: 0, started_at_ms: 0, finished_at_ms: 450, updated_at_ms: 450, status: 'completed' })).toBe('450ms');
+    expect(formatRunDuration({ created_at_ms: 0, started_at_ms: 0, finished_at_ms: 125_000, updated_at_ms: 125_000, status: 'completed' })).toBe('2m 5s');
 
     const chunks = [
       { level: 'info', stage: 'prepared', message: 'env_keys=[API_KEY]', text: '[t] [prepared] [info] env_keys=[API_KEY]' },

@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 23,
-    "entries": 2418,
+    "entries": 2419,
     "references": 1519,
     "unresolved": 0
   },
@@ -11612,6 +11612,11 @@
     },
     {
       "file": "web/src/capabilities/telemetry/__tests__/unit/TelemetryConsole.test.tsx",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
+      "file": "web/src/capabilities/timers/__tests__/integration/TimerRunDetailView.test.tsx",
       "owner": "web vitest",
       "disposition": "web-unit"
     },
