@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_run",
+  "target_sha": "67e657a885f0757e5028a0982ce5611b3e3e62e6",
+  "run_id": 52756882205,
+  "run_attempt": 1,
+  "plan_digest": "ccbbad22411d410ebe77b008e201eb0c0676bab63d1afbd18fb295811e1a81b4",
+  "artifact_digest": "sha256:720f169e4a8532c0f6f069c2f4a99c356156a66a5e49516e5221c68a4e39e6a1",
+  "results": [
+    {
+      "id": "terminal-attach-bootstrap",
+      "result": "Pass",
+      "discovered": 3,
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 144
+    },
+    {
+      "id": "terminal-consistency-faults",
+      "result": "Pass",
+      "discovered": 17,
+      "passed": 17,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 694
+    }
+  ]
+}
