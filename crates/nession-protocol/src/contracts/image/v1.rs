@@ -330,7 +330,10 @@ pub struct ImageBuildResponsePayload {
     pub error_kind: Option<String>,
 }
 
-/// `server.image.list`'s request.
+/// Legacy `server.image.list` request (superseded by `server.image.library.list`, #5791).
+///
+/// Retained only for historical backward compatibility with older clients;
+/// current Web, CLI, and MCP consumers use `server.image.library.*`.
 ///
 /// A page is addressed by an absolute offset, not an opaque cursor: the
 /// registry is ordered by immutable creation time plus image id, so a caller
@@ -355,7 +358,9 @@ fn default_image_list_limit() -> u32 {
     IMAGE_LIST_DEFAULT_LIMIT
 }
 
-/// `server.image.list`'s reply.
+/// Legacy `server.image.list` reply (superseded by `server.image.library.list`, #5791).
+///
+/// Retained only for historical backward compatibility.
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -371,8 +376,11 @@ pub struct ImageListResponsePayload {
     pub error: Option<String>,
 }
 
-/// `server.image.get`'s request. Exactly one of `digest` or `alias` addresses
-/// the artifact; supplying both or neither is invalid.
+/// Legacy `server.image.get` request (superseded by `server.image.library.get`, #5791).
+///
+/// Retained only for historical backward compatibility; current Web, CLI, and
+/// MCP consumers use `server.image.library.get`. Exactly one of `digest` or
+/// `alias` addresses the artifact; supplying both or neither is invalid.
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -383,7 +391,9 @@ pub struct ImageGetPayload {
     pub alias: Option<String>,
 }
 
-/// `server.image.get`'s reply.
+/// Legacy `server.image.get` reply (superseded by `server.image.library.get`, #5791).
+///
+/// Retained only for historical backward compatibility.
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -562,6 +572,38 @@ pub struct ImageLibraryListResponsePayload {
     pub total: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_offset: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<String>,
+}
+
+/// `server.image.library.get`'s request (#5791).
+///
+/// Canonical single-image inspection backed by the same catalog read model as
+/// `server.image.library.list`. Accepts a `manifest_digest`, `layer_digest`,
+/// `repository:tag`, or unambiguous legacy alias/tag.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImageLibraryGetPayload {
+    /// Immutable `manifest_digest`, `layer_digest`, `repository:tag`, or
+    /// unambiguous legacy alias/tag.
+    pub reference: String,
+    /// Optional explicit Server Catalog repository when `reference` is a bare tag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+}
+
+/// `server.image.library.get`'s reply (#5791).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageLibraryGetResponsePayload {
+    pub success: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<ImageLibraryEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

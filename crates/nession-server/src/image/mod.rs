@@ -2295,63 +2295,60 @@ impl ImageManager {
     ) -> std::result::Result<ImageLibraryPage, ImageError> {
         let limit = limit.clamp(1, IMAGE_LIBRARY_MAX_LIMIT);
         let repository = repository.trim();
-        let (rows, total) = if repository.is_empty() || repository == DEFAULT_CATALOG_REPOSITORY {
-            let total = self
-                .db
-                .count_images(query)
-                .await
-                .map_err(|e| ImageError::Unavailable(format!("image list failed: {e:#}")))?;
-            let rows = self
-                .db
-                .list_images_page(u64::from(offset), u64::from(limit), query)
-                .await
-                .map_err(|e| ImageError::Unavailable(format!("image list failed: {e:#}")))?;
-            (rows, total)
-        } else {
-            let allowed = self.repository_legacy_digests(repository).await?;
-            if allowed.is_empty() {
-                return Ok(ImageLibraryPage {
-                    entries: Vec::new(),
-                    total: 0,
-                    next_offset: None,
-                });
-            }
-            let all_total = self
-                .db
-                .count_images(query)
-                .await
-                .map_err(|e| ImageError::Unavailable(format!("image list failed: {e:#}")))?;
-            let mut matched = Vec::new();
-            let mut cursor = 0u64;
-            while cursor < all_total {
-                let page = self
+        let (rows, total) =
+            if repository.is_empty() || repository == DEFAULT_CATALOG_REPOSITORY {
+                let total =
+                    self.db.count_images(query).await.map_err(|e| {
+                        ImageError::Unavailable(format!("image list failed: {e:#}"))
+                    })?;
+                let rows = self
                     .db
-                    .list_images_page(cursor, u64::from(IMAGE_LIST_MAX_LIMIT), query)
+                    .list_images_page(u64::from(offset), u64::from(limit), query)
                     .await
                     .map_err(|e| ImageError::Unavailable(format!("image list failed: {e:#}")))?;
-                if page.is_empty() {
-                    break;
-                }
-                cursor += u64::try_from(page.len()).unwrap_or(0);
-                for row in page {
-                    if row
-                        .digest
-                        .as_ref()
-                        .is_some_and(|digest| allowed.contains(digest))
-                    {
-                        matched.push(row);
+                (rows, total)
+            } else {
+                let allowed = self.repository_legacy_digests(repository).await?;
+                if allowed.is_empty() {
+                    (Vec::new(), 0)
+                } else {
+                    let all_total = self.db.count_images(query).await.map_err(|e| {
+                        ImageError::Unavailable(format!("image list failed: {e:#}"))
+                    })?;
+                    let mut matched = Vec::new();
+                    let mut cursor = 0u64;
+                    while cursor < all_total {
+                        let page = self
+                            .db
+                            .list_images_page(cursor, u64::from(IMAGE_LIST_MAX_LIMIT), query)
+                            .await
+                            .map_err(|e| {
+                                ImageError::Unavailable(format!("image list failed: {e:#}"))
+                            })?;
+                        if page.is_empty() {
+                            break;
+                        }
+                        cursor += u64::try_from(page.len()).unwrap_or(0);
+                        for row in page {
+                            if row
+                                .digest
+                                .as_ref()
+                                .is_some_and(|digest| allowed.contains(digest))
+                            {
+                                matched.push(row);
+                            }
+                        }
                     }
+                    let total = u64::try_from(matched.len()).unwrap_or(u64::MAX);
+                    let start = usize::try_from(offset)
+                        .unwrap_or(usize::MAX)
+                        .min(matched.len());
+                    let end = start
+                        .saturating_add(usize::try_from(limit).unwrap_or(usize::MAX))
+                        .min(matched.len());
+                    (matched.get(start..end).unwrap_or_default().to_vec(), total)
                 }
-            }
-            let total = u64::try_from(matched.len()).unwrap_or(u64::MAX);
-            let start = usize::try_from(offset)
-                .unwrap_or(usize::MAX)
-                .min(matched.len());
-            let end = start
-                .saturating_add(usize::try_from(limit).unwrap_or(usize::MAX))
-                .min(matched.len());
-            (matched.get(start..end).unwrap_or_default().to_vec(), total)
-        };
+            };
 
         let aliases = self
             .db
@@ -2413,6 +2410,270 @@ impl ImageManager {
             total: combined_total,
             next_offset,
         })
+    }
+
+    /// Read one canonical Server Catalog Library entry (#5791).
+    ///
+    /// Shares the exact same read model as [`Self::library`]. Accepts an
+    /// immutable `manifest_digest`, an EROFS `layer_digest`, a
+    /// `<repository>:<tag>` reference, an explicit `repository` + bare tag, or
+    /// an unambiguous legacy alias/tag.
+    pub async fn library_get(
+        &self,
+        reference: &str,
+        repository: Option<&str>,
+    ) -> std::result::Result<ImageLibraryEntry, ImageError> {
+        let raw_ref = reference.trim();
+        if raw_ref.is_empty() {
+            return Err(ImageError::Invalid(
+                "server.image.library.get requires a non-empty reference".to_string(),
+            ));
+        }
+        let repo_filter = repository.map(str::trim).filter(|s| !s.is_empty());
+        let conn = self.db.connection();
+
+        if let Some(repo) = repo_filter {
+            catalog_repository::validate_repository_name(repo)
+                .map_err(|e| ImageError::Invalid(format!("invalid repository: {e:#}")))?;
+            if raw_ref.starts_with("sha256:") {
+                let digest = normalize_image_digest(raw_ref)?;
+                let manifest = self.resolve_catalog_manifest_for_digest(&digest).await?;
+                let tags = reference::tags_for_manifest(conn, &manifest.digest)
+                    .await
+                    .map_err(|e| {
+                        ImageError::Unavailable(format!("catalog tag read failed: {e:#}"))
+                    })?;
+                if !tags.iter().any(|(r, _)| r == repo) {
+                    return Err(ImageError::NotFound(format!(
+                        "image '{digest}' not found in repository '{repo}'"
+                    )));
+                }
+                return self.library_entry_for_manifest_object(&manifest).await;
+            }
+            tag::validate_tag(raw_ref)
+                .map_err(|e| ImageError::Invalid(format!("invalid tag: {e:#}")))?;
+            let Some(manifest_digest) = tag::get_tag(conn, repo, raw_ref)
+                .await
+                .map_err(|e| ImageError::Unavailable(format!("catalog tag read failed: {e:#}")))?
+            else {
+                return Err(ImageError::NotFound(format!(
+                    "image '{repo}:{raw_ref}' not found"
+                )));
+            };
+            return self.library_entry_for_manifest(&manifest_digest).await;
+        }
+
+        if raw_ref.starts_with("sha256:") {
+            let digest = normalize_image_digest(raw_ref)?;
+            if let Some(object) = reference::get_object(conn, &digest)
+                .await
+                .map_err(|e| ImageError::Unavailable(format!("catalog read failed: {e:#}")))?
+            {
+                return match object.kind {
+                    ObjectKind::Manifest | ObjectKind::Index | ObjectKind::Composite => {
+                        self.library_entry_for_manifest_object(&object).await
+                    }
+                    ObjectKind::Erofs => {
+                        if let Some(row) =
+                            self.db.get_image_by_digest(&digest).await.map_err(|e| {
+                                ImageError::Unavailable(format!("image read failed: {e:#}"))
+                            })?
+                        {
+                            return self.library_entry_for_row(&row).await;
+                        }
+                        let ancestors = reference::manifest_ancestors(conn, &digest)
+                            .await
+                            .map_err(|e| {
+                                ImageError::Unavailable(format!(
+                                    "catalog ancestor read failed: {e:#}"
+                                ))
+                            })?;
+                        let Some(first) = ancestors.first() else {
+                            return Err(ImageError::NotFound(format!(
+                                "image '{digest}' not found"
+                            )));
+                        };
+                        let mut chosen = first;
+                        if ancestors.len() > 1 {
+                            for candidate in &ancestors {
+                                if let Ok(tags) =
+                                    reference::tags_for_manifest(conn, &candidate.digest).await
+                                {
+                                    if !tags.is_empty() {
+                                        chosen = candidate;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        self.library_entry_for_manifest_object(chosen).await
+                    }
+                    _ => Err(ImageError::NotFound(format!("image '{digest}' not found"))),
+                };
+            }
+            if let Some(row) = self
+                .db
+                .get_image_by_digest(&digest)
+                .await
+                .map_err(|e| ImageError::Unavailable(format!("image read failed: {e:#}")))?
+            {
+                return self.library_entry_for_row(&row).await;
+            }
+            return Err(ImageError::NotFound(format!("image '{digest}' not found")));
+        }
+
+        if let Some((repo, tag_name)) = raw_ref.rsplit_once(':') {
+            catalog_repository::validate_repository_name(repo)
+                .map_err(|e| ImageError::Invalid(format!("invalid repository: {e:#}")))?;
+            tag::validate_tag(tag_name)
+                .map_err(|e| ImageError::Invalid(format!("invalid tag: {e:#}")))?;
+            let Some(manifest_digest) = tag::get_tag(conn, repo, tag_name)
+                .await
+                .map_err(|e| ImageError::Unavailable(format!("catalog tag read failed: {e:#}")))?
+            else {
+                return Err(ImageError::NotFound(format!(
+                    "image '{repo}:{tag_name}' not found"
+                )));
+            };
+            return self.library_entry_for_manifest(&manifest_digest).await;
+        }
+
+        if let Ok(alias) = normalize_alias(raw_ref) {
+            if let Some(row) = self
+                .db
+                .get_image_by_alias(&alias)
+                .await
+                .map_err(|e| ImageError::Unavailable(format!("image read failed: {e:#}")))?
+            {
+                return self.library_entry_for_row(&row).await;
+            }
+        }
+
+        if tag::validate_tag(raw_ref).is_ok() {
+            use sea_orm::{ConnectionTrait, DbBackend, Statement};
+            let rows = conn
+                .query_all_raw(Statement::from_sql_and_values(
+                    DbBackend::Sqlite,
+                    "SELECT repository, manifest_digest FROM catalog_tags WHERE tag = ?1 ORDER BY repository",
+                    [raw_ref.into()],
+                ))
+                .await
+                .map_err(|e| ImageError::Unavailable(format!("catalog tag scan failed: {e:#}")))?;
+            let mut distinct_manifests: Vec<String> = Vec::new();
+            let mut repos: Vec<String> = Vec::new();
+            for row in rows {
+                let repo: String = row.try_get("", "repository").map_err(|e| {
+                    ImageError::Unavailable(format!("catalog tag row invalid: {e}"))
+                })?;
+                let md: String = row.try_get("", "manifest_digest").map_err(|e| {
+                    ImageError::Unavailable(format!("catalog tag row invalid: {e}"))
+                })?;
+                if !distinct_manifests.contains(&md) {
+                    distinct_manifests.push(md);
+                }
+                if !repos.contains(&repo) {
+                    repos.push(repo);
+                }
+            }
+            return match distinct_manifests.as_slice() {
+                [] => Err(ImageError::NotFound(format!("image '{raw_ref}' not found"))),
+                [only] => self.library_entry_for_manifest(only).await,
+                _ => Err(ImageError::Invalid(format!(
+                    "tag '{raw_ref}' is ambiguous across repositories ({}); pass '<repository>:<tag>' or a sha256 digest",
+                    repos.join(", ")
+                ))),
+            };
+        }
+
+        Err(ImageError::Invalid(format!(
+            "invalid image reference '{raw_ref}': expected sha256 digest, '<repository>:<tag>', or legacy alias"
+        )))
+    }
+
+    async fn resolve_catalog_manifest_for_digest(
+        &self,
+        digest: &str,
+    ) -> std::result::Result<StoredObject, ImageError> {
+        let conn = self.db.connection();
+        let Some(object) = reference::get_object(conn, digest)
+            .await
+            .map_err(|e| ImageError::Unavailable(format!("catalog read failed: {e:#}")))?
+        else {
+            return Err(ImageError::NotFound(format!("image '{digest}' not found")));
+        };
+        match object.kind {
+            ObjectKind::Manifest | ObjectKind::Index | ObjectKind::Composite => Ok(object),
+            ObjectKind::Erofs => {
+                let ancestors = reference::manifest_ancestors(conn, digest)
+                    .await
+                    .map_err(|e| {
+                        ImageError::Unavailable(format!("catalog ancestor read failed: {e:#}"))
+                    })?;
+                ancestors
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| ImageError::NotFound(format!("image '{digest}' not found")))
+            }
+            _ => Err(ImageError::NotFound(format!("image '{digest}' not found"))),
+        }
+    }
+
+    async fn library_entry_for_row(
+        &self,
+        row: &ImageRow,
+    ) -> std::result::Result<ImageLibraryEntry, ImageError> {
+        let mut digest_aliases = Vec::new();
+        if let Some(digest) = row.digest.as_deref() {
+            let aliases =
+                self.db.list_image_aliases().await.map_err(|e| {
+                    ImageError::Unavailable(format!("image alias read failed: {e:#}"))
+                })?;
+            for (alias, target) in aliases {
+                if target == digest {
+                    digest_aliases.push(alias);
+                }
+            }
+        }
+        self.library_entry(row, digest_aliases).await
+    }
+
+    async fn library_entry_for_manifest_object(
+        &self,
+        manifest: &StoredObject,
+    ) -> std::result::Result<ImageLibraryEntry, ImageError> {
+        let conn = self.db.connection();
+        let mut candidate_digests = reference::reachable_erofs_digests(conn, &manifest.digest)
+            .await
+            .unwrap_or_default();
+        if let Ok(edges) = reference::references_of(conn, &manifest.digest).await {
+            for (obj, role) in edges {
+                if role == "layer" && !candidate_digests.contains(&obj.digest) {
+                    candidate_digests.push(obj.digest);
+                }
+            }
+        }
+        for digest in candidate_digests {
+            if let Ok(Some(row)) = self.db.get_image_by_digest(&digest).await {
+                return self.library_entry_for_row(&row).await;
+            }
+        }
+        self.catalog_library_entry(manifest).await
+    }
+
+    async fn library_entry_for_manifest(
+        &self,
+        manifest_digest: &str,
+    ) -> std::result::Result<ImageLibraryEntry, ImageError> {
+        let conn = self.db.connection();
+        let Some(manifest) = reference::get_object(conn, manifest_digest)
+            .await
+            .map_err(|e| ImageError::Unavailable(format!("catalog read failed: {e:#}")))?
+        else {
+            return Err(ImageError::NotFound(format!(
+                "image '{manifest_digest}' not found"
+            )));
+        };
+        self.library_entry_for_manifest_object(&manifest).await
     }
 
     async fn catalog_only_library_entries(
@@ -2529,7 +2790,32 @@ impl ImageManager {
                 ..ImageReferenceImpact::default()
             },
         };
-        let now = now_secs();
+        let created_at = {
+            use sea_orm::{ConnectionTrait, DbBackend, Statement};
+            conn.query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Sqlite,
+                "SELECT created_at FROM catalog_objects WHERE digest = ?1",
+                [manifest.digest.as_str().into()],
+            ))
+            .await
+            .ok()
+            .flatten()
+            .and_then(|row| row.try_get::<i64>("", "created_at").ok())
+            .and_then(|ts| u64::try_from(ts).ok())
+            .unwrap_or_else(now_secs)
+        };
+        let representation = if manifest.kind == ObjectKind::Composite
+            || layers
+                .iter()
+                .any(|l| l.media_type == nession_erofs::oci::MEDIA_TYPE_COMPOSITE)
+        {
+            ImageLibraryRepresentation::Referenced
+        } else if manifest.kind == ObjectKind::Manifest && layers.iter().any(|l| l.role == "layer")
+        {
+            ImageLibraryRepresentation::SingleLayer
+        } else {
+            ImageLibraryRepresentation::Unknown
+        };
         let image = ImageDescriptor {
             image_id: manifest.digest.clone(),
             digest: Some(manifest.digest.clone()),
@@ -2544,8 +2830,8 @@ impl ImageManager {
             size_bytes,
             alias: tag_names.first().cloned(),
             aliases: tag_names.clone(),
-            created_at: now,
-            updated_at: now,
+            created_at,
+            updated_at: created_at,
             error: None,
             packaging: ImagePackaging::default(),
         };
@@ -2559,7 +2845,7 @@ impl ImageManager {
             image_kind,
             mount_default,
             platform,
-            representation: ImageLibraryRepresentation::Unknown,
+            representation,
             layers,
             closure,
             impact: Some(impact),
@@ -5332,5 +5618,260 @@ mod tests {
             .unwrap();
         assert!(protected.contains(&second_manifest));
         assert!(protected.contains(&second_digest));
+    }
+
+    #[tokio::test]
+    async fn library_get_resolves_catalog_only_and_legacy_images_consistently() {
+        use nession_erofs::catalog::tag::TagExpectation;
+        use nession_erofs::digest::digest_of_bytes;
+        use nession_erofs::oci::{MEDIA_TYPE_CONFIG, MEDIA_TYPE_EROFS, MEDIA_TYPE_MANIFEST};
+
+        let dir = tempfile::tempdir().unwrap();
+        let (manager, backend, db) = manager(dir.path()).await;
+        let conn = db.connection();
+
+        // 1. Seed a legacy built image row and verify library_get matches library().
+        backend.set("/source/legacy", b"legacy built erofs bytes");
+        let built = manager
+            .build(&local("/source/legacy"), Some("legacy-tool"))
+            .await
+            .unwrap();
+        let built_layer_digest = built.digest.clone().unwrap();
+        let built_manifest = reference::manifest_ancestors(conn, &built_layer_digest)
+            .await
+            .unwrap()
+            .first()
+            .expect("built manifest")
+            .digest
+            .clone();
+        manager
+            .tag_set(&ImageTagSetPayload {
+                repository: "nession/built".to_string(),
+                tag: "v1".to_string(),
+                digest: built_manifest.clone(),
+                expected_digest: None,
+            })
+            .await
+            .unwrap();
+
+        let page = manager.library(0, 50, "", "").await.unwrap();
+        let from_list = page
+            .entries
+            .iter()
+            .find(|e| e.manifest_digest.as_deref() == Some(built_manifest.as_str()))
+            .expect("built image in library()");
+        for lookup in [
+            built_manifest.as_str(),
+            built_layer_digest.as_str(),
+            "nession/built:v1",
+            "legacy-tool",
+        ] {
+            let entry = manager.library_get(lookup, None).await.unwrap();
+            assert_eq!(entry, *from_list, "mismatch for built lookup `{lookup}`");
+        }
+
+        // 2. Seed a catalog-only OCI image (zero legacy `images` row).
+        let oci_layer_bytes = b"catalog-only oci erofs layer bytes".to_vec();
+        let oci_layer_digest = manager
+            .blob_store()
+            .put_bytes(&oci_layer_bytes)
+            .unwrap()
+            .digest;
+        let oci_config_bytes = serde_json::json!({
+            "architecture": "amd64",
+            "os": "linux",
+            "os.features": ["erofs"],
+            "rootfs": {
+                "type": "layers",
+                "diff_ids": [oci_layer_digest]
+            },
+            "config": {}
+        })
+        .to_string()
+        .into_bytes();
+        let oci_config_digest = manager
+            .blob_store()
+            .put_bytes(&oci_config_bytes)
+            .unwrap()
+            .digest;
+        let oci_manifest_bytes = serde_json::json!({
+            "schemaVersion": 2,
+            "mediaType": MEDIA_TYPE_MANIFEST,
+            "config": {
+                "mediaType": MEDIA_TYPE_CONFIG,
+                "digest": oci_config_digest,
+                "size": oci_config_bytes.len()
+            },
+            "layers": [{
+                "mediaType": MEDIA_TYPE_EROFS,
+                "digest": oci_layer_digest,
+                "size": oci_layer_bytes.len()
+            }],
+            "annotations": {
+                "io.nession.kind": "tool"
+            }
+        })
+        .to_string()
+        .into_bytes();
+        let oci_manifest_digest = manager
+            .blob_store()
+            .put_bytes(&oci_manifest_bytes)
+            .unwrap()
+            .digest;
+        assert_eq!(oci_manifest_digest, digest_of_bytes(&oci_manifest_bytes));
+
+        let created = 1_760_000_123i64;
+        for (digest, media_type, size, kind) in [
+            (
+                &oci_manifest_digest,
+                MEDIA_TYPE_MANIFEST,
+                oci_manifest_bytes.len() as u64,
+                ObjectKind::Manifest,
+            ),
+            (
+                &oci_config_digest,
+                MEDIA_TYPE_CONFIG,
+                oci_config_bytes.len() as u64,
+                ObjectKind::Config,
+            ),
+            (
+                &oci_layer_digest,
+                MEDIA_TYPE_EROFS,
+                oci_layer_bytes.len() as u64,
+                ObjectKind::Erofs,
+            ),
+        ] {
+            reference::record_object(
+                conn,
+                &StoredObject {
+                    digest: digest.clone(),
+                    media_type: media_type.to_string(),
+                    size_bytes: size,
+                    kind,
+                },
+                created,
+            )
+            .await
+            .unwrap();
+        }
+        reference::record_reference(
+            conn,
+            &oci_manifest_digest,
+            &oci_config_digest,
+            "config",
+            created,
+        )
+        .await
+        .unwrap();
+        reference::record_reference(
+            conn,
+            &oci_manifest_digest,
+            &oci_layer_digest,
+            "layer",
+            created,
+        )
+        .await
+        .unwrap();
+        tag::set_tag(
+            conn,
+            "bestnathan/nession-toolchain",
+            "jq-1.8.1",
+            &oci_manifest_digest,
+            &TagExpectation::Absent,
+            created,
+        )
+        .await
+        .unwrap();
+
+        // Confirm legacy `images` table has NO row for this OCI image.
+        assert!(db
+            .get_image_by_digest(&oci_manifest_digest)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(db
+            .get_image_by_digest(&oci_layer_digest)
+            .await
+            .unwrap()
+            .is_none());
+
+        // Repo-filtered library() must still find catalog-only repository!
+        let repo_page = manager
+            .library(0, 50, "", "bestnathan/nession-toolchain")
+            .await
+            .unwrap();
+        assert_eq!(repo_page.entries.len(), 1);
+        let oci_from_list = &repo_page.entries[0];
+        assert_eq!(
+            oci_from_list.manifest_digest.as_deref(),
+            Some(oci_manifest_digest.as_str())
+        );
+        assert_eq!(oci_from_list.repository, "bestnathan/nession-toolchain");
+        assert_eq!(oci_from_list.tags, vec!["jq-1.8.1"]);
+        assert_eq!(oci_from_list.platform.as_deref(), Some("linux/amd64"));
+        assert_eq!(oci_from_list.image_kind.as_deref(), Some("tool"));
+        assert_eq!(
+            oci_from_list.representation,
+            ImageLibraryRepresentation::SingleLayer
+        );
+        assert_eq!(
+            oci_from_list.image.created_at,
+            u64::try_from(created).unwrap()
+        );
+
+        for (lookup, repo) in [
+            (oci_manifest_digest.as_str(), None),
+            (oci_layer_digest.as_str(), None),
+            ("bestnathan/nession-toolchain:jq-1.8.1", None),
+            ("jq-1.8.1", Some("bestnathan/nession-toolchain")),
+            ("jq-1.8.1", None),
+        ] {
+            let entry = manager.library_get(lookup, repo).await.unwrap();
+            assert_eq!(
+                entry, *oci_from_list,
+                "mismatch for OCI lookup `{lookup}` repo={repo:?}"
+            );
+        }
+
+        // 3. Ambiguous bare tag across two repositories returns Invalid.
+        tag::set_tag(
+            conn,
+            "other/repo",
+            "shared",
+            &oci_manifest_digest,
+            &TagExpectation::Absent,
+            created,
+        )
+        .await
+        .unwrap();
+        tag::set_tag(
+            conn,
+            "nession/built",
+            "shared",
+            &built_manifest,
+            &TagExpectation::Absent,
+            created,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            manager.library_get("shared", None).await,
+            Err(ImageError::Invalid(_))
+        ));
+
+        // 4. Unknown reference returns NotFound.
+        assert!(matches!(
+            manager
+                .library_get(
+                    "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                    None
+                )
+                .await,
+            Err(ImageError::NotFound(_))
+        ));
+        assert!(matches!(
+            manager.library_get("missing-alias", None).await,
+            Err(ImageError::NotFound(_))
+        ));
     }
 }

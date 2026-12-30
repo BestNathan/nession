@@ -922,9 +922,9 @@ pub enum ImageAction {
         #[arg(long)]
         json: bool,
     },
-    /// Inspect an image by digest
+    /// Inspect an image by manifest digest, layer digest, repository:tag, or legacy alias
     Inspect {
-        /// Image digest or reference
+        /// Manifest digest (`sha256:...`), layer digest, `repository:tag`, or legacy alias
         image_ref: String,
         /// Emit machine-readable JSON output
         #[arg(long)]

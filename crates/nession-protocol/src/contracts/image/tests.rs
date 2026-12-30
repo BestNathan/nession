@@ -598,3 +598,99 @@ fn cache_observation_rejects_unknown_fields_and_projects_legacy_status() {
         );
     }
 }
+
+#[test]
+fn image_library_get_payload_and_response_round_trip_and_deny_unknown_fields() {
+    let bare = ImageLibraryGetPayload {
+        reference: format!("sha256:{}", "a".repeat(64)),
+        repository: None,
+    };
+    let bare_json = serde_json::to_value(&bare).unwrap();
+    assert!(bare_json.get("repository").is_none());
+    assert_eq!(
+        serde_json::from_value::<ImageLibraryGetPayload>(bare_json).unwrap(),
+        bare
+    );
+
+    let scoped = ImageLibraryGetPayload {
+        reference: "jq-1.8.1".to_string(),
+        repository: Some("bestnathan/nession-toolchain".to_string()),
+    };
+    let scoped_json = serde_json::to_value(&scoped).unwrap();
+    assert_eq!(scoped_json["repository"], "bestnathan/nession-toolchain");
+    assert_eq!(
+        serde_json::from_value::<ImageLibraryGetPayload>(scoped_json).unwrap(),
+        scoped
+    );
+
+    let unknown = serde_json::json!({
+        "reference": "bestnathan/nession-toolchain:jq-1.8.1",
+        "extra": true,
+    });
+    assert!(serde_json::from_value::<ImageLibraryGetPayload>(unknown).is_err());
+
+    let missing_entry = ImageLibraryGetResponsePayload {
+        success: false,
+        entry: None,
+        error: Some("image not found".to_string()),
+        error_kind: Some("not_found".to_string()),
+    };
+    let missing_json = serde_json::to_value(&missing_entry).unwrap();
+    assert!(missing_json.get("entry").is_none());
+    assert_eq!(
+        serde_json::from_value::<ImageLibraryGetResponsePayload>(missing_json).unwrap(),
+        missing_entry
+    );
+
+    let digest = format!("sha256:{}", "b".repeat(64));
+    let entry = ImageLibraryEntry {
+        image: ImageDescriptor {
+            image_id: digest.clone(),
+            digest: Some(digest.clone()),
+            size_bytes: 4096,
+            source: ImageSource::LocalDirectory {
+                path: "ghcr.io/bestnathan/nession-toolchain:jq-1.8.1".to_string(),
+            },
+            source_sha: None,
+            packaging: ImagePackaging::default(),
+            status: ImageStatus::Ready,
+            error: None,
+            alias: Some("jq-1.8.1".to_string()),
+            aliases: vec!["jq-1.8.1".to_string()],
+            created_at: 1_760_000_000,
+            updated_at: 1_760_000_000,
+        },
+        repository: "bestnathan/nession-toolchain".to_string(),
+        tags: vec!["jq-1.8.1".to_string()],
+        manifest_digest: Some(digest.clone()),
+        media_type: Some("application/vnd.oci.image.manifest.v1+json".to_string()),
+        kind: Some("manifest".to_string()),
+        image_kind: Some("tool".to_string()),
+        mount_default: None,
+        platform: Some("linux/amd64".to_string()),
+        representation: ImageLibraryRepresentation::SingleLayer,
+        layers: vec![ImageLibraryLayer {
+            digest: format!("sha256:{}", "c".repeat(64)),
+            media_type: "application/vnd.erofs".to_string(),
+            size_bytes: 4096,
+            role: "layer".to_string(),
+        }],
+        closure: vec![format!("sha256:{}", "c".repeat(64))],
+        impact: None,
+        origin_ref: Some("ghcr.io/bestnathan/nession-toolchain:jq-1.8.1".to_string()),
+        source_digest: Some(digest),
+    };
+    let ok = ImageLibraryGetResponsePayload {
+        success: true,
+        entry: Some(entry),
+        error: None,
+        error_kind: None,
+    };
+    let ok_json = serde_json::to_value(&ok).unwrap();
+    assert!(ok_json.get("error").is_none());
+    assert!(ok_json.get("error_kind").is_none());
+    assert_eq!(
+        serde_json::from_value::<ImageLibraryGetResponsePayload>(ok_json).unwrap(),
+        ok
+    );
+}

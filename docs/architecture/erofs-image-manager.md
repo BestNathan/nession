@@ -298,15 +298,23 @@ sweep over registry rows.
 
 | Unit | Policy | Meaning |
 |---|---|---|
-| `server.image.list` | Query | Complete legacy inventory, newest first, paginated and searchable |
-| `server.image.get` | Query | Exactly one of `digest` or `alias` |
-| `server.image.library.list` | Query | Server Catalog Library page: Repository/Tags, Manifest identity, advisory role/default target, platform, representation and closure |
+| `server.image.library.list` | Query | **Canonical** Server Catalog Library page: Repository/Tags, Manifest identity, advisory role/default target, platform, representation and closure (consumed by Web, CLI, and MCP, #3799, #5791) |
+| `server.image.library.get` | Query | **Canonical** single-image inspection backed by the same read model as `server.image.library.list`; resolves `manifest_digest`, `layer_digest`, `repository:tag`, explicit `repository` + bare tag, or unambiguous legacy alias/tag (#5791) |
 | `server.image.impact.get` | Query | Known Project/Session pins, other Tags, leases and Compose references for one Tag |
 | `server.image.tag.set` | Inline | CAS-guarded Tag create (expected absent) or move (exact expected digest) |
 | `server.image.tag.remove` | Inline | CAS-guarded logical Tag unlink with explicit reference-impact confirmation |
+| `server.image.list` | Query | **Legacy** (superseded by `server.image.library.list`, #5791): complete legacy `images` table inventory, newest first, paginated and searchable; retained only for historical backward compatibility and not used by current Web, CLI, or MCP |
+| `server.image.get` | Query | **Legacy** (superseded by `server.image.library.get`, #5791): exactly one of `digest` or `alias` over the legacy `images` table; retained only for historical backward compatibility and not used by current Web, CLI, or MCP |
 
 All require an authenticated client. The contract types and validation live in
 `nession-protocol::contracts::image::v1`.
+
+Since `#5791`, `server.image.library.list` and `server.image.library.get` are
+the sole canonical catalog read model shared by Web, CLI (`nession image list`
+/ `nession image inspect`), and MCP (`nession_server_image_list`). Legacy
+`server.image.list` and `server.image.get` remain served only for historical
+backward compatibility with older clients and are marked legacy/superseded in
+`crates/nession-protocol-codegen/src/catalog.rs`.
 
 The Library units separate the three identities the UI must not conflate: the
 legacy digest/alias registry row, the immutable Manifest/Index/Composite digest
