@@ -847,9 +847,10 @@ async fn timer_3809_sc04_reconnect_sanitized_projection_and_local_raw_logs() {
         .await;
     assert!(run.local_log_retained);
     assert!(!run.result_summary.as_deref().unwrap().contains("sk-"));
-    assert_eq!(
-        std::fs::read_to_string(mgr.local_log_path(&run.run_id).unwrap()).unwrap(),
-        "FULL_RAW_LOCAL_LOG_ONLY_ON_AGENT"
+    let local_log = std::fs::read_to_string(mgr.local_log_path(&run.run_id).unwrap()).unwrap();
+    assert!(
+        local_log.contains("[event_observed] [info] FULL_RAW_LOCAL_LOG_ONLY_ON_AGENT"),
+        "expected structured local log entry, got: {local_log}"
     );
 
     // Flush sanitized report over real WebSocket to Server (`server.agent.timer-runs`).

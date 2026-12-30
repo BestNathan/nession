@@ -11,10 +11,7 @@ This document is the canonical architecture owner for the Timer series:
 - [#5675](https://github.com/BestNathan/nession/issues/5675) — Legacy P0 Session Executor (retained for compatibility) and managed Session lifecycle, consuming the canonical `#5581` Session Event System.
 - [#5771](https://github.com/BestNathan/nession/issues/5771) — Multi-execution architecture (`worker_execution` v1 & `session_submit_execution` v1), Server-side `MaterializedExecution`, Worker-update re-materialization, real runtime adapter, and full execution lifecycle loops.
 - [#3810](https://github.com/BestNathan/nession/issues/3810) — Web/App Timer Workspace UI inside the existing `WorkspaceShell`.
-
-> **Boundary note (#5773):** Agent-local Run Timeline and on-demand Execution
-> Logs are owned by `#5773`. Raw execution logs stay strictly local on the
-> Agent (`0600`) and are never persisted on the Server.
+- [#5773](https://github.com/BestNathan/nession/issues/5773) — Agent-local Run Timeline (`TimerRunEvent`), on-demand Execution Logs (`0600`, `256 KB` ring-truncated, dual redaction), Server-side 3-line sanitized failure summary, and authenticated relay RPCs.
 
 ## 1. Ownership boundaries
 
@@ -308,3 +305,69 @@ model while keeping it open for future types (e.g. `command_execution`,
    (with `--planned-slot` and `X-Nession-Schedule-Kind: once` marker), and
    `AgentTimerStore::cleanup_consumed_once` removes consumed one-shot plists
    (preserving `X-Nession-Managed-Timer` ownership checks).
+
+## 7. Agent-local Run Timeline & On-demand Execution Logs (#5773)
+
+Detailed execution telemetry stays **strictly local on the executing Agent**
+(`crates/nession-agent/src/timer/observability.rs`). Server SQLite never adds a
+`timer_run_events` / timeline / raw-log table; it stores only the existing
+`timer_runs` snapshot plus a concise sanitized failure summary.
+
+### 7.1 Local storage, bounds, and dual redaction
+
+- **Execution Timeline (`<log_dir>/<run_id>.timeline.json`, `0600` atomic write):**
+  - Stores ordered `TimerRunEvent` entries covering all 8 lifecycle stages:
+    `trigger_received`, `policy_checked`, `prepared`, `session_ready`,
+    `prompt_submitted`, `event_observed`, `user_action` / `timeout_triggered`,
+    and `finalized`.
+  - Bounded to `TIMER_TIMELINE_MAX_EVENTS` (`64`) events per run, preserving
+    head (`32`) + tail (`32`) with `truncated = true`.
+  - Repeated `#5581` `quiet_terminal` ticks collapse into a single counter
+    (`quiet_terminal_count`) and never mark completion.
+  - ENV metadata records sorted unique key names only — never values.
+- **Execution Logs (`<log_dir>/<run_id>.log`, `0600` atomic write):**
+  - Structured line format: `[<RFC3339-UTC-ms>] [<stage>] [<level>] <msg>`.
+  - Bounded per-run size (`TIMER_LOG_MAX_BYTES = 256 KB`) with line-boundary
+    ring truncation (`truncated = true`).
+  - Redacted via the canonical `nession_protocol::contracts::timer::v1::redact_secret_patterns`
+    helper on **both** write and read (covering token prefixes, `Bearer <token>`,
+    and `key=value` / `key: value` secret assignments).
+- **Retention & deterministic pruning:** artifacts are pruned alongside journal
+  retention (latest `TIMER_LOG_MAX_RETENTION_RUNS = 200` terminal runs, max
+  `TIMER_LOG_MAX_RETENTION_DAYS = 7` days). Pruned runs clear
+  `local_log_retained = false` and surface `unavailable_reason = "pruned_locally"`.
+
+### 7.2 Server-side 3-line sanitized failure summary
+
+When a Run becomes `failed` or `blocked`, `build_failure_summary` populates
+`TimerRunRecord.error_reason` with the sanitized reason plus up to
+`TIMER_FAILURE_SUMMARY_MAX_CONTEXT_LINES` (`3`) sanitized recent context lines,
+strictly bounded within `TIMER_SUMMARY_MAX_CHARS` (`1024`). Users can therefore
+diagnose failures even while the executing Agent is offline.
+
+### 7.3 On-demand authenticated relay RPCs
+
+- `server.timer.run-timeline` → `agent.timer.run-timeline` (`timer_id`, `run_id`)
+  returns `{ available, unavailable_reason?, events, truncated, quiet_terminal_count? }`.
+- `server.timer.run-log` → `agent.timer.run-log` (`timer_id`, `run_id`,
+  `cursor_offset?`, `limit_bytes?`, `tail_lines?`) returns
+  `{ available, unavailable_reason?, chunks, next_offset, has_more, truncated }`.
+- Unauthenticated callers are rejected with `unauthorized`. Offline or
+  unreachable Agents return honest `unavailable_reason = "agent_offline"`,
+  missing capabilities return `"capability_unavailable"`, and runs known to
+  Server but absent on Agent return `"pruned_locally"`. Server defensively
+  re-redacts relayed text before replying to clients.
+
+### 7.4 Progressive disclosure Run Detail UI & drill-down
+
+- Runs list remains compact. Clicking a Run row opens Run Detail (Web detail
+  subview; App single `AppPageHeader` + Back via `WorkspaceDepthControl`).
+- Header surfaces status, cleanup pill, duration, Worker/Work/Session lineage,
+  and the Server-side 3-line failure summary card when `failed`/`blocked`
+  (always visible even when `agent_offline`).
+- No conversation transcripts or PTY output are duplicated in Timer logs:
+  live/retained/detached runs link to **Open Session**, while reclaimed runs
+  with a persisted `conversation_id` link to **View Conversation**.
+- **Execution Timeline** is the default tab; **Execution Log** fetches
+  `server.timer.run-log` strictly on demand when opened, supporting level
+  filtering, search, `Load older` pagination, `Refresh tail`, and `Copy`.

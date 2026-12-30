@@ -30,6 +30,8 @@ export interface TimerDetailViewProps {
   onDelete: () => void;
   onCancelRun: (runId: string) => void;
   onKeepSession: (runId: string) => void;
+  onSelectRun?: (runId: string) => void;
+  initialTab?: 'overview' | 'runs';
 }
 
 function toneClass(tone: 'neutral' | 'warn' | 'danger'): string {
@@ -173,11 +175,14 @@ function TimerRunCard({
   mutating,
   onCancelRun,
   onKeepSession,
+  onSelectRun,
 }: {
   run: TimerRunRecord;
   mutating: boolean;
   onCancelRun: (runId: string) => void;
   onKeepSession: (runId: string) => void;
+  onSelectRun?: (runId: string) => void;
+  initialTab?: 'overview' | 'runs';
 }) {
   const canCancel = run.status === 'running' || run.status === 'waiting_attention' || run.status === 'scheduled';
   const canKeep = canKeepRunSession(run);
@@ -188,7 +193,19 @@ function TimerRunCard({
   return (
     <article
       data-testid={`timer-run-card-${run.run_id}`}
-      className="flex min-w-0 flex-col gap-[var(--nession-shell-space-2)] rounded-[var(--nession-radius-surface)] border border-border bg-card p-[var(--nession-shell-space-3)]"
+      onClick={() => onSelectRun?.(run.run_id)}
+      onKeyDown={(e) => {
+        if (onSelectRun && (e.key === 'Enter' || e.key === ' ')) {
+          e.preventDefault();
+          onSelectRun(run.run_id);
+        }
+      }}
+      role={onSelectRun ? 'button' : undefined}
+      tabIndex={onSelectRun ? 0 : undefined}
+      className={cn(
+        'flex min-w-0 flex-col gap-[var(--nession-shell-space-2)] rounded-[var(--nession-radius-surface)] border border-border bg-card p-[var(--nession-shell-space-3)]',
+        onSelectRun && 'cursor-pointer transition-colors hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+      )}
     >
       <div className="flex flex-wrap items-center justify-between gap-[var(--nession-shell-space-2)]">
         <div className="flex flex-wrap items-center gap-[var(--nession-shell-space-2)]">
@@ -228,12 +245,12 @@ function TimerRunCard({
       {canCancel || canKeep ? (
         <div className="flex flex-wrap gap-[var(--nession-shell-space-2)]">
           {canCancel ? (
-            <Button type="button" size="sm" variant="destructive" disabled={mutating} data-testid={`timer-cancel-run-${run.run_id}`} onClick={() => onCancelRun(run.run_id)}>
+            <Button type="button" size="sm" variant="destructive" disabled={mutating} data-testid={`timer-cancel-run-${run.run_id}`} onClick={(e) => { e.stopPropagation(); onCancelRun(run.run_id); }}>
               Cancel run
             </Button>
           ) : null}
           {canKeep ? (
-            <Button type="button" size="sm" variant="outline" disabled={mutating} data-testid={`timer-keep-session-${run.run_id}`} onClick={() => onKeepSession(run.run_id)}>
+            <Button type="button" size="sm" variant="outline" disabled={mutating} data-testid={`timer-keep-session-${run.run_id}`} onClick={(e) => { e.stopPropagation(); onKeepSession(run.run_id); }}>
               Keep Session
             </Button>
           ) : null}
@@ -244,7 +261,7 @@ function TimerRunCard({
 }
 
 export function TimerDetailView(props: TimerDetailViewProps) {
-  const [tab, setTab] = useState<'overview' | 'runs'>('overview');
+  const [tab, setTab] = useState<'overview' | 'runs'>(props.initialTab ?? 'overview');
   const { summary, runs, runsLoading, isApp, agentOnline, mutating, actionError } = props;
   const { timer, assignment } = summary;
   const st = deriveTimerStatus(timer, assignment, agentOnline);
@@ -318,7 +335,14 @@ export function TimerDetailView(props: TimerDetailViewProps) {
             <p className={cn('text-muted-foreground', chromeSansRole('caption'))}>No runs yet. The assigned Agent has not reported any Run records.</p>
           ) : (
             runs.map((run) => (
-              <TimerRunCard key={run.run_id} run={run} mutating={mutating} onCancelRun={props.onCancelRun} onKeepSession={props.onKeepSession} />
+              <TimerRunCard
+                key={run.run_id}
+                run={run}
+                mutating={mutating}
+                onCancelRun={props.onCancelRun}
+                onKeepSession={props.onKeepSession}
+                onSelectRun={props.onSelectRun}
+              />
             ))
           )}
         </div>

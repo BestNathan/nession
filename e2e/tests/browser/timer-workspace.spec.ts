@@ -89,6 +89,34 @@ test.describe('Web 1180', () => {
     await page.getByTestId('timer-keep-session-run-8811').click();
     await expect(page.getByTestId('timer-run-card-run-8811')).toContainText(/detached_keep_session/i);
   });
+
+  test('5773 SC-06/SC-07: Run Detail timeline, on-demand log, offline 3-line summary, and pruned_locally', async ({ page }) => {
+    await openWebTimers(page);
+    await page.getByTestId('timer-row-timer-01').click();
+    await page.getByTestId('timer-tab-runs').click();
+
+    await page.getByTestId('timer-run-card-run-9100').click();
+    await expect(page.getByTestId('timer-run-timeline-panel')).toBeVisible();
+    await expect(page.getByTestId('timer-run-quiet-terminal-chip')).toContainText(/quiet_terminal/i);
+    await expect(page.getByTestId('timer-run-view-conversation')).toBeVisible();
+
+    await page.getByTestId('timer-run-tab-log').click();
+    await expect(page.getByTestId('timer-run-log-lines')).toContainText(/\[REDACTED\]/);
+    await page.getByTestId('timer-run-log-level-filter').selectOption('error');
+    await expect(page.getByTestId('timer-run-log-lines')).toContainText(/Transient retry warning/);
+
+    await page.getByTestId('timer-run-detail-back').click();
+    await page.getByTestId('timer-run-card-run-9099').click();
+    await expect(page.getByTestId('timer-run-timeline-unavailable')).toContainText(/pruned_locally/i);
+
+    await page.getByTestId('timer-run-detail-back').click();
+    await page.getByTestId('timer-detail-back').click();
+    await page.getByTestId('timer-row-timer-02').click();
+    await page.getByTestId('timer-tab-runs').click();
+    await page.getByTestId('timer-run-card-run-8201').click();
+    await expect(page.getByTestId('timer-run-failure-summary')).toContainText(/provider enter refused/i);
+    await expect(page.getByTestId('timer-run-timeline-unavailable')).toContainText(/agent_offline/i);
+  });
 });
 
 test.describe('Web 1024', () => {
@@ -108,6 +136,12 @@ test.describe('App 390 / 375 and Web->App->Web round-trip', () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await openAppTimers(page);
     await page.getByTestId('timer-row-timer-01').click();
+    await expect(page.getByTestId('timer-detail-view')).toBeVisible();
+    await page.getByTestId('timer-tab-runs').click();
+    await page.getByTestId('timer-run-card-run-9102').click();
+    await expect(page.getByTestId('timer-run-detail-view')).toBeVisible();
+    await expect(page.getByTestId('timer-run-detail-back')).toHaveCount(0);
+    await page.getByTestId('app-page-back').click();
     await expect(page.getByTestId('timer-detail-view')).toBeVisible();
     await page.getByTestId('timer-edit-button').click();
     await expect(page.getByTestId('timer-dialog')).toHaveCount(0);

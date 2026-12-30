@@ -609,3 +609,138 @@ export function filterTimers(
       .includes(q);
   });
 }
+
+// ── Run Timeline & Execution Log helpers (#5773) ────────────────────────
+
+export interface RunDrillDownTarget {
+  kind: 'open_session' | 'view_conversation';
+  label: string;
+}
+
+export function formatRunDuration(run: {
+  started_at_ms?: number | null;
+  finished_at_ms?: number | null;
+  created_at_ms: number;
+  updated_at_ms: number;
+  status: TimerRunStatus;
+}): string {
+  const start = run.started_at_ms ?? run.created_at_ms;
+  const end = run.finished_at_ms ?? run.updated_at_ms;
+  const diffMs = Math.max(0, end - start);
+  const label =
+    diffMs < 1000
+      ? `${diffMs}ms`
+      : diffMs < 60_000
+        ? `${(diffMs / 1000).toFixed(1)}s`
+        : `${Math.floor(diffMs / 60_000)}m ${Math.round((diffMs % 60_000) / 1000)}s`;
+  return run.status === 'running' || run.status === 'waiting_attention' ? `running · ${label}` : label;
+}
+
+export function splitFailureSummaryLines(errorReason?: string | null): string[] {
+  if (!errorReason) {
+    return [];
+  }
+  return errorReason
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+    .slice(0, 4);
+}
+
+export function getRunDrillDown(run: {
+  status: TimerRunStatus;
+  cleanup_status?: string | null;
+  session_name?: string | null;
+  conversation_id?: string | null;
+}): RunDrillDownTarget | null {
+  const liveSession =
+    run.status === 'running'
+    || run.status === 'waiting_attention'
+    || run.cleanup_status === 'retained'
+    || run.cleanup_status === 'detached_keep_session';
+  if (liveSession && run.session_name) {
+    return { kind: 'open_session', label: `Open Session (${run.session_name})` };
+  }
+  if (run.cleanup_status === 'reclaimed' && run.conversation_id) {
+    return { kind: 'view_conversation', label: `View Conversation (${run.conversation_id})` };
+  }
+  return null;
+}
+
+export function formatTimelineStageLabel(stage: string): string {
+  switch (stage) {
+    case 'trigger_received':
+      return 'Trigger received';
+    case 'policy_checked':
+      return 'Policy checked';
+    case 'prepared':
+      return 'Prepared';
+    case 'session_ready':
+      return 'Session ready';
+    case 'prompt_submitted':
+      return 'Prompt submitted';
+    case 'event_observed':
+      return 'Event observed';
+    case 'user_action':
+      return 'User action';
+    case 'timeout_triggered':
+      return 'Timeout triggered';
+    case 'finalized':
+      return 'Finalized';
+    default:
+      return stage;
+  }
+}
+
+export function formatStepDeltaMs(prevTsMs: number | null, currentTsMs: number): string {
+  if (prevTsMs === null) {
+    return '+0.0s';
+  }
+  const delta = Math.max(0, currentTsMs - prevTsMs);
+  if (delta < 1000) {
+    return `+${delta}ms`;
+  }
+  return `+${(delta / 1000).toFixed(1)}s`;
+}
+
+export function formatUnavailableNotice(reason?: string | null): { title: string; detail: string } {
+  if (reason === 'agent_offline') {
+    return {
+      title: 'Agent offline',
+      detail: 'Detailed Timeline and Execution Logs live strictly on the executing Agent. The Server-side 3-line summary remains visible above when present.',
+    };
+  }
+  if (reason === 'pruned_locally') {
+    return {
+      title: 'Pruned locally on Agent',
+      detail: 'This run’s local Timeline/Log files were pruned by Agent retention (latest 200 runs / 7 days). No history was fabricated.',
+    };
+  }
+  if (reason === 'capability_unavailable') {
+    return {
+      title: 'Agent upgrade required',
+      detail: 'The assigned Agent does not advertise on-demand Run Timeline/Log relay capability.',
+    };
+  }
+  return {
+    title: 'Unavailable on Agent',
+    detail: 'No local Timeline or Execution Log artifact was found for this run.',
+  };
+}
+
+export function filterLogChunks<T extends { level?: string | null; stage?: string | null; message?: string | null; text: string }>(
+  chunks: readonly T[],
+  levelFilter: 'all' | 'info' | 'warn' | 'error',
+  query: string,
+): T[] {
+  const q = query.trim().toLowerCase();
+  return chunks.filter((chunk) => {
+    if (levelFilter !== 'all' && (chunk.level ?? 'info') !== levelFilter) {
+      return false;
+    }
+    if (!q) {
+      return true;
+    }
+    return `${chunk.stage ?? ''} ${chunk.message ?? chunk.text}`.toLowerCase().includes(q);
+  });
+}

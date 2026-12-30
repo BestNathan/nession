@@ -486,3 +486,266 @@ async fn worker_update_rematerializes_follow_latest_and_pushes_materialized_exec
     assert_eq!(pinned_def.revision, 1);
     assert_eq!(pinned_assign.unwrap().materialized_worker_revision, Some(1));
 }
+
+#[tokio::test]
+async fn timer_observability_relays_auth_offline_pruned_and_no_server_timeline_tables() {
+    let mut h = test_handler("tok").await;
+
+    // 1. Unauthenticated callers are refused for both relay RPCs.
+    let unauth_tl = h
+        .handle_message(proto_msg(
+            "server.timer.run-timeline",
+            json!({ "timer_id": "timer-obs-1", "run_id": "run-1" }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        parse_reply(unauth_tl)["payload"]["error_kind"],
+        "unauthorized"
+    );
+    let unauth_log = h
+        .handle_message(proto_msg(
+            "server.timer.run-log",
+            json!({ "timer_id": "timer-obs-1", "run_id": "run-1" }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        parse_reply(unauth_log)["payload"]["error_kind"],
+        "unauthorized"
+    );
+
+    // 2. Authenticate client, seed agent & timer + run with 3-line sanitized failure summary.
+    let auth = h
+        .handle_message(proto_msg("server.auth", json!({ "auth_token": "tok" })))
+        .await
+        .unwrap();
+    assert_eq!(parse_reply(auth)["payload"]["status"], "success");
+
+    h.authenticated_client = true;
+    let obs_manifest = ProtocolManifest::from_descriptors(
+        "a-obs",
+        &[
+            nession_protocol::ProtocolDescriptor::new(
+                "agent.timer.apply",
+                "nession-agent",
+                vec![nession_protocol::ContractDescriptor::new(
+                    nession_protocol::ContractVersion::V1,
+                    &["agent.timer.apply"],
+                )],
+            )
+            .expect("apply descriptor"),
+            nession_protocol::ProtocolDescriptor::new(
+                "agent.timer.run-timeline",
+                "nession-agent",
+                vec![nession_protocol::ContractDescriptor::new(
+                    nession_protocol::ContractVersion::V1,
+                    &["agent.timer.run-timeline"],
+                )],
+            )
+            .expect("timeline descriptor"),
+            nession_protocol::ProtocolDescriptor::new(
+                "agent.timer.run-log",
+                "nession-agent",
+                vec![nession_protocol::ContractDescriptor::new(
+                    nession_protocol::ContractVersion::V1,
+                    &["agent.timer.run-log"],
+                )],
+            )
+            .expect("log descriptor"),
+        ],
+    );
+    register_agent_id(&h, "a-obs", Some(obs_manifest.clone())).await;
+    let create = h
+        .handle_message(proto_msg(
+            "server.timer.create",
+            json!({
+                "timer_id": "timer-obs-1",
+                "owner": { "kind": "user", "owner_id": "u1" },
+                "name": "Obs Timer",
+                "schedule": { "kind": "interval", "every_seconds": 60 },
+                "executor": { "executor_type": "session", "executor_version": 1, "config_revision": 1, "config": { "mode": "existing_session", "prompt": "hi" } },
+                "placement_policy": { "kind": "agent", "agent_id": "a-obs" }
+            }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(parse_reply(create)["payload"]["success"], true);
+
+    let failure_summary =
+        "provider enter refused: missing ANTHROPIC_API_KEY\nworker=audit@r1\nsession retained";
+    h.timer_service()
+        .record_agent_runs(
+            "a-obs",
+            &[nession_protocol::contracts::timer::v1::TimerRunRecord {
+                run_id: "run-obs-fail".into(),
+                timer_id: "timer-obs-1".into(),
+                agent_id: "a-obs".into(),
+                epoch: 1,
+                desired_revision: 1,
+                config_revision: 1,
+                planned_slot_ms: 1000,
+                idempotency_key: "slot:timer-obs-1:1:1000".into(),
+                trigger_source:
+                    nession_protocol::contracts::timer::v1::TimerTriggerSource::NativeScheduler,
+                executor_type: "worker_execution".into(),
+                executor_version: 1,
+                status: nession_protocol::contracts::timer::v1::TimerRunStatus::Failed,
+                attempt: 1,
+                created_at_ms: 1000,
+                started_at_ms: Some(1000),
+                finished_at_ms: Some(1200),
+                submission_receipt: None,
+                result_ref: None,
+                result_summary: None,
+                error_reason: Some(failure_summary.into()),
+                possible_external_side_effect: false,
+                exactly_once_guaranteed: false,
+                local_log_retained: true,
+                next_due_at_ms: None,
+                updated_at_ms: 1200,
+                session_name: Some("s1".into()),
+                session_instance_id: Some("i1".into()),
+                provider_id: Some("claude-code".into()),
+                conversation_id: None,
+                native_turn_ref: None,
+                event_cursor: None,
+                business_outcome: None,
+                cleanup_status: Some(
+                    nession_protocol::contracts::timer::v1::TimerSessionCleanupStatus::Retained,
+                ),
+                keep_session: Some(false),
+                attention_reason: None,
+                worker_id: Some("audit".into()),
+                worker_revision: Some(1),
+                runtime_instance_id: None,
+                work_ref: None,
+            }],
+        )
+        .await
+        .unwrap();
+
+    // Verify Server DB has NO timeline/log tables (Agent-local only, #5773).
+    use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
+    let forbidden_tables = h
+        .db
+        .connection()
+        .query_all_raw(Statement::from_string(
+            DatabaseBackend::Sqlite,
+            "SELECT name FROM sqlite_master WHERE type='table' AND (name LIKE '%timeline%' OR name LIKE '%run_event%' OR name LIKE '%run_log%')",
+        ))
+        .await
+        .unwrap();
+    assert!(
+        forbidden_tables.is_empty(),
+        "Server SQLite must not create timeline/log tables"
+    );
+
+    // 3. Offline Agent returns honest `agent_offline` while Server run still keeps 3-line summary.
+    let mut offline_agent = h.agent_registry.get("a-obs").await.expect("a-obs present");
+    offline_agent.status = crate::registry::AgentStatus::Offline;
+    h.agent_registry.register(offline_agent).await;
+    let off_tl = h
+        .handle_message(proto_msg(
+            "server.timer.run-timeline",
+            json!({ "timer_id": "timer-obs-1", "run_id": "run-obs-fail" }),
+        ))
+        .await
+        .unwrap();
+    let off_tl_p = parse_reply(off_tl)["payload"].clone();
+    assert_eq!(off_tl_p["success"], true);
+    assert_eq!(off_tl_p["available"], false);
+    assert_eq!(off_tl_p["unavailable_reason"], "agent_offline");
+
+    let off_log = h
+        .handle_message(proto_msg(
+            "server.timer.run-log",
+            json!({ "timer_id": "timer-obs-1", "run_id": "run-obs-fail" }),
+        ))
+        .await
+        .unwrap();
+    let off_log_p = parse_reply(off_log)["payload"].clone();
+    assert_eq!(off_log_p["available"], false);
+    assert_eq!(off_log_p["unavailable_reason"], "agent_offline");
+
+    let stored = h
+        .timer_service()
+        .get_run("timer-obs-1", "run-obs-fail")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.error_reason.as_deref(), Some(failure_summary));
+
+    // 4. Online Agent answering `not_found` for a Server-known run maps to `pruned_locally`.
+    register_agent_id(&h, "a-obs", Some(obs_manifest)).await;
+    let (sender, mut rx) = WsMessageSender::new();
+    let gen = h.command_broker.new_connection_generation();
+    h.command_broker.claim_agent("a-obs", gen, sender).await;
+    let broker = Arc::clone(&h.command_broker);
+
+    let tl_req = h.handle_message(proto_msg(
+        "server.timer.run-timeline",
+        json!({ "timer_id": "timer-obs-1", "run_id": "run-obs-fail" }),
+    ));
+    let agent = async move {
+        let wire = rx.recv().await.expect("agent receives run-timeline");
+        let parsed: serde_json::Value =
+            serde_json::from_str(wire.message.to_text().unwrap()).unwrap();
+        assert_eq!(parsed["msg_type"], "agent.timer.run-timeline");
+        let request_id = parsed["payload"]["request_id"].as_str().unwrap();
+        broker
+            .resolve_command(
+                "a-obs",
+                request_id,
+                json!({
+                    "available": false,
+                    "unavailable_reason": "not_found",
+                    "events": [],
+                    "truncated": false,
+                    "error": "gone"
+                }),
+            )
+            .await;
+    };
+    let (act, _) = tokio::join!(tl_req, agent);
+    let pruned_p = parse_reply(act.unwrap())["payload"].clone();
+    assert_eq!(pruned_p["available"], false);
+    assert_eq!(pruned_p["unavailable_reason"], "pruned_locally");
+
+    // 5. Defensive redaction when relaying log chunks from Agent.
+    let (sender2, mut rx2) = WsMessageSender::new();
+    let gen2 = h.command_broker.new_connection_generation();
+    h.command_broker.claim_agent("a-obs", gen2, sender2).await;
+    let broker2 = Arc::clone(&h.command_broker);
+
+    let log_req = h.handle_message(proto_msg(
+        "server.timer.run-log",
+        json!({ "timer_id": "timer-obs-1", "run_id": "run-obs-fail", "tail_lines": 50 }),
+    ));
+    let agent2 = async move {
+        let wire = rx2.recv().await.expect("agent receives run-log");
+        let parsed: serde_json::Value =
+            serde_json::from_str(wire.message.to_text().unwrap()).unwrap();
+        assert_eq!(parsed["msg_type"], "agent.timer.run-log");
+        let request_id = parsed["payload"]["request_id"].as_str().unwrap();
+        broker2
+            .resolve_command(
+                "a-obs",
+                request_id,
+                json!({
+                    "available": true,
+                    "chunks": [{ "offset": 0, "text": "[ts] [prep] [info] leaked sk-relay-secret", "level": "info", "message": "leaked sk-relay-secret" }],
+                    "next_offset": 40,
+                    "has_more": false,
+                    "truncated": false
+                }),
+            )
+            .await;
+    };
+    let (log_act, _) = tokio::join!(log_req, agent2);
+    let log_p = parse_reply(log_act.unwrap())["payload"].clone();
+    assert_eq!(log_p["available"], true);
+    let chunk_text = log_p["chunks"][0]["text"].as_str().unwrap();
+    assert!(!chunk_text.contains("sk-relay-secret"));
+    assert!(chunk_text.contains("[REDACTED]"));
+}
