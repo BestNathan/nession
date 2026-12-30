@@ -189,7 +189,7 @@ impl TimerService {
             return Ok(MaterializedAssignmentSummary {
                 worker_id: Some(worker.worker_id),
                 worker_revision: Some(worker.revision),
-                working_dir: Some(target.working_dir),
+                working_dir: target.working_dir,
                 provider_id: Some(worker.provider_id.as_str().to_string()),
                 launch_mode: Some(worker.launch_mode.as_str().to_string()),
                 cleanup_policy: Some(cleanup.as_str().to_string()),
@@ -301,6 +301,8 @@ impl TimerService {
             }
             TimerPlacementPolicy::ProjectLocationAffinity {
                 project_id,
+                location_id,
+                checkout_mode: _,
                 agent_id,
                 path,
             } => {
@@ -334,48 +336,64 @@ impl TimerService {
                         )
                     })?;
 
-                let matches: Vec<_> = project
-                    .locations
-                    .iter()
-                    .filter(|loc| match agent_id {
-                        Some(a) => loc.agent_id == *a,
-                        None => true,
-                    })
-                    .filter(|loc| match path {
-                        Some(p) => loc.path == *p,
-                        None => true,
-                    })
-                    .collect();
+                let selected = if let Some(loc_id) = location_id.as_deref() {
+                    project
+                        .locations
+                        .iter()
+                        .find(|loc| loc.location_id == loc_id)
+                        .ok_or_else(|| {
+                            TimerServiceError::new(
+                                TimerErrorKind::NotFound,
+                                format!("Project `{project_id}` has no Location `{loc_id}`"),
+                            )
+                        })?
+                } else {
+                    let matches: Vec<_> = project
+                        .locations
+                        .iter()
+                        .filter(|loc| match agent_id {
+                            Some(a) => loc.agent_id() == a.as_str(),
+                            None => true,
+                        })
+                        .filter(|loc| match path {
+                            Some(p) => loc.existing_path() == Some(p.as_str()),
+                            None => true,
+                        })
+                        .collect();
 
-                match matches.as_slice() {
-                    [] => {
-                        return Err(TimerServiceError::new(
-                            TimerErrorKind::NotFound,
-                            format!("no matching Location found in Project `{project_id}`"),
-                        ))
-                    }
-                    [single] => {
-                        if self.agent_exists(&single.agent_id).await? {
-                            single.agent_id.clone()
-                        } else {
+                    match matches.as_slice() {
+                        [] => {
                             return Err(TimerServiceError::new(
                                 TimerErrorKind::NotFound,
-                                format!(
-                                    "Project Location Agent `{}` is not registered",
-                                    single.agent_id
-                                ),
-                            ));
+                                format!("no matching Location found in Project `{project_id}`"),
+                            ))
                         }
+                        [single] => *single,
+                        many => many
+                            .iter()
+                            .copied()
+                            .find(|loc| loc.is_default)
+                            .ok_or_else(|| {
+                                TimerServiceError::new(
+                                    TimerErrorKind::AmbiguousPlacement,
+                                    format!(
+                                        "Project `{project_id}` has {} matching Locations; specify location_id",
+                                        many.len()
+                                    ),
+                                )
+                            })?,
                     }
-                    _ => {
-                        return Err(TimerServiceError::new(
-                            TimerErrorKind::AmbiguousPlacement,
-                            format!(
-                                "Project `{project_id}` has {} matching Locations; specify agent_id and path",
-                                matches.len()
-                            ),
-                        ))
-                    }
+                };
+                if self.agent_exists(selected.agent_id()).await? {
+                    selected.agent_id().to_string()
+                } else {
+                    return Err(TimerServiceError::new(
+                        TimerErrorKind::NotFound,
+                        format!(
+                            "Project Location Agent `{}` is not registered",
+                            selected.agent_id()
+                        ),
+                    ));
                 }
             }
         };
@@ -1378,12 +1396,16 @@ impl TimerService {
             let next_placement = match &worker.target {
                 WorkerTarget::Project {
                     project_id,
+                    location_id,
+                    checkout_mode,
                     agent_id,
                     path,
                 } => TimerPlacementPolicy::ProjectLocationAffinity {
                     project_id: project_id.clone(),
+                    location_id: location_id.clone().or_else(|| target.location_id.clone()),
+                    checkout_mode: checkout_mode.or(target.checkout_mode),
                     agent_id: agent_id.clone().or_else(|| Some(target.agent_id.clone())),
-                    path: path.clone().or_else(|| Some(target.working_dir.clone())),
+                    path: path.clone().or_else(|| target.working_dir.clone()),
                 },
                 WorkerTarget::Direct { agent_id, .. } => TimerPlacementPolicy::Agent {
                     agent_id: agent_id.clone(),
@@ -1449,7 +1471,7 @@ impl TimerService {
                     now_ms.into(),
                     DbValue::String(Some(worker.worker_id.clone())),
                     DbValue::BigInt(Some(worker.revision as i64)),
-                    DbValue::String(Some(target.working_dir.clone())),
+                    DbValue::String(target.working_dir.clone()),
                     DbValue::String(Some(worker.provider_id.as_str().to_string())),
                     DbValue::String(Some(worker.launch_mode.as_str().to_string())),
                     DbValue::String(Some(cleanup.as_str().to_string())),
@@ -1487,7 +1509,7 @@ impl TimerService {
             next_assign.deployment_status = next_status;
             next_assign.materialized_worker_id = Some(worker.worker_id.clone());
             next_assign.materialized_worker_revision = Some(worker.revision);
-            next_assign.materialized_working_dir = Some(target.working_dir.clone());
+            next_assign.materialized_working_dir = target.working_dir.clone();
             next_assign.materialized_provider_id = Some(worker.provider_id.as_str().to_string());
             next_assign.materialized_launch_mode = Some(worker.launch_mode.as_str().to_string());
             next_assign.materialized_cleanup_policy = Some(cleanup.as_str().to_string());
@@ -2274,14 +2296,8 @@ mod tests {
             description: None,
             source: None,
             locations: vec![
-                ProjectLocation {
-                    agent_id: "agent-a".into(),
-                    path: "/repo-a".into(),
-                },
-                ProjectLocation {
-                    agent_id: "agent-b".into(),
-                    path: "/repo-b".into(),
-                },
+                ProjectLocation::from_legacy("project-multi", "agent-a", "/repo-a", false, 1, 1),
+                ProjectLocation::from_legacy("project-multi", "agent-b", "/repo-b", false, 1, 1),
             ],
             session_defaults: None,
             image_digest: None,
@@ -2300,6 +2316,8 @@ mod tests {
                 &owner,
                 &TimerPlacementPolicy::ProjectLocationAffinity {
                     project_id: "project-other".into(),
+                    location_id: None,
+                    checkout_mode: None,
                     agent_id: None,
                     path: None,
                 },
@@ -2313,6 +2331,8 @@ mod tests {
                 &owner,
                 &TimerPlacementPolicy::ProjectLocationAffinity {
                     project_id: "project-multi".into(),
+                    location_id: None,
+                    checkout_mode: None,
                     agent_id: None,
                     path: None,
                 },
@@ -2326,6 +2346,8 @@ mod tests {
                 &owner,
                 &TimerPlacementPolicy::ProjectLocationAffinity {
                     project_id: "project-multi".into(),
+                    location_id: None,
+                    checkout_mode: None,
                     agent_id: Some("agent-b".into()),
                     path: Some("/repo-b".into()),
                 },

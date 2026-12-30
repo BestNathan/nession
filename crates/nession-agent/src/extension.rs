@@ -1583,9 +1583,11 @@ mod tests {
         // Up by twenty-two for #3251: twelve `agent.skills.*` units and ten
         // `agent.mcp-config.*` units serve strictly separate Skills and MCP
         // configuration management domains over the core control channel.
+        // Up by four for #5787: `agent.location.{observe,worktree.list,worktree.create,worktree.remove}`
+        // serve unified Project Location observation and 4-gate Git worktree lifecycle.
         assert_eq!(
             manifest.protocols.len(),
-            88,
+            92,
             "the surface is {:?}",
             manifest.protocols.keys().collect::<Vec<_>>()
         );

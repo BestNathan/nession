@@ -21,7 +21,7 @@ export const VERSION = 2;
 
 // ── Shapes ──
 
-export type ScopedSessionCreate = { contract_version: number, scope: SessionCreateScope, attempt_id: string, agent_id: string, name: string, working_dir?: string | null, env_files: Array<EnvFileRef>, env_selection_mode?: EnvSelectionMode | null, project_id?: string | null, managed?: ClientManagedCreate | null, initial_metadata?: SessionInitialMetadata | null, parent?: SessionRef | null, };
+export type ScopedSessionCreate = { contract_version: number, scope: SessionCreateScope, attempt_id: string, agent_id: string, name: string, working_dir?: string | null, env_files: Array<EnvFileRef>, env_selection_mode?: EnvSelectionMode | null, project_id?: string | null, managed?: ClientManagedCreate | null, initial_metadata?: SessionInitialMetadata | null, parent?: SessionRef | null, location_id?: string | null, checkout?: SessionCheckoutIntent | null, };
 export type ClientSessionCreateResponsePayload = { 
 /**
  * Declared Projects eligible for a corrected create on this Agent.
@@ -58,7 +58,16 @@ metadata?: SessionMetadata | null,
  * returns it only when the Agent confirmed the same value; a requested
  * parent omitted here is an explicit partial failure, not success.
  */
-parent?: SessionRef | null, };
+parent?: SessionRef | null, 
+/**
+ * The resolved unified Project Location (`loc-<uuid>`) bound by this create (#5787).
+ */
+location_id?: string | null, 
+/**
+ * The committed incarnation-fenced workspace binding (#5787).
+ * For `Managed` Locations, `effective_working_dir` is always `None`.
+ */
+workspace_binding?: SessionWorkspaceBinding | null, };
 export type SessionCreateContextError = "PROJECT_CONTEXT_REQUIRED" | "PROJECT_CONTEXT_CONFLICT";
 export type SessionCreateScope = { "kind": "project", project_id: string, } | { "kind": "standalone", reason: string, };
 export type SessionRef = { 
@@ -146,11 +155,21 @@ created_at?: number | null,
  * Unix seconds of the last committed revision.
  */
 updated_at?: number | null, };
+export type SessionCheckoutIntent = { "mode": "direct" } | { "mode": "new_worktree", branch: string, base_ref?: string | null, slug?: string | null, cleanup_policy: WorktreeCleanupPolicy, } | { "mode": "attach_worktree", worktree_path: string, };
+export type SessionCheckoutMode = "direct" | "worktree";
+export type SessionWorktreeBinding = { path: string, branch?: string | null, base_ref?: string | null, base_sha?: string | null, ownership: WorktreeOwnership, cleanup_policy: WorktreeCleanupPolicy, };
+export type SessionWorkspaceBinding = { project_id: string, location_id: string, checkout_mode: SessionCheckoutMode, 
+/**
+ * Host path for `Existing` Locations; strictly `None` for `Managed`.
+ */
+effective_working_dir?: string | null, worktree?: SessionWorktreeBinding | null, };
+export type WorktreeOwnership = "nession_managed" | "attached_existing" | "external_discovered";
+export type WorktreeCleanupPolicy = "retain" | "remove_if_clean_on_kill";
 
 // ── Operations ──
 
 /** The payload a caller sends. */
-export type SessionCreateCall = { contract_version: number, scope: SessionCreateScope, attempt_id: string, agent_id: string, name: string, working_dir?: string | null, env_files: Array<EnvFileRef>, env_selection_mode?: EnvSelectionMode | null, project_id?: string | null, managed?: ClientManagedCreate | null, initial_metadata?: SessionInitialMetadata | null, parent?: SessionRef | null, };
+export type SessionCreateCall = { contract_version: number, scope: SessionCreateScope, attempt_id: string, agent_id: string, name: string, working_dir?: string | null, env_files: Array<EnvFileRef>, env_selection_mode?: EnvSelectionMode | null, project_id?: string | null, managed?: ClientManagedCreate | null, initial_metadata?: SessionInitialMetadata | null, parent?: SessionRef | null, location_id?: string | null, checkout?: SessionCheckoutIntent | null, };
 
 /** The payload the provider answers with. */
 export type SessionCreateReply = { 
@@ -189,5 +208,14 @@ metadata?: SessionMetadata | null,
  * returns it only when the Agent confirmed the same value; a requested
  * parent omitted here is an explicit partial failure, not success.
  */
-parent?: SessionRef | null, };
+parent?: SessionRef | null, 
+/**
+ * The resolved unified Project Location (`loc-<uuid>`) bound by this create (#5787).
+ */
+location_id?: string | null, 
+/**
+ * The committed incarnation-fenced workspace binding (#5787).
+ * For `Managed` Locations, `effective_working_dir` is always `None`.
+ */
+workspace_binding?: SessionWorkspaceBinding | null, };
 

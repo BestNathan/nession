@@ -84,3 +84,38 @@ pub(super) fn parse_project_payload<T: serde::de::DeserializeOwned>(
 pub(super) fn project_unavailable_reply(id: &str, wire: &str, what: &str) -> HandlerAction {
     project_error_reply(id, wire, "unavailable", what)
 }
+
+/// Convert validated [`NormalizedProjectLocation`] drafts into persisted
+/// [`ProjectLocation`] rows owned by `project_id` (#5787).
+pub(super) fn materialize_project_locations(
+    project_id: &str,
+    drafts: Vec<nession_protocol::contracts::project::v1::NormalizedProjectLocation>,
+    now: u64,
+) -> Vec<nession_protocol::contracts::project::v1::ProjectLocation> {
+    use nession_protocol::contracts::project::v1::{
+        deterministic_legacy_location_id, LocationKind, ProjectLocation, LOCATION_ID_PREFIX,
+    };
+    drafts
+        .into_iter()
+        .map(|draft| {
+            let location_id = draft.location_id.unwrap_or_else(|| match &draft.kind {
+                LocationKind::Existing { agent_id, path } => {
+                    deterministic_legacy_location_id(project_id, agent_id, path)
+                }
+                LocationKind::Managed { .. } => {
+                    format!("{LOCATION_ID_PREFIX}{}", uuid::Uuid::new_v4())
+                }
+            });
+            ProjectLocation {
+                location_id,
+                project_id: project_id.to_string(),
+                name: draft.name,
+                is_default: draft.is_default,
+                kind: draft.kind,
+                checkout_policy: draft.checkout_policy,
+                created_at: now,
+                updated_at: now,
+            }
+        })
+        .collect()
+}

@@ -7317,6 +7317,171 @@ core_routes!(agent, msg, responses;
                     });
                     responses.send(WsMessage::Text(response.to_string())).await?;
     }
+    "agent.location.observe" => "agent.location.observe" => 1 => Query => {
+                    let payload: nession_protocol::contracts::project::v1::AgentLocationObservePayload =
+                        match serde_json::from_value(msg.payload.clone()) {
+                            Ok(payload) => payload,
+                            Err(e) => {
+                                let response = serde_json::json!({
+                                    "msg_type": "server.agent.command-response",
+                                    "id": uuid::Uuid::new_v4().to_string(),
+                                    "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                                    "payload": {
+                                        "request_id": "",
+                                        "command": "location.observe",
+                                        "success": false,
+                                        "error": format!("invalid payload: {e}"),
+                                    }
+                                });
+                                responses.send(WsMessage::Text(response.to_string())).await?;
+                                return Ok(());
+                            }
+                        };
+                    let request_id = payload.request_id.clone();
+                    let observation = crate::location_worktree::observe_location(
+                        &payload,
+                        agent.tmux.workspaces().map(|v| &**v),
+                    )
+                    .await;
+                    let response = serde_json::json!({
+                        "msg_type": "server.agent.command-response",
+                        "id": uuid::Uuid::new_v4().to_string(),
+                        "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                        "payload": {
+                            "request_id": request_id,
+                            "command": "location.observe",
+                            "success": true,
+                            "observation": observation,
+                        }
+                    });
+                    responses.send(WsMessage::Text(response.to_string())).await?;
+    }
+    "agent.location.worktree.list" => "agent.location.worktree.list" => 1 => Query => {
+                    let payload: nession_protocol::contracts::project::v1::AgentLocationWorktreeListPayload =
+                        match serde_json::from_value(msg.payload.clone()) {
+                            Ok(payload) => payload,
+                            Err(e) => {
+                                let response = serde_json::json!({
+                                    "msg_type": "server.agent.command-response",
+                                    "id": uuid::Uuid::new_v4().to_string(),
+                                    "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                                    "payload": {
+                                        "request_id": "",
+                                        "command": "location.worktree.list",
+                                        "success": false,
+                                        "error": format!("invalid payload: {e}"),
+                                        "worktrees": [],
+                                    }
+                                });
+                                responses.send(WsMessage::Text(response.to_string())).await?;
+                                return Ok(());
+                            }
+                        };
+                    let request_id = payload.request_id.clone();
+                    let (success, worktrees, error) =
+                        match crate::location_worktree::list_worktrees(&payload).await {
+                            Ok(worktrees) => (true, worktrees, None),
+                            Err(err) => (false, Vec::new(), Some(err)),
+                        };
+                    let response = serde_json::json!({
+                        "msg_type": "server.agent.command-response",
+                        "id": uuid::Uuid::new_v4().to_string(),
+                        "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                        "payload": {
+                            "request_id": request_id,
+                            "command": "location.worktree.list",
+                            "success": success,
+                            "worktrees": worktrees,
+                            "error": error,
+                        }
+                    });
+                    responses.send(WsMessage::Text(response.to_string())).await?;
+    }
+    "agent.location.worktree.create" => "agent.location.worktree.create" => 1 => Inline => {
+                    let payload: nession_protocol::contracts::project::v1::AgentLocationWorktreeCreatePayload =
+                        match serde_json::from_value(msg.payload.clone()) {
+                            Ok(payload) => payload,
+                            Err(e) => {
+                                let response = serde_json::json!({
+                                    "msg_type": "server.agent.command-response",
+                                    "id": uuid::Uuid::new_v4().to_string(),
+                                    "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                                    "payload": {
+                                        "request_id": "",
+                                        "command": "location.worktree.create",
+                                        "success": false,
+                                        "error": format!("invalid payload: {e}"),
+                                    }
+                                });
+                                responses.send(WsMessage::Text(response.to_string())).await?;
+                                return Ok(());
+                            }
+                        };
+                    let request_id = payload.request_id.clone();
+                    let payload_json =
+                        match crate::location_worktree::create_worktree(&payload).await {
+                            Ok(created) => serde_json::json!({
+                                "request_id": request_id,
+                                "command": "location.worktree.create",
+                                "success": true,
+                                "worktree": created.worktree,
+                                "base_ref": created.base_ref,
+                                "base_sha": created.base_sha,
+                            }),
+                            Err(err) => serde_json::json!({
+                                "request_id": request_id,
+                                "command": "location.worktree.create",
+                                "success": false,
+                                "error": err,
+                            }),
+                        };
+                    let response = serde_json::json!({
+                        "msg_type": "server.agent.command-response",
+                        "id": uuid::Uuid::new_v4().to_string(),
+                        "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                        "payload": payload_json,
+                    });
+                    responses.send(WsMessage::Text(response.to_string())).await?;
+    }
+    "agent.location.worktree.remove" => "agent.location.worktree.remove" => 1 => Inline => {
+                    let payload: nession_protocol::contracts::project::v1::AgentLocationWorktreeRemovePayload =
+                        match serde_json::from_value(msg.payload.clone()) {
+                            Ok(payload) => payload,
+                            Err(e) => {
+                                let response = serde_json::json!({
+                                    "msg_type": "server.agent.command-response",
+                                    "id": uuid::Uuid::new_v4().to_string(),
+                                    "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                                    "payload": {
+                                        "request_id": "",
+                                        "command": "location.worktree.remove",
+                                        "success": false,
+                                        "error": format!("invalid payload: {e}"),
+                                    }
+                                });
+                                responses.send(WsMessage::Text(response.to_string())).await?;
+                                return Ok(());
+                            }
+                        };
+                    let request_id = payload.request_id.clone();
+                    let registry = crate::workspace_trust::WorkspaceTrustRegistry::production();
+                    let outcome = crate::location_worktree::remove_worktree(&payload, Some(&registry)).await;
+                    let removed = outcome.status
+                        == nession_protocol::contracts::project::v1::WorktreeRemovalStatus::Removed;
+                    let response = serde_json::json!({
+                        "msg_type": "server.agent.command-response",
+                        "id": uuid::Uuid::new_v4().to_string(),
+                        "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                        "payload": {
+                            "request_id": request_id,
+                            "command": "location.worktree.remove",
+                            "success": removed,
+                            "status": outcome.status,
+                            "reason": outcome.reason,
+                        }
+                    });
+                    responses.send(WsMessage::Text(response.to_string())).await?;
+    }
     "agent.workspace.list" => "agent.workspace.list" => 1 => Query => {
                     let payload: ServerWorkspaceListPayload =
                         match serde_json::from_value(msg.payload.clone()) {

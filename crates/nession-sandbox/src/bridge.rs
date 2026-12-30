@@ -50,6 +50,7 @@ struct BridgeArgs {
     visible_probes: Vec<String>,
     hidden_probes: Vec<String>,
     not_socket_probes: Vec<String>,
+    trust_workspace: Option<PathBuf>,
     command: Vec<String>,
 }
 
@@ -60,6 +61,7 @@ fn parse(arguments: &[String]) -> Result<BridgeArgs, String> {
     let mut visible_probes = Vec::new();
     let mut hidden_probes = Vec::new();
     let mut not_socket_probes = Vec::new();
+    let mut trust_workspace = None;
     let mut command = Vec::new();
     let mut index = 0;
     while index < arguments.len() {
@@ -113,6 +115,13 @@ fn parse(arguments: &[String]) -> Result<BridgeArgs, String> {
                         .clone(),
                 );
             }
+            "--trust-workspace" => {
+                index += 1;
+                let value = arguments
+                    .get(index)
+                    .ok_or_else(|| "--trust-workspace needs a path".to_string())?;
+                trust_workspace = Some(PathBuf::from(value));
+            }
             "--" => {
                 command = arguments.get(index + 1..).unwrap_or_default().to_vec();
                 break;
@@ -133,6 +142,7 @@ fn parse(arguments: &[String]) -> Result<BridgeArgs, String> {
         visible_probes,
         hidden_probes,
         not_socket_probes,
+        trust_workspace,
         command,
     })
 }
@@ -203,6 +213,16 @@ pub fn run(arguments: &[String]) -> i32 {
         Err(_) => return 125,
     }
     drop(reader);
+
+    if let Some(workspace_path) = &args.trust_workspace {
+        if let Err(error) = crate::workspace_trust::prepare_from_sandbox_env(workspace_path) {
+            eprintln!(
+                "nession-sandbox-bridge: sandbox workspace trust refused ({}): {error}",
+                workspace_path.display()
+            );
+            return 125;
+        }
+    }
 
     if let Some(listener) = listener {
         let channel_path = args.channel.clone();

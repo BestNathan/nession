@@ -57,7 +57,7 @@ function seed(): FixtureWorkspacesState {
         detail: 'Leased by the active execution.',
       },
       {
-        workspace_id: 'project_location:devbox-01:/Users/nathan/code/nession',
+        workspace_id: 'loc-00000000-0000-4000-8000-000000000001',
         name: 'nession',
         namespace: 'project:project-00000000-0000-4000-8000-000000000001',
         kind: 'project_location',

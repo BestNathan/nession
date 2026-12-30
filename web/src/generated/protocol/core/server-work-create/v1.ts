@@ -21,15 +21,24 @@ export const VERSION = 1;
 
 // ── Shapes ──
 
-export type WorkCreatePayload = { title: string, description?: string | null, status?: NativeWorkStatus | null, project_id?: string | null, };
+export type WorkCreatePayload = { title: string, description?: string | null, status?: NativeWorkStatus | null, project_id?: string | null, location_id?: string | null, checkout_mode?: LocationCheckoutMode | null, };
 export type WorkCreateResponsePayload = { success: boolean, work?: NativeWork | null, error?: string | null, error_kind?: string | null, };
-export type NativeWork = { work_id: string, title: string, description?: string | null, status: NativeWorkStatus, project_id?: string | null, created_at: number, updated_at: number, };
+export type NativeWork = { work_id: string, title: string, description?: string | null, status: NativeWorkStatus, project_id?: string | null, 
+/**
+ * Optional stable Project Location anchor (`loc-<uuid>`, #5787).
+ */
+location_id?: string | null, 
+/**
+ * Optional default checkout mode for Sessions dispatched on this Work (#5787).
+ */
+checkout_mode?: LocationCheckoutMode | null, created_at: number, updated_at: number, };
 export type NativeWorkStatus = "open" | "in_progress" | "done" | "archived";
+export type LocationCheckoutMode = "direct" | "worktree";
 
 // ── Operations ──
 
 /** The payload a caller sends. */
-export type WorkCreateCall = { title: string, description?: string | null, status?: NativeWorkStatus | null, project_id?: string | null, };
+export type WorkCreateCall = { title: string, description?: string | null, status?: NativeWorkStatus | null, project_id?: string | null, location_id?: string | null, checkout_mode?: LocationCheckoutMode | null, };
 
 /** The payload the provider answers with. */
 export type WorkCreateReply = { success: boolean, work?: NativeWork | null, error?: string | null, error_kind?: string | null, };

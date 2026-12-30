@@ -291,6 +291,10 @@ mod tests {
             agent_created_at: 0,
             revision: 1,
             updated_at: 1,
+            location_id: None,
+            checkout_mode: None,
+            effective_working_dir: None,
+            worktree: None,
         };
         db.commit_create_bindings("attempt", "agent:work", None, Some(&membership))
             .await

@@ -521,6 +521,10 @@ pub fn build_with_runtime(
         args.push("--probe-not-socket".to_string());
         args.push(path_string(probe)?);
     }
+    if composition_requested && composition.is_some() {
+        args.push("--trust-workspace".to_string());
+        args.push("/workspace".to_string());
+    }
     args.push("--".to_string());
     args.extend(inner_command.iter().cloned());
 

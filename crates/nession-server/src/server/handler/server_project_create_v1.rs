@@ -51,12 +51,18 @@ impl ConnectionHandler {
         };
 
         let now = chrono::Utc::now().timestamp();
+        let project_id = format!("{PROJECT_ID_PREFIX}{}", uuid::Uuid::new_v4());
+        let locations = super::project::materialize_project_locations(
+            &project_id,
+            normalized.locations,
+            u64::try_from(now).unwrap_or(0),
+        );
         let row = ProjectRow {
-            project_id: format!("{PROJECT_ID_PREFIX}{}", uuid::Uuid::new_v4()),
+            project_id,
             name: normalized.name,
             description: normalized.description,
             source: normalized.source,
-            locations: normalized.locations,
+            locations,
             session_defaults: normalized.session_defaults,
             image_digest: normalized.image_digest,
             created_at: now,

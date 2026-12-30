@@ -20,6 +20,33 @@ Project (server-owned declaration)
 
 A Project can exist with no Agent, no Git source, no location and no Session. It may be created and edited while every referenced Agent is offline. Nothing in this model makes a Project a mandatory navigation parent for Sessions.
 
+### Unified Project Locations (`loc-<uuid>`, #5787)
+
+Starting with `#5787`, `ProjectLocation` is a first-class, Server-persisted sub-resource (`server.project.location.*`) unifying both:
+
+- **`Existing { agent_id, path }`**: user-owned host directory; deleting the Location or Project never deletes host bytes or worktrees.
+- **`Managed { agent_id, workspace_id, lower_digests[], base_digest?, toolchains? }`**: Agent-owned persistent/EROFS Overlay Workspace (`ws_<uuid>`); **host cache path is never exposed** to Server or clients, and deletion requires live Agent confirmation (`status == available`, zero active leases/mounts/consumers, zero bound Sessions).
+
+Each Location owns a `LocationCheckoutPolicy`:
+- `default_mode`: `direct | worktree` (non-Git directories allow `direct` only);
+- `root_protection`: `none` (default) | `warn` (advisory warning) | `forbid_direct` (fail-closed refusal of direct root checkouts);
+- `worktree_base_dir`: optional override; default is **outside the repository** at `~/.nession/worktrees/<location_id>/<slug>`;
+- `default_base_ref`: optional default base ref (e.g. `origin/main`);
+- `fetch_before_worktree`: when `true`, `git fetch` must succeed before worktree creation (fails closed on error).
+
+#### `SessionWorkspaceBinding` & Git Worktree Isolation
+
+`session_project_bindings` stores `location_id`, `checkout_mode` (`direct | worktree`), `effective_working_dir` (always omitted for `Managed`), and optional `worktree` (`{ path, branch, base_ref, base_sha, ownership, cleanup_policy }`).
+
+- Multiple Sessions may bind the same Git worktree (`Worktree 1:N Session`).
+- Worktrees discovered via `git worktree list --porcelain` (matched by canonical `common_dir`) are classified as `nession_managed`, `attached_existing`, or `external_discovered`.
+- **4-gate safe worktree cleanup** (never auto-deletes `direct`, `attached_existing`, or `external_discovered`): for `nession_managed` with `remove_if_clean_on_kill`, ALL 4 gates must pass before `git worktree remove`:
+  1. zero other active bound Sessions (`retained_active_sibling`);
+  2. clean `git status --porcelain` (`retained_dirty`);
+  3. no unpushed/unmerged orphan commits (`retained_unpushed`);
+  4. canonical path strictly inside authorized `worktree_base_dir` without symlink escape (`path_escape`).
+- When a `nession_managed` worktree is cleanly removed, the Agent invokes `WorkspaceTrustRegistry::untrust_all` (retaining shared Claude main-repo keys).
+
 ### Existing Locations
 
 An Existing Location is a **user-owned host directory**: a pair of an Agent identity and an absolute path.

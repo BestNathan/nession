@@ -1683,6 +1683,7 @@ pub(crate) fn session_to_info_with_projections(
         activity: s.activity.clone(),
         coding_agent_binding: coding_agent_binding.cloned(),
         worker_provenance: worker_provenance.cloned(),
+        workspace_binding: project.and_then(|membership| membership.workspace_binding.clone()),
         last_activity: s.last_activity.to_rfc3339(),
     }
 }
@@ -1845,6 +1846,7 @@ use routes::{env_file_key, session_by_id, session_by_parts};
 mod control;
 mod image;
 mod project;
+mod project_location;
 mod relay;
 mod routes;
 mod server_agent_address_update_v1;
@@ -1912,6 +1914,15 @@ mod server_project_create_v1;
 mod server_project_delete_v1;
 mod server_project_get_v1;
 mod server_project_list_v1;
+mod server_project_location_create_v1;
+mod server_project_location_delete_v1;
+mod server_project_location_get_v1;
+mod server_project_location_list_v1;
+mod server_project_location_observe_v1;
+mod server_project_location_update_v1;
+mod server_project_location_worktree_create_v1;
+mod server_project_location_worktree_list_v1;
+mod server_project_location_worktree_remove_v1;
 mod server_project_update_v1;
 mod server_session_attach_v1;
 mod server_session_attention_act_v1;

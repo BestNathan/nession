@@ -1,7 +1,16 @@
 import type { FormEvent } from 'react';
+import type { SessionCheckoutIntent } from '@/generated/protocol/core/server-session-create/v1';
 import { sessionsApi } from '@/product/session';
 import { createEnvRequest } from '@/product/session/hooks/useCreateSessionEnv';
-import { validateCreateSession } from '@/product/session/model/createSessionValidation';
+import {
+  validateCreateSession,
+  type SessionCheckoutChoice,
+} from '@/product/session/model/createSessionValidation';
+import {
+  isExistingLocation,
+  locationAgentId,
+  locationExistingPath,
+} from '@/product/project/model/locationHelpers';
 import {
   managedCreateRequest,
   validateManagedCreate,
@@ -28,24 +37,53 @@ interface SelectionInput {
   project?: Project | null;
   selectedLocation: ProjectLocation | null;
   selectedLocationAgent?: Agent;
+  checkoutMode: SessionCheckoutChoice;
+  worktreeBranch: string;
+  worktreeBaseRef: string;
+  worktreeSlug: string;
+  attachWorktreePath: string;
   envSelectionMode: CreateEnvSelectionMode;
   selectedEnv: EnvFileRef[];
   unavailableEnv: EnvFileRef[];
   managed: ManagedSelection;
 }
 
+function buildCheckoutIntent(input: SelectionInput): SessionCheckoutIntent | undefined {
+  if (!input.selectedLocation || !isExistingLocation(input.selectedLocation)) {
+    return undefined;
+  }
+  switch (input.checkoutMode) {
+    case 'direct':
+      return { mode: 'direct' };
+    case 'new_worktree':
+      return {
+        mode: 'new_worktree',
+        branch: input.worktreeBranch.trim(),
+        base_ref: input.worktreeBaseRef.trim() || null,
+        slug: input.worktreeSlug.trim() || null,
+        cleanup_policy: 'remove_if_clean_on_kill',
+      };
+    case 'attach_worktree':
+      return {
+        mode: 'attach_worktree',
+        worktree_path: input.attachWorktreePath.trim(),
+      };
+  }
+}
+
 /** The one validation path for the current Project runtime choice. */
-function validateSelection({
-  sessionName,
-  agentId,
-  project,
-  selectedLocation,
-  selectedLocationAgent,
-  envSelectionMode,
-  selectedEnv,
-  unavailableEnv,
-  managed,
-}: SelectionInput): string | null {
+function validateSelection(input: SelectionInput): string | null {
+  const {
+    sessionName,
+    agentId,
+    project,
+    selectedLocation,
+    selectedLocationAgent,
+    envSelectionMode,
+    selectedEnv,
+    unavailableEnv,
+    managed,
+  } = input;
   if (project && managed.runtimeMode === 'managed') {
     return validateManagedCreate({
       sessionName,
@@ -66,6 +104,9 @@ function validateSelection({
     project,
     selectedLocation,
     selectedLocationAgent,
+    checkoutMode: input.checkoutMode,
+    worktreeBranch: input.worktreeBranch,
+    attachWorktreePath: input.attachWorktreePath,
     envSelectionMode,
     selectedEnv,
     unavailableEnv,
@@ -73,15 +114,9 @@ function validateSelection({
 }
 
 /** Send the request through the one create API. Never retries as Native. */
-async function sendCreate({
-  sessionName,
-  agentId,
-  project,
-  selectedLocation,
-  envSelectionMode,
-  selectedEnv,
-  managed,
-}: SelectionInput) {
+async function sendCreate(input: SelectionInput) {
+  const { sessionName, agentId, project, selectedLocation, envSelectionMode, selectedEnv, managed } =
+    input;
   const envRequest = createEnvRequest(project, envSelectionMode, selectedEnv);
   if (project && managed.runtimeMode === 'managed') {
     return sessionsApi.createSession(
@@ -96,13 +131,16 @@ async function sendCreate({
     );
   }
   if (project && selectedLocation) {
+    const existingPath = locationExistingPath(selectedLocation);
     return sessionsApi.createSession(
-      selectedLocation.agent_id,
+      locationAgentId(selectedLocation),
       sessionName.trim(),
       envRequest.files,
       {
-        workingDir: selectedLocation.path,
+        ...(existingPath ? { workingDir: existingPath } : {}),
         projectId: project.project_id,
+        locationId: selectedLocation.location_id,
+        checkout: buildCheckoutIntent(input),
         envSelectionMode: envRequest.envSelectionMode,
       },
     );
@@ -111,13 +149,7 @@ async function sendCreate({
 }
 
 /**
- * The one Project/global create validation and submission path (#3794).
- *
- * `submit` is exposed without a form-event dependency so a surface whose
- * anchored CTA lives outside its `<form>` (the App operation page, #3089)
- * runs the same review and create. A Project create first opens its reviewed
- * snapshot; only a second explicit Create sends the request. A Managed
- * refusal is surfaced as an error and never retried as Native.
+ * The one Project/global create validation and submission path (#3794, #5787).
  */
 export function useCreateSessionSubmission(
   input: SelectionInput & {
@@ -129,14 +161,7 @@ export function useCreateSessionSubmission(
     onClose: () => void;
   },
 ) {
-  const {
-    reviewing,
-    setReviewing,
-    setError,
-    setLoading,
-    onCreated,
-    onClose,
-  } = input;
+  const { reviewing, setReviewing, setError, setLoading, onCreated, onClose } = input;
 
   const beginReview = () => {
     if (!input.project) {

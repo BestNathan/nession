@@ -1256,10 +1256,14 @@ async fn project_context_sessions_use_server_association_and_real_agent_runtime(
         name: "MCP Project".to_string(),
         description: Some("a Project-context Session test".to_string()),
         source: None,
-        locations: vec![ProjectLocation {
-            agent_id: PROJECT_AGENT.to_string(),
-            path: project_path.clone(),
-        }],
+        locations: vec![ProjectLocation::from_legacy(
+            PROJECT_ID,
+            PROJECT_AGENT,
+            project_path.clone(),
+            true,
+            1,
+            2,
+        )],
         session_defaults: Some(ProjectSessionDefaults {
             shell: None,
             env_profile_ids: vec!["base.env".to_string()],

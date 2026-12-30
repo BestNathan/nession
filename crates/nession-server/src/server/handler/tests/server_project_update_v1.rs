@@ -122,7 +122,8 @@ async fn project_update_replaces_the_whole_declaration_and_preserves_identity() 
     assert!(updated.get("source").is_none(), "{updated}");
     assert!(updated.get("session_defaults").is_none(), "{updated}");
     assert!(updated.get("image_digest").is_none(), "{updated}");
-    assert_eq!(updated["locations"][0]["agent_id"], "agent-b");
+    assert_eq!(updated["locations"][0]["kind"]["type"], "existing");
+    assert_eq!(updated["locations"][0]["kind"]["agent_id"], "agent-b");
 }
 
 #[tokio::test]

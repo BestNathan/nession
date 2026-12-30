@@ -748,6 +748,10 @@ async fn bind_project(h: &ConnectionHandler, session_id: &str, agent_id: &str, p
         agent_created_at: 0,
         revision: 1,
         updated_at: 1,
+        location_id: None,
+        checkout_mode: None,
+        effective_working_dir: None,
+        worktree: None,
     })
     .await
     .unwrap();
@@ -794,10 +798,14 @@ async fn preflight_auto_selects_the_matching_project_location() {
     seed_project(
         &h,
         "p1",
-        vec![ProjectLocation {
-            agent_id: "a1".to_string(),
-            path: "/work/project".to_string(),
-        }],
+        vec![ProjectLocation::from_legacy(
+            "p1",
+            "a1",
+            "/work/project",
+            true,
+            1,
+            1,
+        )],
         Some(source_digest()),
     )
     .await;
@@ -844,10 +852,14 @@ async fn preflight_explicit_project_location_on_another_agent_fails_closed() {
     seed_project(
         &h,
         "p1",
-        vec![ProjectLocation {
-            agent_id: "a2".to_string(),
-            path: "/work/project".to_string(),
-        }],
+        vec![ProjectLocation::from_legacy(
+            "p1",
+            "a2",
+            "/work/project",
+            true,
+            1,
+            1,
+        )],
         None,
     )
     .await;
@@ -930,10 +942,14 @@ async fn enter_forwards_the_resolved_project_location_and_grants() {
     seed_project(
         &h,
         "p1",
-        vec![ProjectLocation {
-            agent_id: "a1".to_string(),
-            path: "/work/project".to_string(),
-        }],
+        vec![ProjectLocation::from_legacy(
+            "p1",
+            "a1",
+            "/work/project",
+            true,
+            1,
+            1,
+        )],
         Some(source_digest()),
     )
     .await;
@@ -1026,10 +1042,14 @@ async fn preflight_managed_selection_overrides_the_project_location() {
     seed_project(
         &h,
         "p1",
-        vec![ProjectLocation {
-            agent_id: "a1".to_string(),
-            path: "/work/project".to_string(),
-        }],
+        vec![ProjectLocation::from_legacy(
+            "p1",
+            "a1",
+            "/work/project",
+            true,
+            1,
+            1,
+        )],
         Some(source_digest()),
     )
     .await;

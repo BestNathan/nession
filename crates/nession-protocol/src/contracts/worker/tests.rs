@@ -13,6 +13,8 @@ fn valid_project_create() -> WorkerCreatePayload {
         description: "Review pull requests carefully".to_string(),
         target: WorkerTarget::Project {
             project_id: sample_project_id(),
+            location_id: None,
+            checkout_mode: None,
             agent_id: None,
             path: None,
         },
@@ -189,6 +191,8 @@ fn worker_update_requires_positive_expected_revision() {
         description: String::new(),
         target: WorkerTarget::Project {
             project_id: sample_project_id(),
+            location_id: None,
+            checkout_mode: None,
             agent_id: None,
             path: None,
         },

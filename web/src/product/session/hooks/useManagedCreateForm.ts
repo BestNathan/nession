@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react';
 import type { Agent } from '@/types';
 import type { Project } from '@/product/project/types';
+import { locationAgentId } from '@/product/project/model/locationHelpers';
 import type { ProjectRuntimeMode } from '@/product/session/model/managedCreate';
 import { useManagedCreateImages } from './useManagedCreateImages';
 
@@ -45,7 +46,7 @@ export function useManagedCreateForm({
     );
     setManagedAgentId(
       project?.locations
-        .map((location) => location.agent_id)
+        .map((location) => locationAgentId(location))
         .find((id) => onlineAgents.some((agent) => agent.agent_id === id))
         ?? (onlineAgents.length > 0 ? onlineAgents[0].agent_id : ''),
     );

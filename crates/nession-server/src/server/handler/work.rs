@@ -16,6 +16,8 @@ pub(super) fn native_work_from_row(row: &NativeWorkRow) -> NativeWork {
         description: row.description.clone(),
         status: row.status,
         project_id: row.project_id.clone(),
+        location_id: row.location_id.clone(),
+        checkout_mode: row.checkout_mode,
         created_at: u64::try_from(row.created_at).unwrap_or(0),
         updated_at: u64::try_from(row.updated_at).unwrap_or(0),
     }

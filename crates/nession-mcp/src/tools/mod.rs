@@ -221,7 +221,24 @@ pub(crate) mod test_support {
             "name": "Fixture Project",
             "description": "a test declaration",
             "source": { "repository_url": "https://example.com/repo.git", "ref": "main" },
-            "locations": [{ "agent_id": "agent-1", "path": "/srv/project" }],
+            "locations": [{
+                "location_id": "loc-00000000-0000-4000-8000-000000000001",
+                "project_id": project_id,
+                "name": "project",
+                "is_default": true,
+                "kind": {
+                    "type": "existing",
+                    "agent_id": "agent-1",
+                    "path": "/srv/project"
+                },
+                "checkout_policy": {
+                    "default_mode": "direct",
+                    "root_protection": "none",
+                    "fetch_before_worktree": false
+                },
+                "created_at": 1,
+                "updated_at": 2
+            }],
             "session_defaults": {
                 "shell": "bash",
                 "env_profile_ids": ["base.env"],

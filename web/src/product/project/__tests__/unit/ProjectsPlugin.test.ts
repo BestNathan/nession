@@ -6,7 +6,26 @@ import type { Project } from '@/product/project/types';
 const PROJECT: Project = {
   project_id: 'project-123e4567-e89b-42d3-a456-426614174000',
   name: 'Nession',
-  locations: [{ agent_id: 'macbook', path: '/Users/nathan/code/nession' }],
+  locations: [
+    {
+      location_id: 'loc-123e4567-e89b-42d3-a456-426614174001',
+      project_id: 'project-123e4567-e89b-42d3-a456-426614174000',
+      name: 'nession',
+      is_default: true,
+      kind: {
+        type: 'existing',
+        agent_id: 'macbook',
+        path: '/Users/nathan/code/nession',
+      },
+      checkout_policy: {
+        default_mode: 'direct',
+        root_protection: 'none',
+        fetch_before_worktree: false,
+      },
+      created_at: 1,
+      updated_at: 2,
+    },
+  ],
   created_at: 1,
   updated_at: 2,
 };

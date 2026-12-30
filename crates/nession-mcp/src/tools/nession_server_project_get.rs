@@ -42,7 +42,32 @@ impl ToolHandler for NessionServerProjectGet {
     }
 
     fn output_schema(&self) -> Map<String, Value> {
-        schema_for::<Project>()
+        let mut schema = schema_for::<Project>();
+        // Document the serde-synthesized `LocationKind` tag property (`type`).
+        if let Some(one_of) = schema
+            .get_mut("$defs")
+            .and_then(|d| d.get_mut("LocationKind"))
+            .and_then(|lk| lk.get_mut("oneOf"))
+            .and_then(Value::as_array_mut)
+        {
+            for branch in one_of {
+                if let Some(type_prop) = branch
+                    .get_mut("properties")
+                    .and_then(|p| p.get_mut("type"))
+                    .and_then(Value::as_object_mut)
+                {
+                    type_prop
+                        .entry("description".to_string())
+                        .or_insert_with(|| {
+                            Value::String(
+                                "Location kind discriminator (`existing` or `managed`)."
+                                    .to_string(),
+                            )
+                        });
+                }
+            }
+        }
+        schema
     }
 
     async fn call(
@@ -104,7 +129,7 @@ mod tests {
             .await
             .expect("reply");
         assert_eq!(reply["project_id"], PROJECT_ID);
-        assert_eq!(reply["locations"][0]["path"], "/srv/project");
+        assert_eq!(reply["locations"][0]["kind"]["path"], "/srv/project");
         assert_eq!(reply["session_defaults"]["env_profile_ids"][0], "base.env");
         assert_eq!(
             recorder.calls(),

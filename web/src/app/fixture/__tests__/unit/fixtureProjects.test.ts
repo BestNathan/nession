@@ -85,7 +85,7 @@ describe('fixtureProjects', () => {
   it('places the canonical project on the offline Agent for the offline scenario', async () => {
     const { surface } = createFixtureProjectHarness('?projects=offline');
     const list = await surface.request<{ projects: Project[] }>('server.project.list', {});
-    expect(list.projects[0].locations[0].agent_id).toBe('sg-prod');
+    expect(list.projects[0].locations[0].kind.agent_id).toBe('sg-prod');
   });
 
   it('gives the long scenario two online multi-segment locations', async () => {
@@ -93,8 +93,12 @@ describe('fixtureProjects', () => {
     const list = await surface.request<{ projects: Project[] }>('server.project.list', {});
     const locations = list.projects[0].locations;
     expect(locations).toHaveLength(2);
-    expect(locations[0].agent_id).toBe('macbook');
-    expect(locations[1].agent_id).toBe('devbox-01');
-    expect(locations.every((location) => location.path.split('/').length > 8)).toBe(true);
+    expect(locations[0].kind.agent_id).toBe('macbook');
+    expect(locations[1].kind.agent_id).toBe('devbox-01');
+    expect(
+      locations.every(
+        (location) => location.kind.type === 'existing' && location.kind.path.split('/').length > 8,
+      ),
+    ).toBe(true);
   });
 });

@@ -166,8 +166,11 @@ impl AgentWorkspaceDescriptor {
                 }
             }
             AgentWorkspaceKind::ProjectLocation => {
-                if self.workspace_id.is_empty() {
-                    return Err("Project Location workspace_id must not be empty".to_string());
+                if !crate::contracts::project::v1::is_valid_location_id(&self.workspace_id) {
+                    return Err(
+                        "Project Location workspace_id must be a valid loc-<uuid> identity (synthetic project_location:* IDs are retired)"
+                            .to_string(),
+                    );
                 }
                 if self.path.as_deref().is_none_or(str::is_empty) {
                     return Err("Project Location must name its declared path".to_string());
@@ -460,6 +463,7 @@ mod tests {
         assert!(unobserved_managed.validate().is_err());
 
         let mut location = managed;
+        location.workspace_id = "loc-12345678-1234-4234-8234-123456789abc".to_string();
         location.kind = AgentWorkspaceKind::ProjectLocation;
         location.status = AgentWorkspaceStatus::Unobserved;
         location.path = Some("/srv/project".to_string());
@@ -470,6 +474,10 @@ mod tests {
         location.mounted = false;
         location.lease_count = 0;
         location.validate().unwrap();
+
+        let mut synthetic = location.clone();
+        synthetic.workspace_id = "project_location:agent-a:/srv/project".to_string();
+        assert!(synthetic.validate().is_err());
 
         let mut claiming = location.clone();
         claiming.overlay_storage = true;

@@ -2641,6 +2641,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite 0.21.0",
+ "toml_edit 0.22.27",
  "uuid",
 ]
 

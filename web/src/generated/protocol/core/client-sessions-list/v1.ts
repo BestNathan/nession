@@ -124,7 +124,12 @@ coding_agent_binding?: SessionCodingAgentBindingProjection | null,
  * Optional durable Worker provenance recorded when this Session was
  * launched by a Worker (#5770).
  */
-worker_provenance?: SessionWorkerProvenance | null, last_activity: string, };
+worker_provenance?: SessionWorkerProvenance | null, 
+/**
+ * Optional incarnation-fenced workspace binding (`loc-<uuid>`, checkout mode,
+ * optional worktree) (#5787). `effective_working_dir` is always `None` for Managed.
+ */
+workspace_binding?: SessionWorkspaceBinding | null, last_activity: string, };
 export type SessionRef = { 
 /**
  * The canonical Session address.
@@ -236,6 +241,15 @@ updated_at_ms: number, };
 export type SessionWorkerProvenance = { origin: string, worker_id: string, worker_revision: number, work_ref?: WorkerWorkRef | null, };
 export type WorkerWorkRef = { kind: WorkerWorkRefKind, ref_key: string, };
 export type WorkerWorkRefKind = "native" | "github_issue";
+export type SessionWorkspaceBinding = { project_id: string, location_id: string, checkout_mode: SessionCheckoutMode, 
+/**
+ * Host path for `Existing` Locations; strictly `None` for `Managed`.
+ */
+effective_working_dir?: string | null, worktree?: SessionWorktreeBinding | null, };
+export type SessionCheckoutMode = "direct" | "worktree";
+export type SessionWorktreeBinding = { path: string, branch?: string | null, base_ref?: string | null, base_sha?: string | null, ownership: WorktreeOwnership, cleanup_policy: WorktreeCleanupPolicy, };
+export type WorktreeOwnership = "nession_managed" | "attached_existing" | "external_discovered";
+export type WorktreeCleanupPolicy = "retain" | "remove_if_clean_on_kill";
 
 // ── Operations ──
 

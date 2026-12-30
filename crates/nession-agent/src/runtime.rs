@@ -652,6 +652,7 @@ pub async fn run(
             Arc::new(nession_coding_agent::ReceiptStore::in_memory())
         }
     };
+    let trust_registry = Arc::new(crate::workspace_trust::WorkspaceTrustRegistry::production());
     let coding_agent = Arc::new(
         crate::coding_agent::CodingAgentEndpoint::new_with_receipt_store(
             &agent_id,
@@ -661,7 +662,8 @@ pub async fn run(
             history_scopes,
             coding_agent_receipts,
         )?
-        .with_event_producer(Arc::clone(&shared_event_producer)),
+        .with_event_producer(Arc::clone(&shared_event_producer))
+        .with_trust_registry(Arc::clone(&trust_registry)),
     );
     let coding_agent_observer = crate::coding_agent_observer::CodingAgentObserver::new(
         &agent_id,
@@ -810,15 +812,14 @@ pub async fn run(
     )
     .context("failed to create agent server")?
     .with_coding_agent(Arc::clone(&coding_agent));
-    // #4073: one post-create preparation hook, shared by the P2P listener and
-    // the central connection so a direct and a relayed create prepare the
-    // Session identically. It reads the Session's own live environment; the
-    // Agent daemon's environment is never used.
-    let session_created: crate::session_created::SharedSessionCreatedHook = Arc::new(
-        crate::claude_workspace_trust::ClaudeWorkspaceTrustHook::new(Arc::new(
-            TmuxSessionContext::new(Arc::clone(&tmux_for_client)),
-        )),
-    );
+    // #4073 / #5787: single provider-neutral WorkspaceTrustRegistry shared by
+    // the post-create hook (both P2P and Server-relayed creates) and
+    // CodingAgentEndpoint's fail-closed enter re-check.
+    let session_created: crate::session_created::SharedSessionCreatedHook =
+        Arc::new(crate::workspace_trust::WorkspaceTrustSessionHook::new(
+            Arc::clone(&tmux_for_client),
+            Arc::clone(&trust_registry),
+        ));
     agent_server = agent_server.with_session_created_hook(Arc::clone(&session_created));
 
     #[cfg(unix)]
