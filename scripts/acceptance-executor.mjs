@@ -578,6 +578,146 @@ export function verifiedSamePrHeadAdvance(issueNumber, previous, next, {
   });
 }
 
+export async function fetchForcePushTimelineAsync(owner, name, number) {
+  const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || '';
+  if (!token) {
+    return collectForcePushTimeline(owner, name, number, githubEvidenceExecute);
+  }
+  const response = await fetch('https://api.github.com/graphql', {
+    method: 'POST',
+    headers: {
+      Accept: 'application/vnd.github+json',
+      Authorization: 'Bearer ' + token,
+      'X-GitHub-Api-Version': '2022-11-28',
+      'User-Agent': 'nession-acceptance-executor',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      query: FORCE_PUSH_TIMELINE_QUERY,
+      variables: { owner, name, number },
+    }),
+  });
+  if (!response.ok) return null;
+  const payload = await response.json();
+  const pr = payload?.data?.repository?.pullRequest;
+  if (!pr) return { errors: payload?.errors ?? [{ message: 'missing pullRequest' }] };
+  return {
+    errors: payload?.errors,
+    number: pr.number,
+    merged: pr.merged,
+    state: pr.state,
+    head_ref_oid: pr.headRefOid,
+    has_next_page: pr.timelineItems?.pageInfo?.hasNextPage,
+    nodes: pr.timelineItems?.nodes,
+  };
+}
+
+export async function liveFailedPrQualityRecoveryAsync(issueNumber, previous, next, {
+  qualityReader = (sha, opts) => collectPrRequiredQualityAsync(sha, githubGet, opts),
+  sourceReader = livePrSourceSupersession,
+  timelineReader = fetchForcePushTimelineAsync,
+} = {}) {
+  if (!SHA.test(String(previous || '')) || !SHA.test(String(next || '')) ||
+      previous === next) return null;
+  const nextQuality = await qualityReader(next);
+  if (nextQuality?.status !== 'pass') return null;
+  const proof = await sourceReader(issueNumber, previous, next);
+  const forcePush = verifiedForcePushPrSourceSupersession(issueNumber, previous, next, proof);
+  const forcePushContext = forcePush
+    ? { prNumber: forcePush.pr_number, headSha: next, readTimeline: timelineReader }
+    : null;
+  const previousQuality = await qualityReader(previous, forcePushContext ? { forcePushContext } : {});
+  if (previousQuality?.status !== 'fail') return null;
+  return verifiedFailedPrQualityRecovery(issueNumber, previous, next,
+    {previousQuality, nextQuality, sourceProof: proof});
+}
+
+export async function recoverFailedQualityPrCriteriaAsync(issue, context, {
+  recoveryReader = liveFailedPrQualityRecoveryAsync,
+} = {}) {
+  if (context.stage !== 'pr' || !SHA.test(context.target_ref)) return context;
+  const complete = buildAcceptanceContext(issue, 'pr', {
+    targetRef: context.target_ref, runId: context.run_id, method: 'agent',
+    skipAcceptedPrCriteria: false,
+  });
+  const contract = parseContract(issue.body);
+  const already = new Set(context.criteria.map(x => x.criterion));
+  const locked = complete.criteria.filter(x =>
+    !already.has(x.criterion) &&
+    contract.rows.get(x.criterion)?.result === 'Pass' &&
+    acceptedPrSourceRef(contract.criteria.get(x.criterion),
+      contract.rows.get(x.criterion)));
+  const previous = [...new Set(locked.map(x =>
+    acceptedPrSourceRef(contract.criteria.get(x.criterion),
+      contract.rows.get(x.criterion))))];
+  if (previous.length !== 1 || previous[0] === context.target_ref ||
+      locked.length > 16) return context;
+  const recovery = await recoveryReader(Number(issue.number), previous[0], context.target_ref);
+  if (!recovery) return context;
+  const restore = new Set(locked.map(x => x.criterion));
+  return {
+    ...context,
+    criteria: complete.criteria.filter(x => already.has(x.criterion) ||
+      restore.has(x.criterion)),
+    pr_quality_recovery: {
+      ...recovery, criteria: locked.map(x => x.criterion),
+    },
+  };
+}
+
+export async function liveSamePrHeadAdvanceAsync(issueNumber, previous, next, {
+  qualityReader = (sha, opts) => collectPrRequiredQualityAsync(sha, githubGet, opts),
+  sourceReader = livePrSourceSupersession,
+  timelineReader = fetchForcePushTimelineAsync,
+} = {}) {
+  if (!SHA.test(String(previous || '')) || !SHA.test(String(next || '')) ||
+      previous === next) return null;
+  const nextQuality = await qualityReader(next);
+  if (nextQuality?.status !== 'pass') return null;
+  const proof = await sourceReader(issueNumber, previous, next);
+  const forcePush = verifiedForcePushPrSourceSupersession(issueNumber, previous, next, proof);
+  const forcePushContext = forcePush
+    ? { prNumber: forcePush.pr_number, headSha: next, readTimeline: timelineReader }
+    : null;
+  const previousQuality = await qualityReader(previous, forcePushContext ? { forcePushContext } : {});
+  if (previousQuality?.status !== 'pass') return null;
+  return verifiedSamePrHeadAdvance(issueNumber, previous, next,
+    {previousQuality: {status: 'pass'}, nextQuality, sourceProof: proof});
+}
+
+export async function recoverAdvancedGreenPrCriteriaAsync(issue, context, {
+  recoveryReader = liveSamePrHeadAdvanceAsync,
+} = {}) {
+  if (context.stage !== 'pr' || !SHA.test(context.target_ref)) return context;
+  const complete = buildAcceptanceContext(issue, 'pr', {
+    targetRef: context.target_ref, runId: context.run_id, method: 'agent',
+    skipAcceptedPrCriteria: false,
+  });
+  const contract = parseContract(issue.body);
+  const already = new Set(context.criteria.map(x => x.criterion));
+  const locked = complete.criteria.filter(x =>
+    !already.has(x.criterion) &&
+    contract.rows.get(x.criterion)?.result === 'Pass' &&
+    acceptedPrSourceRef(contract.criteria.get(x.criterion),
+      contract.rows.get(x.criterion)));
+  const previous = [...new Set(locked.map(x =>
+    acceptedPrSourceRef(contract.criteria.get(x.criterion),
+      contract.rows.get(x.criterion))))];
+  if (previous.length !== 1 || previous[0] === context.target_ref ||
+      locked.length > 16) return context;
+  const recovery = await recoveryReader(Number(issue.number), previous[0], context.target_ref);
+  if (!recovery) return context;
+  const restore = new Set(locked.map(x => x.criterion));
+  return {
+    ...context,
+    criteria: complete.criteria.filter(x => already.has(x.criterion) ||
+      restore.has(x.criterion)),
+    pr_head_advance: {
+      ...recovery, criteria: locked.map(x => x.criterion),
+    },
+  };
+}
+
 export function liveSamePrHeadAdvance(issueNumber, previous, next, {
   qualityReader = collectPrRequiredQuality, sourceReader = livePrSourceSupersession,
 } = {}) {
@@ -1241,10 +1381,10 @@ async function prepareCommand(issueNumber, stage, targetRef, outFile, deployment
     skipAcceptedMergedCriteria: !process.env.DETERMINISTIC_RESULT_JSON,
     runId: process.env.ACCEPTANCE_RUN_ID ?? process.env.GITHUB_RUN_ID,
   });
-  context = recoverFailedQualityPrCriteria(issue, context);
+  context = await recoverFailedQualityPrCriteriaAsync(issue, context);
   // A green accepted source whose SAME PR advanced is re-evaluated at the
   // merged head; the updater re-attests the lineage before projecting (#4204).
-  context = recoverAdvancedGreenPrCriteria(issue, context);
+  context = await recoverAdvancedGreenPrCriteriaAsync(issue, context);
   if (replacement) {
     const selected = context.criteria.map(x=>x.criterion).sort();
     if (JSON.stringify(selected) !== JSON.stringify(replacement.criteria))
@@ -1481,7 +1621,7 @@ async function applyCommand(issueNumber, resultFile) {
   // Never trust a prepared Artifact's claimed recovery selector by itself.
   if (normalized.pr_quality_recovery) {
     const recovery = normalized.pr_quality_recovery;
-    const readback = liveFailedPrQualityRecovery(issueNumber,
+    const readback = await liveFailedPrQualityRecoveryAsync(issueNumber,
       recovery.previous, normalized.target_ref);
     if (!readback || readback.pr_number !== recovery.pr_number ||
         recovery.next !== normalized.target_ref ||
@@ -1499,7 +1639,7 @@ async function applyCommand(issueNumber, resultFile) {
   // prepared Artifact's claimed advance by itself (#4204).
   if (normalized.pr_head_advance) {
     const advance = normalized.pr_head_advance;
-    const readback = liveSamePrHeadAdvance(issueNumber,
+    const readback = await liveSamePrHeadAdvanceAsync(issueNumber,
       advance.previous, normalized.target_ref);
     if (!readback || readback.pr_number !== advance.pr_number ||
         advance.next !== normalized.target_ref ||
@@ -2242,6 +2382,47 @@ async function selfTest() {
     graphqlUnavailableExecute);
   assert.deepEqual(graphqlUnavailable.force_push_chains,[]);
   assert.equal(verifiedPrSourceSupersession(3843,exactA,exactB,graphqlUnavailable),false);
+
+  // Async head-advance recovery passes verified forcePushContext only when
+  // nextQuality is green and sourceProof binds a valid same-PR force-push chain.
+  const asyncCalls = [];
+  const asyncAdvance = await liveSamePrHeadAdvanceAsync(3843, exactA, exactB, {
+    qualityReader: async (sha, opts) => {
+      asyncCalls.push({ sha, hasCtx: Boolean(opts?.forcePushContext), prNumber: opts?.forcePushContext?.prNumber ?? null });
+      return sha === exactB ? qualitySucceeded : previousGreen;
+    },
+    sourceReader: () => rebaseProof,
+    timelineReader: async () => ({ number: 4188, merged: true, state: 'MERGED', head_ref_oid: exactB, has_next_page: false, nodes: rebaseNodes }),
+  });
+  assert.equal(asyncAdvance.pr_number, 4188);
+  assert.deepEqual(asyncCalls, [
+    { sha: exactB, hasCtx: false, prNumber: null },
+    { sha: exactA, hasCtx: true, prNumber: 4188 },
+  ]);
+  const asyncSelected = await recoverAdvancedGreenPrCriteriaAsync(anchoredIssue,
+    buildAcceptanceContext(anchoredIssue, 'pr', {
+      targetRef: exactB, runId: 401, method: 'agent', skipAcceptedPrCriteria: true,
+    }), { recoveryReader: async () => asyncAdvance });
+  assert.deepEqual(asyncSelected.criteria.map(x => x.criterion), ['SC-01', 'SC-02', 'SC-04']);
+  // Negative async checks: failing nextQuality, failing previousQuality, broken chain.
+  assert.equal(await liveSamePrHeadAdvanceAsync(3843, exactA, exactB, {
+    qualityReader: async sha => sha === exactB ? { status: 'fail' } : previousGreen,
+    sourceReader: () => rebaseProof,
+  }), null);
+  assert.equal(await liveSamePrHeadAdvanceAsync(3843, exactA, exactB, {
+    qualityReader: async sha => sha === exactB ? qualitySucceeded : { status: 'pending' },
+    sourceReader: () => rebaseProof,
+  }), null);
+  let brokenPassedCtx = false;
+  assert.equal(await liveSamePrHeadAdvanceAsync(3843, exactA, exactB, {
+    qualityReader: async (sha, opts) => {
+      if (sha === exactA && opts?.forcePushContext) brokenPassedCtx = true;
+      return sha === exactB ? qualitySucceeded : previousGreen;
+    },
+    sourceReader: () => ({ ...rebaseProof, force_push_chains: [] }),
+  }), null);
+  assert.equal(brokenPassedCtx, false, 'broken force-push chain must not pass forcePushContext');
+
   if(savedRebaseRepo===undefined) delete process.env.GITHUB_REPOSITORY;
   else process.env.GITHUB_REPOSITORY=savedRebaseRepo;
   // The old Issue is never silently accepted just because a new Run exists.

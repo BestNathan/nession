@@ -299,7 +299,8 @@ export function attestPrWebQuality(sha, runsPayload, jobsPayload) {
 
 function githubJson(path) {
   return JSON.parse(execFileSync('gh', ['api', path], {
-    encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'pipe'],
+    encoding: 'utf8', timeout: 20000, maxBuffer: 32 * 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'pipe'],
   }));
 }
 
@@ -675,7 +676,7 @@ export function collectPrRequiredQuality(sha, request = githubJson) {
 
 // Async adapter for the trusted Issue lifecycle writer. Both adapters consume
 // the same exact-run/attempt attestor; no second Quality policy is introduced.
-export async function collectPrRequiredQualityAsync(sha, request) {
+export async function collectPrRequiredQualityAsync(sha, request, options = {}) {
   if (!SHA.test(String(sha))) throw new Error('exact PR HEAD SHA is required');
   if (typeof request !== 'function') throw new Error('trusted GitHub request required');
   try {
@@ -683,7 +684,7 @@ export async function collectPrRequiredQualityAsync(sha, request) {
     const runs = await request('/repos/' + REPO + '/actions/workflows/ci-quality.yml/runs?' + q);
     const run = matchingQualityRuns(runs?.workflow_runs, sha)[0];
     const jobs = run ? await readQualifiedQualityAttemptJobs(request, run, '/repos/' + REPO + '/actions/runs/' + run.id +
-      '/attempts/' + run.run_attempt + '/jobs?per_page=100') : null;
+      '/attempts/' + run.run_attempt + '/jobs?per_page=100', undefined, undefined, options) : null;
     return attestPrRequiredQuality(sha, runs, jobs);
   } catch (error) {
     console.error('Trusted async required Quality readback failed:',

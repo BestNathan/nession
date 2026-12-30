@@ -11,8 +11,38 @@ export {verifyJobArtifact};
 import {verifyCompletedAttempt} from '../ci/quality-atomic-receipts.mjs';
 
 const sha = /^[a-f0-9]{40}$/;
+const SHA_CASE_INSENSITIVE = /^[0-9a-f]{40}$/i;
 const positive = value => Number.isSafeInteger(value) && value > 0;
 const gateId = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+// A same-PR force-push lineage is a contiguous chain of GitHub's own
+// HeadRefForcePushedEvent nodes: the first event replaced `before`, every
+// event's `after` becomes the next replaced head, and the last `after` is the
+// final head. Unrelated earlier events are ignored; a gap, reversal or
+// malformed event never bridges the chain. This binds a head state to the PR
+// timeline, never content or Quality.
+export function forcePushEventChainBinds(nodes, before, after) {
+  if (!SHA_CASE_INSENSITIVE.test(String(before || '')) || !SHA_CASE_INSENSITIVE.test(String(after || '')) ||
+      before === after || !Array.isArray(nodes) || nodes.length === 0 ||
+      nodes.length > 100) return false;
+  const steps = [];
+  for (const node of nodes) {
+    if (node?.__typename !== 'HeadRefForcePushedEvent' ||
+        !SHA_CASE_INSENSITIVE.test(String(node?.beforeCommit?.oid || '')) ||
+        !SHA_CASE_INSENSITIVE.test(String(node?.afterCommit?.oid || ''))) return false;
+    steps.push({ before: node.beforeCommit.oid, after: node.afterCommit.oid });
+  }
+  for (let start = 0; start < steps.length; start++) {
+    if (steps[start].before !== before) continue;
+    let head = before;
+    for (let index = start; index < steps.length; index++) {
+      if (steps[index].before !== head) break;
+      head = steps[index].after;
+      if (head === after) return true;
+    }
+  }
+  return false;
+}
 
 export function only(items, label) {
   assert.equal(items.length, 1, 'missing or duplicate ' + label);
@@ -594,8 +624,96 @@ async function verifyOpenPrQualityAttempt(run,jobs,identity,base,read,readArtifa
   recordVerifiedPlan(jobs,run,identity,report);
 }
 
+// GitHub strips both run.pull_requests and commits/<head>/pulls from a PR
+// predecessor commit replaced by a force-push. Recover that exact attempt only
+// when an independent caller supplies the candidate PR and GraphQL timeline
+// reader, and every identity, complete unpaginated HEAD_REF_FORCE_PUSHED_EVENT
+// chain, protected branch, sealed plan artifact and ancestry check passes.
+async function verifyForcePushedPrQualityAttempt(run, jobs, identity, forcePushContext, read, readArtifact) {
+  const repo = run.repository?.full_name;
+  assert.equal(run.event, 'pull_request', 'force-pushed Quality recovery requires pull_request');
+  assert.equal(run.status, 'completed', 'force-pushed Quality run is unfinished');
+  assert.equal(run.conclusion, 'success', 'force-pushed Quality run did not succeed');
+  assert.equal(run.path, workflow, 'force-pushed Quality run workflow differs');
+  assert.equal(run.head_repository?.full_name, repo, 'foreign force-pushed Quality run');
+  assert.match(run.head_sha, sha, 'force-pushed Quality run head differs');
+  assert.ok(forcePushContext && typeof forcePushContext === 'object', 'force-push context missing');
+  assert.ok(positive(forcePushContext.prNumber), 'force-push context lacks PR number');
+  assert.match(String(forcePushContext.headSha || ''), sha, 'force-push context lacks head SHA');
+  assert.notEqual(forcePushContext.headSha, run.head_sha, 'force-push context head equals run head');
+  assert.equal(typeof forcePushContext.readTimeline, 'function', 'force-push context lacks timeline reader');
+  const pr = await read('pulls/' + forcePushContext.prNumber);
+  assert.equal(pr.number, forcePushContext.prNumber, 'force-pushed PR number differs');
+  assert.equal(pr.head?.repo?.full_name, repo, 'foreign force-pushed PR head repository');
+  assert.equal(pr.base?.repo?.full_name, repo, 'foreign force-pushed PR base repository');
+  assert.equal(pr.head?.ref, run.head_branch, 'force-pushed PR head branch differs');
+  assert.ok(['main', 'staging'].includes(pr.base?.ref), 'force-pushed PR target is unsupported');
+  assert.equal(pr.head?.sha, forcePushContext.headSha, 'force-pushed PR head differs');
+  assert.ok(pr.state === 'open' || (pr.state === 'closed' && Boolean(pr.merged_at)),
+    'closed-unmerged PR cannot recover force-pushed Quality mapping');
+  const created = Date.parse(run.created_at);
+  assert.ok(Number.isFinite(created), 'force-pushed Quality run lacks creation time');
+  assert.ok(Date.parse(pr.created_at) <= created, 'force-pushed Quality run is before the PR');
+  if (pr.merged_at) {
+    assert.ok(Number.isFinite(Date.parse(pr.merged_at)) && created <= Date.parse(pr.merged_at),
+      'force-pushed Quality run is after the PR merge');
+  }
+  const [owner, name] = repo.split('/');
+  const timeline = await forcePushContext.readTimeline(owner, name, pr.number);
+  assert.ok(timeline && typeof timeline === 'object' && !Array.isArray(timeline),
+    'force-push timeline unavailable');
+  assert.ok(!Array.isArray(timeline.errors) || timeline.errors.length === 0,
+    'force-push timeline contains errors');
+  assert.equal(timeline.number, pr.number, 'force-push timeline PR differs');
+  assert.equal(timeline.head_ref_oid, pr.head.sha, 'force-push timeline head differs');
+  assert.equal(timeline.has_next_page, false, 'force-push timeline is incomplete');
+  assert.ok(pr.merged_at
+    ? timeline.merged === true
+    : String(timeline.state || '').toUpperCase() === 'OPEN',
+  'force-push timeline PR state differs');
+  assert.ok(forcePushEventChainBinds(timeline.nodes, run.head_sha, pr.head.sha),
+    'force-push timeline does not bind run head to PR head');
+  const [branch, artifacts] = await Promise.all([
+    read('branches/' + pr.base.ref),
+    read('actions/runs/' + run.id + '/artifacts?per_page=100'),
+  ]);
+  assert.equal(branch.name, pr.base.ref, 'force-pushed PR target branch differs');
+  assert.equal(branch.protected, true, 'force-pushed PR target branch is unprotected');
+  const { artifact, planAttempt } = resolvePlanArtifact(artifacts, identity.scope, run, run.head_sha);
+  const report = await readArtifact(artifact, 'quality-impact.json');
+  assert.equal(report.reportDigest, identity.digest, 'force-pushed Quality plan digest differs');
+  const { reportDigest, ...payload } = report;
+  assert.equal(digest(payload), reportDigest, 'corrupt force-pushed Quality plan');
+  assert.equal(String(report.attempt), planAttempt, 'force-pushed plan does not match trusted attempt');
+  assert.match(report.base, sha, 'force-pushed Quality plan base differs');
+  const safeMergeBase = (left, right) => {
+    try { return Promise.resolve(hasExactMergeBase(read, left, right)).catch(() => false); }
+    catch { return Promise.resolve(false); }
+  };
+  const headIncludesBase = await safeMergeBase(report.base, run.head_sha);
+  assert.ok(headIncludesBase, 'force-pushed Quality event base is outside run head');
+  const baseOnTarget = report.base === pr.base.sha ||
+    await safeMergeBase(report.base, pr.base.sha) ||
+    await safeMergeBase(report.base, branch.commit?.sha);
+  assert.ok(baseOnTarget, 'force-pushed Quality event base is outside protected target');
+  const priorScope = await readPriorAttemptScope(run, planAttempt, read);
+  const expected = {
+    repo, event: run.event, head: run.head_sha, base: report.base,
+    policySha: identity.policySha, runId: String(run.id),
+    attempt: String(run.run_attempt), planAttempt, reportDigest: identity.digest,
+  };
+  const receipt = verifyCompletedAttempt({ report, expected, run, jobs, artifacts, priorScope });
+  if (pr.merged_at) {
+    const verifier = only(jobs.filter(job => job.id === receipt.verifierId), 'force-pushed Quality verifier');
+    assert.ok(Date.parse(verifier.completed_at) <= Date.parse(pr.merged_at),
+      'force-pushed Quality attempt finished after the merge');
+  }
+  recordVerifiedPlan(jobs, run, identity, report);
+  return [run.head_sha, report.base];
+}
+
 export function readQualityAttemptJobs(request,run,firstUrl,reviewed=HISTORICAL_QUALITY_PR_SOURCES,
-  {approveWorkflow,recoverMerged,recoverHistorical,verifyOpenPlan,readArtifact=readQualityArtifact}={}) {
+  {approveWorkflow,recoverMerged,recoverHistorical,recoverMoved,verifyOpenPlan,readArtifact=readQualityArtifact}={}) {
   return then(readAttemptJobs(request,firstUrl), payload => {
     const identity = scopeIdentity(payload.jobs);
     if (!identity) return then(requireLegacyPolicy(request,run), () => payload);
@@ -614,7 +732,9 @@ export function readQualityAttemptJobs(request,run,firstUrl,reviewed=HISTORICAL_
       ? recoverMerged && !bound ? recoverMerged(payload.jobs,identity) : readHistoricalPrSources(run,identity,read,reviewed,
         recoverHistorical && ((pr,source)=>recoverHistorical(payload.jobs,identity,pr,source)))
       : mappingMoved
-        ? readMovedPrSources(run,identity,payload.jobs,read,readArtifact)
+        ? (recoverMoved
+          ? recoverMoved(payload.jobs,identity)
+          : readMovedPrSources(run,identity,payload.jobs,read,readArtifact))
         : workflowSources(run);
     return then(then(sources, revisions=>then(authenticatePolicy(expected,revisions,
       (_,resource)=>read(resource),approveWorkflow), () =>
@@ -629,7 +749,7 @@ export function readQualityAttemptJobs(request,run,firstUrl,reviewed=HISTORICAL_
 }
 
 export function readQualifiedQualityAttemptJobs(request,run,firstUrl,readArtifact=readQualityArtifact,
-  reviewed=HISTORICAL_QUALITY_PR_SOURCES) {
+  reviewed=HISTORICAL_QUALITY_PR_SOURCES,{forcePushContext}={}) {
   const read=resource=>request('/repos/'+run.repository.full_name+'/'+resource);
   let mergedPr, historicalPreflight;
   const readMergedPr=(identity)=>mergedPr??=readCurrentMergedPr(run,read,{identity,readArtifact});
@@ -652,9 +772,23 @@ export function readQualifiedQualityAttemptJobs(request,run,firstUrl,readArtifac
       try { exact=await associatedMergedPulls(run,read,true); }
       catch { exact=[]; }
       if (exact.length) return verifyMergedQualityAttempt(run,jobs,identity,await readMergedPr(identity),read,readArtifact);
-      return readDerivedHistoricalPrSources(run,identity,read,readArtifact,
-        (pr,source)=>recoverHistorical(jobs,identity,pr,source));
+      try {
+        return await readDerivedHistoricalPrSources(run,identity,read,readArtifact,
+          (pr,source)=>recoverHistorical(jobs,identity,pr,source));
+      } catch (error) {
+        if (!forcePushContext) throw error;
+        return verifyForcePushedPrQualityAttempt(run,jobs,identity,forcePushContext,read,readArtifact);
+      }
     },
+    recoverMoved:forcePushContext
+      ? async (jobs,identity)=>{
+        try {
+          return await readMovedPrSources(run,identity,jobs,read,readArtifact);
+        } catch (error) {
+          return verifyForcePushedPrQualityAttempt(run,jobs,identity,forcePushContext,read,readArtifact);
+        }
+      }
+      : undefined,
     recoverHistorical,
     verifyOpenPlan:(jobs,identity,base)=>verifyOpenPrQualityAttempt(run,jobs,identity,base,read,readArtifact),
   });
