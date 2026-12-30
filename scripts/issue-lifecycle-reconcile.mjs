@@ -30,6 +30,8 @@ import { invalidatedChromeRuntimeRow } from './acceptance-chrome-runtime.mjs';
 import { selectIssueClosureE2E } from './issue-e2e-gate.mjs';
 import { readIssueClosureE2E } from './acceptance-e2e-lineage.mjs';
 import { deployedApplicationCaseBlocker } from './deployment-identity-policy.mjs';
+import { forcePushEventChainBinds } from './evidence/quality-attempt.mjs';
+export { forcePushEventChainBinds };
 
 const SHA = /^[0-9a-f]{40}$/i;
 const TRUSTED_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
@@ -869,34 +871,8 @@ export async function verifyHistoricalPrSourceSuccessor(repository, sourceSha, p
   return true;
 }
 
-// A same-PR force-push lineage is a contiguous chain of GitHub's own
-// HeadRefForcePushedEvent nodes: the first event replaced `before`, every
-// event's `after` becomes the next replaced head, and the last `after` is the
-// final head. Unrelated earlier events are ignored; a gap, reversal or
-// malformed event never bridges the chain. This binds a head state to the PR
-// timeline, never content or Quality.
-export function forcePushEventChainBinds(nodes, before, after) {
-  if (!SHA.test(String(before || '')) || !SHA.test(String(after || '')) ||
-      before === after || !Array.isArray(nodes) || nodes.length === 0 ||
-      nodes.length > 100) return false;
-  const steps = [];
-  for (const node of nodes) {
-    if (node?.__typename !== 'HeadRefForcePushedEvent' ||
-        !SHA.test(String(node?.beforeCommit?.oid || '')) ||
-        !SHA.test(String(node?.afterCommit?.oid || ''))) return false;
-    steps.push({ before: node.beforeCommit.oid, after: node.afterCommit.oid });
-  }
-  for (let start = 0; start < steps.length; start++) {
-    if (steps[start].before !== before) continue;
-    let head = before;
-    for (let index = start; index < steps.length; index++) {
-      if (steps[index].before !== head) break;
-      head = steps[index].after;
-      if (head === after) return true;
-    }
-  }
-  return false;
-}
+// A same-PR force-push lineage verifier is owned canonically by
+// scripts/evidence/quality-attempt.mjs (re-exported above) to avoid circular imports.
 
 // #4669: a same-PR force-push/retarget replaces the accepted source's Git
 // ancestry. GitHub's own HeadRefForcePushedEvent binds the exact accepted

@@ -1445,3 +1445,104 @@ test('Loose-mode squash merge with advanced pr.base.sha recovers sealed eventBas
   const restored=await observe();
   assert.deepEqual(observedAtomicGateJobs(f.run,restored.jobs).gates.map(g=>g.id),['alpha','beta']);
 });
+
+test('force-pushed predecessor PR Quality recovery verifies complete GraphQL chain and fails closed on every negative case', async () => {
+  const f=fixture();
+  const {roots,read:readObjects}=sourceReads(f);
+  const {repo,base:eventBase,head,policySha}=f.expected;
+  const advancedBase=id('5'), finalHead=id('6'), middle=id('7'), tip=id('b');
+  const route='actions/runs/100/attempts/2/jobs?per_page=100';
+  const repository={full_name:repo};
+  roots.set(eventBase,roots.get(policySha));
+  const pr={number:5800,state:'closed',created_at:'2026-12-01T11:00:00Z',merged_at:'2026-12-01T12:03:00Z',
+    merge_commit_sha:id('9'),head:{sha:finalHead,ref:'feat/5790-pull-policy',repo:repository},
+    base:{sha:advancedBase,ref:'main',repo:repository}};
+  Object.assign(f.run,{status:'completed',conclusion:'success',head_repository:repository,
+    head_branch:pr.head.ref,created_at:'2026-12-01T12:00:00Z',pull_requests:[]});
+  f.jobs[0].steps.unshift({...f.jobs[0].steps[0],name:'Bind protected Quality policy ['+policySha+']'});
+  const artifact={id:49,name:'quality-impact-100-2',expired:false,size_in_bytes:12,
+    created_at:'2026-12-01T12:01:00Z',digest:'sha256:'+'c'.repeat(64),
+    workflow_run:{id:100,head_sha:head}};
+  const compare=(left,right)=>'compare/'+left+'...'+right+'?per_page=1&page=2';
+  const reads={
+    [route]:{total_count:f.jobs.length,jobs:f.jobs},
+    ['pulls/'+pr.number]:pr,
+    ['commits/'+head+'/pulls?per_page=100']:[],
+    'branches/main':{name:'main',protected:true,commit:{sha:tip}},
+    [compare(eventBase,head)]:{merge_base_commit:{sha:eventBase}},
+    [compare(eventBase,advancedBase)]:{merge_base_commit:{sha:eventBase}},
+    'actions/runs/100/artifacts?per_page=100':{total_count:1,artifacts:[artifact]},
+  };
+  const prefix='/repos/'+repo+'/';
+  const request=async url=>{
+    assert.ok(url.startsWith(prefix));
+    const resource=url.slice(prefix.length);
+    return reads[resource]??readObjects(repo,resource);
+  };
+  const loadPlan=(item,filename)=>{
+    assert.equal(item.id,artifact.id);
+    assert.equal(filename,'quality-impact.json');
+    return f.report;
+  };
+  const chain=[
+    {__typename:'HeadRefForcePushedEvent',beforeCommit:{oid:head},afterCommit:{oid:middle}},
+    {__typename:'HeadRefForcePushedEvent',beforeCommit:{oid:middle},afterCommit:{oid:finalHead}},
+  ];
+  const validTimeline={number:5800,merged:true,state:'MERGED',head_ref_oid:finalHead,has_next_page:false,nodes:chain};
+  const runWith=(ctx,loader=loadPlan)=>readQualifiedQualityAttemptJobs(
+    request,f.run,prefix+route,loader,[],ctx ? {forcePushContext:ctx} : {});
+
+  // Positive: empty run.pull_requests and commits/<head>/pulls succeeds with valid forcePushContext.
+  const ok=await runWith({prNumber:5800,headSha:finalHead,readTimeline:async()=>validTimeline});
+  assert.deepEqual(observedAtomicGateJobs(f.run,ok.jobs).gates.map(g=>g.id),['alpha','beta']);
+
+  // Positive (open moved PR mapping): mappingMoved with empty commits/<head>/pulls also verifies.
+  const movedRun={...f.run,pull_requests:[{number:5800,head:{ref:pr.head.ref,sha:finalHead,repo:repository},base:{ref:'main',sha:advancedBase,repo:repository}}]};
+  const okMoved=await readQualifiedQualityAttemptJobs(
+    request,movedRun,prefix+route,loadPlan,[],
+    {forcePushContext:{prNumber:5800,headSha:finalHead,readTimeline:async()=>validTimeline}});
+  assert.deepEqual(observedAtomicGateJobs(movedRun,okMoved.jobs).gates.map(g=>g.id),['alpha','beta']);
+
+  // Negative 1: missing forcePushContext still fails closed.
+  await assert.rejects(runWith(null),/missing or duplicate exact merged PR association/);
+
+  // Negative 2: broken chain fails closed.
+  await assert.rejects(runWith({prNumber:5800,headSha:finalHead,readTimeline:async()=>({...validTimeline,nodes:[chain[0]]})}),
+    /does not bind run head to PR head/);
+
+  // Negative 3: truncated GraphQL pagination fails closed.
+  await assert.rejects(runWith({prNumber:5800,headSha:finalHead,readTimeline:async()=>({...validTimeline,has_next_page:true})}),
+    /incomplete/);
+
+  // Negative 4: GraphQL errors fail closed.
+  await assert.rejects(runWith({prNumber:5800,headSha:finalHead,readTimeline:async()=>({...validTimeline,errors:[{message:'boom'}]})}),
+    /errors/);
+
+  // Negative 5: wrong PR number fails closed.
+  await assert.rejects(runWith({prNumber:5800,headSha:finalHead,readTimeline:async()=>({...validTimeline,number:5801})}),
+    /PR differs/);
+
+  // Negative 6: wrong head_branch fails closed.
+  const savedBranch=pr.head.ref;
+  pr.head.ref='feat/other';
+  await assert.rejects(runWith({prNumber:5800,headSha:finalHead,readTimeline:async()=>validTimeline}),
+    /head branch differs/);
+  pr.head.ref=savedBranch;
+
+  // Negative 7: closed-unmerged PR fails closed.
+  const savedMerged=pr.merged_at;
+  pr.merged_at=null;
+  await assert.rejects(runWith({prNumber:5800,headSha:finalHead,readTimeline:async()=>({...validTimeline,merged:false,state:'CLOSED'})}),
+    /closed-unmerged/);
+  pr.merged_at=savedMerged;
+
+  // Negative 8: unprotected target branch fails closed.
+  reads['branches/main'].protected=false;
+  await assert.rejects(runWith({prNumber:5800,headSha:finalHead,readTimeline:async()=>validTimeline}),
+    /unprotected/);
+  reads['branches/main'].protected=true;
+
+  // Negative 9: tampered sealed artifact digest fails closed.
+  await assert.rejects(runWith({prNumber:5800,headSha:finalHead,readTimeline:async()=>validTimeline},
+    async()=>({...f.report,base:tip})),/corrupt force-pushed Quality plan/);
+});
