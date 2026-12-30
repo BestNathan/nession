@@ -651,7 +651,11 @@ fn unlinked_live_agy_binary_remains_discoverable() {
     #[cfg(target_os = "linux")]
     let resolved = linux::executable_path(pid)
         .map(normalize_executable_path)
-        .or_else(|| linux::process_comm(pid).and_then(|raw| fallback_command_basename(&raw)));
+        .or_else(|| {
+            linux::process_comm(pid)
+                .and_then(|raw| fallback_command_basename(&raw))
+                .map(std::path::PathBuf::from)
+        });
     #[cfg(target_os = "macos")]
     let resolved = macos::executable_path(pid)
         .map(std::path::PathBuf::from)
