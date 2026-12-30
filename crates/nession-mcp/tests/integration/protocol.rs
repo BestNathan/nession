@@ -405,6 +405,26 @@ impl ClusterBackend for Recorder {
             "error_kind": null
         }))
     }
+
+    async fn image_pull_policy_get(
+        &self,
+    ) -> Result<nession_protocol::contracts::image::v1::ImagePullPolicyGetResponsePayload, ToolError>
+    {
+        self.push("cluster.image_pull_policy_get".to_string());
+        typed(json!({
+            "success": true,
+            "policy": {
+                "enabled": true,
+                "origins": ["ghcr.io/bestnathan/"],
+                "redirect_hosts": ["pkg-containers.githubusercontent.com"],
+                "proxy_configured": false,
+                "https_proxy_configured": false,
+                "no_proxy_configured": false
+            },
+            "error": null,
+            "error_kind": null
+        }))
+    }
 }
 
 #[async_trait]
@@ -1025,6 +1045,7 @@ async fn modern_stateless_requests_need_no_initialize_and_advertise_tools() {
             "nession_server_session_env_binding_reapply",
             "nession_server_image_list",
             "nession_server_image_pull",
+            "nession_server_image_pull_policy_get",
             "nession_agent_list_sessions",
             "nession_agent_kill_session",
             "nession_agent_session_capture",
@@ -1263,7 +1284,7 @@ async fn every_successful_tool_call_returns_declared_structured_content() {
         .as_array()
         .expect("tools")
         .clone();
-    assert_eq!(tools.len(), 24);
+    assert_eq!(tools.len(), 25);
     let calls = [
         ("nession_server_list_agents", json!({})),
         ("nession_server_project_list", json!({})),
@@ -1360,6 +1381,7 @@ async fn every_successful_tool_call_returns_declared_structured_content() {
             "nession_server_image_pull",
             json!({ "oci_ref": "ghcr.io/bestnathan/nession-toolchain:latest" }),
         ),
+        ("nession_server_image_pull_policy_get", json!({})),
         (
             "nession_agent_mount",
             json!({
@@ -1650,7 +1672,7 @@ async fn the_legacy_initialize_lifecycle_still_works() {
             .as_array()
             .expect("tools")
             .len(),
-        24
+        25
     );
 
     let call = request(
@@ -2132,7 +2154,7 @@ async fn the_official_client_negotiates_modern_protocol_without_initialize() {
     assert_eq!(info.protocol_version, ProtocolVersion::V_2026_07_28);
 
     let tools = running.list_tools(None).await.expect("tools/list");
-    assert_eq!(tools.tools.len(), 24);
+    assert_eq!(tools.tools.len(), 25);
 
     let result = running
         .call_tool(CallToolRequestParams::new("nession_server_list_agents"))
@@ -2167,7 +2189,7 @@ async fn the_official_client_keeps_the_legacy_lifecycle() {
     );
 
     let tools = running.list_tools(None).await.expect("tools/list");
-    assert_eq!(tools.tools.len(), 24);
+    assert_eq!(tools.tools.len(), 25);
     let result = running
         .call_tool(
             CallToolRequestParams::new("nession_session_create").with_arguments(
@@ -2751,7 +2773,7 @@ async fn legacy_session_receives_list_changed_immediately_after_initialize() {
         .expect("channel open");
 
     let listed = client.list_tools(None).await.expect("tools/list");
-    assert_eq!(listed.tools.len(), 25);
+    assert_eq!(listed.tools.len(), 26);
     assert_eq!(
         listed
             .meta

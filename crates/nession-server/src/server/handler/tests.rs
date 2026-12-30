@@ -66,6 +66,7 @@ impl TestDeps {
                     build_stage_timeout: Some(std::time::Duration::from_secs(30)),
                     build_log_max_bytes: crate::image::DEFAULT_BUILD_LOG_MAX_BYTES,
                     build_retention_secs: crate::image::DEFAULT_BUILD_RETENTION_SECS,
+                    pull_policy: Default::default(),
                 },
             )
             .expect("test image manager with durable builds"),
@@ -2725,4 +2726,105 @@ fn telemetry_controller_helpers_cover_ingest_mode_and_bearer_verification() {
     assert!(ctrl.configured_forward_sinks().is_empty());
     let shared = crate::telemetry::shared_default(":memory:").unwrap();
     assert_eq!(shared.status_dto().ingest_mode, "store_only");
+}
+
+#[tokio::test]
+async fn image_pull_policy_get_fails_closed_when_unauthenticated_and_returns_redacted_summary() {
+    use nession_protocol::contracts::image::v1::{
+        ImagePullErrorKind, ImagePullPolicyGetResponsePayload,
+    };
+
+    let deps = TestDeps::new().await;
+    let mut unauth = deps.handler("tok");
+    let unauth_reply = parse_reply(
+        unauth
+            .handle_message(proto_msg("server.image.pull.policy.get", json!({})))
+            .await
+            .unwrap(),
+    );
+    let unauth_payload: ImagePullPolicyGetResponsePayload =
+        serde_json::from_value(unauth_reply["payload"].clone()).unwrap();
+    assert!(!unauth_payload.success);
+    assert!(unauth_payload.policy.is_none());
+    assert_eq!(
+        unauth_payload.error_kind,
+        Some(ImagePullErrorKind::Unauthorized)
+    );
+
+    // Authenticate and verify empty default fails closed (`enabled: false`).
+    let mut authed = deps.handler("tok");
+    let _ = authed
+        .handle_message(proto_msg("server.auth", json!({ "auth_token": "tok" })))
+        .await
+        .unwrap();
+    let empty_reply = parse_reply(
+        authed
+            .handle_message(proto_msg("server.image.pull.policy.get", json!({})))
+            .await
+            .unwrap(),
+    );
+    let empty_payload: ImagePullPolicyGetResponsePayload =
+        serde_json::from_value(empty_reply["payload"].clone()).unwrap();
+    assert!(empty_payload.success);
+    let empty_policy = empty_payload.policy.expect("policy summary");
+    assert!(!empty_policy.enabled);
+    assert!(empty_policy.origins.is_empty());
+    assert!(empty_policy.redirect_hosts.is_empty());
+
+    // Unknown fields in request payload are rejected.
+    let bad_reply = parse_reply(
+        authed
+            .handle_message(proto_msg(
+                "server.image.pull.policy.get",
+                json!({ "unexpected": true }),
+            ))
+            .await
+            .unwrap(),
+    );
+    let bad_payload: ImagePullPolicyGetResponsePayload =
+        serde_json::from_value(bad_reply["payload"].clone()).unwrap();
+    assert!(!bad_payload.success);
+    assert_eq!(
+        bad_payload.error_kind,
+        Some(ImagePullErrorKind::InvalidReference)
+    );
+
+    // Configured policy returns redacted origins/redirect_hosts without credentials.
+    deps.image_manager.pull_manager().set_policy(
+        crate::image::pull::RegistryOriginPolicy::with_origins(vec![
+            crate::image::pull::ApprovedRegistryOrigin {
+                authority: "alice:supersecret@ghcr.io".to_string(),
+                repository_prefix: Some("bestnathan/".to_string()),
+                allow_http: false,
+                credential_ref: Some("ghcr-pat".to_string()),
+                credential: Some(
+                    nession_erofs::registry::RegistryCredential::new("u", "p-secret").unwrap(),
+                ),
+            },
+        ])
+        .with_redirect_hosts(vec!["pkg-containers.githubusercontent.com".to_string()]),
+    );
+    let configured_reply = parse_reply(
+        authed
+            .handle_message(proto_msg("server.image.pull.policy.get", json!({})))
+            .await
+            .unwrap(),
+    );
+    let raw = configured_reply.to_string();
+    for forbidden in ["alice", "supersecret", "ghcr-pat", "p-secret"] {
+        assert!(
+            !raw.contains(forbidden),
+            "handler response leaked {forbidden:?}: {raw}"
+        );
+    }
+    let configured_payload: ImagePullPolicyGetResponsePayload =
+        serde_json::from_value(configured_reply["payload"].clone()).unwrap();
+    assert!(configured_payload.success);
+    let policy = configured_payload.policy.expect("configured policy");
+    assert!(policy.enabled);
+    assert_eq!(policy.origins, vec!["ghcr.io/bestnathan/".to_string()]);
+    assert_eq!(
+        policy.redirect_hosts,
+        vec!["pkg-containers.githubusercontent.com".to_string()]
+    );
 }

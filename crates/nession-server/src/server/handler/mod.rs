@@ -1892,6 +1892,7 @@ mod server_image_library_get_v1;
 mod server_image_library_list_v1;
 mod server_image_list_v1;
 mod server_image_pull_get_v1;
+mod server_image_pull_policy_get_v1;
 mod server_image_pull_resolve_v1;
 mod server_image_pull_submit_v1;
 mod server_image_tag_remove_v1;

@@ -9,6 +9,7 @@
 pub mod inspect;
 pub mod list;
 pub mod pull;
+pub mod pull_policy;
 pub mod pull_status;
 
 use anyhow::{bail, Context, Result};
@@ -281,6 +282,54 @@ pub async fn pull_status(
             println!("Error:     {err}");
         }
     }
+    Ok(())
+}
+
+pub async fn pull_policy(server_url: &str, auth_token: &str, json_out: bool) -> Result<()> {
+    let mut client = connect(server_url, auth_token).await?;
+    let resp = client
+        .get_image_pull_policy()
+        .await
+        .context("server.image.pull.policy.get failed")?;
+    client.close().await.ok();
+    if json_out {
+        println!("{}", serde_json::to_string_pretty(&resp)?);
+        if !resp.success {
+            bail!(
+                "{}",
+                resp.error
+                    .unwrap_or_else(|| "image pull policy query failed".to_string())
+            );
+        }
+        return Ok(());
+    }
+    if !resp.success {
+        bail!(
+            "{}",
+            resp.error
+                .unwrap_or_else(|| "image pull policy query failed".to_string())
+        );
+    }
+    let Some(policy) = resp.policy else {
+        bail!("server.image.pull.policy.get returned no policy");
+    };
+    println!("Enabled:                {}", policy.enabled);
+    if policy.origins.is_empty() {
+        println!("Origins:                (none — fail-closed)");
+    } else {
+        println!("Origins:                {}", policy.origins.join(", "));
+    }
+    if policy.redirect_hosts.is_empty() {
+        println!("Redirect hosts:         (none)");
+    } else {
+        println!(
+            "Redirect hosts:         {}",
+            policy.redirect_hosts.join(", ")
+        );
+    }
+    println!("Proxy configured:       {}", policy.proxy_configured);
+    println!("HTTPS_PROXY configured: {}", policy.https_proxy_configured);
+    println!("NO_PROXY configured:    {}", policy.no_proxy_configured);
     Ok(())
 }
 

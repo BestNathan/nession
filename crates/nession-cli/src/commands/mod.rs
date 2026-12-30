@@ -169,6 +169,7 @@ fn command_path(command: &Commands) -> &'static str {
             ImageAction::Inspect { .. } => "image inspect",
             ImageAction::Pull { .. } => "image pull",
             ImageAction::PullStatus { .. } => "image pull-status",
+            ImageAction::PullPolicy { .. } => "image pull-policy",
         },
         Commands::Server { action } => match action {
             ServerAction::Start { .. } => "server start",
@@ -469,6 +470,11 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
                 .with_context(|| connection::failure_context(&ctx))?,
                 ImageAction::PullStatus { operation_id, json } => {
                     image::pull_status(&ctx.server_url, &ctx.auth_token, operation_id, json)
+                        .await
+                        .with_context(|| connection::failure_context(&ctx))?
+                }
+                ImageAction::PullPolicy { json } => {
+                    image::pull_policy(&ctx.server_url, &ctx.auth_token, json)
                         .await
                         .with_context(|| connection::failure_context(&ctx))?
                 }
@@ -797,6 +803,7 @@ mod tests {
         "image/inspect.rs",
         "image/list.rs",
         "image/pull.rs",
+        "image/pull_policy.rs",
         "image/pull_status.rs",
         "install.rs",
         "profile/add.rs",

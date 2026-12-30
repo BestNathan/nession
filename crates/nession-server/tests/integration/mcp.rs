@@ -539,6 +539,7 @@ async fn embedded_mcp_authenticates_and_lists_the_shared_catalog() {
             "nession_server_session_env_binding_reapply",
             "nession_server_image_list",
             "nession_server_image_pull",
+            "nession_server_image_pull_policy_get",
             "nession_agent_list_sessions",
             "nession_agent_kill_session",
             "nession_agent_session_capture",
@@ -1516,4 +1517,81 @@ async fn embedded_mcp_coordinates_resource_reads_across_agents() {
     for task in tasks {
         task.abort();
     }
+}
+
+#[tokio::test]
+async fn embedded_mcp_image_pull_policy_get_returns_redacted_policy_and_requires_auth() {
+    let config = ServerConfig {
+        listen_address: "127.0.0.1:0".to_string(),
+        auth_token: "server-test-token".to_string(),
+        heartbeat_interval_secs: 10,
+        heartbeat_timeout_secs: 60,
+        image_blob_dir: std::env::temp_dir()
+            .join(format!("nession-test-images-{}", uuid::Uuid::new_v4()))
+            .join("blobs")
+            .to_string_lossy()
+            .into_owned(),
+        image_build_dir: std::env::temp_dir()
+            .join(format!("nession-test-images-{}", uuid::Uuid::new_v4()))
+            .join("build")
+            .to_string_lossy()
+            .into_owned(),
+        db_path: String::new(),
+        mcp: enabled_mcp(),
+        image_pull: nession_common::config::ImagePullConfig {
+            origins: vec!["ghcr.io/bestnathan/".to_string()],
+            redirect_hosts: vec!["pkg-containers.githubusercontent.com".to_string()],
+        },
+        ..Default::default()
+    };
+    let db = Arc::new(Database::new(":memory:").await.expect("database"));
+    let mut server = WebSocketServer::new(config, Arc::clone(&db))
+        .await
+        .expect("server");
+    let addr = server.local_addr().expect("address");
+    let handle = tokio::spawn(async move {
+        let _ = server
+            .run(nession_common::readiness::Readiness::Unwatched)
+            .await;
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    // Unauthenticated MCP request must be rejected fail-closed.
+    let unauth_body = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "nession_server_image_pull_policy_get",
+            "arguments": {}
+        }
+    })
+    .to_string();
+    let unauth = send(addr, "POST", "/mcp", None, None, &unauth_body)
+        .await
+        .expect("unauth response");
+    assert_eq!(unauth.status, 401);
+
+    let session = initialize(addr).await;
+    let reply = call_tool(
+        addr,
+        &session,
+        "nession_server_image_pull_policy_get",
+        json!({}),
+    )
+    .await;
+    assert_eq!(reply["isError"], false, "{reply}");
+    let body = text_of(&reply);
+    assert_eq!(body["enabled"], true);
+    assert_eq!(body["origins"], json!(["ghcr.io/bestnathan/"]));
+    assert_eq!(
+        body["redirect_hosts"],
+        json!(["pkg-containers.githubusercontent.com"])
+    );
+    assert!(body["proxy_configured"].is_boolean());
+    assert!(body["https_proxy_configured"].is_boolean());
+    assert!(body["no_proxy_configured"].is_boolean());
+    assert!(!reply.to_string().contains("server-test-token"));
+
+    handle.abort();
 }

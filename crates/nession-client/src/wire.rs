@@ -221,6 +221,7 @@ pub const SERVER_IMAGE_GET: &str = "server.image.get";
 pub const SERVER_IMAGE_PULL_RESOLVE: &str = "server.image.pull.resolve";
 pub const SERVER_IMAGE_PULL_SUBMIT: &str = "server.image.pull.submit";
 pub const SERVER_IMAGE_PULL_GET: &str = "server.image.pull.get";
+pub const SERVER_IMAGE_PULL_POLICY_GET: &str = "server.image.pull.policy.get";
 
 /// Agent-wide physical image mount pool & Session virtual mount units (#4887, #4930).
 pub const SERVER_AGENT_IMAGE_MOUNT: &str = "server.agent.image.mount";

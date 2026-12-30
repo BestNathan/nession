@@ -23,6 +23,7 @@ pub mod nession_server_env_list;
 pub mod nession_server_env_write;
 pub mod nession_server_image_list;
 pub mod nession_server_image_pull;
+pub mod nession_server_image_pull_policy_get;
 pub mod nession_server_list_agents;
 pub mod nession_server_project_get;
 pub mod nession_server_project_list;
@@ -61,6 +62,7 @@ pub fn baseline_handlers() -> Vec<Arc<dyn ToolHandler>> {
         Arc::new(nession_server_session_env_binding_reapply::NessionServerSessionEnvBindingReapply),
         Arc::new(nession_server_image_list::NessionServerImageList),
         Arc::new(nession_server_image_pull::NessionServerImagePull),
+        Arc::new(nession_server_image_pull_policy_get::NessionServerImagePullPolicyGet),
         Arc::new(nession_agent_list_sessions::NessionAgentListSessions),
         Arc::new(nession_agent_kill_session::NessionAgentKillSession),
         Arc::new(nession_agent_session_capture::NessionAgentSessionCapture),
@@ -99,6 +101,7 @@ pub const TOOL_NAMES: &[&str] = &[
     "nession_server_session_env_binding_reapply",
     "nession_server_image_list",
     "nession_server_image_pull",
+    "nession_server_image_pull_policy_get",
     "nession_agent_list_sessions",
     "nession_agent_kill_session",
     "nession_agent_session_capture",
@@ -155,6 +158,7 @@ pub(crate) mod test_support {
         BindingGet(String),
         BindingSet(String, u64, Vec<EnvFileRef>),
         BindingReapply(String, u64),
+        ImagePullPolicyGet,
         ListSessions(String),
         KillSession(String, String, String),
         CaptureSession(String, String, String, SessionCaptureMode, u32),
@@ -499,6 +503,30 @@ pub(crate) mod test_support {
             serde_json::from_value(json!({ "success": true, "binding": null, "warnings": [] }))
                 .map_err(|error| ToolError::backend(error.to_string()))
         }
+
+        async fn image_pull_policy_get(
+            &self,
+        ) -> Result<
+            nession_protocol::contracts::image::v1::ImagePullPolicyGetResponsePayload,
+            ToolError,
+        > {
+            self.calls
+                .lock()
+                .expect("recording lock")
+                .push(Recorded::ImagePullPolicyGet);
+            serde_json::from_value(json!({
+                "success": true,
+                "policy": {
+                    "enabled": true,
+                    "origins": ["ghcr.io/bestnathan/"],
+                    "redirect_hosts": ["pkg-containers.githubusercontent.com"],
+                    "proxy_configured": true,
+                    "https_proxy_configured": true,
+                    "no_proxy_configured": false
+                }
+            }))
+            .map_err(|error| ToolError::backend(error.to_string()))
+        }
     }
 
     #[async_trait]
@@ -663,8 +691,8 @@ mod tests {
         let tools = catalog.list();
         assert_eq!(
             tools.len(),
-            24,
-            "the catalog is exactly 24 baseline Tools (18 session/project/env + 1 deprecated alias + 5 image/mount)"
+            25,
+            "the catalog is exactly 25 baseline Tools (18 session/project/env + 1 deprecated alias + 6 image/mount)"
         );
         for tool in tools {
             let schema = tool
@@ -814,6 +842,10 @@ mod tests {
                 serde_json::json!({ "session_id": "agent-a:dev", "expected_revision": 0 }),
             ),
             (
+                "nession_server_image_pull_policy_get",
+                serde_json::json!({}),
+            ),
+            (
                 "nession_agent_list_sessions",
                 serde_json::json!({ "agent_id": "agent-a" }),
             ),
@@ -857,7 +889,7 @@ mod tests {
                 }),
             ),
         ];
-        assert_eq!(calls.len(), 19);
+        assert_eq!(calls.len(), 20);
         for (name, input) in calls {
             let reply = catalog
                 .call(&context(&recorder), name, Some(arguments(input)))
