@@ -2214,3 +2214,17 @@
 - Categories: architecture, erofs, images, server, storage, security, agent, workspace, sandbox, registry
 - Reason: Record #5791 (PR #5803, main 66d584289b5f2b4402ab3a29e1cc9589081bc5b1): unify Web, CLI, and MCP image catalog queries onto canonical server.image.library.list/get (with manifest_digest/layer_digest/repository:tag lookup), enrich nession_server_image_pull summary with local_repository/local_tag/layer_digest, mark server.image.list/get legacy/superseded in codegen/TS/docs while keeping legacy handlers, and record owner decision 3=B
 - Source: https://github.com/BestNathan/nession/issues/5791
+
+## 2026-12-30T11:30:20Z | create | Timer Agent-local Run Timeline and on-demand Execution Logs
+- Path: topics/engineering/timer-agent-local-run-timeline-and-on-demand-execution-logs.md
+- Topic: engineering
+- Categories: architecture, protocol, server, agent, web, storage, security, observability
+- Reason: Record #5773 (PR #5788, main cdf820aeaa64eadc2d38a8784905ccf3f2661afa): Agent-local 0600 Run Timeline (64-event head+tail truncated, collapsed quiet_terminal), 256 KB ring-truncated structured Execution Logs with dual write+read redact_secret_patterns and ENV key names only, zero Server SQLite timeline/log tables, 3-line sanitized Server failure summaries, authenticated on-demand relay RPCs (server.timer.run-timeline / run-log) with honest agent_offline/pruned_locally degradation, and progressive-disclosure Web/App Run Detail UI
+- Source: https://github.com/BestNathan/nession/issues/5773
+
+## 2026-12-30T11:30:20Z | update | Timer multi-execution architecture and end-to-end lifecycle
+- Path: topics/engineering/timer-multi-execution-architecture-and-end-to-end-lifecycle.md
+- Topic: engineering
+- Categories: architecture, protocol, server, agent, web, storage, security
+- Reason: Add reciprocal cross-link to Timer Agent-local Run Timeline and on-demand Execution Logs (#5773, PR #5788, main cdf820aeaa64eadc2d38a8784905ccf3f2661afa) and replace the pending #5773 boundary note with the delivered architecture
+- Source: https://github.com/BestNathan/nession/issues/5773

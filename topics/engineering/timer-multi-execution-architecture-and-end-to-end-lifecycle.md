@@ -5,8 +5,8 @@ topic: engineering
 categories: ["architecture", "protocol", "server", "agent", "web", "storage", "security"]
 status: verified
 created_at: 2026-12-30T03:09:19Z
-updated_at: 2026-12-30T03:09:19Z
-sources: ["https://github.com/BestNathan/nession/blob/35205d69b5059bd90c0cd6c28ad2647ecad9ea81/docs/architecture/timer.md", "https://github.com/BestNathan/nession/blob/35205d69b5059bd90c0cd6c28ad2647ecad9ea81/crates/nession-protocol/src/contracts/timer/v1.rs", "https://github.com/BestNathan/nession/blob/35205d69b5059bd90c0cd6c28ad2647ecad9ea81/crates/nession-agent/src/timer/executors_v2.rs", "https://github.com/BestNathan/nession/blob/35205d69b5059bd90c0cd6c28ad2647ecad9ea81/crates/nession-server/src/db/migration/m024_timer_multi_execution.rs", "https://github.com/BestNathan/nession/issues/5771", "https://github.com/BestNathan/nession/pull/5783"]
+updated_at: 2026-12-30T11:30:20Z
+sources: ["https://github.com/BestNathan/nession/blob/35205d69b5059bd90c0cd6c28ad2647ecad9ea81/docs/architecture/timer.md", "https://github.com/BestNathan/nession/blob/35205d69b5059bd90c0cd6c28ad2647ecad9ea81/crates/nession-protocol/src/contracts/timer/v1.rs", "https://github.com/BestNathan/nession/blob/35205d69b5059bd90c0cd6c28ad2647ecad9ea81/crates/nession-agent/src/timer/executors_v2.rs", "https://github.com/BestNathan/nession/blob/35205d69b5059bd90c0cd6c28ad2647ecad9ea81/crates/nession-server/src/db/migration/m024_timer_multi_execution.rs", "https://github.com/BestNathan/nession/blob/cdf820aeaa64eadc2d38a8784905ccf3f2661afa/docs/architecture/timer.md", "https://github.com/BestNathan/nession/issues/5771", "https://github.com/BestNathan/nession/pull/5783", "https://github.com/BestNathan/nession/issues/5773", "https://github.com/BestNathan/nession/pull/5788"]
 ---
 
 # Timer multi-execution architecture and end-to-end lifecycle
@@ -35,11 +35,12 @@ Nession Timer separates trigger scheduling from execution semantics inside `#380
 
 ## Related knowledge
 
+- [Timer Agent-local Run Timeline and on-demand Execution Logs](./timer-agent-local-run-timeline-and-on-demand-execution-logs.md) owns the `0600` Agent-local execution timeline, ring-truncated dual-redacted logs, authenticated relay RPCs, and 3-line sanitized Server failure summaries delivered in `#5773` (PR `#5788`).
 - [Worker reusable execution configuration templates and Work prompt augmentation](worker-reusable-execution-configuration-templates-and-work-prompt-augmentation.md) owns `WorkerDefinition`, `WorkerLauncher`, `PromptComposer`, and optional Project/Direct targeting consumed by `worker_execution`.
 - [Session environment binding and effective observation](session-environment-binding-and-effective-observation.md) owns `#170` model/account/credential ownership and ENV snapshots materialized into `TimerDesiredItem`.
 
 ## Limits / when to revisit
 
-- **#5773 boundary:** Agent-local Run Timeline and on-demand Execution Logs (with 3-line sanitized failure summaries on Server) are intentionally separate and tracked in `#5773`. Server never stores raw execution logs.
+- **#5773 delivered:** Agent-local Run Timeline (`64` events head+tail truncated) and on-demand Execution Logs (`256 KiB` ring-truncated, dual-redacted, ENV keys only, 3-line sanitized failure summaries on Server) shipped in PR `#5788` (`cdf820aeaa64eadc2d38a8784905ccf3f2661afa`). Server still never stores timeline events or raw execution logs.
 - `launchd` `StartCalendarInterval` evaluates host local wall clock only; non-local IANA timezones for `Once` schedules are not natively evaluated by `launchd`.
 - Timer Run Manager never claims exactly-once external execution (`exactly_once_guaranteed = false`); ambiguous exits remain `Unknown` for explicit operator review.

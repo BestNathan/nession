@@ -512,6 +512,23 @@
         "updated_at": "2026-12-28T05:31:00Z"
       },
       {
+        "title": "Timer Agent-local Run Timeline and on-demand Execution Logs",
+        "description": "Agent-local 0600 Run Timeline (64-event head+tail truncated) and structured Execution Logs (256 KB ring-truncated, dual write+read redaction, ENV keys only), zero Server SQLite timeline/log tables, 3-line sanitized Server failure summaries, authenticated on-demand relay RPCs with honest offline/pruned degradation, and progressive-disclosure Web/App Run Detail UI",
+        "path": "topics/engineering/timer-agent-local-run-timeline-and-on-demand-execution-logs.md",
+        "status": "verified",
+        "categories": [
+          "architecture",
+          "protocol",
+          "server",
+          "agent",
+          "web",
+          "storage",
+          "security",
+          "observability"
+        ],
+        "updated_at": "2026-12-30T11:30:20Z"
+      },
+      {
         "title": "Timer multi-execution architecture and end-to-end lifecycle",
         "description": "Pluggable Timer multi-execution architecture on ExecutorRegistry (worker_execution v1 and session_submit_execution v1), Server materialization with follow_latest re-materialization vs pinned isolation, real runtime launch/SessionAffinity guards, #5581 observe_run loop with 9-condition reclaim and keep_session fence, full-lifecycle timeout, Queue dequeue, internal tick, launchd local-TZ Once cleanup, and Web/App Timer Workspace UI",
         "path": "topics/engineering/timer-multi-execution-architecture-and-end-to-end-lifecycle.md",
@@ -525,7 +542,7 @@
           "storage",
           "security"
         ],
-        "updated_at": "2026-12-30T03:09:19Z"
+        "updated_at": "2026-12-30T11:30:20Z"
       },
       {
         "title": "Unified OpenTelemetry telemetry capability",
@@ -973,6 +990,7 @@
       "topics/engineering/session-environment-binding-and-effective-observation.md",
       "topics/engineering/session-events-orthogonal-status-axes-and-attention-queue-ownership.md",
       "topics/engineering/session-parent-association-and-incarnation-exact-relationship-ownership.md",
+      "topics/engineering/timer-agent-local-run-timeline-and-on-demand-execution-logs.md",
       "topics/engineering/timer-multi-execution-architecture-and-end-to-end-lifecycle.md",
       "topics/engineering/unified-opentelemetry-telemetry-capability.md",
       "topics/engineering/websocket-execution-budgets-and-backpressure.md",
@@ -1024,6 +1042,7 @@
       "topics/engineering/session-metadata-and-display-identity-ownership.md",
       "topics/engineering/session-parent-association-and-incarnation-exact-relationship-ownership.md",
       "topics/engineering/shared-rust-telemetry-sdk-foundation.md",
+      "topics/engineering/timer-agent-local-run-timeline-and-on-demand-execution-logs.md",
       "topics/engineering/timer-multi-execution-architecture-and-end-to-end-lifecycle.md",
       "topics/engineering/unified-opentelemetry-telemetry-capability.md",
       "topics/engineering/websocket-execution-budgets-and-backpressure.md",
@@ -1197,6 +1216,7 @@
     "observability": [
       "topics/engineering/nession-cli-local-logs-and-startup-diagnostics.md",
       "topics/engineering/shared-rust-telemetry-sdk-foundation.md",
+      "topics/engineering/timer-agent-local-run-timeline-and-on-demand-execution-logs.md",
       "topics/engineering/unified-opentelemetry-telemetry-capability.md",
       "topics/engineering/websocket-runtime-observability-and-reliability.md"
     ],
@@ -1274,6 +1294,7 @@
       "topics/engineering/session-environment-binding-and-effective-observation.md",
       "topics/engineering/session-events-orthogonal-status-axes-and-attention-queue-ownership.md",
       "topics/engineering/session-parent-association-and-incarnation-exact-relationship-ownership.md",
+      "topics/engineering/timer-agent-local-run-timeline-and-on-demand-execution-logs.md",
       "topics/engineering/timer-multi-execution-architecture-and-end-to-end-lifecycle.md",
       "topics/engineering/unified-opentelemetry-telemetry-capability.md",
       "topics/engineering/work-v1-pure-reference-multi-source-work-capability-and-session-bindings.md",
@@ -1363,6 +1384,7 @@
       "topics/engineering/nession-site-registry-and-split-dns-exposure-contract.md",
       "topics/engineering/session-environment-binding-and-effective-observation.md",
       "topics/engineering/session-events-orthogonal-status-axes-and-attention-queue-ownership.md",
+      "topics/engineering/timer-agent-local-run-timeline-and-on-demand-execution-logs.md",
       "topics/engineering/timer-multi-execution-architecture-and-end-to-end-lifecycle.md",
       "topics/engineering/unified-opentelemetry-telemetry-capability.md",
       "topics/engineering/worker-reusable-execution-configuration-templates-and-work-prompt-augmentation.md",
@@ -1381,6 +1403,7 @@
       "topics/engineering/nession-websocket-runtime-architecture-and-message-dispatch.md",
       "topics/engineering/project-declaration-and-workspace-location-ownership.md",
       "topics/engineering/session-events-orthogonal-status-axes-and-attention-queue-ownership.md",
+      "topics/engineering/timer-agent-local-run-timeline-and-on-demand-execution-logs.md",
       "topics/engineering/timer-multi-execution-architecture-and-end-to-end-lifecycle.md",
       "topics/engineering/unified-opentelemetry-telemetry-capability.md",
       "topics/engineering/websocket-execution-budgets-and-backpressure.md",
@@ -1413,6 +1436,7 @@
       "topics/engineering/global-erofs-image-manager.md",
       "topics/engineering/nession-cli-release-versioning-and-single-active-daemons.md",
       "topics/engineering/nession-runtime-directories-and-daemon-process-state-ownership.md",
+      "topics/engineering/timer-agent-local-run-timeline-and-on-demand-execution-logs.md",
       "topics/engineering/timer-multi-execution-architecture-and-end-to-end-lifecycle.md",
       "topics/engineering/unified-opentelemetry-telemetry-capability.md",
       "topics/engineering/work-v1-pure-reference-multi-source-work-capability-and-session-bindings.md",
@@ -1459,6 +1483,7 @@
       "topics/engineering/session-events-orthogonal-status-axes-and-attention-queue-ownership.md",
       "topics/engineering/session-metadata-and-display-identity-ownership.md",
       "topics/engineering/session-parent-association-and-incarnation-exact-relationship-ownership.md",
+      "topics/engineering/timer-agent-local-run-timeline-and-on-demand-execution-logs.md",
       "topics/engineering/timer-multi-execution-architecture-and-end-to-end-lifecycle.md",
       "topics/engineering/unified-opentelemetry-telemetry-capability.md",
       "topics/engineering/work-v1-pure-reference-multi-source-work-capability-and-session-bindings.md",
