@@ -3,6 +3,7 @@
 mod connection;
 mod control_mode;
 mod env_isolation_4904;
+mod erofs_origin;
 mod git_telemetry;
 mod git_telemetry_sc04;
 mod mcp;

@@ -300,6 +300,18 @@ impl ErofsCache {
         explicit: bool,
         probe: &dyn StorageProbe,
     ) -> Result<Self> {
+        Self::open_with_probe_and_ca(configured_root, identity, explicit, probe, None).await
+    }
+
+    /// Open with an injected mount probe and optional private PEM root CA bundle
+    /// for authenticated HTTPS `/v2/` object fetches.
+    pub async fn open_with_probe_and_ca(
+        configured_root: &Path,
+        identity: &str,
+        explicit: bool,
+        probe: &dyn StorageProbe,
+        root_ca_bundle: Option<&Path>,
+    ) -> Result<Self> {
         validate_identity(identity)?;
         let configured_root = configured_root.to_path_buf();
         std::fs::create_dir_all(&configured_root).with_context(|| {
@@ -320,7 +332,8 @@ impl ErofsCache {
             })?;
         }
         refuse_symlinked_identity_root(&root)?;
-        let engine = TransferEngine::new().context("cannot build the EROFS download client")?;
+        let engine = TransferEngine::with_root_ca_bundle(root_ca_bundle)
+            .context("cannot build the EROFS download client")?;
         Ok(Self {
             configured_root,
             root,

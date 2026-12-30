@@ -23,7 +23,7 @@ use nession_protocol::contracts::session::v1::{ManagedImageGrant, ManagedImageRo
 use uuid::Uuid;
 
 use crate::erofs_cache::{
-    resolve_grant_image, ErofsCache, ResolvedGrantImage, ResolvedManifestBinding,
+    resolve_grant_image, ErofsCache, ResolvedGrantImage, ResolvedManifestBinding, ServerHttpOrigin,
 };
 
 /// Referenced Composite Images are a distribution/mount format, not a
@@ -108,7 +108,6 @@ pub(crate) fn validate_platform_for_host(
     }
     Ok(())
 }
-use crate::managed_session::blob_origin;
 use crate::workspace_manager::WorkspaceLease;
 
 /// Resolve the actual toolchain mount target (#3500).
@@ -286,7 +285,7 @@ pub async fn prepare(
     if !grants.is_empty() && cache.is_none() {
         anyhow::bail!("a Sandbox image composition requires the Agent's EROFS cache");
     }
-    let origin = blob_origin(server_url)?;
+    let origin = ServerHttpOrigin::from_server_url(server_url)?;
     let mut base: Option<&ManagedImageGrant> = None;
     let mut workspaces: Vec<&ManagedImageGrant> = Vec::new();
     let mut toolchains: Vec<&ManagedImageGrant> = Vec::new();
