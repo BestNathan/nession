@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 23,
-    "entries": 2438,
+    "entries": 2440,
     "references": 1548,
     "unresolved": 0
   },
@@ -12659,6 +12659,11 @@
       "disposition": "web-unit"
     },
     {
+      "file": "web/src/product/terminal/reference/__tests__/unit/parser.test.ts",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
       "file": "web/src/product/terminal/reference/__tests__/unit/referenceEngine.test.ts",
       "owner": "web vitest",
       "disposition": "web-unit"
@@ -12670,6 +12675,11 @@
     },
     {
       "file": "web/src/product/terminal/reference/__tests__/unit/referencePerformance.test.ts",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
+      "file": "web/src/product/terminal/reference/__tests__/unit/wrapStitcher.test.ts",
       "owner": "web vitest",
       "disposition": "web-unit"
     },
@@ -20956,7 +20966,7 @@
     },
     {
       "file": "crates/nession-workspace-tests/tests/integration/standalone.rs",
-      "line": 3926,
+      "line": 3939,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -20965,7 +20975,7 @@
     },
     {
       "file": "crates/nession-workspace-tests/tests/integration/standalone.rs",
-      "line": 4747,
+      "line": 4760,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -20974,7 +20984,7 @@
     },
     {
       "file": "crates/nession-workspace-tests/tests/integration/standalone.rs",
-      "line": 5936,
+      "line": 5949,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -20983,7 +20993,7 @@
     },
     {
       "file": "crates/nession-workspace-tests/tests/integration/standalone.rs",
-      "line": 6887,
+      "line": 6900,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -26842,7 +26852,7 @@
     },
     {
       "file": "web/src/product/terminal/reference/__tests__/unit/referenceEngine.test.ts",
-      "line": 240,
+      "line": 291,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "pure-unit",

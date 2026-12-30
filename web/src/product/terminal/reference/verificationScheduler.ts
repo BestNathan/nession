@@ -23,6 +23,11 @@ interface CacheEntry {
   expiresAt: number;
 }
 
+interface VerificationWaiter {
+  readonly context: ReferenceContext;
+  readonly onSettled: (result: VerificationResult, context: ReferenceContext) => void;
+}
+
 interface QueuedJob {
   dedupKey: string;
   scopeKey: string;
@@ -33,8 +38,10 @@ interface QueuedJob {
   discovery: ReferenceDiscovery;
   context: ReferenceContext;
   controller: AbortController;
-  onSettled: (result: VerificationResult, context: ReferenceContext) => void;
+  waiters: VerificationWaiter[];
 }
+
+const MAX_WAITERS_PER_JOB = 64;
 
 const PRIORITY_RANK: Record<VerificationPriority, number> = {
   explicit: 3,
@@ -120,7 +127,11 @@ export class VerificationScheduler {
       return 'skipped-replay';
     }
 
-    if (this.inflight.has(dedupKey)) {
+    const active = this.inflight.get(dedupKey);
+    if (active) {
+      if (active.waiters.length < MAX_WAITERS_PER_JOB) {
+        active.waiters.push({ context, onSettled });
+      }
       this.deduplicatedCount += 1;
       return 'deduplicated';
     }
@@ -130,6 +141,9 @@ export class VerificationScheduler {
       if (PRIORITY_RANK[priority] > PRIORITY_RANK[queued.priority]) {
         queued.priority = priority;
         this.sortQueue();
+      }
+      if (queued.waiters.length < MAX_WAITERS_PER_JOB) {
+        queued.waiters.push({ context, onSettled });
       }
       this.deduplicatedCount += 1;
       return 'deduplicated';
@@ -155,7 +169,7 @@ export class VerificationScheduler {
       discovery,
       context,
       controller: new AbortController(),
-      onSettled,
+      waiters: [{ context, onSettled }],
     };
     this.queue.push(job);
     this.scheduledCount += 1;
@@ -258,7 +272,9 @@ export class VerificationScheduler {
         this.cache.delete(firstKey);
       }
     }
-    job.onSettled(result, job.context);
+    for (const waiter of job.waiters) {
+      waiter.onSettled(result, waiter.context);
+    }
     this.drain();
   }
 }

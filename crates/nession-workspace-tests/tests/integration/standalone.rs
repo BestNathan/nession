@@ -1321,7 +1321,20 @@ async fn project_context_sessions_use_server_association_and_real_agent_runtime(
     )
     .await;
     assert_eq!(project["isError"], false, "{project}");
-    assert_eq!(text_of(&project)["locations"][0]["path"], project_path);
+    assert_eq!(
+        text_of(&project)["locations"][0]["kind"]["type"],
+        "existing"
+    );
+    assert_eq!(
+        text_of(&project)["locations"][0]["kind"]["path"],
+        project_path
+    );
+    assert!(
+        text_of(&project)["locations"][0]["location_id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("loc-")),
+        "{project}"
+    );
 
     // SC-02/SC-03: create through the Project with initial work context,
     // inheriting its ENV defaults, and confirm the persisted association and

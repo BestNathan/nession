@@ -70,16 +70,16 @@
     "__snapshots__/fixture-visual.spec.ts/app-terminal-keys-ctrl-linux.png": "6a47c7f03431e9867c864d764a6a91e7e5b07df8",
     "__snapshots__/fixture-visual.spec.ts/app-quick-commands-linux.png": "e8603248f54144e573a9b285329d68b386ebdb4e",
     "__snapshots__/fixture-visual.spec.ts/web-sidebar-collapsed-linux.png": "f4f61f5702d231d2022baee7c3c246712891665f",
-    "__snapshots__/fixture-visual.spec.ts/web-project-detail-linux.png": "2d99cc22db839bbe2d548dc77d20e45c83501864",
+    "__snapshots__/fixture-visual.spec.ts/web-project-detail-linux.png": "7beff50bbe0f920bb2e953daa1f7325ee163ae68",
     "__snapshots__/fixture-visual.spec.ts/web-sandbox-outside-linux.png": "5a5112d0582392eb0e44e0b412a4e041fd37fe98",
     "__snapshots__/fixture-visual.spec.ts/web-sandbox-inside-linux.png": "a94ee642b7beda70f3cae83ef0eecbaec1df7199",
-    "__snapshots__/fixture-visual-app.spec.ts/app-project-detail-linux.png": "944949cd7268466ac9a4842de8b1d5677cf6b0a2",
+    "__snapshots__/fixture-visual-app.spec.ts/app-project-detail-linux.png": "dd2489698de85474ee596f3d2611ee66047a1239",
     "__snapshots__/fixture-visual-app.spec.ts/app-sandbox-inside-linux.png": "d49571f6f24963aa2a61f6b4aefdaad408b645d4",
     "__snapshots__/fixture-visual.spec.ts/app-claude-code-browse-linux.png": "3bc3e0f5e949885591dc36b9935d6608e0a62511"
   },
   "baseline_set_updated": {
-    "requirement": 5770,
-    "reason": "Updated web-compact-workspace-linux.png and its Git blob pin from E2E run 52525375549 (260/261 passed; diff verified limited to the added Workers button in the Workspace CapabilityCapsule rail for #5770). All other baselines remain byte-identical.",
-    "date": "2026-12-29"
+    "requirement": 5787,
+    "reason": "Updated web-project-detail-linux.png and app-project-detail-linux.png and their Git blob pins from E2E run 52739890753 (diffs verified limited to the unified Project Locations UI, Existing/Default badges, and + Add Location button for #5787 SC-08). All other baselines remain byte-identical.",
+    "date": "2026-12-30"
   }
 }

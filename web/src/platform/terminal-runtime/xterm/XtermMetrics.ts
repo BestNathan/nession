@@ -225,6 +225,63 @@ export function cellClientRect(
 }
 
 /**
+ * Compute one tight viewport-relative bounding rectangle per physical row
+ * covered by `line.cells[startOffset..endOffset)` (#5793).
+ */
+export function spanClientRects(
+  terminal: Terminal,
+  line: LogicalTerminalLine,
+  startOffset: number,
+  endOffset: number,
+): readonly TerminalClientRect[] {
+  if (startOffset < 0 || endOffset <= startOffset || startOffset >= line.cells.length) {
+    return [];
+  }
+  const end = Math.min(endOffset, line.cells.length);
+  const element = terminal.element;
+  const screen = element?.querySelector('.xterm-screen');
+  const coordElement = screen instanceof HTMLElement ? screen : element;
+  const base = coordElement?.getBoundingClientRect() ?? { left: 0, top: 0 };
+  const size = cellDimensionsOf(terminal);
+  const viewportY = terminal.buffer.active.viewportY;
+  const maxRows = terminal.rows;
+
+  const rowBounds = new Map<number, { minCell: number; maxEndCell: number }>();
+  for (let i = startOffset; i < end; i += 1) {
+    const entry = line.cells[i]!;
+    const cellEnd = entry.cell + Math.max(1, entry.width);
+    const existing = rowBounds.get(entry.bufferLine);
+    if (!existing) {
+      rowBounds.set(entry.bufferLine, { minCell: entry.cell, maxEndCell: cellEnd });
+    } else {
+      if (entry.cell < existing.minCell) { existing.minCell = entry.cell; }
+      if (cellEnd > existing.maxEndCell) { existing.maxEndCell = cellEnd; }
+    }
+  }
+
+  const orderedLines = [...rowBounds.keys()].sort((a, b) => a - b);
+  const rects: TerminalClientRect[] = [];
+  for (const bufferLine of orderedLines) {
+    const viewportRow = bufferLine - 1 - viewportY;
+    if (viewportRow < 0 || viewportRow >= maxRows) { continue; }
+    const bounds = rowBounds.get(bufferLine)!;
+    const left = base.left + bounds.minCell * size.width;
+    const top = base.top + viewportRow * size.height;
+    const rectWidth = Math.max(size.width, (bounds.maxEndCell - bounds.minCell) * size.width);
+    const rectHeight = size.height;
+    rects.push({
+      left,
+      top,
+      right: left + rectWidth,
+      bottom: top + rectHeight,
+      width: rectWidth,
+      height: rectHeight,
+    });
+  }
+  return rects;
+}
+
+/**
  * Read the logical line beginning at `bufferLineNumber` (1-based).
  *
  * A line whose first physical line `isWrapped` is a continuation, not the start
@@ -251,6 +308,8 @@ export function readLogicalLine(terminal: Terminal, bufferLineNumber: number): L
   const width = terminal.cols;
 
   while (line) {
+    const next = buffer.getLine(index + 1);
+    const hasWrappedNext = Boolean(next && next.isWrapped);
     const length = Math.min(line.length, width);
     for (let cell = 0; cell < length; cell += 1) {
       const bufferCell = line.getCell(cell);
@@ -259,13 +318,16 @@ export function readLogicalLine(terminal: Terminal, bufferLineNumber: number): L
       // A zero-width cell is the trailing half of a wide character, which the
       // cell it belongs to already represents.
       if (cellWidth === 0) { continue; }
-      const chars = bufferCell.getChars() || ' ';
+      const rawChars = bufferCell.getChars();
+      // xterm leaves an empty padding cell at the right edge when wrapping a
+      // width-2 CJK/emoji glyph to the next row; skip emitting a synthetic space.
+      if (hasWrappedNext && cell === length - 1 && rawChars === '') { continue; }
+      const chars = rawChars || ' ';
       text += chars;
       for (let unit = 0; unit < chars.length; unit += 1) {
         cells.push({ bufferLine: index + 1, cell, width: cellWidth });
       }
     }
-    const next = buffer.getLine(index + 1);
     if (!next || !next.isWrapped) { break; }
     index += 1;
     line = next;

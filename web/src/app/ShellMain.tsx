@@ -508,6 +508,18 @@ function TerminalSessionHeader({
   );
 }
 
+function resolveWorkspaceRoot(
+  sessionProject: SessionProjectContext | undefined,
+  agentId: string | undefined,
+): string | undefined {
+  if (sessionProject?.focusedProject.status !== 'ready' || !agentId) {
+    return undefined;
+  }
+  return sessionProject.focusedProject.project.locations.find(
+    (location) => location.agent_id === agentId,
+  )?.path;
+}
+
 export function ShellMain(props: ShellMainProps) {
   const {
     selectedSession,
@@ -546,12 +558,9 @@ export function ShellMain(props: ShellMainProps) {
     onToolChange(nextFocus.capabilityId);
     onSurfaceChange('workspace');
   };
+  const workspaceRoot = resolveWorkspaceRoot(sessionProject, selectedAgent?.agent_id ?? selectedSession?.agent_id);
   const referenceRuntime = useTerminalReferenceRuntime({
-    session: selectedSession,
-    agent: selectedAgent,
-    fileOps,
-    experience,
-    onOpenWorkspaceFocus: openReferenceWorkspaceFocus,
+    session: selectedSession, agent: selectedAgent, fileOps, workspaceRoot, experience, onOpenWorkspaceFocus: openReferenceWorkspaceFocus,
   });
   const { facts, capsuleCapabilities, projection, sessionContextAction } = useSessionCapsuleChrome({
     selectedSession, selectedAgent, agents, domain, fileOps, experience,

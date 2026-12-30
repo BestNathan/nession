@@ -2,6 +2,7 @@ import { useEffect, useRef, useLayoutEffect } from 'react';
 import { cn } from '@/shared/lib/utils';
 import type { TerminalController } from '@/platform/terminal-runtime/controller/TerminalController';
 import {
+  TerminalReferenceHighlightOverlay,
   TerminalReferenceHoverPopover,
   type ReferenceExperience,
   type ReferenceOccurrence,
@@ -45,6 +46,95 @@ export const terminalViewportBoxClass = 'relative h-full w-full box-border bg-te
 export const terminalViewportInsetClass =
   'px-[length:var(--nession-terminal-pad-x)] pt-[length:var(--nession-terminal-pad-y)]';
 
+function attachPassiveHoverListeners(params: {
+  container: HTMLDivElement;
+  controller: TerminalController | null;
+  referenceEngine: TerminalReferenceEngine;
+  referencePresentation: ReferencePresentationController;
+  lastPointerRef: React.MutableRefObject<{ x: number; y: number } | null>;
+}): () => void {
+  const { container, controller, referenceEngine, referencePresentation, lastPointerRef } = params;
+  const onPointerMove = (event: PointerEvent) => {
+    if (event.pointerType === 'touch' || event.buttons !== 0) {
+      lastPointerRef.current = null;
+      referencePresentation.cancelHoverEnter();
+      referencePresentation.clearHoverHighlight();
+      return;
+    }
+    if (
+      event.target instanceof Element &&
+      event.target.closest('[data-testid="terminal-reference-popover"]')
+    ) {
+      return;
+    }
+    lastPointerRef.current = { x: event.clientX, y: event.clientY };
+    const hit = referenceEngine.hitTest(event.clientX, event.clientY);
+    if (hit) {
+      referencePresentation.scheduleHoverOpen(hit);
+    } else {
+      referencePresentation.clearHoverHighlight();
+      referencePresentation.scheduleHoverClose();
+    }
+  };
+  const onPointerDown = () => { lastPointerRef.current = null; };
+  const onPointerLeave = () => {
+    lastPointerRef.current = null;
+    referencePresentation.clearHoverHighlight();
+    referencePresentation.scheduleHoverClose();
+  };
+  const observerUnsub = controller?.contentObserver.subscribe((change) => {
+    if (
+      change.kind !== 'scroll' &&
+      change.kind !== 'resize' &&
+      change.kind !== 'buffer-change' &&
+      change.kind !== 'clear' &&
+      change.kind !== 'reset'
+    ) {
+      return;
+    }
+    const snap = referencePresentation.snapshot;
+    if (change.kind === 'buffer-change' || change.kind === 'clear' || change.kind === 'reset') {
+      if (snap.surface === 'hover' || snap.highlightRects.length > 0) {
+        referencePresentation.dismiss();
+      }
+      return;
+    }
+    if (snap.pinned && snap.surface === 'hover') {
+      const resolved = referencePresentation.resolveCurrent();
+      if (resolved?.occurrence && controller) {
+        referencePresentation.updateHighlightRects(
+          controller.contentObserver.spanClientRects(resolved.occurrence.span),
+        );
+      }
+      return;
+    }
+    if (snap.surface === 'hover' || snap.highlightRects.length > 0) {
+      referencePresentation.dismiss();
+    }
+  });
+  const storeUnsub = referenceEngine.store.subscribe(() => {
+    const pt = lastPointerRef.current;
+    const snap = referencePresentation.snapshot;
+    if (!pt || snap.pinned || snap.surface !== null || snap.highlightRects.length > 0) {
+      return;
+    }
+    const hit = referenceEngine.hitTest(pt.x, pt.y);
+    if (hit) {
+      referencePresentation.scheduleHoverOpen(hit);
+    }
+  });
+  container.addEventListener('pointermove', onPointerMove, { passive: true });
+  container.addEventListener('pointerdown', onPointerDown, { passive: true });
+  container.addEventListener('pointerleave', onPointerLeave, { passive: true });
+  return () => {
+    observerUnsub?.();
+    storeUnsub();
+    container.removeEventListener('pointermove', onPointerMove);
+    container.removeEventListener('pointerdown', onPointerDown);
+    container.removeEventListener('pointerleave', onPointerLeave);
+  };
+}
+
 /**
  * Pure DOM mount point for xterm.
  *
@@ -80,6 +170,7 @@ export function TerminalViewport({
   touchEdgeReservation?: (target: EventTarget | null, clientX: number) => boolean;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
   const directionPad = useTerminalDirectionPad({
     containerRef,
     controller,
@@ -109,41 +200,23 @@ export function TerminalViewport({
     return referenceEngine.attachObserver(controller.contentObserver);
   }, [controller, referenceEngine]);
 
-  // Passive Web pointer hover observer (#4877 SC-04/SC-07): never intercepts
-  // clicks, drags, wheel, selection, or PTY mouse reporting.
+  // Passive Web pointer hover observer (#4877 SC-04/SC-07, #5793 SC-05):
+  // renders immediate 0ms range highlight ahead of the 300ms Hover Picker,
+  // recomputes/clears highlight on scroll/resize/invalidation, and never
+  // intercepts clicks, drags, wheel, selection, or PTY mouse reporting.
   useEffect(() => {
     const container = containerRef.current;
     if (experience !== 'web' || !container || !referenceEngine || !referencePresentation) {
       return;
     }
-    const onPointerMove = (event: PointerEvent) => {
-      if (event.pointerType === 'touch' || event.buttons !== 0) {
-        referencePresentation.cancelHoverEnter();
-        return;
-      }
-      if (
-        event.target instanceof Element &&
-        event.target.closest('[data-testid="terminal-reference-popover"]')
-      ) {
-        return;
-      }
-      const hit = referenceEngine.hitTest(event.clientX, event.clientY);
-      if (hit) {
-        referencePresentation.scheduleHoverOpen(hit);
-      } else {
-        referencePresentation.scheduleHoverClose();
-      }
-    };
-    const onPointerLeave = () => {
-      referencePresentation.scheduleHoverClose();
-    };
-    container.addEventListener('pointermove', onPointerMove, { passive: true });
-    container.addEventListener('pointerleave', onPointerLeave, { passive: true });
-    return () => {
-      container.removeEventListener('pointermove', onPointerMove);
-      container.removeEventListener('pointerleave', onPointerLeave);
-    };
-  }, [experience, referenceEngine, referencePresentation]);
+    return attachPassiveHoverListeners({
+      container,
+      controller,
+      referenceEngine,
+      referencePresentation,
+      lastPointerRef,
+    });
+  }, [controller, experience, referenceEngine, referencePresentation]);
 
   return (
     <div
@@ -157,14 +230,20 @@ export function TerminalViewport({
           never become the touch target or steal a selection. */}
       <DirectionPadOverlay view={directionPad} />
       {experience === 'web' && referenceEngine && referencePresentation ? (
-        <TerminalReferenceHoverPopover
-          engine={referenceEngine}
-          presentation={referencePresentation}
-          containerRef={containerRef}
-          onLocateOccurrence={(occ) => onLocateReference?.(occ) ?? false}
-          onOpenWorkspace={(target) => onOpenReferenceWorkspace?.(target)}
-          onOpenExternalUrl={(url) => onOpenExternalUrl?.(url)}
-        />
+        <>
+          <TerminalReferenceHighlightOverlay
+            presentation={referencePresentation}
+            containerRef={containerRef}
+          />
+          <TerminalReferenceHoverPopover
+            engine={referenceEngine}
+            presentation={referencePresentation}
+            containerRef={containerRef}
+            onLocateOccurrence={(occ) => onLocateReference?.(occ) ?? false}
+            onOpenWorkspace={(target) => onOpenReferenceWorkspace?.(target)}
+            onOpenExternalUrl={(url) => onOpenExternalUrl?.(url)}
+          />
+        </>
       ) : null}
     </div>
   );

@@ -15,5 +15,6 @@ export {
 export { ReferenceErrorBoundary } from './components/ReferenceErrorBoundary';
 export { ReferencePicker } from './components/ReferencePicker';
 export { ReferenceViewHost } from './components/ReferenceViewHost';
+export { TerminalReferenceHighlightOverlay } from './components/TerminalReferenceHighlightOverlay';
 export { TerminalReferenceHoverPopover } from './components/TerminalReferenceHoverPopover';
 export { TerminalReferencesPeek } from './components/TerminalReferencesPeek';

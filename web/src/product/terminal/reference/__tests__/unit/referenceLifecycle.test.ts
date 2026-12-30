@@ -130,18 +130,26 @@ describe('ReferencePresentationController lifecycle', () => {
       events.push(`${controller.snapshot.surface}:${controller.snapshot.phase}`);
     });
 
-    // Cancel hover before delay expires.
+    // Hover highlight reveals immediately (0ms) ahead of the 300ms Picker delay.
     controller.scheduleHoverOpen(hit);
+    expect(controller.snapshot.phase).toBeNull();
+    expect(controller.snapshot.highlightRects).toEqual([hit.anchorRect]);
+    expect(controller.snapshot.hoveredReferenceId).toBe(hit.reference.id);
+
     vi.advanceTimersByTime(150);
     controller.cancelHoverEnter();
+    controller.clearHoverHighlight();
     vi.advanceTimersByTime(300);
     expect(controller.snapshot.phase).toBeNull();
+    expect(controller.snapshot.highlightRects).toEqual([]);
 
-    // Hover opens Picker after delay.
+    // Hover opens Picker after delay and retains highlight.
     controller.scheduleHoverOpen(hit);
+    expect(controller.snapshot.highlightRects).toEqual([hit.anchorRect]);
     vi.advanceTimersByTime(300);
     expect(controller.snapshot.surface).toBe('hover');
     expect(controller.snapshot.phase).toBe('picker');
+    expect(controller.snapshot.highlightRects).toEqual([hit.anchorRect]);
 
     // Re-scheduling on the same hit does not reset.
     controller.scheduleHoverOpen(hit);
@@ -172,11 +180,13 @@ describe('ReferencePresentationController lifecycle', () => {
     vi.advanceTimersByTime(500);
     expect(controller.snapshot.phase).toBe('view');
 
-    // Back returns view -> picker -> dismiss on hover.
+    // Back returns view -> picker -> dismiss on hover (and clears highlight).
     controller.back();
     expect(controller.snapshot.phase).toBe('picker');
+    expect(controller.snapshot.highlightRects).toEqual([hit.anchorRect]);
     controller.back();
     expect(controller.snapshot.phase).toBeNull();
+    expect(controller.snapshot.highlightRects).toEqual([]);
     // Dismissing while already closed is a no-op.
     controller.dismiss();
     expect(events.length).toBeGreaterThan(0);
@@ -387,5 +397,75 @@ describe('VerificationScheduler bounds, replay, priority, and abort', () => {
     scheduler.abortCapability('issue');
     expect(scheduler.inFlightCount).toBe(0);
     expect(scheduler.queuedCount).toBe(0);
+  });
+
+  it('fans out settled results to every deduplicated inflight and queued waiter (#5793)', async () => {
+    const scheduler = new VerificationScheduler({
+      maxConcurrency: 1,
+      maxQueue: 4,
+      positiveTtlMs: 5_000,
+      rejectedTtlMs: 5_000,
+      unknownTtlMs: 5_000,
+    });
+
+    const resolvers = new Map<string, (res: { status: 'confirmed' }) => void>();
+    const verify = vi.fn((disc: ReferenceDiscovery) => new Promise<{ status: 'confirmed' }>((resolve) => {
+      resolvers.set(disc.target.label, resolve);
+    }));
+    const contrib: TerminalReferenceContribution = {
+      capabilityId: 'files',
+      label: 'Files',
+      verify,
+      views: [{ id: 'files:preview', render: DummyView }],
+    };
+
+    const inflightWaiter1 = vi.fn();
+    const inflightWaiter2 = vi.fn();
+    const queuedWaiter1 = vi.fn();
+    const queuedWaiter2 = vi.fn();
+
+    expect(scheduler.schedule({
+      contribution: contrib,
+      discovery: makeDiscovery('files', 'a/src/deep/target.py'),
+      context: makeContext('live'),
+      priority: 'visible',
+      onSettled: inflightWaiter1,
+    })).toBe('queued');
+    expect(scheduler.schedule({
+      contribution: contrib,
+      discovery: makeDiscovery('files', 'a/src/deep/target.py'),
+      context: makeContext('live'),
+      priority: 'visible',
+      onSettled: inflightWaiter2,
+    })).toBe('deduplicated');
+
+    expect(scheduler.schedule({
+      contribution: contrib,
+      discovery: makeDiscovery('files', 'b/src/deep/target.py'),
+      context: makeContext('live'),
+      priority: 'visible',
+      onSettled: queuedWaiter1,
+    })).toBe('queued');
+    expect(scheduler.schedule({
+      contribution: contrib,
+      discovery: makeDiscovery('files', 'b/src/deep/target.py'),
+      context: makeContext('live'),
+      priority: 'visible',
+      onSettled: queuedWaiter2,
+    })).toBe('deduplicated');
+
+    await vi.waitFor(() => expect(resolvers.has('a/src/deep/target.py')).toBe(true));
+    resolvers.get('a/src/deep/target.py')!({ status: 'confirmed' });
+    await vi.waitFor(() => expect(resolvers.has('b/src/deep/target.py')).toBe(true));
+    resolvers.get('b/src/deep/target.py')!({ status: 'confirmed' });
+
+    await vi.waitFor(() => {
+      expect(inflightWaiter1).toHaveBeenCalledTimes(1);
+      expect(inflightWaiter2).toHaveBeenCalledTimes(1);
+      expect(queuedWaiter1).toHaveBeenCalledTimes(1);
+      expect(queuedWaiter2).toHaveBeenCalledTimes(1);
+    });
+    expect(verify).toHaveBeenCalledTimes(2);
+    expect(scheduler.deduplicatedCount).toBe(2);
   });
 });
