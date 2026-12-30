@@ -122,6 +122,7 @@ test('removing actual embedded, imported, package or negative-fixture inputs is 
     ['web-typecheck', 'design/generated/terminal.ts'],
     ['web-coverage', 'web/vite.config.ts'],
     ['design-token-boundary-selftest', 'scripts/check-design-tokens-selftest.sh'],
+    ['tmux-socket-isolation-selftest', 'scripts/check-tmux-socket.mjs'],
     ['protocol-integrity-selftest', 'crates/nession-client/src/wire.rs'],
   ]) {
     const check = gate(id);
@@ -173,6 +174,12 @@ test('tunnel ownership fixtures require Bash and Linux procfs', () => {
     const check = gate(id);
     assert.ok(check.requires.includes('linux') && check.requires.includes('bash'), id);
   }
+  const tmuxSelftest = gate('tmux-socket-isolation-selftest');
+  registered(tmuxSelftest, [
+    'scripts/check-tmux-socket.sh',
+    'scripts/check-tmux-socket.mjs',
+    'scripts/check-tmux-socket-selftest.sh',
+  ]);
 });
 
 test('migrated native macOS, actionlint, analytics and WS baseline Gates declare audited strict boundaries', () => {
