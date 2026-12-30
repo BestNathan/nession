@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_run",
+  "target_sha": "fb943e56aa52584a3f37e78c4142be2d1118c0a7",
+  "run_id": 52738837364,
+  "run_attempt": 1,
+  "plan_digest": "19817522abb3fd8d452afd0c6de2a6833c9c00b97636b2180f926481f6e71024",
+  "artifact_digest": "sha256:bb4921fef8111b126e380b018401633ccf5f10e62efb48f2c8bb58e8ac750226",
+  "results": [
+    {
+      "id": "timer-workspace",
+      "result": "Pass",
+      "discovered": 6,
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 51
+    }
+  ]
+}
