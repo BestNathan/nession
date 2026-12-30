@@ -19,6 +19,7 @@ GATE_INPUTS=(
   '.github/**'
   'web/src/**'
   'docs/engineering/test-runtime-inventory.json'
+  'scripts/check-test-isolation.mjs'
 )
 GATE_REQUIRES=('git' 'node')
 
