@@ -182,6 +182,9 @@ Run the relevant protocol Gates for routing/wire changes.
   duplicate keys fail closed and MCP Tools are never auto-registered.
 - `TimerRunManager` (`src/timer/run_manager.rs`) owns the `0600` durable
   journal, idempotent slot deduplication, epoch/lease fencing, overlap and
-  missed-slot policies, and local-only `0600` raw logs. Runs interrupted after
-  a `submission_receipt` recover as `unknown` with
+  missed-slot policies, and delegates local-only `0600` Run Timeline (`64`
+  head+tail events) & structured Execution Logs (`256 KB` ring-truncated,
+  dual-redacted, ENV key names only) to `TimerRunObservabilityStore`
+  (`src/timer/observability.rs`, #5773). Runs interrupted after a
+  `submission_receipt` recover as `unknown` with
   `possible_external_side_effect = true` and are never blindly re-executed.

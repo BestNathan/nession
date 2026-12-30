@@ -5,11 +5,17 @@ import {
   deriveTimerStatus,
   draftFromDefinition,
   executionLineageSummary,
+  filterLogChunks,
   filterTimers,
+  formatRunDuration,
   formatScheduleLabel,
+  formatStepDeltaMs,
+  formatUnavailableNotice,
+  getRunDrillDown,
   parseSessionSubmitExecutionConfig,
   parseWorkerExecutionConfig,
   SESSION_SUBMIT_EXECUTOR_TYPE,
+  splitFailureSummaryLines,
   validateTimerDraft,
   WORKER_EXECUTOR_TYPE,
 } from '../../model';
@@ -210,5 +216,54 @@ describe('timer multi-execution model', () => {
     expect(filterTimers([s], 'worker-audit@r3', 'worker_execution', () => true)).toHaveLength(1);
     expect(filterTimers([s], '', 'session_submit_execution', () => true)).toHaveLength(0);
     expect(filterTimers([s], '', 'pending', () => false)).toHaveLength(1);
+  });
+
+  it('computes run duration, drill-down targets, failure summary lines, unavailable notices, and log filters (#5773)', () => {
+    expect(
+      formatRunDuration({
+        created_at_ms: 1000,
+        started_at_ms: 1000,
+        finished_at_ms: 15_300,
+        updated_at_ms: 15_300,
+        status: 'completed',
+      }),
+    ).toBe('14.3s');
+    expect(
+      formatRunDuration({
+        created_at_ms: 1000,
+        started_at_ms: 1000,
+        updated_at_ms: 10_000,
+        status: 'running',
+      }),
+    ).toBe('running · 9.0s');
+
+    expect(splitFailureSummaryLines('err\nctx1\nctx2\nctx3\nctx4')).toEqual(['err', 'ctx1', 'ctx2', 'ctx3']);
+
+    expect(
+      getRunDrillDown({ status: 'running', cleanup_status: 'pending', session_name: 'wk-1', conversation_id: 'c-1' })?.kind,
+    ).toBe('open_session');
+    expect(
+      getRunDrillDown({ status: 'completed', cleanup_status: 'retained', session_name: 'wk-1', conversation_id: 'c-1' })?.kind,
+    ).toBe('open_session');
+    expect(
+      getRunDrillDown({ status: 'completed', cleanup_status: 'reclaimed', session_name: 'wk-1', conversation_id: 'c-1' })?.kind,
+    ).toBe('view_conversation');
+    expect(
+      getRunDrillDown({ status: 'completed', cleanup_status: 'reclaimed', session_name: 'wk-1', conversation_id: null }),
+    ).toBeNull();
+
+    expect(formatStepDeltaMs(null, 1000)).toBe('+0.0s');
+    expect(formatStepDeltaMs(1000, 1250)).toBe('+250ms');
+    expect(formatStepDeltaMs(1000, 3500)).toBe('+2.5s');
+
+    expect(formatUnavailableNotice('agent_offline').title).toMatch(/Agent offline/i);
+    expect(formatUnavailableNotice('pruned_locally').title).toMatch(/Pruned locally/i);
+
+    const chunks = [
+      { level: 'info', stage: 'prepared', message: 'env_keys=[API_KEY]', text: '[t] [prepared] [info] env_keys=[API_KEY]' },
+      { level: 'error', stage: 'session_ready', message: 'missing key', text: '[t] [session_ready] [error] missing key' },
+    ];
+    expect(filterLogChunks(chunks, 'error', '')).toHaveLength(1);
+    expect(filterLogChunks(chunks, 'all', 'env_keys')).toHaveLength(1);
   });
 });
