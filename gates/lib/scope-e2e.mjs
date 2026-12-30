@@ -159,8 +159,12 @@ function fullE2e(reason) {
 }
 
 export function loadE2eCatalogIds(sourceRoot) {
-  const catalogPath = path.join(sourceRoot, 'e2e/runner/test-catalog.cjs');
-  const testRoot = path.join(sourceRoot, 'e2e/tests/browser');
+  if (!sourceRoot) {
+    throw new Error('missing-e2e-catalog');
+  }
+  const resolvedRoot = path.resolve(sourceRoot);
+  const catalogPath = path.join(resolvedRoot, 'e2e/runner/test-catalog.cjs');
+  const testRoot = path.join(resolvedRoot, 'e2e/tests/browser');
   if (!fs.existsSync(catalogPath) || !fs.existsSync(testRoot)) {
     throw new Error('missing-e2e-catalog');
   }
