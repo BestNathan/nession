@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Nession · Unified Project Location &amp; Git Worktree Isolation (#5787)</title>
+<link rel="stylesheet" href="../prototype-frame-2758/frame.css">
+<link rel="stylesheet" href="./styles.css">
+</head>
+<body data-nession-prototype-frame="v1">
+<div class="np-page" data-np-root>
+  <header class="np-overview">
+    <nav class="np-breadcrumb" aria-label="Prototype navigation">
+      <a data-nession-gallery-link href="../../#/prototypes">← Nession / Prototypes</a><span>·</span><span>Project Location &amp; Worktrees</span>
+    </nav>
+    <span class="np-eyebrow">PROJECT / LOCATION &amp; WORKTREE</span>
+    <div class="np-header-main">
+      <div>
+        <h1 class="np-title">Unified Project Location · Existing, Managed &amp; Git Worktrees</h1>
+        <p class="np-subtitle">将 <code>Existing</code>（用户目录）与 <code>Managed</code>（EROFS Overlay 持久工作区）统一收口为一等 <code>ProjectLocation (loc-&lt;uuid&gt;)</code>；派发 Session 绑定具体 Location 与检出模式，托管 Worktree 默认仓外创建（<code>~/.nession/worktrees/&lt;location_id&gt;/&lt;slug&gt;</code>），支持三档根仓保护、<code>1:N</code> Session 绑定与 4 门安全回收。</p>
+      </div>
+      <div class="np-links">
+        <a href="https://github.com/BestNathan/nession/issues/5787" target="_blank" rel="noopener noreferrer">Issue #5787</a>
+        <a href="https://github.com/BestNathan/nession/issues/5770" target="_blank" rel="noopener noreferrer">Worker #5770</a>
+        <a href="https://github.com/BestNathan/nession/issues/5771" target="_blank" rel="noopener noreferrer">Timer #5771</a>
+        <a data-nession-source-link href="https://github.com/BestNathan/nession/tree/prototype" target="_blank" rel="noopener noreferrer">View source</a>
+      </div>
+    </div>
+    <div class="np-meta">
+      <span>Surface: <strong>WorkspaceShell → Projects → nession → Locations</strong></span>
+      <span>Kinds: <strong>Existing | Managed (no host path exposed)</strong></span>
+      <span>Worktrees: <strong>external default · 1:N · 4-gate cleanup</strong></span>
+      <span>Fidelity: <strong>Interactive mock, no API</strong></span>
+    </div>
+  </header>
+
+  <main>
+    <section class="np-preview" aria-label="Interactive Project Location and Worktree prototype">
+      <div class="np-section-heading">
+        <div>
+          <h2>1:1 CSS px · Project Locations &amp; Worktrees</h2>
+          <p>仅框内区域属于产品 UI。调整宽度不会缩放像素；外部模拟场景控制位于下方独立区域。</p>
+        </div>
+        <div class="np-preview-toolbar" aria-label="Viewport controls">
+          <button type="button" data-np-size="1180" aria-pressed="true">Web 1180</button>
+          <button type="button" data-np-size="1024">Web 1024</button>
+          <button type="button" data-np-size="430">App 430</button>
+          <button type="button" data-np-size="390">App 390</button>
+          <button type="button" data-np-size="375">App 375</button>
+          <button type="button" data-np-reset>Reset</button>
+        </div>
+      </div>
+
+      <div class="np-stage">
+        <div class="np-device" data-np-device style="--np-device-width:1180px;--np-device-height:760px">
+          <div id="loc-product" class="pl-product" aria-label="Nession Unified Project Location and Worktrees"></div>
+        </div>
+      </div>
+      <p class="np-stage-label" data-np-current-size>1180 CSS px · 1:1</p>
+
+      <div class="np-fixtures" aria-label="External simulation controls">
+        <span class="np-fixtures-title">Scenarios (mock only)</span>
+        <button type="button" data-scenario="healthy" aria-pressed="true">Healthy (Existing + Managed)</button>
+        <button type="button" data-scenario="fetch-offline">Fetch offline (fail-closed)</button>
+        <button type="button" data-scenario="managed-in-use">Managed in_use (delete blocked)</button>
+        <button type="button" data-scenario="non-git">Non-Git directory (direct only)</button>
+      </div>
+    </section>
+
+    <section class="np-details" aria-label="Functional design and verification">
+      <h2>Functional design &amp; verification</h2>
+      <p class="np-details-lede">统一后的 <code>ProjectLocation</code> 为 <code>Work (#2541)</code>、<code>Worker (#5770)</code>、<code>Timer (#5771)</code> 和 Sandbox 提供唯一稳定的工作区锚点。</p>
+      <div class="np-detail-grid">
+        <article class="np-detail">
+          <h3>关键体验路径</h3>
+          <ol class="np-steps">
+            <li>在 <strong>Locations</strong> 列表同时查看 <code>Existing</code>（含 Git 根仓保护策略）与 <code>Managed</code>（含 <code>ws_xxx</code>、<code>lower_digests</code>、<code>mounted</code>、<code>lease_count</code>，<strong>不暴露宿主机缓存路径</strong>）。</li>
+            <li>在 <code>Mac Local Main</code>（<code>forbid_direct</code>）点击 <strong>Dispatch Session</strong>：验证 <code>Direct</code> 被平台硬阻断；选择 <strong>New Git Worktree</strong> 预览仓外路径（<code>~/.nession/worktrees/loc-mac-main/&lt;slug&gt;</code>）并创建 Session + Worktree。</li>
+            <li>切换到 <strong>Worktrees</strong> 标签：给同一个 Worktree 再 <strong>Attach Session</strong> 验证 <code>1:N</code> 绑定；依次测试 <strong>Remove</strong> 在活跃 sibling / dirty / unpushed / external 下的 4 门拒删，以及在干净空闲托管 worktree 下的安全移除。</li>
+            <li>切换外部场景测试 <strong>Fetch offline</strong>（fail-closed 不切陈旧分支）、<strong>Managed in_use</strong>（拒绝删除）及 <strong>Non-Git directory</strong>（仅允许 direct）。</li>
+          </ol>
+        </article>
+        <article class="np-detail">
+          <h3>安全与所有权边界</h3>
+          <p><strong>Existing vs Managed：</strong>删除 <code>Existing</code> 声明永不触碰宿主机目录或 worktree；删除 <code>Managed</code> 必须满足 Agent 观测 <code>status == available</code> 且零活跃 lease。</p>
+          <p><strong>4 门安全回收：</strong>1) 零活跃绑定 Session；2) <code>git status</code> 干净；3) 无未推送提交；4) 规范路径位于授权 <code>worktree_base_dir</code> 内。</p>
+        </article>
+        <article class="np-detail">
+          <h3>IA 归属与响应切换</h3>
+          <p><strong>Web：</strong><code>WebLayout → Sidebar + ShellMain → WorkspaceShell → Projects → nession → Locations / Location Detail</code>。</p>
+          <p><strong>App：</strong><code>AppLayout → single AppPageHeader (Back + title) → WorkspaceShell → Locations / Location Detail</code>。</p>
+          <p>响应式严格监听 <code>[data-np-device]</code> 的 <code>np:resize</code> 事件，绝不读取外层 <code>window.innerWidth</code>。</p>
+        </article>
+        <article class="np-detail">
+          <h3>Fidelity 与验证说明</h3>
+          <p>纯前端内存 mock，未连接真实 Server/Agent/Git/Sandbox，不等同于生产 Acceptance 证据。</p>
+          <p>本地校验命令：<code>node --test project-location-worktree-5787/smoke.test.mjs</code>；浏览器验证结果与实测尺寸见 <a href="./README.md">README.md</a>。</p>
+        </article>
+      </div>
+    </section>
+  </main>
+</div>
+<script type="module" src="./app.js"></script>
+<script defer src="../prototype-frame-2758/frame.js"></script>
+</body>
+</html>

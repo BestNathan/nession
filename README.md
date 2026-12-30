@@ -20,6 +20,8 @@
 
 ## Catalog
 
+| Unified Project Location & Git Worktree Isolation · unified `Existing | Managed` (`loc-<uuid>`, no Managed host path), external default worktrees (`~/.nession/worktrees/<location_id>/<slug>`), 3-level `root_protection`, `fetch_before_worktree` fail-closed, `Worktree 1:N Session`, 4-gate cleanup · Web / App | [#5787](https://github.com/BestNathan/nession/issues/5787) | [Interactive HTML](project-location-worktree-5787/index.html) · [Scenario & fidelity](project-location-worktree-5787/README.md) |
+
 | Timer Run Detail · Agent-local 8-stage Execution Timeline & on-demand Execution Logs (`0600`, bounded, dual-redacted), 3-line Server failure summary for offline diagnosis, honest `agent_offline` / `pruned_locally` states, `Open Session` / `View Conversation` drill-down · Web / App | [#5773](https://github.com/BestNathan/nession/issues/5773) | [Interactive HTML](timer-run-observability-5773/index.html) · [Scenario & fidelity](timer-run-observability-5773/README.md) |
 
 | Timer Multi-Execution & End-to-End Lifecycle · pluggable `worker_execution` (materialized snapshot, `follow_latest` vs `pinned`, offline lease) and `session_submit_execution` (SessionAffinity, never reclaimed), `#5581` event lifecycle, `Keep Session` fence, queue dequeue · Web / App | [#5771](https://github.com/BestNathan/nession/issues/5771) | [Interactive HTML](timer-multi-execution-5771/index.html) · [Scenario & fidelity](timer-multi-execution-5771/README.md) |
