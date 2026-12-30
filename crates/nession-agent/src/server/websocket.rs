@@ -4359,6 +4359,11 @@ p2p_routes! { ctx, msg_type, payload_value;
                         completeness: nession_protocol::contracts::session::v1::SessionImageObservationCompleteness::Unavailable,
                         bindings: Vec::new(),
                         physical_mounts: Vec::new(),
+                        mount_runtime_ready: Some(false),
+                        mount_runtime_reason: Some(
+                            "Agent Image Mount manager is unavailable".to_string(),
+                        ),
+                        mount_runtime_missing: None,
                         error: Some("Agent Image Mount manager is unavailable".to_string()),
                         error_kind: Some(
                             nession_protocol::contracts::session::v1::SessionImageMountErrorKind::Unavailable,

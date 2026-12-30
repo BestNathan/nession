@@ -2299,6 +2299,24 @@ impl SessionImageMountManager {
             SessionImageObservationCompleteness::Partial
         };
 
+        #[cfg(target_os = "linux")]
+        let readiness = match &self.mount_manager {
+            Some(manager) => crate::erofs_readiness::probe_erofs_fuse(manager.settings()),
+            None => {
+                let mut diag = crate::erofs_readiness::probe_default_erofs_fuse();
+                if diag.mount_runtime_ready {
+                    diag.mount_runtime_ready = false;
+                    diag.mount_runtime_reason = Some(
+                        "EROFS mount manager is unavailable (check EROFS cache storage configuration)"
+                            .to_string(),
+                    );
+                }
+                diag
+            }
+        };
+        #[cfg(not(target_os = "linux"))]
+        let readiness = crate::erofs_readiness::probe_default_erofs_fuse();
+
         AgentImageMountsResponse {
             success: true,
             agent_id: self.agent_id().to_string(),
@@ -2306,6 +2324,10 @@ impl SessionImageMountManager {
             completeness,
             bindings,
             physical_mounts,
+            mount_runtime_ready: Some(readiness.mount_runtime_ready),
+            mount_runtime_reason: readiness.mount_runtime_reason,
+            mount_runtime_missing: (!readiness.missing_prerequisites.is_empty())
+                .then_some(readiness.missing_prerequisites),
             error: None,
             error_kind: None,
         }
@@ -3870,6 +3892,14 @@ mod cross_platform_coverage_tests {
         }
         let obs_agent = mgr.observe_agent_mounts();
         assert!(obs_agent.success);
+        assert_eq!(obs_agent.mount_runtime_ready, Some(false));
+        assert!(
+            obs_agent
+                .mount_runtime_reason
+                .as_deref()
+                .is_some_and(|r| !r.is_empty()),
+            "unavailable mount runtime must explain why: {obs_agent:?}"
+        );
         assert!(obs_agent
             .bindings
             .iter()
@@ -3978,5 +4008,77 @@ mod cross_platform_coverage_tests {
                 "unmounted"
             );
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn observe_agent_mounts_reports_missing_erofsfuse_and_fusermount() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let image_root = dir.path().join("images");
+        std::fs::create_dir_all(&image_root).unwrap();
+        let missing_erofsfuse = dir.path().join("missing-erofsfuse");
+        let fusermount = dir.path().join("fusermount3");
+        std::fs::write(&fusermount, b"#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&fusermount, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let manager = open_shared_mount_manager(
+            dir.path(),
+            Some(&image_root),
+            &missing_erofsfuse,
+            &fusermount,
+            None,
+        )
+        .expect("MountManager opens even when erofsfuse is absent");
+        let session_mounts =
+            SessionImageMountManager::new(dir.path().to_path_buf(), None, Some(manager));
+        let obs = session_mounts.observe_agent_mounts();
+        assert!(obs.success);
+        assert_eq!(
+            obs.completeness,
+            SessionImageObservationCompleteness::Complete
+        );
+        assert_eq!(obs.mount_runtime_ready, Some(false));
+        assert!(obs
+            .mount_runtime_reason
+            .as_deref()
+            .unwrap()
+            .contains("missing-erofsfuse"));
+        assert!(obs
+            .mount_runtime_missing
+            .as_deref()
+            .unwrap()
+            .iter()
+            .any(|p| p.contains("missing-erofsfuse")));
+
+        let erofsfuse = dir.path().join("erofsfuse");
+        std::fs::write(&erofsfuse, b"#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&erofsfuse, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let missing_fusermount = dir.path().join("missing-fusermount3");
+        let manager2 = open_shared_mount_manager(
+            &dir.path().join("case2"),
+            Some(&image_root),
+            &erofsfuse,
+            &missing_fusermount,
+            None,
+        )
+        .expect("MountManager opens even when fusermount3 is absent");
+        let session_mounts2 =
+            SessionImageMountManager::new(dir.path().join("case2"), None, Some(manager2));
+        let obs2 = session_mounts2.observe_agent_mounts();
+        assert!(obs2.success);
+        assert_eq!(obs2.mount_runtime_ready, Some(false));
+        assert!(obs2
+            .mount_runtime_reason
+            .as_deref()
+            .unwrap()
+            .contains("missing-fusermount3"));
+        assert!(obs2
+            .mount_runtime_missing
+            .as_deref()
+            .unwrap()
+            .iter()
+            .any(|p| p.contains("missing-fusermount3")));
     }
 }

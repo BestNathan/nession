@@ -11,6 +11,10 @@ use crate::configuration::{self, ConfigSelection, ConfigTarget};
 use crate::lifecycle::{discovery, pid_file};
 use anyhow::Result;
 use nession_agent::config::AgentConfig;
+use nession_agent::erofs_readiness::{
+    inspect_erofs_cache_readonly, inspect_host_readonly, probe_default_erofs_fuse,
+    ErofsCacheDiagnostics, ErofsCacheStatus, ErofsFuseDiagnostics, HostDiagnostics,
+};
 use nession_protocol::contracts::mcp::v1::{
     McpAgentCapability, McpToolCapabilityState, McpToolsListResponse,
 };
@@ -50,6 +54,9 @@ pub struct AgentDoctorReport {
     pub incompatible_tools: usize,
     pub server_checked: bool,
     pub detail: String,
+    pub host: HostDiagnostics,
+    pub erofs_fuse: ErofsFuseDiagnostics,
+    pub erofs_cache: ErofsCacheDiagnostics,
 }
 
 /// Classify a Server `McpToolsListResponse` for `agent_id`, explicitly
@@ -218,6 +225,9 @@ pub async fn run(pid_file_path: Option<String>, config: Option<String>, json: bo
     let (inbound_token_present, inbound_token_source) =
         inspect_inbound_token_readonly(&selection.path, &agent_config.agent_token);
     let agent_id = resolve_agent_id_readonly(&agent_config);
+    let host = inspect_host_readonly();
+    let erofs_fuse = probe_default_erofs_fuse();
+    let erofs_cache = inspect_erofs_cache_readonly(&agent_config);
 
     let mut report = AgentDoctorReport {
         process_status,
@@ -250,6 +260,9 @@ pub async fn run(pid_file_path: Option<String>, config: Option<String>, json: bo
         } else {
             "Embedded MCP is enabled with a configured/persisted inbound token.".to_string()
         },
+        host,
+        erofs_fuse,
+        erofs_cache,
     };
 
     if !agent_config.server_url.trim().is_empty() {
@@ -299,56 +312,174 @@ pub async fn run(pid_file_path: Option<String>, config: Option<String>, json: bo
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
-        println!("Process: {}", report.process_status);
-        if let Some(pid) = report.pid {
-            println!("PID: {pid}");
-        }
-        println!(
-            "Release: {}",
-            report.release_version.as_deref().unwrap_or("unknown")
-        );
-        println!("Config: {}", report.config_source);
-        if let Some(ref id) = report.agent_id {
-            println!("Agent ID: {id}");
-        }
-        println!(
-            "MCP: {} (path: {})",
-            if report.mcp_enabled {
-                "enabled"
-            } else {
-                "disabled"
-            },
-            report.mcp_path
-        );
-        println!(
-            "Inbound token: {} ({})",
-            if report.inbound_token_present {
-                "present"
-            } else {
-                "absent"
-            },
-            report.inbound_token_source
-        );
-        println!(
-            "MCP manifest state: {}",
-            match report.manifest_state {
-                McpManifestState::DisabledNoManifest => "disabled_no_manifest",
-                McpManifestState::ManifestUnreadableOrIncompatible =>
-                    "manifest_unreadable_or_incompatible",
-                McpManifestState::ManifestValidated => "manifest_validated",
-                McpManifestState::NotChecked => "not_checked",
-            }
-        );
-        if report.server_checked {
-            println!(
-                "Manifest tools: total={}, compatible={}, incompatible={}",
-                report.total_tools, report.compatible_tools, report.incompatible_tools
-            );
-        }
-        println!("Detail: {}", report.detail);
+        print!("{}", format_doctor_text(&report));
     }
 
     Ok(())
+}
+
+fn cache_status_label(status: ErofsCacheStatus) -> &'static str {
+    match status {
+        ErofsCacheStatus::Ready => "ready",
+        ErofsCacheStatus::NotCreatedCreatable => "not_created_creatable",
+        ErofsCacheStatus::NotCreatedUnwritable => "not_created_unwritable",
+        ErofsCacheStatus::NotWritable => "not_writable",
+        ErofsCacheStatus::WrongOwner => "wrong_owner",
+        ErofsCacheStatus::EphemeralFilesystem => "ephemeral_filesystem",
+        ErofsCacheStatus::InvalidPath => "invalid_path",
+        ErofsCacheStatus::Unresolved => "unresolved",
+    }
+}
+
+/// Format an `AgentDoctorReport` into deterministic operator-readable text.
+pub fn format_doctor_text(report: &AgentDoctorReport) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let _ = writeln!(out, "Process: {}", report.process_status);
+    if let Some(pid) = report.pid {
+        let _ = writeln!(out, "PID: {pid}");
+    }
+    let _ = writeln!(
+        out,
+        "Release: {}",
+        report.release_version.as_deref().unwrap_or("unknown")
+    );
+    let _ = writeln!(out, "Config: {}", report.config_source);
+    if let Some(ref id) = report.agent_id {
+        let _ = writeln!(out, "Agent ID: {id}");
+    }
+    let _ = writeln!(
+        out,
+        "Host: {}/{} (tmux: {})",
+        report.host.os,
+        report.host.arch,
+        match report.host.tmux_path.as_deref() {
+            Some(path) => format!("available ({path})"),
+            None => "missing".to_string(),
+        }
+    );
+    if let Some(ref home) = report.host.nession_home {
+        let _ = writeln!(out, "NESSION_HOME: {home}");
+    }
+    let _ = writeln!(
+        out,
+        "MCP: {} (path: {})",
+        if report.mcp_enabled {
+            "enabled"
+        } else {
+            "disabled"
+        },
+        report.mcp_path
+    );
+    let _ = writeln!(
+        out,
+        "Inbound token: {} ({})",
+        if report.inbound_token_present {
+            "present"
+        } else {
+            "absent"
+        },
+        report.inbound_token_source
+    );
+    let _ = writeln!(
+        out,
+        "MCP manifest state: {}",
+        match report.manifest_state {
+            McpManifestState::DisabledNoManifest => "disabled_no_manifest",
+            McpManifestState::ManifestUnreadableOrIncompatible => {
+                "manifest_unreadable_or_incompatible"
+            }
+            McpManifestState::ManifestValidated => "manifest_validated",
+            McpManifestState::NotChecked => "not_checked",
+        }
+    );
+    if report.server_checked {
+        let _ = writeln!(
+            out,
+            "Manifest tools: total={}, compatible={}, incompatible={}",
+            report.total_tools, report.compatible_tools, report.incompatible_tools
+        );
+    }
+    let _ = writeln!(out, "Detail: {}", report.detail);
+
+    let fuse = &report.erofs_fuse;
+    let _ = writeln!(
+        out,
+        "EROFS FUSE: {}",
+        if !fuse.platform_supported {
+            "unsupported_platform"
+        } else if fuse.mount_runtime_ready {
+            "ready"
+        } else {
+            "unavailable"
+        }
+    );
+    if fuse.platform_supported {
+        let _ = writeln!(
+            out,
+            "  erofsfuse: {} ({})",
+            if fuse.erofsfuse_available {
+                "executable"
+            } else {
+                "missing"
+            },
+            fuse.erofsfuse_path
+        );
+        let _ = writeln!(
+            out,
+            "  fusermount: {} ({})",
+            if fuse.fusermount_available {
+                "executable"
+            } else {
+                "missing"
+            },
+            fuse.fusermount_path
+        );
+        let _ = writeln!(
+            out,
+            "  /dev/fuse: {} ({})",
+            if fuse.dev_fuse_accessible {
+                "read/write"
+            } else {
+                "unavailable"
+            },
+            fuse.dev_fuse_path
+        );
+        if let Some(ref err) = fuse.dev_fuse_error {
+            let _ = writeln!(out, "  /dev/fuse error: {err}");
+        }
+    }
+    if let Some(ref reason) = fuse.mount_runtime_reason {
+        let _ = writeln!(out, "  reason: {reason}");
+    }
+    if !fuse.missing_prerequisites.is_empty() {
+        let _ = writeln!(out, "  missing: {}", fuse.missing_prerequisites.join(", "));
+    }
+    if let Some(ref remediation) = fuse.remediation {
+        let _ = writeln!(out, "  remediation: {remediation}");
+    }
+
+    let cache = &report.erofs_cache;
+    let _ = writeln!(
+        out,
+        "EROFS cache: {} (path: {}, explicit: {}, exists: {}, writable: {})",
+        cache_status_label(cache.status),
+        cache.path.as_deref().unwrap_or("unresolved"),
+        cache.explicit,
+        cache.exists,
+        cache.writable
+    );
+    if let Some(creatable) = cache.creatable {
+        let _ = writeln!(out, "  creatable: {creatable}");
+    }
+    if let Some(ref fs_type) = cache.filesystem_type {
+        let _ = writeln!(out, "  filesystem: {fs_type}");
+    }
+    let _ = writeln!(out, "  detail: {}", cache.detail);
+    if let Some(ref remediation) = cache.remediation {
+        let _ = writeln!(out, "  remediation: {remediation}");
+    }
+    out
 }
 
 #[cfg(test)]
@@ -438,5 +569,173 @@ mod tests {
         assert_eq!(valid, Some(true));
         assert_eq!((total, compat, incompat), (1, 1, 0));
         assert!(detail.contains("validated"), "{detail}");
+    }
+
+    fn base_report(
+        erofs_fuse: ErofsFuseDiagnostics,
+        erofs_cache: ErofsCacheDiagnostics,
+    ) -> AgentDoctorReport {
+        AgentDoctorReport {
+            process_status: "stopped".to_string(),
+            pid: None,
+            release_version: Some("1.6.0".to_string()),
+            config_source: "built-in defaults".to_string(),
+            agent_id: Some("agent-1".to_string()),
+            mcp_enabled: true,
+            mcp_path: "/mcp".to_string(),
+            inbound_token_present: true,
+            inbound_token_source: "config".to_string(),
+            manifest_state: McpManifestState::NotChecked,
+            manifest_valid: None,
+            total_tools: 0,
+            compatible_tools: 0,
+            incompatible_tools: 0,
+            server_checked: false,
+            detail: "ok".to_string(),
+            host: HostDiagnostics {
+                os: "linux".to_string(),
+                arch: "x86_64".to_string(),
+                nession_home: Some("/var/lib/nession".to_string()),
+                tmux_available: true,
+                tmux_path: Some("/usr/bin/tmux".to_string()),
+            },
+            erofs_fuse,
+            erofs_cache,
+        }
+    }
+
+    fn ready_cache() -> ErofsCacheDiagnostics {
+        ErofsCacheDiagnostics {
+            path: Some("/var/lib/nession/erofs".to_string()),
+            explicit: false,
+            exists: true,
+            writable: true,
+            creatable: None,
+            filesystem_type: Some("ext4".to_string()),
+            status: ErofsCacheStatus::Ready,
+            detail: "EROFS cache directory exists and is writable".to_string(),
+            remediation: None,
+        }
+    }
+
+    #[test]
+    fn doctor_text_and_json_report_missing_erofsfuse_remediation() {
+        let fuse = ErofsFuseDiagnostics::from_linux_probe(
+            false,
+            Some("erofsfuse is not executable".to_string()),
+            vec!["erofsfuse".to_string()],
+            "erofsfuse".to_string(),
+            false,
+            "fusermount3".to_string(),
+            true,
+            "/dev/fuse".to_string(),
+            true,
+            None,
+        );
+        let report = base_report(fuse, ready_cache());
+        let text = format_doctor_text(&report);
+        assert!(
+            text.contains("Host: linux/x86_64 (tmux: available (/usr/bin/tmux))"),
+            "{text}"
+        );
+        assert!(text.contains("EROFS FUSE: unavailable"), "{text}");
+        assert!(text.contains("erofsfuse: missing (erofsfuse)"), "{text}");
+        assert!(
+            text.contains("fusermount: executable (fusermount3)"),
+            "{text}"
+        );
+        assert!(text.contains("/dev/fuse: read/write (/dev/fuse)"), "{text}");
+        assert!(text.contains("deploy/build-erofs-utils.sh"), "{text}");
+        assert!(text.contains("EROFS cache: ready"), "{text}");
+
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(json["erofs_fuse"]["mount_runtime_ready"], false);
+        assert_eq!(
+            json["erofs_fuse"]["missing_prerequisites"],
+            serde_json::json!(["erofsfuse"])
+        );
+        assert!(json["erofs_fuse"]["remediation"]
+            .as_str()
+            .unwrap()
+            .contains("deploy/build-erofs-utils.sh"));
+        assert_eq!(json["erofs_cache"]["status"], "ready");
+        assert_eq!(json["host"]["tmux_available"], true);
+    }
+
+    #[test]
+    fn doctor_text_reports_ready_linux_host_and_non_linux_honestly() {
+        let ready = base_report(
+            ErofsFuseDiagnostics::from_linux_probe(
+                true,
+                None,
+                Vec::new(),
+                "/usr/local/bin/erofsfuse".to_string(),
+                true,
+                "fusermount3".to_string(),
+                true,
+                "/dev/fuse".to_string(),
+                true,
+                None,
+            ),
+            ready_cache(),
+        );
+        let text = format_doctor_text(&ready);
+        assert!(text.contains("EROFS FUSE: ready"), "{text}");
+        assert!(!text.contains("deploy/build-erofs-utils.sh"), "{text}");
+
+        let mut mac = base_report(
+            ErofsFuseDiagnostics::unsupported_platform("macos"),
+            ready_cache(),
+        );
+        mac.host.os = "macos".to_string();
+        let mac_text = format_doctor_text(&mac);
+        assert!(
+            mac_text.contains("EROFS FUSE: unsupported_platform"),
+            "{mac_text}"
+        );
+        assert!(mac_text.contains("macos"), "{mac_text}");
+    }
+
+    #[test]
+    fn doctor_text_reports_missing_fusermount_and_dev_fuse() {
+        let report = base_report(
+            ErofsFuseDiagnostics::from_linux_probe(
+                false,
+                Some(
+                    "fusermount3 is not executable; /dev/fuse is not readable and writable: denied"
+                        .to_string(),
+                ),
+                vec!["fusermount3".to_string(), "/dev/fuse".to_string()],
+                "erofsfuse".to_string(),
+                true,
+                "fusermount3".to_string(),
+                false,
+                "/dev/fuse".to_string(),
+                false,
+                Some("denied".to_string()),
+            ),
+            ready_cache(),
+        );
+        let text = format_doctor_text(&report);
+        assert!(text.contains("fusermount: missing (fusermount3)"), "{text}");
+        assert!(
+            text.contains("/dev/fuse: unavailable (/dev/fuse)"),
+            "{text}"
+        );
+        assert!(text.contains("/dev/fuse error: denied"), "{text}");
+        assert!(text.contains("missing: fusermount3, /dev/fuse"), "{text}");
+    }
+
+    #[test]
+    fn doctor_readonly_cache_check_has_zero_side_effects() {
+        let temp = tempfile::tempdir().unwrap();
+        let cache_dir = temp.path().join("nested/erofs");
+        let mut cfg = AgentConfig::default();
+        cfg.erofs.storage_dir = Some(cache_dir.display().to_string());
+        let diag = nession_agent::erofs_readiness::inspect_erofs_cache_readonly(&cfg);
+        assert!(!cache_dir.exists());
+        assert!(!temp.path().join("nested").exists());
+        assert!(!diag.exists);
+        assert_eq!(diag.status, ErofsCacheStatus::NotCreatedCreatable);
     }
 }
