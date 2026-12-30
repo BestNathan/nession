@@ -2228,3 +2228,10 @@
 - Categories: architecture, protocol, server, agent, web, storage, security
 - Reason: Add reciprocal cross-link to Timer Agent-local Run Timeline and on-demand Execution Logs (#5773, PR #5788, main cdf820aeaa64eadc2d38a8784905ccf3f2661afa) and replace the pending #5773 boundary note with the delivered architecture
 - Source: https://github.com/BestNathan/nession/issues/5773
+
+## 2026-12-30T12:19:11Z | update | Global EROFS Image Manager
+- Path: topics/engineering/global-erofs-image-manager.md
+- Topic: engineering
+- Categories: architecture, erofs, images, server, storage, security, agent, workspace, sandbox, registry
+- Reason: Record #5790 (PR #5800, main a9c49ce14a0d6929c5ef5829aa8cc59e3d2b9ec9): ServerConfig [image_pull] parity with deterministic NESSION_IMAGE_PULL_* precedence and fail-closed OriginDenied defaults, redacted startup log and --print-config JSON summary (boolean proxy presence, credentials stripped), authenticated read-only server.image.pull.policy.get v1 / CLI nession image pull-policy / MCP nession_server_image_pull_policy_get, and explicit owner decision 2=A (no runtime hot-reload or mutable policy write API)
+- Source: https://github.com/BestNathan/nession/issues/5790
