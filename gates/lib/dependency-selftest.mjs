@@ -122,6 +122,7 @@ test('removing actual embedded, imported, package or negative-fixture inputs is 
     ['web-typecheck', 'design/generated/terminal.ts'],
     ['web-coverage', 'web/vite.config.ts'],
     ['design-token-boundary-selftest', 'scripts/check-design-tokens-selftest.sh'],
+    ['tmux-socket-isolation-selftest', 'scripts/check-tmux-socket.mjs'],
     ['protocol-integrity-selftest', 'crates/nession-client/src/wire.rs'],
   ]) {
     const check = gate(id);
@@ -139,7 +140,8 @@ test('strict Gates retain audited positive targets and exclude unrelated reposit
     ['web-eslint web-typecheck web-test-unit web-test-integration web-coverage', 'web/src/platform/terminal-runtime/DeviceProfile.ts'],
     ['design-system-fast design-system-full design-token-boundary-selftest', 'web/eslint-plugin-nession/index.js'],
     ['test-isolation test-isolation-selftest', 'docs/engineering/test-runtime-inventory.json'],
-    ['tmux-socket-isolation tmux-socket-isolation-selftest', 'justfile'],
+    ['tmux-socket-isolation', 'justfile'],
+    ['tmux-socket-isolation-selftest', 'scripts/check-tmux-socket.sh'],
     ['protocol-integrity protocol-json-contract', 'web/src/generated/protocol/claude-code/conversations/v1.ts'],
     ['protocol-codegen-drift', 'crates/nession-protocol-codegen/src/lib.rs'],
     ['protocol-integrity-selftest', 'crates/nession-client/src/wire.rs'],
@@ -172,6 +174,16 @@ test('tunnel ownership fixtures require Bash and Linux procfs', () => {
   for (const id of ['cloudflare-site-dns-selftest', 'deployment-identity-selftest']) {
     const check = gate(id);
     assert.ok(check.requires.includes('linux') && check.requires.includes('bash'), id);
+  }
+  const tmuxSelftest = gate('tmux-socket-isolation-selftest');
+  registered(tmuxSelftest, [
+    'scripts/check-tmux-socket.sh',
+    'scripts/check-tmux-socket.mjs',
+    'scripts/check-tmux-socket-selftest.sh',
+  ]);
+  for (const unrelated of ['crates/nession-cli/src/main.rs', 'e2e/runtime.ts', 'justfile']) {
+    assert.ok(!tmuxSelftest.inputs.some(pattern => matchesPattern(pattern, unrelated)),
+      'tmux-socket-isolation-selftest must exclude ' + unrelated);
   }
 });
 
