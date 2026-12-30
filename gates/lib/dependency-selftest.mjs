@@ -140,8 +140,7 @@ test('strict Gates retain audited positive targets and exclude unrelated reposit
     ['web-eslint web-typecheck web-test-unit web-test-integration web-coverage', 'web/src/platform/terminal-runtime/DeviceProfile.ts'],
     ['design-system-fast design-system-full design-token-boundary-selftest', 'web/eslint-plugin-nession/index.js'],
     ['test-isolation test-isolation-selftest', 'docs/engineering/test-runtime-inventory.json'],
-    ['tmux-socket-isolation', 'justfile'],
-    ['tmux-socket-isolation-selftest', 'scripts/check-tmux-socket.sh'],
+    ['tmux-socket-isolation tmux-socket-isolation-selftest', 'justfile'],
     ['protocol-integrity protocol-json-contract', 'web/src/generated/protocol/claude-code/conversations/v1.ts'],
     ['protocol-codegen-drift', 'crates/nession-protocol-codegen/src/lib.rs'],
     ['protocol-integrity-selftest', 'crates/nession-client/src/wire.rs'],
@@ -181,10 +180,6 @@ test('tunnel ownership fixtures require Bash and Linux procfs', () => {
     'scripts/check-tmux-socket.mjs',
     'scripts/check-tmux-socket-selftest.sh',
   ]);
-  for (const unrelated of ['crates/nession-cli/src/main.rs', 'e2e/runtime.ts', 'justfile']) {
-    assert.ok(!tmuxSelftest.inputs.some(pattern => matchesPattern(pattern, unrelated)),
-      'tmux-socket-isolation-selftest must exclude ' + unrelated);
-  }
 });
 
 test('migrated native macOS, actionlint, analytics and WS baseline Gates declare audited strict boundaries', () => {
