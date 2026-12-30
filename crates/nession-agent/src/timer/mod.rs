@@ -9,6 +9,7 @@
 
 pub mod executor;
 pub mod executors_v2;
+pub mod observability;
 pub mod run_manager;
 pub mod scheduler;
 pub mod session_executor;

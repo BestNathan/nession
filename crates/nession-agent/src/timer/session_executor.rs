@@ -1083,6 +1083,9 @@ impl TimerExecutorHandler for SessionExecutor {
         }
         Ok(ExecutorPrepareReceipt {
             prepared_ref: Some(format!("session-prep-{}", ctx.run_id)),
+            env_keys: Vec::new(),
+            work_ref_status: Some("none".into()),
+            detail: None,
         })
     }
 
@@ -1123,10 +1126,12 @@ impl TimerExecutorHandler for SessionExecutor {
                 next_cursor,
             } => {
                 let mut outcome: Option<ExecutorObservation> = None;
+                let mut quiet_ticks: u32 = 0;
                 for ev in events {
                     match ev {
                         ObservedSessionEvent::QuietTerminal => {
                             // Never infer completion from quiet terminal output.
+                            quiet_ticks = quiet_ticks.saturating_add(1);
                         }
                         ObservedSessionEvent::ExecutionRunning { .. } => {
                             outcome = Some(ExecutorObservation::Running {
@@ -1195,12 +1200,27 @@ impl TimerExecutorHandler for SessionExecutor {
                         }
                     }
                 }
-                Ok(outcome.unwrap_or_else(|| ExecutorObservation::Running {
+                let mut obs = outcome.unwrap_or_else(|| ExecutorObservation::Running {
                     session_meta: Some(ExecutorSessionMeta {
                         event_cursor: Some(next_cursor),
                         ..Default::default()
                     }),
-                }))
+                });
+                if quiet_ticks > 0 {
+                    match &mut obs {
+                        ExecutorObservation::Running { session_meta }
+                        | ExecutorObservation::WaitingAttention { session_meta, .. }
+                        | ExecutorObservation::Completed { session_meta, .. }
+                        | ExecutorObservation::Failed { session_meta, .. }
+                        | ExecutorObservation::Unknown { session_meta, .. } => {
+                            let meta =
+                                session_meta.get_or_insert_with(ExecutorSessionMeta::default);
+                            meta.quiet_terminal_ticks =
+                                meta.quiet_terminal_ticks.saturating_add(quiet_ticks);
+                        }
+                    }
+                }
+                Ok(obs)
             }
             SessionEventPollResult::CursorExpired => {
                 match self

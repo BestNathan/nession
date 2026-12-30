@@ -1980,6 +1980,8 @@ mod server_timer_keep_session_v1;
 mod server_timer_list_v1;
 mod server_timer_pause_v1;
 mod server_timer_resume_v1;
+mod server_timer_run_log_v1;
+mod server_timer_run_timeline_v1;
 mod server_timer_runs_v1;
 mod server_timer_trigger_v1;
 mod server_timer_update_v1;
