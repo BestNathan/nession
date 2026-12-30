@@ -472,6 +472,9 @@ pub struct ImageManagerOptions {
     pub build_log_max_bytes: u64,
     /// Retention for terminal build directories.
     pub build_retention_secs: u64,
+    /// Effective OCI Registry Pull origin & redirect policy (#5790).
+    /// Empty by default (fail-closed).
+    pub pull_policy: pull::RegistryOriginPolicy,
 }
 
 /// The in-process handle for one executing build.
@@ -690,6 +693,7 @@ impl ImageManager {
             None,
             DEFAULT_BUILD_RETENTION_SECS,
             None,
+            pull::RegistryOriginPolicy::empty(),
         ))
     }
 
@@ -719,6 +723,7 @@ impl ImageManager {
             options.build_stage_timeout,
             options.build_retention_secs,
             options.source_root,
+            options.pull_policy,
         )
     }
 
@@ -732,6 +737,7 @@ impl ImageManager {
         stage_timeout: Option<Duration>,
         retention_secs: u64,
         source_root: Option<PathBuf>,
+        pull_policy: pull::RegistryOriginPolicy,
     ) -> Self {
         Self {
             workers: tokio_util::task::TaskTracker::new(),
@@ -751,7 +757,7 @@ impl ImageManager {
             source_root,
             publication: tokio::sync::Mutex::new(()),
             submit_lock: tokio::sync::Mutex::new(()),
-            pull_manager: pull::ImagePullManager::from_env(),
+            pull_manager: pull::ImagePullManager::new(pull_policy),
         }
     }
 
@@ -4295,6 +4301,7 @@ mod tests {
             build_stage_timeout: Some(Duration::from_secs(60)),
             build_log_max_bytes: DEFAULT_BUILD_LOG_MAX_BYTES,
             build_retention_secs: DEFAULT_BUILD_RETENTION_SECS,
+            pull_policy: Default::default(),
         }
     }
 

@@ -303,6 +303,7 @@ sweep over registry rows.
 | `server.image.impact.get` | Query | Known Project/Session pins, other Tags, leases and Compose references for one Tag |
 | `server.image.tag.set` | Inline | CAS-guarded Tag create (expected absent) or move (exact expected digest) |
 | `server.image.tag.remove` | Inline | CAS-guarded logical Tag unlink with explicit reference-impact confirmation |
+| `server.image.pull.policy.get` | Query | Authenticated read-only redacted summary of effective OCI pull policy (`enabled`, credential-free `origins`, `redirect_hosts`, boolean proxy presence); never mutates policy or exposes credentials (#5790) |
 | `server.image.list` | Query | **Legacy** (superseded by `server.image.library.list`, #5791): complete legacy `images` table inventory, newest first, paginated and searchable; retained only for historical backward compatibility and not used by current Web, CLI, or MCP |
 | `server.image.get` | Query | **Legacy** (superseded by `server.image.library.get`, #5791): exactly one of `digest` or `alias` over the legacy `images` table; retained only for historical backward compatibility and not used by current Web, CLI, or MCP |
 
@@ -467,7 +468,26 @@ image_build_stage_timeout_secs = 1800  # 0 disables the subprocess bound
 image_build_log_max_bytes = 1048576
 image_build_retention_secs = 604800   # terminal build directories
 legacy_blob_route = true   # protected #4250 compatibility toggle; false stages removal
+
+[image_pull]
+origins = []               # empty = fail-closed (OriginDenied); e.g. ["ghcr.io/bestnathan/"]
+redirect_hosts = []        # empty = fail-closed; e.g. ["pkg-containers.githubusercontent.com"]
 ```
+
+`[image_pull]` provides `server-config.toml` parity with
+`NESSION_IMAGE_PULL_ORIGINS` and `NESSION_IMAGE_PULL_REDIRECT_HOSTS` (#5790).
+An explicitly set environment variable overrides the corresponding TOML list
+(setting it to empty or whitespace-only clears the list back to fail-closed);
+an unset environment variable preserves the TOML value. Startup logs and
+`nession-server --print-config` emit the same redacted `image_pull` summary
+(`enabled`, credential-free `origins`, `redirect_hosts`, and boolean
+`proxy_configured` / `https_proxy_configured` / `no_proxy_configured` flags —
+never proxy URLs, userinfo, auth headers, or registry credentials). The same
+summary is exposed read-only to authenticated operators and AI agents via
+`server.image.pull.policy.get`, CLI `nession image pull-policy [--json]`, and
+MCP `nession_server_image_pull_policy_get`. Per owner decision `2=A`, there is
+deliberately no runtime hot-reload or mutable policy write API; policy updates
+roll out through `#5169` cooperative rolling updates in GitOps.
 
 `legacy_blob_route` gates the proprietary `/images/blobs/{digest}` transport
 route (default `true` keeps the bounded compatibility window for untagged builds

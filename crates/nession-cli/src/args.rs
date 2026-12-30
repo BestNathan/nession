@@ -952,6 +952,12 @@ pub enum ImageAction {
         #[arg(long)]
         json: bool,
     },
+    /// Inspect the Server's redacted effective OCI pull policy
+    PullPolicy {
+        /// Emit machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// `nession server …`
@@ -1506,6 +1512,7 @@ mod tests {
                 strings(&["--json", "--platform", "--tag"]),
             ),
             ("image pull-status".to_string(), strings(&["--json"])),
+            ("image pull-policy".to_string(), strings(&["--json"])),
             (
                 "server start".to_string(),
                 strings(&["--config", "--foreground", "--pid-file"]),

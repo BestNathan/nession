@@ -17,6 +17,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use nession_common::config::ImagePullConfig;
 use nession_erofs::catalog::tag::TagExpectation;
 use nession_erofs::oci::{Platform, MEDIA_TYPE_INDEX};
 use nession_erofs::registry::{
@@ -27,8 +28,8 @@ use nession_erofs::registry::{
 };
 use nession_protocol::contracts::image::v1::{
     ImagePullErrorKind, ImagePullGetResponsePayload, ImagePullOperation, ImagePullPhase,
-    ImagePullResolution, ImagePullResolvePayload, ImagePullResolveResponsePayload,
-    ImagePullSubmitPayload, ImagePullSubmitResponsePayload,
+    ImagePullPolicySummary, ImagePullResolution, ImagePullResolvePayload,
+    ImagePullResolveResponsePayload, ImagePullSubmitPayload, ImagePullSubmitResponsePayload,
 };
 
 use super::ImageManager;
@@ -51,6 +52,29 @@ pub struct ApprovedRegistryOrigin {
     pub credential_ref: Option<String>,
     /// Optional bearer token or basic auth credential (never exposed to clients).
     pub credential: Option<RegistryCredential>,
+}
+
+impl ApprovedRegistryOrigin {
+    /// Return a secret-free display string for logs, `--print-config`, and
+    /// read-only policy inspection (#5790). Never exposes `credential`,
+    /// `credential_ref`, or any embedded `userinfo@` in `authority`.
+    pub fn redacted_display(&self) -> String {
+        let clean_authority = self
+            .authority
+            .trim()
+            .rsplit_once('@')
+            .map_or(self.authority.trim(), |(_, host)| host);
+        let scheme_prefix = if self.allow_http { "http://" } else { "" };
+        match self
+            .repository_prefix
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(prefix) => format!("{scheme_prefix}{clean_authority}/{prefix}"),
+            None => format!("{scheme_prefix}{clean_authority}"),
+        }
+    }
 }
 
 /// Server-owned origin & credential policy for external OCI pulls.
@@ -87,18 +111,34 @@ impl RegistryOriginPolicy {
         self
     }
 
+    /// Build the effective policy from a validated [`ImagePullConfig`] (#5790).
+    pub fn from_config(config: &ImagePullConfig) -> Self {
+        let mut origins = Vec::new();
+        for item in &config.origins {
+            if let Some(origin) = parse_origin_entry(item) {
+                origins.push(origin);
+            }
+        }
+        let redirect_hosts = config
+            .redirect_hosts
+            .iter()
+            .filter_map(|s| ImagePullConfig::redact_redirect_host_entry(s))
+            .collect();
+        Self {
+            origins,
+            redirect_hosts,
+        }
+    }
+
     /// Parse approved origins from `NESSION_IMAGE_PULL_ORIGINS` (comma-separated
     /// entries like `ghcr.io/bestnathan/` or `http://127.0.0.1:5000/`) and
     /// optional cross-authority blob CDN redirect hosts from
     /// `NESSION_IMAGE_PULL_REDIRECT_HOSTS` (comma-separated `host` or
     /// `host:port` entries; empty by default = fail-closed).
     pub fn from_env() -> Self {
-        let origins_raw = std::env::var("NESSION_IMAGE_PULL_ORIGINS").ok();
-        let redirect_raw = std::env::var("NESSION_IMAGE_PULL_REDIRECT_HOSTS").ok();
-        match origins_raw {
-            Some(raw) => Self::parse_env_values(&raw, redirect_raw.as_deref()),
-            None => Self::empty(),
-        }
+        let mut config = ImagePullConfig::default();
+        config.apply_env_overrides_with(|name| std::env::var(name).ok());
+        Self::from_config(&config)
     }
 
     pub fn parse_env_value(raw: &str) -> Self {
@@ -106,49 +146,51 @@ impl RegistryOriginPolicy {
     }
 
     pub fn parse_env_values(origins_raw: &str, redirect_hosts_raw: Option<&str>) -> Self {
-        let mut origins = Vec::new();
-        for item in origins_raw
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            let (allow_http, rest) = if let Some(stripped) = item.strip_prefix("http://") {
-                (true, stripped)
-            } else if let Some(stripped) = item.strip_prefix("https://") {
-                (false, stripped)
-            } else {
-                (false, item)
-            };
-            let (authority, prefix) = match rest.split_once('/') {
-                Some((host, p)) if !p.is_empty() => (host.to_string(), Some(p.to_string())),
-                Some((host, _)) => (host.to_string(), None),
-                None => (rest.to_string(), None),
-            };
-            if !authority.is_empty() {
-                origins.push(ApprovedRegistryOrigin {
-                    authority,
-                    repository_prefix: prefix,
-                    allow_http,
-                    credential_ref: None,
-                    credential: None,
-                });
-            }
-        }
+        let origins = ImagePullConfig::parse_csv_entries(origins_raw);
         let redirect_hosts = redirect_hosts_raw
             .map(Self::parse_redirect_hosts_env_value)
             .unwrap_or_default();
-        Self {
+        Self::from_config(&ImagePullConfig {
             origins,
             redirect_hosts,
-        }
+        })
     }
 
     pub fn parse_redirect_hosts_env_value(raw: &str) -> Vec<String> {
-        raw.split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .collect()
+        ImagePullConfig::parse_csv_entries(raw)
+    }
+
+    /// Build a redacted, secret-free summary of this policy suitable for
+    /// startup logs, `--print-config`, and read-only inspection (#5790).
+    pub fn redacted_summary(&self) -> ImagePullPolicySummary {
+        self.redacted_summary_with(|name| std::env::var(name).ok())
+    }
+
+    /// Testable half of [`Self::redacted_summary`].
+    pub fn redacted_summary_with(
+        &self,
+        get: impl Fn(&str) -> Option<String>,
+    ) -> ImagePullPolicySummary {
+        let origins: Vec<String> = self
+            .origins
+            .iter()
+            .map(ApprovedRegistryOrigin::redacted_display)
+            .collect();
+        let redirect_hosts: Vec<String> = self
+            .redirect_hosts
+            .iter()
+            .filter_map(|entry| ImagePullConfig::redact_redirect_host_entry(entry))
+            .collect();
+        let (proxy_configured, https_proxy_configured, no_proxy_configured) =
+            ImagePullConfig::detect_proxy_presence_from(get);
+        ImagePullPolicySummary {
+            enabled: !origins.is_empty(),
+            origins,
+            redirect_hosts,
+            proxy_configured,
+            https_proxy_configured,
+            no_proxy_configured,
+        }
     }
 
     pub fn redirect_hosts(&self) -> &[String] {
@@ -193,6 +235,43 @@ impl RegistryOriginPolicy {
             format!("registry origin '{host_key}/{repository}' is not authorized by Server policy"),
         ))
     }
+}
+
+fn parse_origin_entry(raw: &str) -> Option<ApprovedRegistryOrigin> {
+    let item = raw.trim();
+    if item.is_empty() {
+        return None;
+    }
+    let without_frag = item.split_once('#').map_or(item, |(left, _)| left);
+    let without_query = without_frag
+        .split_once('?')
+        .map_or(without_frag, |(left, _)| left);
+    let (allow_http, rest) = if let Some(stripped) = without_query.strip_prefix("http://") {
+        (true, stripped)
+    } else if let Some(stripped) = without_query.strip_prefix("https://") {
+        (false, stripped)
+    } else {
+        (false, without_query)
+    };
+    let (raw_authority, prefix) = match rest.split_once('/') {
+        Some((host, p)) if !p.is_empty() => (host, Some(p.to_string())),
+        Some((host, _)) => (host, None),
+        None => (rest, None),
+    };
+    let authority = raw_authority
+        .rsplit_once('@')
+        .map_or(raw_authority, |(_, host)| host)
+        .trim();
+    if authority.is_empty() {
+        return None;
+    }
+    Some(ApprovedRegistryOrigin {
+        authority: authority.to_string(),
+        repository_prefix: prefix,
+        allow_http,
+        credential_ref: None,
+        credential: None,
+    })
 }
 
 fn origin_matches_authority(
@@ -320,9 +399,24 @@ impl ImagePullManager {
         Self::new(RegistryOriginPolicy::from_env())
     }
 
-    /// Replace the origin policy (used by tests or runtime reconfiguration).
+    /// Replace the origin policy (test-harness helper used by unit and
+    /// integration tests; never exposed as a remote/runtime hot-reload or
+    /// write API per #5790 decision `2=A`).
     pub fn set_policy(&self, policy: RegistryOriginPolicy) {
         *lock(&self.policy) = policy;
+    }
+
+    /// Read-only redacted summary of the effective OCI pull policy (#5790).
+    pub fn policy_summary(&self) -> ImagePullPolicySummary {
+        lock(&self.policy).redacted_summary()
+    }
+
+    /// Testable half of [`Self::policy_summary`].
+    pub fn policy_summary_with(
+        &self,
+        get: impl Fn(&str) -> Option<String>,
+    ) -> ImagePullPolicySummary {
+        lock(&self.policy).redacted_summary_with(get)
     }
 
     /// Look up recorded origin provenance for a catalog manifest digest.
@@ -1333,5 +1427,95 @@ mod tests {
 
         cdn_handle.abort();
         reg_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn from_config_empty_fails_closed_before_network() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(
+            crate::db::Database::new(dir.path().join("server.db").to_str().unwrap())
+                .await
+                .unwrap(),
+        );
+        let manager = ImageManager::unavailable(db, dir.path().join("blobs")).unwrap();
+        let policy = RegistryOriginPolicy::from_config(&ImagePullConfig::default());
+        assert!(policy.is_empty());
+        let pull = ImagePullManager::new(policy);
+        let res = pull
+            .resolve(
+                &manager,
+                &ImagePullResolvePayload {
+                    reference: "ghcr.io/bestnathan/nession-toolchain:gh-2.105.0".to_string(),
+                    platform: "linux/amd64".to_string(),
+                    credential_ref: None,
+                    local_repository: None,
+                    local_tag: None,
+                },
+            )
+            .await;
+        assert!(!res.success);
+        assert_eq!(res.error_kind, Some(ImagePullErrorKind::OriginDenied));
+    }
+
+    #[test]
+    fn policy_summary_redacts_credentials_userinfo_and_proxy_values() {
+        let policy = RegistryOriginPolicy::with_origins(vec![
+            ApprovedRegistryOrigin {
+                authority: "alice:secret@ghcr.io".to_string(),
+                repository_prefix: Some("bestnathan/".to_string()),
+                allow_http: false,
+                credential_ref: Some("ghcr-pat".to_string()),
+                credential: Some(RegistryCredential::new("cred-user", "cred-secret").unwrap()),
+            },
+            ApprovedRegistryOrigin {
+                authority: "registry.local:5000".to_string(),
+                repository_prefix: Some("team/".to_string()),
+                allow_http: true,
+                credential_ref: None,
+                credential: None,
+            },
+        ])
+        .with_redirect_hosts(vec!["pkg-containers.githubusercontent.com".to_string()]);
+
+        let pull = ImagePullManager::new(policy);
+        let summary = pull.policy_summary_with(|name| match name {
+            "HTTPS_PROXY" => Some("http://proxy-user:proxy-secret@192.168.2.98:7895".to_string()),
+            "NO_PROXY" => Some("localhost,127.0.0.1".to_string()),
+            _ => None,
+        });
+
+        assert!(summary.enabled);
+        assert_eq!(
+            summary.origins,
+            vec![
+                "ghcr.io/bestnathan/".to_string(),
+                "http://registry.local:5000/team/".to_string(),
+            ]
+        );
+        assert_eq!(
+            summary.redirect_hosts,
+            vec!["pkg-containers.githubusercontent.com".to_string()]
+        );
+        assert!(summary.proxy_configured);
+        assert!(summary.https_proxy_configured);
+        assert!(summary.no_proxy_configured);
+
+        let serialized = serde_json::to_string(&summary).unwrap();
+        for forbidden in [
+            "alice",
+            "secret",
+            "ghcr-pat",
+            "cred-user",
+            "cred-secret",
+            "proxy-user",
+            "proxy-secret",
+            "192.168.2.98",
+            "7895",
+        ] {
+            assert!(
+                !serialized.contains(forbidden),
+                "summary leaked forbidden value {forbidden:?}: {serialized}"
+            );
+        }
     }
 }

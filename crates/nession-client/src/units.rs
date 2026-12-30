@@ -157,6 +157,10 @@ impl UnitRequest for nession_protocol::contracts::image::v1::ImagePullGetPayload
     type Reply = nession_protocol::contracts::image::v1::ImagePullGetResponsePayload;
 }
 
+impl UnitRequest for nession_protocol::contracts::image::v1::ImagePullPolicyGetPayload {
+    type Reply = nession_protocol::contracts::image::v1::ImagePullPolicyGetResponsePayload;
+}
+
 impl UnitRequest for nession_protocol::contracts::image::v1::ClientAgentImageMountPayload {
     type Reply = nession_protocol::contracts::image::v1::AgentImageMountResponse;
 }
@@ -1186,6 +1190,21 @@ impl ClientConnection {
             nession_protocol::contracts::image::v1::ImagePullGetPayload {
                 operation_id: operation_id.to_string(),
             },
+        ))
+        .await
+    }
+
+    /// `server.image.pull.policy.get` — read the Server's redacted effective
+    /// OCI pull policy (#5790).
+    pub async fn get_image_pull_policy(
+        &mut self,
+    ) -> Result<
+        nession_protocol::contracts::image::v1::ImagePullPolicyGetResponsePayload,
+        ClientError,
+    > {
+        self.request(proto_msg(
+            wire::SERVER_IMAGE_PULL_POLICY_GET,
+            nession_protocol::contracts::image::v1::ImagePullPolicyGetPayload {},
         ))
         .await
     }

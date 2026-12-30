@@ -87,6 +87,12 @@
       "since": "1.0.0"
     },
     {
+      "name": "nession_server_image_pull_policy_get",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.8.0"
+    },
+    {
       "name": "nession_agent_list_sessions",
       "owner": "baseline",
       "status": "active",

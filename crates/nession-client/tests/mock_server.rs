@@ -1111,6 +1111,26 @@ async fn server_image_and_mount_pool_units_round_trip() {
         )
         .await?;
 
+        // 5b. get_image_pull_policy (#5790)
+        let req = next_request(&mut ws).await?;
+        assert_eq!(req["msg_type"], "server.image.pull.policy.get");
+        answer(
+            &mut ws,
+            &req,
+            json!({
+                "success": true,
+                "policy": {
+                    "enabled": true,
+                    "origins": ["ghcr.io/bestnathan/"],
+                    "redirect_hosts": ["pkg-containers.githubusercontent.com"],
+                    "proxy_configured": true,
+                    "https_proxy_configured": true,
+                    "no_proxy_configured": false
+                }
+            }),
+        )
+        .await?;
+
         // 6. agent_image_mount
         let req = next_request(&mut ws).await?;
         answer(
@@ -1246,6 +1266,19 @@ async fn server_image_and_mount_pool_units_round_trip() {
 
         let pull_status = client.get_image_pull("op-pull-1").await.unwrap();
         assert!(!pull_status.success);
+
+        let pull_policy = client.get_image_pull_policy().await.unwrap();
+        assert!(pull_policy.success);
+        let policy = pull_policy.policy.expect("policy summary");
+        assert!(policy.enabled);
+        assert_eq!(policy.origins, vec!["ghcr.io/bestnathan/".to_string()]);
+        assert_eq!(
+            policy.redirect_hosts,
+            vec!["pkg-containers.githubusercontent.com".to_string()]
+        );
+        assert!(policy.proxy_configured);
+        assert!(policy.https_proxy_configured);
+        assert!(!policy.no_proxy_configured);
 
         let agent_mounted = client
             .agent_image_mount(ClientAgentImageMountPayload {
