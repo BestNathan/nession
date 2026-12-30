@@ -13,12 +13,13 @@
 //       precision with scoped_empty unit route, explicit embedded asset mapping,
 //       unmapped asset fail-closed, global fallbacks, acyclicity checker.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { digest } from './impact.mjs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { digest, repositoryGit } from './impact.mjs';
 import {
   planExecutionScopes,
   resolveGateScope,
@@ -539,4 +540,174 @@ test('scope-e2e: fails closed to full on shared shell, protocol, backend, runner
   assert.deepEqual(resolvedScoped.specs, ['login', 'session-lifecycle', 'timer-workspace']);
   const resolvedFull = resolveGateScope('e2e-playwright', verifyExecutionScopes(JSON.stringify(scope), { expectedHead: SHA_B, forceFullEnv: 'full' }));
   assert.equal(resolvedFull.mode, 'full');
+});
+
+test('scope-e2e: resolves relative sourceRoot from a sibling trusted/ directory identically to absolute sourceRoot', () => {
+  const tmp = fs.realpathSync(makeTempDir('nession-scope-e2e-rel-'));
+  const trustedDir = path.join(tmp, 'trusted');
+  const sourceLink = path.join(tmp, 'source');
+  fs.mkdirSync(trustedDir, { recursive: true });
+  fs.symlinkSync(REPO_ROOT, sourceLink, 'dir');
+
+  try {
+    const scopeE2eUrl = pathToFileURL(path.join(REPO_ROOT, 'gates/lib/scope-e2e.mjs')).href;
+    const scopeUrl = pathToFileURL(path.join(REPO_ROOT, 'gates/lib/scope.mjs')).href;
+    const realRelRoot = path.relative(trustedDir, REPO_ROOT);
+    const script = `
+      import { loadE2eCatalogIds, validateE2eDomainCatalog, planE2eScope } from ${JSON.stringify(scopeE2eUrl)};
+      import { planExecutionScopes } from ${JSON.stringify(scopeUrl)};
+      const absRoot = ${JSON.stringify(REPO_ROOT)};
+      const relRoot = '../source';
+      const realRelRoot = ${JSON.stringify(realRelRoot)};
+      const cases = [
+        ['crates/nession-agent/src/runtime.rs'],
+        ['web/src/capabilities/timers/TimerCard.tsx'],
+      ];
+      const relCatalog = [...loadE2eCatalogIds(relRoot)].sort();
+      const absCatalog = [...loadE2eCatalogIds(absRoot)].sort();
+      const validated = [...validateE2eDomainCatalog(relRoot)].sort();
+      const results = cases.map((paths) => ({
+        paths,
+        relE2e: planE2eScope({ sourceRoot: relRoot, paths }),
+        absE2e: planE2eScope({ sourceRoot: absRoot, paths }),
+        relScope: planExecutionScopes({ sourceRoot: relRoot, base: ${JSON.stringify(SHA_A)}, head: ${JSON.stringify(SHA_B)}, paths }),
+        realRelScope: planExecutionScopes({ sourceRoot: realRelRoot, base: ${JSON.stringify(SHA_A)}, head: ${JSON.stringify(SHA_B)}, paths }),
+        absScope: planExecutionScopes({ sourceRoot: absRoot, base: ${JSON.stringify(SHA_A)}, head: ${JSON.stringify(SHA_B)}, paths }),
+      }));
+      console.log(JSON.stringify({ relCatalog, absCatalog, validated, results }));
+    `;
+    const output = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+      cwd: trustedDir,
+      encoding: 'utf8',
+    });
+    const payload = JSON.parse(output);
+    assert.deepEqual(payload.relCatalog, payload.absCatalog);
+    assert.deepEqual(payload.validated, payload.absCatalog);
+    assert.ok(payload.relCatalog.length > 0, 'expected non-empty E2E catalog');
+
+    const [rustCase, webCase] = payload.results;
+    assert.equal(rustCase.relE2e.mode, 'full');
+    assert.equal(rustCase.relE2e.reason, 'e2e-full-fallback:crates/nession-agent/src/runtime.rs');
+    assert.deepEqual(rustCase.relE2e, rustCase.absE2e);
+    assert.deepEqual(rustCase.relScope.domains.e2e, rustCase.absScope.domains.e2e);
+    // Use the non-symlink relative path for full scopeDigest equality because
+    // scope-rust.mjs compares cargo metadata's canonicalized manifest_path
+    // against sourceRoot without realpathing symlinks.
+    assert.equal(rustCase.realRelScope.scopeDigest, rustCase.absScope.scopeDigest);
+
+    assert.equal(webCase.relE2e.mode, 'scoped');
+    assert.equal(webCase.relE2e.reason, 'e2e-domain-scoped');
+    assert.deepEqual(webCase.relE2e, webCase.absE2e);
+    assert.equal(webCase.relScope.scopeDigest, webCase.absScope.scopeDigest);
+    assert.equal(webCase.realRelScope.scopeDigest, webCase.absScope.scopeDigest);
+    assert.deepEqual(webCase.relScope.domains.e2e, webCase.absScope.domains.e2e);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('scope-e2e: trusted planFromRevisions with relative ../source matches ordinary-admission reconstructOrdinaryNativePlan', async (t) => {
+  const dir = fs.realpathSync(makeTempDir('nession-scope-e2e-adm-'));
+  const trustedDir = path.join(dir, 'trusted');
+  const sourceDir = path.join(dir, 'source');
+  fs.mkdirSync(trustedDir, { recursive: true });
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const write = (rel, content) => {
+    const dest = path.join(trustedDir, rel);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(dest, content);
+  };
+  const copy = (rel) => {
+    const dest = path.join(trustedDir, rel);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.cpSync(path.join(REPO_ROOT, rel), dest, { recursive: true });
+  };
+
+  for (const rel of [
+    'gates/checks',
+    'gates/suites',
+    'gates/lib/catalog.mjs',
+    'gates/lib/impact.mjs',
+    'gates/lib/scope.mjs',
+    'gates/lib/scope-rust.mjs',
+    'gates/lib/scope-web.mjs',
+    'gates/lib/scope-e2e.mjs',
+    'gates/lib/common.sh',
+    'gates/run',
+    'scripts/e2e-full-applicability.mjs',
+    'e2e/runner/test-catalog.cjs',
+    'e2e/tests/browser',
+    '.github/workflows/ci-quality.yml',
+  ]) {
+    copy(rel);
+  }
+  write('Cargo.toml', '[workspace]\nmembers = ["crates/nession-agent"]\n');
+  write('crates/nession-agent/Cargo.toml', '[package]\nname = "nession-agent"\nversion = "0.1.0"\nedition = "2021"\n');
+  write('crates/nession-agent/src/runtime.rs', 'pub fn tick() {}\n');
+
+  const git = (root, ...args) => repositoryGit(root, args).toString('utf8').trim();
+  git(trustedDir, 'init', '-q');
+  git(trustedDir, 'config', 'user.name', 'Test');
+  git(trustedDir, 'config', 'user.email', 'test@example.invalid');
+  git(trustedDir, 'add', '.');
+  git(trustedDir, 'commit', '-qm', 'baseline');
+  const policySha = git(trustedDir, 'rev-parse', 'HEAD');
+
+  write('crates/nession-agent/src/runtime.rs', 'pub fn tick() { let _ = 1; }\n');
+  git(trustedDir, 'add', '.');
+  git(trustedDir, 'commit', '-qm', 'modify runtime.rs');
+  const candidateSha = git(trustedDir, 'rev-parse', 'HEAD');
+
+  git(trustedDir, 'checkout', '-q', '--detach', policySha);
+  git(trustedDir, 'worktree', 'add', '-q', '--detach', sourceDir, candidateSha);
+  t.after(() => {
+    try {
+      git(trustedDir, 'worktree', 'remove', '--force', sourceDir);
+    } catch {
+      // ignore if already removed
+    }
+  });
+
+  const { contract } = await import(pathToFileURL(path.join(REPO_ROOT, 'scripts/evidence/chrome-native-contract.mjs')).href);
+  const { reconstructOrdinaryNativePlan } = await import(pathToFileURL(path.join(REPO_ROOT, 'scripts/ci/chrome-linux-runtime/ordinary-admission.mjs')).href);
+  const qualityPlanUrl = pathToFileURL(path.join(REPO_ROOT, 'scripts/ci/quality-plan.mjs')).href;
+
+  const input = {
+    repo: contract.repository,
+    event: 'pull_request',
+    runId: '42',
+    attempt: '1',
+    base: policySha,
+    head: candidateSha,
+    policySha,
+  };
+
+  const script = `
+    import { planFromRevisions } from ${JSON.stringify(qualityPlanUrl)};
+    const report = planFromRevisions({
+      ...${JSON.stringify(input)},
+      policyRoot: process.cwd(),
+      sourceRoot: '../source',
+    });
+    console.log(JSON.stringify(report));
+  `;
+  const scopeReport = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+    cwd: trustedDir,
+    encoding: 'utf8',
+  }));
+  const reconstructed = reconstructOrdinaryNativePlan({
+    policyRoot: trustedDir,
+    expected: { ...input, digest: scopeReport.reportDigest },
+    planAttempt: '1',
+  });
+
+  assert.equal(scopeReport.executionScopes.domains.e2e.mode, 'full');
+  assert.equal(
+    scopeReport.executionScopes.domains.e2e.reason,
+    'e2e-full-fallback:crates/nession-agent/src/runtime.rs',
+  );
+  assert.equal(scopeReport.scopeDigest, reconstructed.scopeDigest);
+  assert.equal(scopeReport.reportDigest, reconstructed.reportDigest);
+  assert.deepEqual(scopeReport, reconstructed);
 });

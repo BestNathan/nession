@@ -119,8 +119,21 @@ async function verifyLiveReceipts() {
   return receipts;
 }
 
+function oneLine(text) {
+  return String(text ?? '').replace(/[\r\n]+/g, ' ').trim();
+}
+
+function summarizeStaticChecks(staticChecks) {
+  const details = staticChecks.map((item) => {
+    if (item.check) return `${item.check}=ok`;
+    return `${item.label}=${item.summary || 'ok'}`;
+  });
+  return oneLine(`static(${staticChecks.length}): ${details.join('; ')}`);
+}
+
 async function main() {
   const staticChecks = verifyStaticMainInvariants();
+  const staticEvidence = { type: 'runtime', value: summarizeStaticChecks(staticChecks) };
   let liveReceipts = null;
   let unobservableReason = null;
   try {
@@ -132,18 +145,47 @@ async function main() {
       throw error;
     }
   }
-  const result = {
-    issue: 5777,
-    criterion: 'SC-07',
-    status: unobservableReason ? 'pending' : 'pass',
-    staticChecks,
-    liveReceipts,
-    ...(unobservableReason ? { reason: unobservableReason } : {}),
+  if (unobservableReason) {
+    const out = {
+      status: 'pending',
+      summary: oneLine(`SC-07 static checks passed; live GitHub readback unavailable: ${unobservableReason}`),
+      evidence: [
+        staticEvidence,
+        { type: 'runtime', value: oneLine(`unobservable: ${unobservableReason}`) },
+      ],
+    };
+    process.stdout.write(JSON.stringify(out) + '\n');
+    return;
+  }
+  const { scheduler, fullSweep, qualityGate } = liveReceipts;
+  const out = {
+    status: 'pass',
+    summary: oneLine(
+      `SC-07 verified ${staticChecks.length} static main invariants (forced-full workflows, release.gates web-coverage, scope-selftest, acyclic rust-test-route, Repository Health isolation) and 3 live GitHub receipts (scheduler, fullSweep ${fullSweep.runId}, qualityGate ${qualityGate.runId}/${qualityGate.attempt}).`,
+    ),
+    evidence: [
+      staticEvidence,
+      { type: 'runtime', value: oneLine(`scheduler: ${scheduler.path}@scheduler sha=${scheduler.sha}`) },
+      {
+        type: 'runtime',
+        value: oneLine(`fullSweep: run ${fullSweep.runId} sha=${fullSweep.headSha} artifacts=${fullSweep.healthArtifacts.join(',')}`),
+      },
+      {
+        type: 'runtime',
+        value: oneLine(`qualityGate: run ${qualityGate.runId}/${qualityGate.attempt} sha=${qualityGate.headSha} scope_job=${qualityGate.scopeJobId} artifact=${qualityGate.impactArtifact}`),
+      },
+    ],
   };
-  console.log(JSON.stringify(result, null, 2));
+  process.stdout.write(JSON.stringify(out) + '\n');
 }
 
 main().catch((error) => {
-  console.error('SC-07 verification failed:', error && error.stack ? error.stack : error);
-  process.exit(1);
+  const message = oneLine(error && error.message ? error.message : error);
+  const out = {
+    status: 'fail',
+    summary: message.slice(0, 1000),
+    evidence: [{ type: 'runtime', value: oneLine(`SC-07 verification failed: ${message}`).slice(0, 500) }],
+  };
+  process.stdout.write(JSON.stringify(out) + '\n');
+  process.exitCode = 1;
 });
