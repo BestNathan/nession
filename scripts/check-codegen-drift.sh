@@ -37,13 +37,15 @@ fi
 
 SCRATCH="$(mktemp -d)"
 trap 'rm -rf "$SCRATCH"' EXIT
+GENERATED_TMP="$SCRATCH/generated"
+mkdir -p "$GENERATED_TMP"
 
-if ! (cd "$ROOT" && cargo run --quiet -p nession-protocol-codegen -- "$SCRATCH" >/dev/null); then
+if ! (cd "$ROOT" && cargo run --quiet -p nession-protocol-codegen -- "$GENERATED_TMP" >/dev/null); then
   echo -e "${RED}✗ the generator failed; nothing was compared${NC}"
   exit 1
 fi
 
-if diff -r -u "$GENERATED" "$SCRATCH" > /tmp/codegen-drift.diff 2>&1; then
+if diff -r -u "$GENERATED" "$GENERATED_TMP" > "$SCRATCH/codegen-drift.diff" 2>&1; then
   echo -e "${GREEN}✓ codegen drift check: generated bindings match the contracts${NC}"
   exit 0
 fi
@@ -52,7 +54,7 @@ echo -e "${RED}CODEGEN_DRIFT${NC}"
 echo -e "  committed: ${YELLOW}web/src/generated/protocol${NC}"
 echo -e "  differs from what the Rust contracts currently produce."
 echo ""
-head -60 /tmp/codegen-drift.diff
+head -60 "$SCRATCH/codegen-drift.diff"
 echo ""
 echo -e "${YELLOW}repair: run 'just codegen' and commit the result — do not edit the generated files by hand${NC}"
 exit 1

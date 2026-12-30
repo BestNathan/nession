@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Clear inherited Git hook variables so isolated fixtures never target the invoking repository.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
+
 GATES_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/nession-gates-run-selftest.XXXXXX")"
 trap 'rm -rf "$TMP_DIR"' EXIT
