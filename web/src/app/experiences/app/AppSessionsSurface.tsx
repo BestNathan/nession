@@ -423,6 +423,7 @@ export function AppSessionsSurface(props: AppSessionsSurfaceProps) {
             sessions={vm.results} agents={props.agents} staleAgentIds={props.staleAgents}
             selectedId={props.selectedId} clientSessionId={props.clientSessionId}
             loading={props.loadingSessions} isSearchActive={vm.filtering}
+            serverConnected={props.connectionStatus === 'connected'}
             onSelect={props.onSelect} onConfigure={props.onConfigure} onKill={props.onKill}
             onViewDetails={props.onViewDetails} onEditDetails={props.onEditDetails}
             onAssociateProject={props.onAssociateProject}

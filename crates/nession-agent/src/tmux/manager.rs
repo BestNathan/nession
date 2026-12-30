@@ -1053,8 +1053,20 @@ impl SessionManager {
     }
 
     /// Upgrade/reapply missing observation environment variables across all live
-    /// primary Sessions owned by this Agent (#5707).
+    /// primary Sessions owned by this Agent (#5707), and enable compatible tmux
+    /// `allow-passthrough` (`on` on 3.3, `all` on 3.4+) for native OSC 7501 (#5807).
     pub async fn ensure_observation_env_for_existing_sessions(&self) -> usize {
+        // Best-effort runtime upgrade for an already-running tmux server;
+        // `-q` keeps tmux 3.2 and older completely silent.
+        let _ = self
+            .cmd
+            .output(&["set-option", "-gq", "allow-passthrough", "on"])
+            .await;
+        let _ = self
+            .cmd
+            .output(&["set-option", "-gq", "allow-passthrough", "all"])
+            .await;
+
         let Ok(sessions) = self.sdk_ops().list_sessions_observing().await else {
             return 0;
         };

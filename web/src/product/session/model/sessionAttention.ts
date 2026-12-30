@@ -364,21 +364,136 @@ function executionStateFromSessionActivity(
   return 'unknown';
 }
 
+function isGenericShellProvider(providerId: string | null | undefined): boolean {
+  return !providerId || providerId === 'shell';
+}
+
+function hasSpecializedBinding(
+  binding: SessionCodingAgentBindingProjection | null,
+): boolean {
+  return (
+    binding !== null &&
+    (binding.provider_id === 'agy' ||
+      binding.provider_id === 'claude-code' ||
+      binding.provider_id === 'codex')
+  );
+}
+
+function isLiveSpecializedBinding(
+  binding: SessionCodingAgentBindingProjection | null,
+): boolean {
+  return (
+    hasSpecializedBinding(binding) &&
+    binding?.freshness === 'current' &&
+    binding.binding_reason !== 'process_absent'
+  );
+}
+
 function resolveOnlineExecutionState(
   matchingExecution: SessionExecutionProjection | undefined,
   resolvedBinding: SessionCodingAgentBindingProjection | null,
   sessionActivity: Session['activity'],
 ): SessionExecutionState {
-  if (matchingExecution && matchingExecution.execution !== 'unknown') {
+  const specialized = hasSpecializedBinding(resolvedBinding);
+
+  // Authoritative provider or OSC 7501 execution projections always apply
+  // (including when a shared-server AGY binding has `activity: 'unknown'`).
+  if (
+    matchingExecution &&
+    matchingExecution.execution !== 'unknown' &&
+    (!specialized || !isGenericShellProvider(matchingExecution.provider_id))
+  ) {
     return matchingExecution.execution;
   }
+
   if (resolvedBinding && resolvedBinding.activity !== 'unknown') {
     return executionStateFromBindingActivity(resolvedBinding.activity);
   }
-  if (matchingExecution) {
+
+  // Never let a generic `shell` running claim fabricate `running` over a live
+  // specialized coding agent whose binding activity is still `unknown`.
+  if (isLiveSpecializedBinding(resolvedBinding) && resolvedBinding?.activity === 'unknown') {
+    return 'unknown';
+  }
+
+  if (matchingExecution && matchingExecution.execution !== 'unknown') {
     return matchingExecution.execution;
   }
-  return sessionActivity ? executionStateFromSessionActivity(sessionActivity) : 'unknown';
+
+  if (sessionActivity) {
+    if (specialized && isGenericShellProvider(sessionActivity.capability_id)) {
+      return 'unknown';
+    }
+    return executionStateFromSessionActivity(sessionActivity);
+  }
+
+  return matchingExecution ? matchingExecution.execution : 'unknown';
+}
+
+/**
+ * Canonical sidebar row activity projection consumed by `SessionItem` (#3804, #5807).
+ *
+ * Unifies `executionBySession`, `coding_agent_binding`, open attention requests,
+ * and legacy `session.activity` under one owner so the row glyph always agrees
+ * with `projectOrthogonalSessionStatus` and never spins on idle or fenced AGY.
+ */
+export interface SessionRowActivity {
+  state: 'working' | 'idle' | 'failed' | 'unknown';
+  attention: 'input_required' | null;
+  /** The hosting Agent or Server is unreachable, so the state is unverified. */
+  stale: boolean;
+}
+
+export function resolveSessionRowActivity({
+  session,
+  agentChannel,
+  serverConnected = true,
+  executionProjection,
+  hasOpenAttention = false,
+}: {
+  session: Session;
+  agentChannel: 'online' | 'offline' | 'error';
+  serverConnected?: boolean;
+  executionProjection?: SessionExecutionProjection;
+  hasOpenAttention?: boolean;
+}): SessionRowActivity {
+  if (agentChannel !== 'online' || !serverConnected) {
+    return { state: 'unknown', attention: null, stale: true };
+  }
+
+  const matchingExecution =
+    executionProjection &&
+    (!session.instance_id || executionProjection.instance_id === session.instance_id)
+      ? executionProjection
+      : undefined;
+
+  const executionMap = matchingExecution
+    ? new Map<string, SessionExecutionProjection>([[session.session_id, matchingExecution]])
+    : undefined;
+  const resolvedBinding = resolveSessionCodingAgentBinding(session, executionMap, true);
+  const execution = resolveOnlineExecutionState(
+    matchingExecution,
+    resolvedBinding,
+    session.activity,
+  );
+
+  const attention: 'input_required' | null =
+    hasOpenAttention ||
+    execution === 'waiting' ||
+    session.activity?.attention === 'input_required'
+      ? 'input_required'
+      : null;
+
+  if (execution === 'running' || execution === 'waiting') {
+    return { state: 'working', attention, stale: false };
+  }
+  if (execution === 'idle' || execution === 'completed') {
+    return { state: 'idle', attention, stale: false };
+  }
+  if (execution === 'failed') {
+    return { state: 'failed', attention, stale: false };
+  }
+  return { state: 'unknown', attention, stale: false };
 }
 
 /**

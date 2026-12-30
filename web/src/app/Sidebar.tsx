@@ -1033,6 +1033,7 @@ export function Sidebar(props: SidebarProps) {
           sessions={vm.results} agents={props.agents} staleAgentIds={props.staleAgents}
           selectedId={props.selectedId} clientSessionId={props.clientSessionId}
           loading={props.loadingSessions} isSearchActive={vm.filtering} groups={grouping.groups}
+          serverConnected={props.connectionStatus === 'connected'}
           compactRows showRowRecency={vm.view !== 'flat' || grouping.history.length <= 1}
           relationshipMode={vm.relationshipMode} expandedSessionIds={relations.expandedSessionIds}
           onToggleSessionExpanded={relations.toggleSessionExpanded} onSelect={props.onSelect}

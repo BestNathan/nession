@@ -40,10 +40,26 @@ description: Product capability boundaries for Nession's AGY integration — sup
   (`daemon/cli-server.json`), manual clients without a standalone
   `daemon/cli_*.json` discovery file cannot safely attribute hook events to an
   individual tmux Session; Nession fails closed with `unbound` /
-  `shared_server_hook_crosstalk_fenced`. Supported mitigations are launching
-  manual sessions with `agy --no-server`, using default Managed PTY
+  `shared_server_hook_crosstalk_fenced` for **`conversation_id` attribution**.
+  Supported mitigations for conversation binding are launching manual sessions
+  with `agy --no-server`, using default Managed PTY
   (`nession_coding_agent_enter`, which passes `--no-server`), or explicit
   headless ACP (`control_transport = "native_acp"`).
+- **Native OSC 7501 activity & attention (decoupled from conversation binding)**:
+  Nession injects `AGY_CLI_OSC7501=on` into new and upgraded tmux Sessions and
+  enables compatible tmux `allow-passthrough` (`on` on 3.3, `all` on 3.4+).
+  `nession-agent` parses direct `ESC ] 7501 ; ... (BEL | ST)` and tmux DCS
+  passthrough frames read-only from both attached terminal streams and a
+  bounded background observer (`Osc7501Store` + `AgyActivityProvider`), giving
+  accurate real-time `working | idle | blocked | done | error | clear` status
+  even under a shared `agy server` — without fabricating an unverified
+  `conversation_id` or weakening the Hook binding fence.
+- **Self-update resilient process discovery**: when an already-running `agy`
+  binary is replaced on disk (e.g., in-place auto-update), `process_discovery`
+  strips Linux ` (deleted)` exe suffixes and falls back to bounded Pane-lineage
+  OS `comm` (`pbi_name`/`pbi_comm` / `/proc/<pid>/comm`) or `argv[0]` basename
+  (never reading `environ` and never scanning outside the Pane tree) so live
+  TUI Sessions do not falsely drop to `process_absent`.
 - **No foreign-target fallback**: every Tool validates `agent_id` matches the
   owning Agent and `session_id` starts with `agent_id:`. Mismatches fail
   immediately without rerouting.

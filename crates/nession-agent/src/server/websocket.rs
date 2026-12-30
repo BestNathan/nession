@@ -3117,8 +3117,26 @@ p2p_routes! { ctx, msg_type, payload_value;
                             // them; see `SUBSCRIBER_QUEUE_SLOTS`.
                             let registry = Arc::clone(ctx.sessions);
                             let session_name_clone = session_name.clone();
+                            let output_tap = ctx.service.pane_output_tap().cloned();
+                            let plain_pane_id = if output_tap.is_some() && !target.external {
+                                target
+                                    .tmux
+                                    .ops()
+                                    .display_message(&native_name, "#{pane_id}")
+                                    .await
+                                    .ok()
+                                    .map(|id| id.trim().to_string())
+                                    .filter(|id| !id.is_empty())
+                            } else {
+                                None
+                            };
                             tokio::spawn(async move {
                                 while let Some(bytes) = output_rx.recv().await {
+                                    if let (Some(tap), Some(pane_id)) =
+                                        (output_tap.as_ref(), plain_pane_id.as_deref())
+                                    {
+                                        tap(&session_name_clone, pane_id, &bytes);
+                                    }
                                     let Some(recorded) = registry.record_output(
                                         &session_name_clone,
                                         stream_epoch,

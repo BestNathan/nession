@@ -106,7 +106,7 @@ Linux or one `PROC_PIDTBSDINFO` call on macOS):
 | root's own group == terminal foreground group, command is a known shell | `idle` |
 | the two groups differ, command is a known shell | `working` |
 | command is not a shell | `working` (the foreground process *is* the work) |
-| command is a specialized CLI (`claude`, `codex`, `qwen`) | `None` — yield |
+| command is a specialized CLI (`claude`, `codex`, `qwen`, `agy`, `agy.exe`) | `None` — yield |
 | groups unavailable, no Pane root, or no command | `None` → `unknown` |
 
 This makes a silent `sleep`, a pipeline, an interactive TUI, a `bash -c` child
@@ -156,6 +156,43 @@ activity/attention plus an opaque workload reference reach the generic model.
 Real CLI compatibility and credentials remain #3779's acceptance scope; the
 runtime Case uses a CLI-compatible fixture.
 
+## AGY provider & Native OSC 7501 Program Status Protocol (#5807)
+
+`session::activity::agy::AgyActivityProvider` (`capability_id: "agy"`) is the
+specialized AGY claimant, composed beside `claude-code`, `osc7501`, and `shell`
+in `runtime::compose_activity_providers`:
+
+- **OSC 7501 fast path**: Nession injects `AGY_CLI_OSC7501=on` via
+  `agy_binding::env_for` into new and upgraded tmux Sessions and enables
+  compatible tmux `allow-passthrough` (`set -gq allow-passthrough on` then
+  `set -gq allow-passthrough all` in `nession.conf` and runtime upgrades).
+- **Bounded streaming ingestion (`session::activity::osc7501`)**:
+  `Osc7501StreamParser` parses direct `ESC ] 7501 ; ... (BEL | ESC \)` and
+  tmux DCS passthrough (`ESC P tmux; ... ESC \`) across arbitrary split chunks
+  with strict bounds (8 KiB payload, 16 KiB DCS envelope), C0/C1 control-char
+  stripping, UTF-8 validation, and length caps. `Osc7501Store` is keyed by
+  `(session_name, session_instance_id, pane_id)` and retires entries on
+  `state=clear`, foreground command change, incarnation change, or Session
+  removal.
+- **Attached + background Pane observation**: active Control Mode and Plain
+  PTY attachments tap raw bytes read-only via `PaneOutputTap` without mutating
+  forwarded terminal bytes. Unattached primary Sessions are watched by the
+  bounded `BackgroundOsc7501Observer` (max 64 Sessions, no capture, no resize,
+  no screen buffer retention); `SessionWatcher` subtracts its internal client
+  count from `attached_clients` so unattached Sessions never appear active.
+- **Single-owner anti-ambiguity**: `OscStatusActivityProvider`
+  (`capability_id: "osc7501"`) claims non-AGY, non-Claude OSC 7501 Panes
+  (`codex`, SSH-nested CLIs, custom tools) and yields on AGY and Claude Panes so
+  `AgyActivityProvider` and `ClaudeActivityProvider` stay sole specialized
+  owners reading the same `Osc7501Store`.
+- **Decoupled conversation binding**: OSC 7501 updates real-time execution and
+  attention (`blocked` → `HumanBlocker` `Approval`/`Auth`/`Input`) even under a
+  shared `agy server` where `coding_agent_binding` remains
+  `unbound (shared_server_hook_crosstalk_fenced)`, without fabricating a
+  `conversation_id`. When no OSC 7501 state exists, `AgyActivityProvider` maps
+  verified `AgyProvider` activity (`Busy → Working`, `Idle → Idle`,
+  `Waiting → Working + InputRequired`, `Unknown/fenced → Unknown`).
+
 ## Server projection (#3804)
 
 The Agent publishes one level per Session for `server.agent.session-activity` —
@@ -191,14 +228,19 @@ The Server keeps the level **in memory**, like `foreground_command`:
 The Agent restates its levels after a reconnect as part of the same full
 resync that restates the Session inventory; no browser need be attached.
 
-## Web/App presentation (#3804)
+## Web/App presentation (#3804, #5807)
 
-`SessionItem` renders the level in a fixed one-size glyph slot before the
-title: a monochrome arc for `working` (motion-safe spin; the shape reads
-without motion), a quiet outline for `idle`, an explicit `?` for `unknown`,
-and a warning glyph for `needs input`. The attention signal stays orthogonal:
-a working row gains a `Needs input` line; it does not become a fourth state.
-The row's accessible name states the reading.
+`SessionItem` reads the canonical `resolveSessionRowActivity` projection in
+`web/src/product/session/model/sessionAttention.ts`, unifying
+`executionBySession`, `coding_agent_binding`, open attention requests, and
+legacy `session.activity` under one owner. A generic `shell` running claim never
+overrides a specialized `coding_agent_binding` state (including live fenced
+AGY with `activity: 'unknown'`). The fixed one-size glyph slot renders:
+spinning `LoaderCircle` for `working`, quiet `Circle` for `idle`/`completed`,
+warning `CircleAlert` for `input_required`, non-spinning `TriangleAlert` for
+`failed`, and `CircleHelp` for `unknown` or offline/stale Agents.
+`XtermEmulator` registers a safe OSC 7501 handler returning `true` so status
+frames are absorbed cleanly without visual glitches or unsolicited PTY replies.
 
 The row projects `unknown` whenever its Agent is offline or stale, even if the
 last reported level was `working`; Agent reachability keeps its own existing

@@ -10,6 +10,7 @@ import {
   loadPersistedProjectFilters,
   projectOrthogonalSessionStatus,
   resolveSessionCodingAgentBinding,
+  resolveSessionRowActivity,
   savePersistedAcknowledgedRefs,
   savePersistedProjectFilters,
   toggleMultiFilterValue,
@@ -609,5 +610,140 @@ describe('sessionAttention domain model (#5658)', () => {
       { ...baseReq, attention_ref: 'agy:perm:perm-2', title: 'AGY permission 2', reference: 'perm-2' },
     ]);
     expect(deduped.map((r) => r.attention_ref)).toEqual(['agy:perm:perm-1', 'agy:perm:perm-2']);
+  });
+
+  it('prevents generic shell running claims from overriding specialized binding or fenced AGY (#5807)', () => {
+    const fencedAgySession: Session = {
+      ...SESSIONS[3],
+      foreground_command: 'agy',
+      activity: {
+        state: 'working',
+        attention: null,
+        capability_id: 'shell',
+        observed_at_ms: 1000,
+      },
+      coding_agent_binding: {
+        provider_id: 'agy',
+        binding_state: 'unbound',
+        activity: 'unknown',
+        waiting_reason: null,
+        binding_reason: 'shared_server_hook_crosstalk_fenced',
+        control_mode: 'observation_only',
+        freshness: 'current',
+        updated_at_ms: 1000,
+      },
+    };
+
+    const shellExec: SessionExecutionProjection = {
+      agent_id: fencedAgySession.agent_id,
+      session_id: fencedAgySession.session_id,
+      instance_id: fencedAgySession.instance_id!,
+      execution: 'running',
+      provider_id: 'shell',
+      provenance: 'observed',
+      updated_at_ms: 1000,
+      last_meaningful_at_ms: 1000,
+    };
+
+    // Shell running must NOT spin a fenced AGY session whose activity is unknown.
+    expect(
+      resolveSessionRowActivity({
+        session: fencedAgySession,
+        agentChannel: 'online',
+        serverConnected: true,
+        executionProjection: shellExec,
+      }),
+    ).toEqual({ state: 'unknown', attention: null, stale: false });
+
+    // Authoritative OSC 7501 / provider execution overrides fenced unknown cleanly.
+    const oscWorking: SessionExecutionProjection = {
+      ...shellExec,
+      execution: 'running',
+      provider_id: 'agy',
+      provenance: 'native',
+    };
+    expect(
+      resolveSessionRowActivity({
+        session: fencedAgySession,
+        agentChannel: 'online',
+        serverConnected: true,
+        executionProjection: oscWorking,
+      }),
+    ).toEqual({ state: 'working', attention: null, stale: false });
+
+    expect(
+      resolveSessionRowActivity({
+        session: fencedAgySession,
+        agentChannel: 'online',
+        serverConnected: true,
+        executionProjection: { ...oscWorking, execution: 'idle' },
+      }),
+    ).toEqual({ state: 'idle', attention: null, stale: false });
+
+    expect(
+      resolveSessionRowActivity({
+        session: fencedAgySession,
+        agentChannel: 'online',
+        serverConnected: true,
+        executionProjection: { ...oscWorking, execution: 'completed' },
+      }),
+    ).toEqual({ state: 'idle', attention: null, stale: false });
+
+    expect(
+      resolveSessionRowActivity({
+        session: fencedAgySession,
+        agentChannel: 'online',
+        serverConnected: true,
+        executionProjection: { ...oscWorking, execution: 'waiting' },
+      }),
+    ).toEqual({ state: 'working', attention: 'input_required', stale: false });
+
+    expect(
+      resolveSessionRowActivity({
+        session: fencedAgySession,
+        agentChannel: 'online',
+        serverConnected: true,
+        executionProjection: { ...oscWorking, execution: 'failed' },
+      }),
+    ).toEqual({ state: 'failed', attention: null, stale: false });
+
+    // Offline or disconnected server always reports stale unknown.
+    expect(
+      resolveSessionRowActivity({
+        session: fencedAgySession,
+        agentChannel: 'offline',
+        serverConnected: true,
+        executionProjection: oscWorking,
+      }),
+    ).toEqual({ state: 'unknown', attention: null, stale: true });
+    expect(
+      resolveSessionRowActivity({
+        session: fencedAgySession,
+        agentChannel: 'online',
+        serverConnected: false,
+        executionProjection: oscWorking,
+      }),
+    ).toEqual({ state: 'unknown', attention: null, stale: true });
+
+    // Verified idle binding beats stale generic shell running claim.
+    const verifiedIdle: Session = {
+      ...fencedAgySession,
+      coding_agent_binding: {
+        ...fencedAgySession.coding_agent_binding!,
+        binding_state: 'verified',
+        conversation_id: 'conv-1',
+        activity: 'idle',
+      },
+    };
+    expect(
+      projectOrthogonalSessionStatus({
+        session: verifiedIdle,
+        agent: AGENTS[0],
+        staleAgentIds: new Set(),
+        serverConnected: true,
+        openAttentionBySession: new Map(),
+        executionBySession: new Map([[verifiedIdle.session_id, shellExec]]),
+      }).execution,
+    ).toBe('idle');
   });
 });

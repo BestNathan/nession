@@ -70,6 +70,14 @@ async fn the_claude_binding_environment_reaches_the_session() {
         "the binding file must be an absolute path — the hook runs from \
          whatever cwd Claude was started in: {argv}"
     );
+    let agy_osc_var = nession_agent::agy_binding::AGY_CLI_OSC7501_ENV;
+    assert!(
+        argv.contains(&format!(
+            "{agy_osc_var}={}",
+            nession_agent::agy_binding::AGY_CLI_OSC7501_ON
+        )),
+        "AGY_CLI_OSC7501=on must reach the Session environment: {argv}"
+    );
     let agy_history_var = nession_agy::binding::AGY_BINDING_HISTORY_ENV;
     assert!(
         argv.contains(&format!("{agy_history_var}=/")),
@@ -80,6 +88,10 @@ async fn the_claude_binding_environment_reaches_the_session() {
         assert!(
             !joined.contains(&format!("{agy_history_var}=")),
             "AGY binding history path must not appear in tmux argv: {joined}"
+        );
+        assert!(
+            !joined.contains(&format!("{agy_osc_var}=")),
+            "AGY_CLI_OSC7501 must not appear in tmux argv: {joined}"
         );
     }
     assert!(

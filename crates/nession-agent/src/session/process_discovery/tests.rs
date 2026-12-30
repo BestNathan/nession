@@ -550,6 +550,7 @@ fn collapse_pane_descendants_deduplicates_chains_preserves_siblings_and_guards_c
         ppid,
         start,
         path: std::path::PathBuf::from("/usr/local/bin/agy"),
+        comm: None,
     };
 
     // Direct + indirect descendants collapse to root 20; sibling 30 survives.
@@ -574,4 +575,101 @@ fn collapse_pane_descendants_deduplicates_chains_preserves_siblings_and_guards_c
     let cyclic = table.collapse_pane_descendants(vec![entry(40, Some(41), (5, 0))]);
     assert_eq!(cyclic.len(), 1);
     assert_eq!(cyclic[0].pid, 40);
+}
+
+#[test]
+fn self_update_resilient_executable_normalization_and_fallback() {
+    use std::path::PathBuf;
+
+    // Linux ` (deleted)` suffix stripped without touching normal paths.
+    assert_eq!(
+        normalize_executable_path(PathBuf::from("/home/dev/.local/bin/agy (deleted)")),
+        PathBuf::from("/home/dev/.local/bin/agy")
+    );
+    assert_eq!(
+        normalize_executable_path(PathBuf::from("/home/dev/.local/bin/agy")),
+        PathBuf::from("/home/dev/.local/bin/agy")
+    );
+    assert_eq!(
+        fallback_command_basename("/Users/admin/.local/bin/agy (deleted)"),
+        Some("agy".to_string())
+    );
+    assert_eq!(fallback_command_basename("   "), None);
+
+    let is_agy = |name: &str| name == "agy" || name == "agy.exe";
+    let deleted = PaneExecutable {
+        pid: 100,
+        ppid: Some(10),
+        start: (1, 0),
+        path: normalize_executable_path(PathBuf::from("/home/dev/.local/bin/agy (deleted)")),
+        comm: None,
+    };
+    assert!(deleted.matches_command(is_agy));
+    assert_eq!(deleted.matched_command_name(is_agy), Some("agy"));
+
+    // Simulated macOS atomic self-update where `proc_pidpath` returned a
+    // temporary rename target or failed while `comm` still names `agy`.
+    let replaced = PaneExecutable {
+        pid: 101,
+        ppid: Some(10),
+        start: (2, 0),
+        path: PathBuf::from("/Users/admin/.local/bin/.agy.old.12345"),
+        comm: Some("agy".to_string()),
+    };
+    assert!(replaced.matches_command(is_agy));
+    assert_eq!(replaced.matched_command_name(is_agy), Some("agy"));
+
+    // Non-AGY executables stay strictly rejected.
+    for other in ["agy-wrapper", "shaggy", "bash"] {
+        let exec = PaneExecutable {
+            pid: 102,
+            ppid: Some(10),
+            start: (3, 0),
+            path: PathBuf::from(format!("/usr/local/bin/{other}")),
+            comm: Some(other.to_string()),
+        };
+        assert!(!exec.matches_command(is_agy), "must reject {other}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn unlinked_live_agy_binary_remains_discoverable() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let bin_path = dir.path().join("agy");
+    std::fs::copy("/bin/sleep", &bin_path).expect("copy sleep to temp agy");
+    let mut child = std::process::Command::new(&bin_path) // not-tmux: spawns a temp copy of /bin/sleep named agy
+        .arg("30")
+        .spawn()
+        .expect("spawn temp agy");
+    let pid = child.id();
+
+    // Remove the on-disk binary while the child is still running (simulating
+    // an in-place self-update replacing ~/.local/bin/agy).
+    std::fs::remove_file(&bin_path).expect("unlink running binary");
+
+    #[cfg(target_os = "linux")]
+    let resolved = linux::executable_path(pid)
+        .map(normalize_executable_path)
+        .or_else(|| {
+            linux::process_comm(pid)
+                .and_then(|raw| fallback_command_basename(&raw))
+                .map(std::path::PathBuf::from)
+        });
+    #[cfg(target_os = "macos")]
+    let resolved = macos::executable_path(pid)
+        .map(std::path::PathBuf::from)
+        .map(normalize_executable_path)
+        .or_else(|| macos::process_command_fallback(pid).map(std::path::PathBuf::from));
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let resolved: Option<std::path::PathBuf> = None;
+
+    let _ = child.kill();
+    let _ = child.wait();
+
+    let resolved_name = resolved
+        .as_deref()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str());
+    assert_eq!(resolved_name, Some("agy"), "resolved path: {resolved:?}");
 }

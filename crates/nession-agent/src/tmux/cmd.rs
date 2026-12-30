@@ -140,7 +140,11 @@ pub fn server_config_contents() -> String {
          # tmux buffer, and the `clipboard` terminal feature supplies the `Ms`\n\
          # capability whatever TERM the outer client states.\n\
          set -g set-clipboard external\n\
-         set -as terminal-features ',*:clipboard'\n"
+         set -as terminal-features ',*:clipboard'\n\
+         # Native OSC 7501 (Program Status Protocol) & DCS passthrough (#5807).\n\
+         # `-q` keeps tmux 3.2 and older fail-safe: 3.3 applies `on`, 3.4+ upgrades to `all`.\n\
+         set -gq allow-passthrough on\n\
+         set -gq allow-passthrough all\n"
     )
 }
 
@@ -399,17 +403,19 @@ mod tests {
         for expected in [
             "set -g set-clipboard external\n",
             "set -as terminal-features ',*:clipboard'\n",
+            "set -gq allow-passthrough on\n",
+            "set -gq allow-passthrough all\n",
         ] {
             assert!(config.contains(expected), "missing {expected:?}: {config}");
         }
-        // Clipboard policy must not be installed after the first window; tmux
-        // reads this file only when it starts the server.
+        // Clipboard and passthrough policy must not be installed after the
+        // first window; tmux reads this file only when it starts the server.
         assert_eq!(
             config
                 .lines()
                 .filter(|line| !line.trim_start().starts_with('#'))
                 .count(),
-            3
+            5
         );
     }
 
