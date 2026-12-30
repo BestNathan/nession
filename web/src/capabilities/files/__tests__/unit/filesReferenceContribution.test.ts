@@ -317,4 +317,65 @@ describe('filesReferenceContribution', () => {
       resolvedPath: '/Users/alice/.claude/settings.json',
     });
   });
+
+  it('SC-04: confirms duplicate echo and output occurrences of a git-diff path in the same batch', async () => {
+    const listDir = vi.fn(async (dir: string) => {
+      if (dir === 'a/src/deep') {
+        throw new Error('not_found: a/src/deep');
+      }
+      if (dir === 'src/deep') {
+        return { entries: [entry('src/deep/target.py')] };
+      }
+      return { entries: [] };
+    });
+    const getCwd = vi.fn(async () => ({ path: '' }));
+    const fileOps = makeFileOps({ listDir, getCwd });
+
+    const registry = new TerminalReferenceRegistry();
+    registry.register(filesReferenceContribution);
+    const engine = new TerminalReferenceEngine({
+      scope: {
+        sessionId: 'sess-diff-dup',
+        instanceId: 'inst-1',
+        agentId: 'agent-1',
+        sourceId: 'src-diff-dup',
+        contextRevision: 1,
+      },
+      registry,
+      services: { fileOps },
+    });
+
+    const echoLine: ObservedLogicalLine = {
+      buffer: 'normal',
+      generation: 1,
+      logicalLineId: 'L1',
+      revision: 1,
+      startBufferLine: 1,
+      endBufferLine: 1,
+      text: "runner:~$ printf ' %s\\n' 'a/src/deep/target.py'",
+      osc8Spans: [],
+      visible: true,
+    };
+    const outputLine: ObservedLogicalLine = {
+      buffer: 'normal',
+      generation: 1,
+      logicalLineId: 'L2',
+      revision: 1,
+      startBufferLine: 2,
+      endBufferLine: 2,
+      text: ' a/src/deep/target.py',
+      osc8Spans: [],
+      visible: true,
+    };
+
+    engine.scanLines([echoLine, outputLine], 'live', 'visible');
+
+    await vi.waitFor(() => {
+      expect(engine.store.findHit(echoLine, echoLine.text.indexOf('a/src/deep/target.py') + 2)).not.toBeNull();
+      expect(engine.store.findHit(outputLine, 3)).not.toBeNull();
+    });
+    expect(listDir.mock.calls.filter((args) => args[0] === 'a/src/deep')).toHaveLength(1);
+    expect(listDir.mock.calls.filter((args) => args[0] === 'src/deep')).toHaveLength(1);
+    engine.dispose();
+  });
 });

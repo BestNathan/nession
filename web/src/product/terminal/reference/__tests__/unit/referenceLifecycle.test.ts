@@ -398,4 +398,74 @@ describe('VerificationScheduler bounds, replay, priority, and abort', () => {
     expect(scheduler.inFlightCount).toBe(0);
     expect(scheduler.queuedCount).toBe(0);
   });
+
+  it('fans out settled results to every deduplicated inflight and queued waiter (#5793)', async () => {
+    const scheduler = new VerificationScheduler({
+      maxConcurrency: 1,
+      maxQueue: 4,
+      positiveTtlMs: 5_000,
+      rejectedTtlMs: 5_000,
+      unknownTtlMs: 5_000,
+    });
+
+    const resolvers = new Map<string, (res: { status: 'confirmed' }) => void>();
+    const verify = vi.fn((disc: ReferenceDiscovery) => new Promise<{ status: 'confirmed' }>((resolve) => {
+      resolvers.set(disc.target.label, resolve);
+    }));
+    const contrib: TerminalReferenceContribution = {
+      capabilityId: 'files',
+      label: 'Files',
+      verify,
+      views: [{ id: 'files:preview', render: DummyView }],
+    };
+
+    const inflightWaiter1 = vi.fn();
+    const inflightWaiter2 = vi.fn();
+    const queuedWaiter1 = vi.fn();
+    const queuedWaiter2 = vi.fn();
+
+    expect(scheduler.schedule({
+      contribution: contrib,
+      discovery: makeDiscovery('files', 'a/src/deep/target.py'),
+      context: makeContext('live'),
+      priority: 'visible',
+      onSettled: inflightWaiter1,
+    })).toBe('queued');
+    expect(scheduler.schedule({
+      contribution: contrib,
+      discovery: makeDiscovery('files', 'a/src/deep/target.py'),
+      context: makeContext('live'),
+      priority: 'visible',
+      onSettled: inflightWaiter2,
+    })).toBe('deduplicated');
+
+    expect(scheduler.schedule({
+      contribution: contrib,
+      discovery: makeDiscovery('files', 'b/src/deep/target.py'),
+      context: makeContext('live'),
+      priority: 'visible',
+      onSettled: queuedWaiter1,
+    })).toBe('queued');
+    expect(scheduler.schedule({
+      contribution: contrib,
+      discovery: makeDiscovery('files', 'b/src/deep/target.py'),
+      context: makeContext('live'),
+      priority: 'visible',
+      onSettled: queuedWaiter2,
+    })).toBe('deduplicated');
+
+    await vi.waitFor(() => expect(resolvers.has('a/src/deep/target.py')).toBe(true));
+    resolvers.get('a/src/deep/target.py')!({ status: 'confirmed' });
+    await vi.waitFor(() => expect(resolvers.has('b/src/deep/target.py')).toBe(true));
+    resolvers.get('b/src/deep/target.py')!({ status: 'confirmed' });
+
+    await vi.waitFor(() => {
+      expect(inflightWaiter1).toHaveBeenCalledTimes(1);
+      expect(inflightWaiter2).toHaveBeenCalledTimes(1);
+      expect(queuedWaiter1).toHaveBeenCalledTimes(1);
+      expect(queuedWaiter2).toHaveBeenCalledTimes(1);
+    });
+    expect(verify).toHaveBeenCalledTimes(2);
+    expect(scheduler.deduplicatedCount).toBe(2);
+  });
 });
