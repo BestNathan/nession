@@ -5,7 +5,7 @@
   "summary": {
     "crates": 23,
     "entries": 2421,
-    "references": 1534,
+    "references": 1537,
     "unresolved": 0
   },
   "crates": [
@@ -23885,7 +23885,7 @@
     },
     {
       "file": "scripts/check-tmux-socket-selftest.sh",
-      "line": 7,
+      "line": 12,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -23894,16 +23894,7 @@
     },
     {
       "file": "scripts/check-tmux-socket-selftest.sh",
-      "line": 39,
-      "kind": "process-spawn",
-      "effect": "execute",
-      "disposition": "tooling-owned-root",
-      "reference": "probe \"rule 1a: Command::new(\\\"tmux\\\") literal\" \"outside the chokepoint\" \"$RUST_TARGET\" \\",
-      "replacement": "private mktemp/tooling root"
-    },
-    {
-      "file": "scripts/check-tmux-socket-selftest.sh",
-      "line": 41,
+      "line": 46,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -23912,7 +23903,7 @@
     },
     {
       "file": "scripts/check-tmux-socket-selftest.sh",
-      "line": 49,
+      "line": 54,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -23921,7 +23912,7 @@
     },
     {
       "file": "scripts/check-tmux-socket-selftest.sh",
-      "line": 66,
+      "line": 71,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -23930,25 +23921,7 @@
     },
     {
       "file": "scripts/check-tmux-socket-selftest.sh",
-      "line": 87,
-      "kind": "env-mutation",
-      "effect": "resolve/read",
-      "disposition": "tooling-owned-root",
-      "reference": "std::env::set_var(\"TMUX_TMPDIR\", \"/tmp/probe\");",
-      "replacement": "private mktemp/tooling root"
-    },
-    {
-      "file": "scripts/check-tmux-socket-selftest.sh",
-      "line": 110,
-      "kind": "fixed-tmp-path",
-      "effect": "resolve/read",
-      "disposition": "tooling-owned-root",
-      "reference": "tmux -S /tmp/nession-probe/tmux.sock new-session -d -s probe'",
-      "replacement": "private mktemp/tooling root"
-    },
-    {
-      "file": "scripts/check-tmux-socket-selftest.sh",
-      "line": 126,
+      "line": 85,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -23957,7 +23930,52 @@
     },
     {
       "file": "scripts/check-tmux-socket-selftest.sh",
-      "line": 130,
+      "line": 103,
+      "kind": "env-mutation",
+      "effect": "resolve/read",
+      "disposition": "tooling-owned-root",
+      "reference": "std::env::set_var(\"TMUX_TMPDIR\", \"/tmp/probe\");",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/check-tmux-socket-selftest.sh",
+      "line": 145,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "tooling-owned-root",
+      "reference": "assert_finding 'rule 1a: Command::new(\"tmux\") literal' \\",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/check-tmux-socket-selftest.sh",
+      "line": 168,
+      "kind": "fixed-tmp-path",
+      "effect": "resolve/read",
+      "disposition": "tooling-owned-root",
+      "reference": "tmux -S /tmp/nession-probe/tmux.sock new-session -d -s probe'",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/check-tmux-socket-selftest.sh",
+      "line": 184,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "tooling-owned-root",
+      "reference": "let _ = std::process::Command::new(exe).status();",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/check-tmux-socket-selftest.sh",
+      "line": 193,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "tooling-owned-root",
+      "reference": "let _ = std::process::Command::new(exe).status();",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/check-tmux-socket-selftest.sh",
+      "line": 198,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -23966,11 +23984,20 @@
     },
     {
       "file": "scripts/check-tmux-socket-selftest.sh",
-      "line": 134,
+      "line": 202,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
       "reference": "let _ = TmuxCommand::new(\"tmux\", \"/tmp/probe/tmux.sock\");",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/check-tmux-socket-selftest.sh",
+      "line": 207,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "tooling-owned-root",
+      "reference": "let _ = std::process::Command::new(\"tmux\");",
       "replacement": "private mktemp/tooling root"
     },
     {
