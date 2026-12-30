@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 23,
-    "entries": 2426,
+    "entries": 2428,
     "references": 1547,
     "unresolved": 0
   },
@@ -12593,6 +12593,11 @@
       "disposition": "web-unit"
     },
     {
+      "file": "web/src/product/terminal/reference/__tests__/unit/parser.test.ts",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
       "file": "web/src/product/terminal/reference/__tests__/unit/referenceEngine.test.ts",
       "owner": "web vitest",
       "disposition": "web-unit"
@@ -12604,6 +12609,11 @@
     },
     {
       "file": "web/src/product/terminal/reference/__tests__/unit/referencePerformance.test.ts",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
+      "file": "web/src/product/terminal/reference/__tests__/unit/wrapStitcher.test.ts",
       "owner": "web vitest",
       "disposition": "web-unit"
     },
@@ -26767,7 +26777,7 @@
     },
     {
       "file": "web/src/product/terminal/reference/__tests__/unit/referenceEngine.test.ts",
-      "line": 240,
+      "line": 291,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "pure-unit",

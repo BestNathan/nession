@@ -4,6 +4,7 @@ import type { ObservedLogicalLine } from '@/platform/terminal-runtime/emulator';
 import {
   ReferencePresentationController,
   TerminalReferenceEngine,
+  TerminalReferenceHighlightOverlay,
   TerminalReferenceHoverPopover,
   TerminalReferenceRegistry,
   TerminalReferencesPeek,
@@ -89,6 +90,10 @@ function HoverHarness({
   const ref = useRef<HTMLDivElement>(null);
   return (
     <div ref={ref} style={{ position: 'relative', width: 800, height: 600 }}>
+      <TerminalReferenceHighlightOverlay
+        presentation={presentation}
+        containerRef={ref}
+      />
       <TerminalReferenceHoverPopover
         engine={engine}
         presentation={presentation}
@@ -407,5 +412,60 @@ describe('Terminal Reference UI & multi-capability views (SC-04/05/06/08/10)', (
     expect(onOpenExternalUrl).toHaveBeenCalledWith('https://docs.example.org/page');
     fireEvent.click(screen.getByRole('button', { name: 'Copy URL' }));
     await waitFor(() => expect(onCopy).toHaveBeenCalledWith('https://docs.example.org/page'));
+  });
+
+  it('SC-05: renders multi-row pointer-events-none hover highlight immediately, persists while pinned, and clears on dismiss', () => {
+    const registry = new TerminalReferenceRegistry();
+    registry.register(urlReferenceContribution);
+    const engine = new TerminalReferenceEngine({
+      scope: makeScope(),
+      registry,
+    });
+    const presentation = new ReferencePresentationController(engine.store);
+    const line = makeLine('https://example.org/wrapped-across-two-rows');
+    engine.scanLines([line], 'live', 'visible');
+    const hit = engine.store.findHit(line, 5)!;
+
+    render(<HoverHarness engine={engine} presentation={presentation} />);
+    // Quiet resting surface: zero overlay DOM at rest.
+    expect(screen.queryByTestId('terminal-reference-highlight-overlay')).toBeNull();
+
+    act(() => {
+      presentation.scheduleHoverOpen({
+        ...hit,
+        anchorRect: { left: 10, top: 20, right: 200, bottom: 36, width: 190, height: 16 },
+        highlightRects: [
+          { left: 10, top: 20, right: 200, bottom: 36, width: 190, height: 16 },
+          { left: 10, top: 36, right: 120, bottom: 52, width: 110, height: 16 },
+        ],
+      });
+    });
+
+    const overlay = screen.getByTestId('terminal-reference-highlight-overlay');
+    expect(overlay).toHaveClass('pointer-events-none');
+    expect(overlay).toHaveAttribute('aria-hidden', 'true');
+    const segments = screen.getAllByTestId('terminal-reference-highlight-segment');
+    expect(segments).toHaveLength(2);
+    expect(segments[0]).toHaveClass('pointer-events-none');
+
+    // Pinning via openPickerFromHit retains overlay across Picker & View until Escape/dismiss.
+    act(() => {
+      presentation.openPickerFromHit(
+        {
+          ...hit,
+          anchorRect: { left: 10, top: 20, right: 200, bottom: 36, width: 190, height: 16 },
+          highlightRects: [
+            { left: 10, top: 20, right: 200, bottom: 36, width: 190, height: 16 },
+            { left: 10, top: 36, right: 120, bottom: 52, width: 110, height: 16 },
+          ],
+        },
+        'hover',
+        true,
+      );
+    });
+    expect(screen.getAllByTestId('terminal-reference-highlight-segment')).toHaveLength(2);
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByTestId('terminal-reference-highlight-overlay')).toBeNull();
   });
 });

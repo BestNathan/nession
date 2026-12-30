@@ -53,13 +53,32 @@ describe('findWorkspaceFileLinks', () => {
     });
   });
 
-  it('rejects URL schemes, timestamps, version numbers, IPs and extensionless tokens', () => {
+  it('rejects URL schemes, timestamps, version numbers, IPs and bare prose', () => {
     expect(findWorkspaceFileLinks('open https://example.com/a.py now')).toEqual([]);
     expect(findWorkspaceFileLinks('file:///tmp/a.py')).toEqual([]);
     expect(findWorkspaceFileLinks('at 12:34:56 today')).toEqual([]);
     expect(findWorkspaceFileLinks('release 1.2.3 shipped')).toEqual([]);
     expect(findWorkspaceFileLinks('connected to 10.0.2.100 now')).toEqual([]);
     expect(findWorkspaceFileLinks('run make install')).toEqual([]);
+    expect(findWorkspaceFileLinks('console.log this.store github.com v1.0.0-alpha.beta ...done')).toEqual([]);
+  });
+
+  it('delegates to canonical parser for extensionless paths, quoted spaces, and expanded boundaries', () => {
+    expect(findWorkspaceFileLinks('check /etc/hosts and ./gates/run').map((l) => l.path)).toEqual([
+      '/etc/hosts',
+      'gates/run',
+    ]);
+    expect(findWorkspaceFileLinks('open "docs/my notes.md" now')[0]).toMatchObject({
+      path: 'docs/my notes.md',
+    });
+    expect(findWorkspaceFileLinks('查看src/app.ts，确认')[0]).toMatchObject({
+      path: 'src/app.ts',
+    });
+    expect(findWorkspaceFileLinks('Makefile Dockerfile CLAUDE.md').map((l) => l.path)).toEqual([
+      'Makefile',
+      'Dockerfile',
+      'CLAUDE.md',
+    ]);
   });
 
   it('keeps parseWorkspaceFileLink as the single-match reader', () => {
