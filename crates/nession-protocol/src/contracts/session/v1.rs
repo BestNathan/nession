@@ -298,6 +298,89 @@ pub enum SessionCreateScope {
     Standalone { reason: String },
 }
 
+use crate::contracts::project::v1::{
+    LocationCheckoutMode, WorktreeCleanupPolicy, WorktreeOwnership,
+};
+
+/// Checkout mode recorded on a Session's workspace binding (#5787).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionCheckoutMode {
+    #[default]
+    Direct,
+    Worktree,
+}
+
+impl From<LocationCheckoutMode> for SessionCheckoutMode {
+    fn from(mode: LocationCheckoutMode) -> Self {
+        match mode {
+            LocationCheckoutMode::Direct => Self::Direct,
+            LocationCheckoutMode::Worktree => Self::Worktree,
+        }
+    }
+}
+
+/// Checkout intent supplied when creating a Project-scoped Session (#5787).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SessionCheckoutIntent {
+    /// Launch directly in the Location's root directory.
+    Direct,
+    /// Create a fresh Nession-managed Git worktree before starting the Session.
+    NewWorktree {
+        branch: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base_ref: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slug: Option<String>,
+        #[serde(default)]
+        cleanup_policy: WorktreeCleanupPolicy,
+    },
+    /// Attach this Session (`1:N`) to an existing Git worktree matching `common_dir`.
+    AttachWorktree { worktree_path: String },
+}
+
+/// Worktree metadata recorded inside a [`SessionWorkspaceBinding`] (#5787).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionWorktreeBinding {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_sha: Option<String>,
+    pub ownership: WorktreeOwnership,
+    #[serde(default)]
+    pub cleanup_policy: WorktreeCleanupPolicy,
+}
+
+/// Incarnation-fenced Session workspace binding (#5787).
+///
+/// Upgrades `session_project_bindings` so Nession remembers the exact
+/// `location_id`, `checkout_mode`, and optional worktree. For `Managed`
+/// Locations, `effective_working_dir` is ALWAYS `None` (host cache path stays
+/// Agent-internal).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionWorkspaceBinding {
+    pub project_id: String,
+    pub location_id: String,
+    pub checkout_mode: SessionCheckoutMode,
+    /// Host path for `Existing` Locations; strictly `None` for `Managed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_working_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<SessionWorktreeBinding>,
+}
+
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -367,6 +450,12 @@ pub struct ClientSessionCreatePayload {
     /// and it grants no access to the parent Session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<SessionRef>,
+    /// Optional unified Project Location (`loc-<uuid>`) to bind (#5787).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location_id: Option<String>,
+    /// Optional checkout intent (`direct | new_worktree | attach_worktree`) (#5787).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkout: Option<SessionCheckoutIntent>,
 }
 
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
@@ -439,6 +528,13 @@ pub struct ClientSessionCreateResponsePayload {
     /// parent omitted here is an explicit partial failure, not success.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<SessionRef>,
+    /// The resolved unified Project Location (`loc-<uuid>`) bound by this create (#5787).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location_id: Option<String>,
+    /// The committed incarnation-fenced workspace binding (#5787).
+    /// For `Managed` Locations, `effective_working_dir` is always `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_binding: Option<SessionWorkspaceBinding>,
 }
 
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
@@ -1886,6 +1982,10 @@ pub struct WebSessionInfo {
     /// launched by a Worker (#5770).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker_provenance: Option<crate::contracts::worker::v1::SessionWorkerProvenance>,
+    /// Optional incarnation-fenced workspace binding (`loc-<uuid>`, checkout mode,
+    /// optional worktree) (#5787). `effective_working_dir` is always `None` for Managed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_binding: Option<SessionWorkspaceBinding>,
     pub last_activity: String,
 }
 

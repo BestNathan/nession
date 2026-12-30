@@ -1,8 +1,8 @@
 //! Server Session creation with mandatory Project context and retry identity.
 
 use super::v1::{
-    ClientManagedCreate, ClientSessionCreatePayload, EnvSelectionMode, SessionCreateScope,
-    SessionInitialMetadata, SessionRef,
+    ClientManagedCreate, ClientSessionCreatePayload, EnvSelectionMode, SessionCheckoutIntent,
+    SessionCreateScope, SessionInitialMetadata, SessionRef,
 };
 use crate::contracts::{env::v1::EnvFileRef, sandbox::v1::SandboxPolicy};
 use serde::{Deserialize, Serialize};
@@ -37,6 +37,10 @@ pub struct ScopedSessionCreate {
     initial_metadata: Option<SessionInitialMetadata>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     parent: Option<SessionRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    location_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    checkout: Option<SessionCheckoutIntent>,
 }
 
 impl TryFrom<ClientSessionCreatePayload> for ScopedSessionCreate {
@@ -59,6 +63,8 @@ impl TryFrom<ClientSessionCreatePayload> for ScopedSessionCreate {
             managed: request.managed,
             initial_metadata: request.initial_metadata,
             parent: request.parent,
+            location_id: request.location_id,
+            checkout: request.checkout,
         })
     }
 }

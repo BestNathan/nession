@@ -221,4 +221,66 @@ describe('relayServerHandle', () => {
     unsubOutput();
     unsubResize();
   });
+
+  it('retireRelay waits on a live same-generation socket and releases when the leg is gone (#5806)', async () => {
+    vi.stubGlobal('WebSocket', MockWebSocket);
+    const service = new WebSocketService('ws://server/ws', [terminalServerApi]);
+    const handle = relayServerHandle(service, terminalServerApi);
+    const connected = service.connect();
+    const socket = MockWebSocket.instances[0];
+    socket.open();
+    await connected;
+
+    const begin = handle.beginRelayTracked?.('agent:work');
+    expect(begin).not.toBeNull();
+
+    // Live same-generation socket: must wait for matching relay.end reply (#4991).
+    let settled = false;
+    const liveRetire = handle.retireRelay!('agent:work', begin!).then((res) => {
+      settled = true;
+      return res;
+    });
+    const endFrame = frames(socket).find((m) => m.msg_type === 'server.session.relay.end');
+    expect(endFrame).toBeDefined();
+    expect(settled).toBe(false);
+    socket.message(JSON.stringify({
+      msg_type: 'server.session.relay.end',
+      id: endFrame!.id,
+      timestamp: Date.now(),
+      payload: { session_id: 'agent:work', relay_request_id: begin!.id },
+    }));
+    expect(await liveRetire).toBe(true);
+
+    // Generation mismatch: old leg is already gone, returns true without sending.
+    const sentBefore = frames(socket).length;
+    expect(await handle.retireRelay!('agent:work', { ...begin!, physicalGeneration: begin!.physicalGeneration + 99 })).toBe(true);
+    expect(frames(socket)).toHaveLength(sentBefore);
+
+    // Socket disconnects mid-retirement: error is treated as leg gone -> returns true.
+    const midRetire = handle.retireRelay!('agent:work', begin!);
+    socket.serverClose();
+    expect(await midRetire).toBe(true);
+
+    // Already disconnected socket: returns true immediately.
+    expect(await handle.retireRelay!('agent:work', begin!)).toBe(true);
+
+    // Stale/disposed handle: returns true for retireRelay and no-ops reconnectNow.
+    service.dispose();
+    expect(await handle.retireRelay!('agent:work', begin!)).toBe(true);
+    await expect(handle.reconnectNow?.()).resolves.toBeUndefined();
+  });
+
+  it('reconnectNow delegates to the live WebSocketService (#5806)', async () => {
+    vi.stubGlobal('WebSocket', MockWebSocket);
+    const service = new WebSocketService('ws://server/ws', [terminalServerApi]);
+    const handle = relayServerHandle(service, terminalServerApi);
+    const spy = vi.spyOn(service, 'reconnectNow');
+    const promise = handle.reconnectNow!();
+    expect(spy).toHaveBeenCalledOnce();
+    const socket = MockWebSocket.instances[0];
+    socket.open();
+    await promise;
+    expect(handle.isReady()).toBe(true);
+    service.dispose();
+  });
 });

@@ -87,6 +87,8 @@ pub enum SessionStatus {
 pub struct SessionProjectMembership {
     pub project_id: String,
     pub revision: u64,
+    pub workspace_binding:
+        Option<nession_protocol::contracts::session::v1::SessionWorkspaceBinding>,
 }
 
 fn project_membership_for_binding(
@@ -99,9 +101,11 @@ fn project_membership_for_binding(
     } else {
         session.instance_id.as_deref() == Some(binding.incarnation_id.as_str())
     };
+    let workspace_binding = binding.workspace_binding();
     matches_incarnation.then_some(SessionProjectMembership {
         project_id: binding.project_id,
         revision: binding.revision,
+        workspace_binding,
     })
 }
 
@@ -1974,6 +1978,10 @@ mod tests {
                 agent_created_at: now,
                 revision: 1,
                 updated_at: now,
+                location_id: None,
+                checkout_mode: None,
+                effective_working_dir: None,
+                worktree: None,
             })
             .await
             .expect("seed the previous incarnation's Project binding");

@@ -220,7 +220,7 @@ test.describe('Project Existing-location Session creation', () => {
     // Both the form guidance and the location empty state use this phrase.
     // Assert the precise actionable empty state rather than an ambiguous match.
     await expect(dialog.getByText(
-      'No Existing Location. Add an Agent directory in Project settings.',
+      'No Location configured. Add an Existing or Managed Location in Project settings.',
       { exact: true },
     )).toBeVisible();
     await expect(dialog.getByTestId('project-location-trigger')).toHaveCount(0);

@@ -367,14 +367,8 @@ async fn timer_sc02_two_agents_multi_location_and_capability_fail_closed() -> an
         description: None,
         source: None,
         locations: vec![
-            ProjectLocation {
-                agent_id: "agent-a".into(),
-                path: "/repo-a".into(),
-            },
-            ProjectLocation {
-                agent_id: "agent-b".into(),
-                path: "/repo-b".into(),
-            },
+            ProjectLocation::from_legacy("proj-multi", "agent-a", "/repo-a", false, 1, 1),
+            ProjectLocation::from_legacy("proj-multi", "agent-b", "/repo-b", false, 1, 1),
         ],
         session_defaults: None,
         image_digest: None,
@@ -390,6 +384,10 @@ async fn timer_sc02_two_agents_multi_location_and_capability_fail_closed() -> an
         agent_created_at: 1,
         revision: 1,
         updated_at: 1,
+        location_id: None,
+        checkout_mode: None,
+        effective_working_dir: None,
+        worktree: None,
     })
     .await?;
 

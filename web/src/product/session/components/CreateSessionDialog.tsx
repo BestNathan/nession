@@ -28,7 +28,11 @@ import {
   type CreateEnvSelectionMode,
 } from '@/product/session/model/envSelection';
 import type { Project, ProjectLocation } from '@/product/project/types';
-import { ProjectLocationDetails } from './CreateSessionParts';
+import { locationAgentId } from '@/product/project/model/locationHelpers';
+import {
+  ProjectCheckoutModeSection,
+  ProjectLocationDetails,
+} from './CreateSessionParts';
 import { CreateSessionManagedFields, CreateSessionRuntimeChoice } from './CreateSessionManagedFields';
 import { CreateSessionReview } from './CreateSessionReview';
 
@@ -72,7 +76,7 @@ function AgentSelect({
   const displayText = selectedAgent ? agentDisplayName(selectedAgent) : 'Select an agent';
 
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex flex-col gap-[var(--nession-shell-space-2)]">
       <Label htmlFor="agent">Agent</Label>
       <Select value={value} onValueChange={(v) => v && onChange(v)} disabled={disabled}>
         <SelectTrigger id="agent" className="w-full">
@@ -121,16 +125,16 @@ function ProjectLocationSelect({
   disabled: boolean;
 }) {
   const selectedAgent = selectedLocation
-    ? agents.find((agent) => agent.agent_id === selectedLocation.agent_id)
+    ? agents.find((agent) => agent.agent_id === locationAgentId(selectedLocation))
     : undefined;
   const unavailable = selectedLocation !== null && selectedAgent?.status !== 'online';
 
   return (
-    <div className="flex flex-col gap-2">
-      <Label htmlFor="project-location">Existing Location</Label>
+    <div className="flex flex-col gap-[var(--nession-shell-space-2)]">
+      <Label htmlFor="project-location">Location</Label>
       {locations.length === 0 ? (
         <p className={cn('text-muted-foreground', chromeSansRole('secondary'))}>
-          No Existing Location. Add an Agent directory in Project settings.
+          No Location configured. Add an Existing or Managed Location in Project settings.
         </p>
       ) : (
         <Select
@@ -143,7 +147,7 @@ function ProjectLocationSelect({
           <SelectTrigger
             id="project-location"
             size="content"
-            className="min-h-10 w-full py-2 [&>span]:min-w-0"
+            className="min-h-[length:var(--nession-control-md)] w-full py-[var(--nession-shell-space-2)] [&>span]:min-w-0"
             data-testid="project-location-trigger"
           >
             {selectedLocation ? (
@@ -154,10 +158,12 @@ function ProjectLocationSelect({
           </SelectTrigger>
           <SelectContent width="content">
             {locations.map((location, index) => {
-              const agent = agents.find((candidate) => candidate.agent_id === location.agent_id);
+              const agent = agents.find(
+                (candidate) => candidate.agent_id === locationAgentId(location),
+              );
               return (
                 <SelectItem
-                  key={`${location.agent_id}:${location.path}`}
+                  key={location.location_id}
                   value={String(index)}
                   anatomy="resource"
                 >
@@ -196,7 +202,7 @@ function SessionFields({
 }) {
   return (
     <>
-      <div className="flex flex-col gap-2">
+      <div className="flex flex-col gap-[var(--nession-shell-space-2)]">
         <Label htmlFor="name">Session Name</Label>
         <Input
           ref={nameInputRef}
@@ -217,7 +223,7 @@ function SessionFields({
 /** The ordinary non-Project create keeps its optional ENV selection (#3649). */
 function OptionalEnvField({ form }: { form: CreateSessionForm }) {
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex flex-col gap-[var(--nession-shell-space-2)]">
       <Label>Env Files (optional)</Label>
       <EnvFileMultiSelect
         files={form.envFiles}
@@ -225,8 +231,6 @@ function OptionalEnvField({ form }: { form: CreateSessionForm }) {
         onChange={form.setSelectedEnv}
         disabled={form.loading}
         emptyLabel="No env files — create one in Env Files"
-        /* The roomy dialog can show more than the old 160px nested list. */
-        listClassName="h-56"
       />
     </div>
   );
@@ -251,7 +255,7 @@ function EnvModeChoice({
     <label
       data-testid={`env-mode-${value}`}
       className={cn(
-        'flex cursor-pointer items-start gap-3 rounded-[var(--nession-radius-surface)] border px-3 py-2 transition-colors',
+        'flex cursor-pointer items-start gap-[var(--nession-shell-space-3)] rounded-[var(--nession-radius-surface)] border px-[var(--nession-shell-space-3)] py-[var(--nession-shell-space-2)] transition-colors',
         selected ? 'border-primary bg-primary/10' : 'border-input',
         disabled && 'cursor-not-allowed opacity-60',
       )}
@@ -263,9 +267,9 @@ function EnvModeChoice({
         checked={selected}
         disabled={disabled}
         onChange={() => onSelect(value)}
-        className="mt-0.5 size-4 accent-primary"
+        className="mt-[var(--nession-rhythm-field-stack)] size-[var(--nession-shell-space-4)] accent-primary"
       />
-      <span className="flex min-w-0 flex-col gap-0.5">
+      <span className="flex min-w-0 flex-col gap-[var(--nession-rhythm-field-stack)]">
         <span className={chromeSansRole('primary')}>{title}</span>
         <span className={cn('text-muted-foreground', chromeSansRole('caption'))}>
           {description}
@@ -281,9 +285,9 @@ function EffectiveEnvPreview({ form }: { form: CreateSessionForm }) {
   return (
     <div
       data-testid="env-effective-preview"
-      className="flex flex-col gap-1 rounded-[var(--nession-radius-surface)] border px-3 py-2"
+      className="flex flex-col gap-[var(--nession-shell-space-1)] rounded-[var(--nession-radius-surface)] border px-[var(--nession-shell-space-3)] py-[var(--nession-shell-space-2)]"
     >
-      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+      <div className="flex flex-wrap items-baseline gap-x-[var(--nession-shell-space-2)] gap-y-[var(--nession-rhythm-field-stack)]">
         <span className={chromeSansRole('secondary')}>Effective Session environment</span>
         <span
           data-testid="env-effective-origin"
@@ -300,14 +304,14 @@ function EffectiveEnvPreview({ form }: { form: CreateSessionForm }) {
           No ENV files will be bound.
         </p>
       ) : (
-        <ol data-testid="env-effective-list" className="flex flex-col gap-0.5">
+        <ol data-testid="env-effective-list" className="flex flex-col gap-[var(--nession-rhythm-field-stack)]">
           {effectiveEnv.refs.map((ref, index) => (
             <li
               key={`${refKey(ref)}-${index}`}
               data-testid={`env-effective-item-${index}`}
-              className={cn('flex min-w-0 items-baseline gap-1.5', chromeSansRole('metadata'))}
+              className={cn('flex min-w-0 items-baseline gap-[var(--nession-rhythm-fact-stack)]', chromeSansRole('metadata'))}
             >
-              <span className="w-4 shrink-0 text-muted-foreground">{index + 1}.</span>
+              <span className="w-[var(--nession-shell-space-4)] shrink-0 text-muted-foreground">{index + 1}.</span>
               <span className="min-w-0 break-words">{ref.name}</span>
               {unavailableEnv.some((candidate) => refKey(candidate) === refKey(ref)) ? (
                 <span
@@ -334,12 +338,12 @@ function EffectiveEnvPreview({ form }: { form: CreateSessionForm }) {
  */
 function ProjectEnvField({ form }: { form: CreateSessionForm }) {
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex flex-col gap-[var(--nession-shell-space-2)]">
       <Label>Environment</Label>
       <div
         role="radiogroup"
         aria-label="Session environment selection"
-        className="flex flex-col gap-2"
+        className="flex flex-col gap-[var(--nession-shell-space-2)]"
       >
         {ENV_MODE_OPTIONS.map((option) => (
           <EnvModeChoice
@@ -361,7 +365,6 @@ function ProjectEnvField({ form }: { form: CreateSessionForm }) {
           onChange={form.setSelectedEnv}
           disabled={form.loading}
           emptyLabel="No env files — create one in Env Files"
-          listClassName="h-56"
           reorderable
           catalogReady={form.envCatalogState === 'ready'}
         />
@@ -449,21 +452,40 @@ export function CreateSessionDialog({
           </DialogTitle>
         </DialogHeader>
         <form onSubmit={form.handleSubmit} className="flex min-h-0 flex-1 flex-col">
-          <DialogBody className="flex flex-col gap-4">
+          <DialogBody className="flex flex-col gap-[var(--nession-shell-space-4)]">
             {form.reviewing ? (
               <CreateSessionReview form={form} />
             ) : (
               <>
                 {project ? <CreateSessionRuntimeChoice form={form} /> : null}
                 {project && form.runtimeMode === 'native' ? (
-                  <ProjectLocationSelect
-                    locations={form.locations}
-                    agents={agents}
-                    selectedLocation={form.selectedLocation}
-                    locationIndex={form.locationIndex}
-                    onIndexChange={form.setLocationIndex}
-                    disabled={form.loading}
-                  />
+                  <>
+                    <ProjectLocationSelect
+                      locations={form.locations}
+                      agents={agents}
+                      selectedLocation={form.selectedLocation}
+                      locationIndex={form.locationIndex}
+                      onIndexChange={form.setLocationIndex}
+                      disabled={form.loading}
+                    />
+                    {form.selectedLocation ? (
+                      <ProjectCheckoutModeSection
+                        location={form.selectedLocation}
+                        checkoutMode={form.checkoutMode}
+                        onCheckoutModeChange={form.setCheckoutMode}
+                        worktreeBranch={form.worktreeBranch}
+                        onWorktreeBranchChange={form.setWorktreeBranch}
+                        worktreeBaseRef={form.worktreeBaseRef}
+                        onWorktreeBaseRefChange={form.setWorktreeBaseRef}
+                        worktreeSlug={form.worktreeSlug}
+                        onWorktreeSlugChange={form.setWorktreeSlug}
+                        attachWorktreePath={form.attachWorktreePath}
+                        onAttachWorktreePathChange={form.setAttachWorktreePath}
+                        availableWorktrees={form.availableWorktrees}
+                        disabled={form.loading}
+                      />
+                    ) : null}
+                  </>
                 ) : null}
                 {project && form.runtimeMode === 'managed' ? (
                   <CreateSessionManagedFields form={form} />

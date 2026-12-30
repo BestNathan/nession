@@ -17,10 +17,14 @@ async fn seed_project(h: &ConnectionHandler, project_id: &str) {
         name: "Fixtures".to_string(),
         description: None,
         source: None,
-        locations: vec![ProjectLocation {
-            agent_id: "a1".to_string(),
-            path: "/srv/project".to_string(),
-        }],
+        locations: vec![ProjectLocation::from_legacy(
+            project_id,
+            "a1",
+            "/srv/project",
+            true,
+            1,
+            1,
+        )],
         session_defaults: None,
         image_digest: None,
         created_at: 1,

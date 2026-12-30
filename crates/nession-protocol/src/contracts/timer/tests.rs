@@ -150,6 +150,8 @@ fn placement_policy_validates_all_p0_variants() {
     assert!(
         validate_placement_policy(&TimerPlacementPolicy::ProjectLocationAffinity {
             project_id: "project-1".into(),
+            location_id: None,
+            checkout_mode: None,
             agent_id: Some("agent-a".into()),
             path: Some("/repo".into()),
         })
@@ -360,6 +362,8 @@ fn session_executor_v1_config_and_provider_capability_matrix() {
         target_instance_id: None,
         expected_conversation_id: None,
         project_id: Some("proj-alpha".into()),
+        location_id: None,
+        checkout_mode: None,
         workspace_template: Some("default".into()),
         provider_id: Some("claude-code".into()),
         model: Some("sonnet-4".into()),

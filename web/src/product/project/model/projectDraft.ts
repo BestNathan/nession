@@ -62,9 +62,14 @@ export function draftOf(project: Project): ProjectDraft {
     name: project.name,
     description: project.description ?? undefined,
     source: project.source ?? undefined,
-    locations: project.locations.map((location) => ({
-      ...newProjectLocation(location.agent_id, location.path),
-    })),
+    locations: project.locations
+      .filter((location) => location.kind.type === 'existing')
+      .map((location) =>
+        newProjectLocation(
+          location.kind.agent_id,
+          location.kind.type === 'existing' ? location.kind.path : '',
+        ),
+      ),
     envProfileIds: project.session_defaults?.env_profile_ids ?? [],
     image_digest: project.image_digest ?? undefined,
   };
@@ -87,8 +92,9 @@ export function hasSource(draft: ProjectDraft): boolean {
   return Boolean(draft.source?.repository_url.trim());
 }
 
-/** The whole replacement the update unit requires. */
+/** The whole replacement the update unit requires (preserving Managed Locations). */
 export function updatePayload(project: Project, draft: ProjectDraft): ProjectUpdatePayload {
+  const managed = project.locations.filter((location) => location.kind.type === 'managed');
   return {
     project_id: project.project_id,
     name: draft.name.trim(),
@@ -99,7 +105,16 @@ export function updatePayload(project: Project, draft: ProjectDraft): ProjectUpd
           ref: draft.source?.ref.trim() ?? '',
         }
       : null,
-    locations: normalizedLocations(draft),
+    locations: [
+      ...normalizedLocations(draft),
+      ...managed.map((loc) => ({
+        location_id: loc.location_id,
+        name: loc.name,
+        is_default: loc.is_default,
+        kind: loc.kind,
+        checkout_policy: loc.checkout_policy,
+      })),
+    ],
     session_defaults: sessionDefaultsOf(project, draft),
     image_digest: draft.image_digest?.trim() || null,
   };

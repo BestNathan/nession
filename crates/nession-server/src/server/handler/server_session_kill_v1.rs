@@ -275,6 +275,85 @@ impl ConnectionHandler {
                             );
                         }
                     }
+
+                    // #5787 SC-06: 4-gate safe worktree auto-cleanup on kill for
+                    // `nession_managed` worktrees with `remove_if_clean_on_kill`.
+                    if let Ok(Some(binding)) = self.db.get_session_project_binding(session_id).await
+                    {
+                        if let (Some(loc_id), Some(wt)) =
+                            (binding.location_id.as_deref(), binding.worktree.as_ref())
+                        {
+                            if wt.ownership
+                                == nession_protocol::contracts::project::v1::WorktreeOwnership::NessionManaged
+                                && wt.cleanup_policy
+                                    == nession_protocol::contracts::project::v1::WorktreeCleanupPolicy::RemoveIfCleanOnKill
+                            {
+                                if let Ok(Some(location)) = self
+                                    .db
+                                    .get_project_location(&binding.project_id, loc_id)
+                                    .await
+                                {
+                                    if let nession_protocol::contracts::project::v1::LocationKind::Existing {
+                                        agent_id: loc_agent,
+                                        path: loc_path,
+                                    } = &location.kind
+                                    {
+                                        let active_siblings =
+                                            super::project_location::active_worktree_session_count(
+                                                self,
+                                                loc_id,
+                                                &wt.path,
+                                                Some(session_id),
+                                            )
+                                            .await
+                                            .unwrap_or(1);
+                                        if active_siblings == 0 {
+                                            let req = nession_protocol::contracts::project::v1::AgentLocationWorktreeRemovePayload {
+                                                request_id: uuid::Uuid::new_v4().to_string(),
+                                                location_id: loc_id.to_string(),
+                                                location_path: loc_path.clone(),
+                                                worktree_path: wt.path.clone(),
+                                                ownership: wt.ownership,
+                                                checkout_policy: location.checkout_policy.clone(),
+                                                active_sibling_session_count: 0,
+                                                rollback_empty_create: false,
+                                                rollback_branch: None,
+                                                base_sha: wt.base_sha.clone(),
+                                            };
+                                            match self
+                                                .agent_command_with_timeout(
+                                                    loc_agent,
+                                                    "agent.location.worktree.remove",
+                                                    serde_json::to_value(&req).unwrap_or(json!({})),
+                                                    super::project_location::LOCATION_COMMAND_TIMEOUT,
+                                                )
+                                                .await
+                                            {
+                                                Ok(resp) => {
+                                                    tracing::info!(
+                                                        session_id,
+                                                        location_id = loc_id,
+                                                        worktree = %wt.path,
+                                                        status = ?resp.get("status"),
+                                                        reason = ?resp.get("reason"),
+                                                        "Post-kill 4-gate managed worktree cleanup completed"
+                                                    );
+                                                }
+                                                Err(err) => {
+                                                    tracing::warn!(
+                                                        session_id,
+                                                        location_id = loc_id,
+                                                        worktree = %wt.path,
+                                                        "Post-kill managed worktree cleanup skipped: {err}"
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 Ok(session_kill_reply(

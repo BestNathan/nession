@@ -120,6 +120,8 @@ pub(super) fn refusal(error: &str) -> ClientSessionCreateResponsePayload {
         instance_id: None,
         metadata: None,
         parent: None,
+        location_id: None,
+        workspace_binding: None,
     }
 }
 
@@ -277,7 +279,7 @@ impl ConnectionHandler {
             scope,
             agent_id,
             name,
-            working_dir,
+            mut working_dir,
             env_files: env_refs,
             env_selection_mode: _,
             sandbox,
@@ -285,6 +287,8 @@ impl ConnectionHandler {
             managed,
             initial_metadata,
             parent,
+            location_id: requested_location_id,
+            checkout: requested_checkout,
         } = payload;
 
         if agent_id.is_empty() || name.is_empty() {
@@ -470,6 +474,15 @@ impl ConnectionHandler {
         // Location the Project actually declares, so a client cannot attach an
         // arbitrary Agent/path pair by asserting a Project id. The Project may
         // be edited or deleted later without mutating this Session.
+        let mut resolved_location_id: Option<String> = None;
+        let mut resolved_workspace_binding: Option<
+            nession_protocol::contracts::session::v1::SessionWorkspaceBinding,
+        > = None;
+        let mut location_warnings: Vec<String> = Vec::new();
+        let mut rollback_worktree: Option<(
+            String,
+            nession_protocol::contracts::project::v1::AgentLocationWorktreeRemovePayload,
+        )> = None;
         let mut resolved_sandbox_policy: Option<(
             nession_protocol::contracts::sandbox::v1::SandboxPolicy,
             Option<String>,
@@ -567,32 +580,70 @@ impl ConnectionHandler {
                     }
                 }
             }
-            // A Managed Session uses the Project Source image and an
-            // Agent-owned workspace, so it names no Existing Location.
-            if managed.is_none() {
-                let Some(working_dir) = working_dir.as_deref() else {
+            // #5787: Unified ProjectLocation resolution (`location_id` -> legacy
+            // `(agent_id, working_dir)` -> Project `is_default` -> single match).
+            let selected_location = if let Some(loc_id) = requested_location_id.as_deref() {
+                let Some(loc) = project
+                    .locations
+                    .iter()
+                    .find(|l| l.location_id == loc_id && l.agent_id() == agent_id)
+                else {
                     return Ok(session_create_reply(
                         &msg.id,
                         context_refusal(
-                            SessionCreateContextError::ProjectContextRequired,
-                            "A Project Session requires an Existing Location directory",
+                            SessionCreateContextError::ProjectContextConflict,
+                            &format!(
+                                "Location '{loc_id}' does not belong to Project '{project_id}' on Agent '{agent_id}'"
+                            ),
                         ),
                     ));
                 };
-                if !project
+                Some(loc.clone())
+            } else if managed.is_some() {
+                project
                     .locations
                     .iter()
-                    .any(|location| location.agent_id == agent_id && location.path == working_dir)
-                {
+                    .find(|l| l.is_managed() && l.agent_id() == agent_id)
+                    .cloned()
+            } else if let Some(wd) = working_dir.as_deref() {
+                project
+                    .locations
+                    .iter()
+                    .find(|l| l.agent_id() == agent_id && l.existing_path() == Some(wd))
+                    .cloned()
+            } else {
+                let candidates: Vec<_> = project
+                    .locations
+                    .iter()
+                    .filter(|l| l.agent_id() == agent_id)
+                    .collect();
+                match candidates.as_slice() {
+                    [only] => Some((*only).clone()),
+                    many if !many.is_empty() => {
+                        many.iter().find(|l| l.is_default).map(|l| (*l).clone())
+                    }
+                    _ => None,
+                }
+            };
+
+            if managed.is_none() {
+                let Some(loc) = selected_location.as_ref() else {
+                    if requested_location_id.is_none() && working_dir.is_none() {
+                        return Ok(session_create_reply(
+                            &msg.id,
+                            context_refusal(
+                                SessionCreateContextError::ProjectContextRequired,
+                                "A Project Session requires a location_id or default Existing Location on this Agent",
+                            ),
+                        ));
+                    }
+                    let wd = working_dir.as_deref().unwrap_or_default();
                     if scope.is_some() {
                         let mut correction = context_refusal(
                             SessionCreateContextError::ProjectContextConflict,
                             "Select a declared Existing Location of the chosen Project and retry",
                         );
-                        match self
-                            .directory_project_candidates(agent_id, Some(working_dir))
-                            .await
-                        {
+                        match self.directory_project_candidates(agent_id, Some(wd)).await {
                             Ok(candidates) => correction.candidate_project_ids = candidates,
                             Err(error) => {
                                 correction.error =
@@ -604,10 +655,255 @@ impl ConnectionHandler {
                     return Ok(session_create_reply(
                         &msg.id,
                         refusal(&format!(
-                            "Agent '{agent_id}' and directory '{working_dir}' are not an Existing Location of Project '{project_id}'"
+                            "Agent '{agent_id}' and directory '{wd}' are not an Existing Location of Project '{project_id}'"
                         )),
                     ));
+                };
+
+                use nession_protocol::contracts::project::v1::{
+                    AgentLocationObservePayload, AgentLocationWorktreeCreatePayload,
+                    AgentLocationWorktreeRemovePayload, LocationKind, ProjectLocationObservation,
+                    RootProtection, WorktreeOwnership,
+                };
+                use nession_protocol::contracts::session::v1::{
+                    SessionCheckoutIntent, SessionCheckoutMode, SessionWorkspaceBinding,
+                    SessionWorktreeBinding,
+                };
+
+                resolved_location_id = Some(loc.location_id.clone());
+                match &loc.kind {
+                    LocationKind::Managed { .. } => {
+                        if matches!(
+                            requested_checkout,
+                            Some(SessionCheckoutIntent::NewWorktree { .. })
+                                | Some(SessionCheckoutIntent::AttachWorktree { .. })
+                        ) {
+                            return Ok(session_create_reply(
+                                &msg.id,
+                                refusal("Git worktrees are not supported on Managed Locations"),
+                            ));
+                        }
+                        // Never expose a Managed Location's host cache path.
+                        working_dir = None;
+                        resolved_workspace_binding = Some(SessionWorkspaceBinding {
+                            project_id: project_id.to_string(),
+                            location_id: loc.location_id.clone(),
+                            checkout_mode: SessionCheckoutMode::Direct,
+                            effective_working_dir: None,
+                            worktree: None,
+                        });
+                    }
+                    LocationKind::Existing { path: loc_path, .. } => {
+                        let effective_intent = requested_checkout
+                            .clone()
+                            .unwrap_or(SessionCheckoutIntent::Direct);
+                        match effective_intent {
+                            SessionCheckoutIntent::Direct => {
+                                match loc.checkout_policy.root_protection {
+                                    RootProtection::None => {}
+                                    RootProtection::Warn => {
+                                        location_warnings.push(format!(
+                                            "Session launched directly in protected root `{loc_path}` (root_protection=warn); prefer a Git worktree."
+                                        ));
+                                    }
+                                    RootProtection::ForbidDirect => {
+                                        return Ok(session_create_reply(
+                                            &msg.id,
+                                            refusal(&format!(
+                                                "Direct root checkout refused for Location `{}` (root_protection=forbid_direct). Choose new_worktree or attach_worktree.",
+                                                loc.name
+                                            )),
+                                        ));
+                                    }
+                                }
+                                working_dir = Some(loc_path.clone());
+                                resolved_workspace_binding = Some(SessionWorkspaceBinding {
+                                    project_id: project_id.to_string(),
+                                    location_id: loc.location_id.clone(),
+                                    checkout_mode: SessionCheckoutMode::Direct,
+                                    effective_working_dir: Some(loc_path.clone()),
+                                    worktree: None,
+                                });
+                            }
+                            SessionCheckoutIntent::NewWorktree {
+                                branch,
+                                base_ref,
+                                slug,
+                                cleanup_policy,
+                            } => {
+                                let wt_req = AgentLocationWorktreeCreatePayload {
+                                    request_id: uuid::Uuid::new_v4().to_string(),
+                                    location_id: loc.location_id.clone(),
+                                    location_path: loc_path.clone(),
+                                    branch: branch.clone(),
+                                    base_ref: base_ref.clone(),
+                                    slug,
+                                    checkout_policy: loc.checkout_policy.clone(),
+                                };
+                                let wt_resp = match self
+                                    .agent_command_with_timeout(
+                                        agent_id,
+                                        "agent.location.worktree.create",
+                                        serde_json::to_value(&wt_req).unwrap_or(json!({})),
+                                        super::project_location::LOCATION_COMMAND_TIMEOUT,
+                                    )
+                                    .await
+                                {
+                                    Ok(r)
+                                        if r.get("success")
+                                            .and_then(serde_json::Value::as_bool)
+                                            == Some(true) =>
+                                    {
+                                        r
+                                    }
+                                    Ok(r) => {
+                                        let err = r
+                                            .get("error")
+                                            .and_then(|v| v.as_str())
+                                            .unwrap_or("Failed to create Git worktree");
+                                        return Ok(session_create_reply(&msg.id, refusal(err)));
+                                    }
+                                    Err(err) => {
+                                        return Ok(session_create_reply(
+                                            &msg.id,
+                                            refusal(&format!("Worktree creation failed: {err}")),
+                                        ));
+                                    }
+                                };
+                                let wt_path = wt_resp
+                                    .pointer("/worktree/path")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or_default()
+                                    .to_string();
+                                let created_base_ref = wt_resp
+                                    .get("base_ref")
+                                    .and_then(|v| v.as_str())
+                                    .map(str::to_owned);
+                                let created_base_sha = wt_resp
+                                    .get("base_sha")
+                                    .and_then(|v| v.as_str())
+                                    .map(str::to_owned);
+                                rollback_worktree = Some((
+                                    agent_id.to_string(),
+                                    AgentLocationWorktreeRemovePayload {
+                                        request_id: uuid::Uuid::new_v4().to_string(),
+                                        location_id: loc.location_id.clone(),
+                                        location_path: loc_path.clone(),
+                                        worktree_path: wt_path.clone(),
+                                        ownership: WorktreeOwnership::NessionManaged,
+                                        checkout_policy: loc.checkout_policy.clone(),
+                                        active_sibling_session_count: 0,
+                                        rollback_empty_create: true,
+                                        rollback_branch: Some(branch.clone()),
+                                        base_sha: created_base_sha.clone(),
+                                    },
+                                ));
+                                working_dir = Some(wt_path.clone());
+                                resolved_workspace_binding = Some(SessionWorkspaceBinding {
+                                    project_id: project_id.to_string(),
+                                    location_id: loc.location_id.clone(),
+                                    checkout_mode: SessionCheckoutMode::Worktree,
+                                    effective_working_dir: Some(wt_path.clone()),
+                                    worktree: Some(SessionWorktreeBinding {
+                                        path: wt_path,
+                                        branch: Some(branch),
+                                        base_ref: created_base_ref,
+                                        base_sha: created_base_sha,
+                                        ownership: WorktreeOwnership::NessionManaged,
+                                        cleanup_policy,
+                                    }),
+                                });
+                            }
+                            SessionCheckoutIntent::AttachWorktree { worktree_path } => {
+                                let obs_req = AgentLocationObservePayload {
+                                    request_id: uuid::Uuid::new_v4().to_string(),
+                                    location_id: loc.location_id.clone(),
+                                    kind: loc.kind.clone(),
+                                    checkout_policy: loc.checkout_policy.clone(),
+                                };
+                                let obs_resp = match self
+                                    .agent_command_with_timeout(
+                                        agent_id,
+                                        "agent.location.observe",
+                                        serde_json::to_value(&obs_req).unwrap_or(json!({})),
+                                        super::project_location::LOCATION_COMMAND_TIMEOUT,
+                                    )
+                                    .await
+                                {
+                                    Ok(r) => r,
+                                    Err(err) => {
+                                        return Ok(session_create_reply(
+                                            &msg.id,
+                                            refusal(&format!(
+                                                "Could not verify worktree belongs to Location: {err}"
+                                            )),
+                                        ));
+                                    }
+                                };
+                                let obs: Option<ProjectLocationObservation> = obs_resp
+                                    .get("observation")
+                                    .cloned()
+                                    .and_then(|v| serde_json::from_value(v).ok());
+                                let norm_target =
+                                    super::project_location::normalize_wt_path(&worktree_path);
+                                let Some(matched_wt) = obs
+                                    .as_ref()
+                                    .and_then(|o| o.git.as_ref())
+                                    .filter(|g| g.is_git_repo)
+                                    .and_then(|g| {
+                                        g.worktrees.iter().find(|w| {
+                                            super::project_location::normalize_wt_path(&w.path)
+                                                == norm_target
+                                        })
+                                    })
+                                    .cloned()
+                                else {
+                                    return Ok(session_create_reply(
+                                        &msg.id,
+                                        refusal(&format!(
+                                            "Worktree `{worktree_path}` does not belong to Location `{}` (common_dir mismatch or non-Git)",
+                                            loc.name
+                                        )),
+                                    ));
+                                };
+                                let effective_ownership = if matched_wt.ownership
+                                    == WorktreeOwnership::ExternalDiscovered
+                                {
+                                    WorktreeOwnership::AttachedExisting
+                                } else {
+                                    matched_wt.ownership
+                                };
+                                working_dir = Some(matched_wt.path.clone());
+                                resolved_workspace_binding = Some(SessionWorkspaceBinding {
+                                    project_id: project_id.to_string(),
+                                    location_id: loc.location_id.clone(),
+                                    checkout_mode: SessionCheckoutMode::Worktree,
+                                    effective_working_dir: Some(matched_wt.path.clone()),
+                                    worktree: Some(SessionWorktreeBinding {
+                                        path: matched_wt.path,
+                                        branch: matched_wt.branch,
+                                        base_ref: None,
+                                        base_sha: matched_wt.head_sha,
+                                        ownership: effective_ownership,
+                                        cleanup_policy: nession_protocol::contracts::project::v1::WorktreeCleanupPolicy::Retain,
+                                    }),
+                                });
+                            }
+                        }
+                    }
                 }
+            } else if let Some(loc) = selected_location.as_ref() {
+                resolved_location_id = Some(loc.location_id.clone());
+                resolved_workspace_binding = Some(
+                    nession_protocol::contracts::session::v1::SessionWorkspaceBinding {
+                        project_id: project_id.to_string(),
+                        location_id: loc.location_id.clone(),
+                        checkout_mode:
+                            nession_protocol::contracts::session::v1::SessionCheckoutMode::Direct,
+                        effective_working_dir: None,
+                        worktree: None,
+                    },
+                );
             }
             Some(project)
         } else {
@@ -1085,6 +1381,8 @@ impl ConnectionHandler {
                                         instance_id,
                                         metadata: None,
                                         parent: None,
+                                        location_id: None,
+                                        workspace_binding: None,
                                     },
                                 )
                                 .await;
@@ -1370,6 +1668,8 @@ impl ConnectionHandler {
                                 instance_id,
                                 metadata,
                                 parent: committed_parent,
+                                location_id: None,
+                                workspace_binding: None,
                             },
                         ).await;
                     }
@@ -1402,6 +1702,8 @@ impl ConnectionHandler {
                                     instance_id,
                                     metadata: None,
                                     parent: None,
+                                    location_id: None,
+                                    workspace_binding: None,
                                 },
                             ).await;
                         }
@@ -1432,6 +1734,8 @@ impl ConnectionHandler {
                                 instance_id,
                                 metadata: None,
                                 parent: None,
+                                location_id: None,
+                                workspace_binding: None,
                             },
                         ).await;
                     }
@@ -1464,9 +1768,45 @@ impl ConnectionHandler {
                                     instance_id,
                                     metadata: None,
                                     parent: None,
+                                    location_id: None,
+                                    workspace_binding: None,
                                 },
                             ).await;
                         }
+                    }
+                }
+
+                // Roll back freshly created empty worktree if Agent refused Session create (#5787).
+                if !success {
+                    if let Some((rb_agent, rb_req)) = rollback_worktree.take() {
+                        let _ = self
+                            .agent_command_with_timeout(
+                                &rb_agent,
+                                "agent.location.worktree.remove",
+                                serde_json::to_value(&rb_req).unwrap_or(json!({})),
+                                super::project_location::LOCATION_COMMAND_TIMEOUT,
+                            )
+                            .await;
+                    }
+                } else {
+                    warnings.extend(location_warnings.clone());
+                    if let (Some(sid), Some(wb)) =
+                        (session_id.as_deref(), resolved_workspace_binding.as_ref())
+                    {
+                        let row = crate::db::SessionProjectBindingRow {
+                            session_id: sid.to_string(),
+                            agent_id: agent_id.to_string(),
+                            project_id: wb.project_id.clone(),
+                            incarnation_id: instance_id.clone().unwrap_or_default(),
+                            agent_created_at: 0,
+                            revision: 1,
+                            updated_at: chrono::Utc::now().timestamp(),
+                            location_id: Some(wb.location_id.clone()),
+                            checkout_mode: Some(wb.checkout_mode),
+                            effective_working_dir: wb.effective_working_dir.clone(),
+                            worktree: wb.worktree.clone(),
+                        };
+                        let _ = self.db.upsert_session_project_binding(&row).await;
                     }
                 }
 
@@ -1495,6 +1835,8 @@ impl ConnectionHandler {
                     } else {
                         None
                     },
+                    location_id: resolved_location_id.clone(),
+                    workspace_binding: resolved_workspace_binding.clone(),
                 };
                 self.finish_create_reply(&msg.id, attempt_id.as_deref(), receipt)
                     .await
@@ -1626,11 +1968,13 @@ impl ConnectionHandler {
         let mut roots = std::collections::BTreeMap::<String, Vec<String>>::new();
         for project in projects {
             for location in project.locations {
-                if location.agent_id == agent_id {
-                    roots
-                        .entry(location.path)
-                        .or_default()
-                        .push(project.project_id.clone());
+                if location.agent_id() == agent_id {
+                    if let Some(path) = location.existing_path() {
+                        roots
+                            .entry(path.to_string())
+                            .or_default()
+                            .push(project.project_id.clone());
+                    }
                 }
             }
         }
@@ -2066,6 +2410,10 @@ impl ConnectionHandler {
             agent_created_at: 0,
             revision: 1,
             updated_at: chrono::Utc::now().timestamp(),
+            location_id: None,
+            checkout_mode: None,
+            effective_working_dir: None,
+            worktree: None,
         }
     }
 

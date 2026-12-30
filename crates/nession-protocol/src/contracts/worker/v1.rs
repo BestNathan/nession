@@ -258,6 +258,10 @@ pub enum WorkerTarget {
     Project {
         project_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        location_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        checkout_mode: Option<crate::contracts::project::v1::LocationCheckoutMode>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         agent_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<String>,
@@ -723,6 +727,8 @@ pub fn validate_worker_target(target: &WorkerTarget) -> Result<(), WorkerValidat
     match target {
         WorkerTarget::Project {
             project_id,
+            location_id,
+            checkout_mode: _,
             agent_id,
             path,
         } => {
@@ -732,6 +738,13 @@ pub fn validate_worker_target(target: &WorkerTarget) -> Result<(), WorkerValidat
                 return Err(WorkerValidationError::invalid(
                     "target.project_id must be a valid Project identifier",
                 ));
+            }
+            if let Some(loc_id) = location_id.as_deref() {
+                if !crate::contracts::project::v1::is_valid_location_id(loc_id) {
+                    return Err(WorkerValidationError::invalid(
+                        "target.location_id must be a valid loc-<uuid> identifier",
+                    ));
+                }
             }
             if let Some(aid) = agent_id.as_deref() {
                 validate_non_empty_single_line(aid, WORKER_AGENT_ID_MAX_CHARS, "target.agent_id")?;

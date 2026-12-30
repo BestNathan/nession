@@ -1,9 +1,12 @@
 // Type definitions for nession Web UI
 
 import type { ProtocolManifest } from '@/platform/protocol';
-import type { SessionCodingAgentBindingProjection } from '@/generated/protocol/core/server-session-list/v1';
+import type {
+  SessionCodingAgentBindingProjection,
+  SessionWorkspaceBinding,
+} from '@/generated/protocol/core/server-session-list/v1';
 
-export type { SessionCodingAgentBindingProjection };
+export type { SessionCodingAgentBindingProjection, SessionWorkspaceBinding };
 
 export interface Agent {
   agent_id: string;
@@ -105,6 +108,8 @@ export interface Session {
   parent?: SessionRef | null;
   /** Server-owned explicit Project membership (#3082); absent when unbound. */
   project_id?: string | null;
+  /** Incarnation-fenced Session workspace binding (#5787). */
+  workspace_binding?: SessionWorkspaceBinding | null;
   /**
    * The membership revision the Server reported for this Session (#4234).
    *

@@ -22,6 +22,8 @@ pub struct NativeWorkRow {
     pub description: Option<String>,
     pub status: NativeWorkStatus,
     pub project_id: Option<String>,
+    pub location_id: Option<String>,
+    pub checkout_mode: Option<nession_protocol::contracts::project::v1::LocationCheckoutMode>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -60,12 +62,21 @@ pub enum InsertWorkBindingOutcome {
 fn native_work_row_from_model(model: native_works::Model) -> Result<NativeWorkRow> {
     let status = NativeWorkStatus::parse_str(&model.status)
         .ok_or_else(|| anyhow!("unknown native_works.status value `{}`", model.status))?;
+    let checkout_mode = model.checkout_mode.as_deref().and_then(|s| match s {
+        "direct" => Some(nession_protocol::contracts::project::v1::LocationCheckoutMode::Direct),
+        "worktree" => {
+            Some(nession_protocol::contracts::project::v1::LocationCheckoutMode::Worktree)
+        }
+        _ => None,
+    });
     Ok(NativeWorkRow {
         work_id: model.work_id,
         title: model.title,
         description: model.description,
         status,
         project_id: model.project_id,
+        location_id: model.location_id,
+        checkout_mode,
         created_at: model.created_at,
         updated_at: model.updated_at,
     })
@@ -127,6 +138,15 @@ impl Database {
             description: Set(row.description.clone()),
             status: Set(row.status.as_str().to_string()),
             project_id: Set(row.project_id.clone()),
+            location_id: Set(row.location_id.clone()),
+            checkout_mode: Set(row.checkout_mode.map(|m| match m {
+                nession_protocol::contracts::project::v1::LocationCheckoutMode::Direct => {
+                    "direct".to_string()
+                }
+                nession_protocol::contracts::project::v1::LocationCheckoutMode::Worktree => {
+                    "worktree".to_string()
+                }
+            })),
             created_at: Set(row.created_at),
             updated_at: Set(row.updated_at),
         };
@@ -179,6 +199,15 @@ impl Database {
         model.description = Set(row.description.clone());
         model.status = Set(row.status.as_str().to_string());
         model.project_id = Set(row.project_id.clone());
+        model.location_id = Set(row.location_id.clone());
+        model.checkout_mode = Set(row.checkout_mode.map(|m| match m {
+            nession_protocol::contracts::project::v1::LocationCheckoutMode::Direct => {
+                "direct".to_string()
+            }
+            nession_protocol::contracts::project::v1::LocationCheckoutMode::Worktree => {
+                "worktree".to_string()
+            }
+        }));
         model.updated_at = Set(row.updated_at);
         let updated = model
             .update(&self.conn)
@@ -381,7 +410,9 @@ mod tests {
                 "status",
                 "project_id",
                 "created_at",
-                "updated_at"
+                "updated_at",
+                "location_id",
+                "checkout_mode",
             ]
         );
         let binding_cols = table_columns(&db, "work_session_bindings").await;
@@ -432,6 +463,8 @@ mod tests {
             description: Some("Details".to_string()),
             status: NativeWorkStatus::InProgress,
             project_id: None,
+            location_id: None,
+            checkout_mode: None,
             created_at: 10,
             updated_at: 10,
         };

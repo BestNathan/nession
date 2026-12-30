@@ -125,6 +125,12 @@ pub struct NativeWork {
     pub status: NativeWorkStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
+    /// Optional stable Project Location anchor (`loc-<uuid>`, #5787).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location_id: Option<String>,
+    /// Optional default checkout mode for Sessions dispatched on this Work (#5787).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkout_mode: Option<crate::contracts::project::v1::LocationCheckoutMode>,
     pub created_at: u64,
     pub updated_at: u64,
 }
@@ -247,6 +253,10 @@ pub struct WorkCreatePayload {
     pub status: Option<NativeWorkStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkout_mode: Option<crate::contracts::project::v1::LocationCheckoutMode>,
 }
 
 /// `server.work.create` reply.
@@ -275,6 +285,10 @@ pub struct WorkUpdatePayload {
     pub status: NativeWorkStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkout_mode: Option<crate::contracts::project::v1::LocationCheckoutMode>,
 }
 
 /// `server.work.update` reply.
@@ -434,6 +448,7 @@ pub enum WorkValidationError {
     DescriptionHasControlCharacters,
     ProjectIdTooLong { max: usize },
     ProjectIdHasInvalidCharacters,
+    InvalidLocationId,
     InvalidGithubIssueKey,
     EmptyAgentId,
     AgentIdTooLong { max: usize },
@@ -475,6 +490,9 @@ impl WorkValidationError {
             }
             Self::ProjectIdTooLong { max } => {
                 format!("project_id must be at most {max} characters")
+            }
+            Self::InvalidLocationId => {
+                "location_id must be a valid loc-<uuid> identity".to_string()
             }
             Self::ProjectIdHasInvalidCharacters => {
                 "project_id contains forbidden whitespace or control characters".to_string()
@@ -543,6 +561,8 @@ pub struct NormalizedNativeWork {
     pub description: Option<String>,
     pub status: NativeWorkStatus,
     pub project_id: Option<String>,
+    pub location_id: Option<String>,
+    pub checkout_mode: Option<crate::contracts::project::v1::LocationCheckoutMode>,
 }
 
 /// Normalized binding input ready for persistence.
@@ -708,12 +728,38 @@ pub fn canonicalize_work_ref(
     })
 }
 
+/// Validate and normalize optional `location_id` for a Native Work (#5787).
+pub fn normalize_work_location_id(
+    location_id: Option<&str>,
+) -> Result<Option<String>, WorkValidationError> {
+    let location_id = trimmed_nonempty(location_id);
+    if let Some(id) = &location_id {
+        if !crate::contracts::project::v1::is_valid_location_id(id) {
+            return Err(WorkValidationError::InvalidLocationId);
+        }
+    }
+    Ok(location_id)
+}
+
 /// Validate and normalize Native Work fields for create/update.
 pub fn validate_native_work_draft(
     title: &str,
     description: Option<&str>,
     status: NativeWorkStatus,
     project_id: Option<&str>,
+) -> Result<NormalizedNativeWork, WorkValidationError> {
+    validate_native_work_draft_with_location(title, description, status, project_id, None, None)
+}
+
+/// Validate and normalize Native Work fields including optional `location_id`
+/// and `checkout_mode` (#5787).
+pub fn validate_native_work_draft_with_location(
+    title: &str,
+    description: Option<&str>,
+    status: NativeWorkStatus,
+    project_id: Option<&str>,
+    location_id: Option<&str>,
+    checkout_mode: Option<crate::contracts::project::v1::LocationCheckoutMode>,
 ) -> Result<NormalizedNativeWork, WorkValidationError> {
     let title = title.trim();
     if title.is_empty() {
@@ -752,11 +798,15 @@ pub fn validate_native_work_draft(
         }
     }
 
+    let location_id = normalize_work_location_id(location_id)?;
+
     Ok(NormalizedNativeWork {
         title: title.to_string(),
         description,
         status,
         project_id,
+        location_id,
+        checkout_mode,
     })
 }
 

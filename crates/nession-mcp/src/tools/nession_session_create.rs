@@ -49,6 +49,12 @@ struct Arguments {
     /// route and the Agent that owns the create commits it.
     #[serde(default)]
     parent: Option<SessionRef>,
+    /// Optional unified Project Location (`loc-<uuid>`) to bind (#5787).
+    #[serde(default)]
+    location_id: Option<String>,
+    /// Optional checkout intent (`direct | new_worktree | attach_worktree`) (#5787).
+    #[serde(default)]
+    checkout: Option<nession_protocol::contracts::session::v1::SessionCheckoutIntent>,
 }
 
 /// A Project-context create target, discriminated by `kind`.
@@ -308,6 +314,8 @@ impl ToolHandler for NessionSessionCreate {
             managed,
             initial_metadata: requested_metadata.clone(),
             parent: parent.clone(),
+            location_id: arguments.location_id,
+            checkout: arguments.checkout,
         };
         tracing::info!(tool = self.name(), %attempt_id, "Submitting scoped Session create to the Server");
         let reply = context.cluster.create_project_session(payload).await?;

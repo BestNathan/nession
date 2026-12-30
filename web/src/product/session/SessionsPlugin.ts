@@ -8,6 +8,7 @@ import {
   WIRE as SESSION_CREATE_WIRE,
   type ClientManagedCreate,
   type EnvSelectionMode,
+  type SessionCheckoutIntent,
 } from '@/generated/protocol/core/server-session-create/v1';
 import { WIRE as SESSION_KILL_WIRE } from '@/generated/protocol/core/server-session-kill/v1';
 import { WIRE as SESSION_LIST_WIRE } from '@/generated/protocol/core/server-session-list/v1';
@@ -258,6 +259,14 @@ export class SessionsPlugin implements TransportPlugin {
        * every named digest; the Web never sends a host path or a grant.
        */
       managed?: ClientManagedCreate;
+      /**
+       * Unified Project Location identity (`loc-<uuid>`, #5787).
+       */
+      locationId?: string;
+      /**
+       * Explicit Git checkout intent (`direct | new_worktree | attach_worktree`, #5787).
+       */
+      checkout?: SessionCheckoutIntent;
     } = {},
   ): Promise<CreateSessionResponse> {
     return this.requireConnection().request<CreateSessionResponse>(SESSION_CREATE_WIRE, {
@@ -270,6 +279,8 @@ export class SessionsPlugin implements TransportPlugin {
         ? { env_selection_mode: options.envSelectionMode }
         : {}),
       ...(options.managed ? { managed: options.managed } : {}),
+      ...(options.locationId ? { location_id: options.locationId } : {}),
+      ...(options.checkout ? { checkout: options.checkout } : {}),
     });
   }
 

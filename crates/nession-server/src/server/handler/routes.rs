@@ -291,6 +291,16 @@ server_routes!(handler, msg, payload;
     "server.project.create" => "server.project.create" => 1 => Inline => handler.handle_client_project_create(msg).await,
     "server.project.update" => "server.project.update" => 1 => Key(project_by_id(payload)) => handler.handle_client_project_update(msg).await,
     "server.project.delete" => "server.project.delete" => 1 => Key(project_by_id(payload)) => handler.handle_client_project_delete(msg).await,
+    // Unified Project Location & Git Worktree Isolation (#5787).
+    "server.project.location.list" => "server.project.location.list" => 1 => Query => handler.handle_client_project_location_list(msg).await,
+    "server.project.location.get" => "server.project.location.get" => 1 => Query => handler.handle_client_project_location_get(msg).await,
+    "server.project.location.create" => "server.project.location.create" => 1 => Key(project_by_id(payload)) => handler.handle_client_project_location_create(msg).await,
+    "server.project.location.update" => "server.project.location.update" => 1 => Key(project_by_id(payload)) => handler.handle_client_project_location_update(msg).await,
+    "server.project.location.delete" => "server.project.location.delete" => 1 => Key(project_by_id(payload)) => handler.handle_client_project_location_delete(msg).await,
+    "server.project.location.observe" => "server.project.location.observe" => 1 => Query => handler.handle_client_project_location_observe(msg).await,
+    "server.project.location.worktree.list" => "server.project.location.worktree.list" => 1 => Query => handler.handle_client_project_location_worktree_list(msg).await,
+    "server.project.location.worktree.create" => "server.project.location.worktree.create" => 1 => Key(project_by_id(payload)) => handler.handle_client_project_location_worktree_create(msg).await,
+    "server.project.location.worktree.remove" => "server.project.location.worktree.remove" => 1 => Key(project_by_id(payload)) => handler.handle_client_project_location_worktree_remove(msg).await,
     // Work V1 (#2541): pure-reference Native Works and M:N Session bindings.
     "server.work.list" => "server.work.list" => 1 => Query => handler.handle_client_work_list(msg).await,
     "server.work.get" => "server.work.get" => 1 => Query => handler.handle_client_work_get(msg).await,

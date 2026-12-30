@@ -229,6 +229,8 @@ async fn a_real_server_receives_the_typed_project_session_create() {
             managed: None,
             initial_metadata: None,
             parent: None,
+            location_id: None,
+            checkout: None,
         })
         .await
         .unwrap();

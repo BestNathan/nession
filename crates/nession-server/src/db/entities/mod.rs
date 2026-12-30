@@ -7,6 +7,7 @@ pub mod image_aliases;
 pub mod image_leases;
 pub mod images;
 pub mod native_works;
+pub mod project_locations;
 pub mod projects;
 pub mod quick_commands;
 pub mod session_create_attempts;

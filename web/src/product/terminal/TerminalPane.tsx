@@ -64,7 +64,7 @@ export function TerminalPane({
       {terminalState === 'failed' ? (
         <div className="flex shrink-0 items-center justify-center gap-[var(--nession-shell-space-2)] px-[var(--nession-shell-space-3)] py-[var(--nession-shell-space-1)] text-muted-foreground">
           <span role="status" className={chromeSansRole('secondary')}>Terminal connection unavailable</span>
-          {onRetry ? <Button type="button" size="sm" variant="ghost" onClick={onRetry}>Retry</Button> : null}
+          {onRetry ? <Button type="button" size="sm" variant="ghost" onClick={() => onRetry()}>Retry</Button> : null}
         </div>
       ) : null}
       <div className="relative min-h-0 flex-1">

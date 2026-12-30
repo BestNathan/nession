@@ -30,6 +30,7 @@ pub mod network;
 pub mod policy;
 pub mod settings;
 mod util;
+pub mod workspace_trust;
 
 #[cfg(target_os = "linux")]
 pub mod linux;

@@ -97,8 +97,9 @@ async fn project_get_returns_the_same_identity_and_references_across_reads() {
     assert_eq!(first["success"], true);
     assert_eq!(first["project"]["project_id"], project_id);
     assert_eq!(first["project"]["source"]["ref"], "main");
+    assert_eq!(first["project"]["locations"][0]["kind"]["type"], "existing");
     assert_eq!(
-        first["project"]["locations"][0]["agent_id"],
+        first["project"]["locations"][0]["kind"]["agent_id"],
         "offline-agent"
     );
 }

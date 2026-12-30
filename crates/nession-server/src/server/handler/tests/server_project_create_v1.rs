@@ -100,7 +100,12 @@ async fn project_create_accepts_source_locations_defaults_and_digest() {
     );
     assert_eq!(project["source"]["ref"], "main");
     assert_eq!(project["locations"].as_array().unwrap().len(), 2);
-    assert_eq!(project["locations"][0]["agent_id"], "offline-agent");
+    assert!(project["locations"][0]["location_id"]
+        .as_str()
+        .is_some_and(nession_protocol::contracts::project::v1::is_valid_location_id));
+    assert_eq!(project["locations"][0]["kind"]["type"], "existing");
+    assert_eq!(project["locations"][0]["kind"]["agent_id"], "offline-agent");
+    assert_eq!(project["locations"][0]["kind"]["path"], "/srv/nession");
     assert_eq!(project["session_defaults"]["env_profile_ids"][1], "prod");
     assert_eq!(project["image_digest"], digest);
 }

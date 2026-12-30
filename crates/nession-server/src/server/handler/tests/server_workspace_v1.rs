@@ -159,10 +159,16 @@ async fn workspace_list_names_the_sessions_project_location_as_unobserved() {
         name: "Fixtures".to_string(),
         description: None,
         source: None,
-        locations: vec![nession_protocol::contracts::project::v1::ProjectLocation {
-            agent_id: "a1".to_string(),
-            path: "/srv/nession".to_string(),
-        }],
+        locations: vec![
+            nession_protocol::contracts::project::v1::ProjectLocation::from_legacy(
+                "project-1",
+                "a1",
+                "/srv/nession",
+                true,
+                10,
+                20,
+            ),
+        ],
         session_defaults: None,
         image_digest: None,
         created_at: 10,
@@ -178,6 +184,10 @@ async fn workspace_list_names_the_sessions_project_location_as_unobserved() {
         agent_created_at: 0,
         revision: 1,
         updated_at: 1,
+        location_id: None,
+        checkout_mode: None,
+        effective_working_dir: None,
+        worktree: None,
     })
     .await
     .unwrap();
@@ -205,6 +215,12 @@ async fn workspace_list_names_the_sessions_project_location_as_unobserved() {
         .iter()
         .find(|workspace| workspace["kind"] == "project_location")
         .expect("the Project Existing Location is named");
+    let loc_id = location["workspace_id"].as_str().unwrap();
+    assert!(
+        nession_protocol::contracts::project::v1::is_valid_location_id(loc_id),
+        "expected loc-<uuid>, got {loc_id}"
+    );
+    assert!(!loc_id.starts_with("project_location:"));
     assert_eq!(location["status"], "unobserved");
     assert_eq!(location["path"], "/srv/nession");
     assert_eq!(location["namespace"], "project:project-1");

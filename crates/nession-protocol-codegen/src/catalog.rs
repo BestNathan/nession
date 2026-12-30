@@ -2365,6 +2365,11 @@ wires: &["client.auth"],
                 decl_of::<nession_protocol::contracts::worker::v1::SessionWorkerProvenance>(cfg),
                 decl_of::<nession_protocol::contracts::worker::v1::WorkerWorkRef>(cfg),
                 decl_of::<nession_protocol::contracts::worker::v1::WorkerWorkRefKind>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionWorkspaceBinding>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionCheckoutMode>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionWorktreeBinding>(cfg),
+                decl_of::<nession_protocol::contracts::project::v1::WorktreeOwnership>(cfg),
+                decl_of::<nession_protocol::contracts::project::v1::WorktreeCleanupPolicy>(cfg),
             ],
             request: Some((
                 "ClientSessionsListCall",
@@ -2462,6 +2467,11 @@ wires: &["client.auth"],
                 decl_of::<nession_protocol::contracts::worker::v1::SessionWorkerProvenance>(cfg),
                 decl_of::<nession_protocol::contracts::worker::v1::WorkerWorkRef>(cfg),
                 decl_of::<nession_protocol::contracts::worker::v1::WorkerWorkRefKind>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionWorkspaceBinding>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionCheckoutMode>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionWorktreeBinding>(cfg),
+                decl_of::<nession_protocol::contracts::project::v1::WorktreeOwnership>(cfg),
+                decl_of::<nession_protocol::contracts::project::v1::WorktreeCleanupPolicy>(cfg),
                 decl_of::<nession_protocol::contracts::session::v1::SessionRefusal>(cfg),
             ],
             request: Some((
@@ -2715,6 +2725,12 @@ wires: &["client.auth"],
                 decl_of::<nession_protocol::contracts::env::v1::EnvSource>(cfg),
                 decl_of::<nession_protocol::contracts::session::v1::SessionInitialMetadata>(cfg),
                 decl_of::<nession_protocol::contracts::session::v1::SessionMetadata>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionCheckoutIntent>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionCheckoutMode>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionWorktreeBinding>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionWorkspaceBinding>(cfg),
+                decl_of::<nession_protocol::contracts::project::v1::WorktreeOwnership>(cfg),
+                decl_of::<nession_protocol::contracts::project::v1::WorktreeCleanupPolicy>(cfg),
             ],
             request: Some((
                 "SessionCreateCall",
@@ -2749,6 +2765,12 @@ wires: &["client.auth"],
                 decl_of::<nession_protocol::contracts::env::v1::EnvSource>(cfg),
                 decl_of::<nession_protocol::contracts::session::v1::SessionInitialMetadata>(cfg),
                 decl_of::<nession_protocol::contracts::session::v1::SessionMetadata>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionCheckoutIntent>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionCheckoutMode>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionWorktreeBinding>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionWorkspaceBinding>(cfg),
+                decl_of::<nession_protocol::contracts::project::v1::WorktreeOwnership>(cfg),
+                decl_of::<nession_protocol::contracts::project::v1::WorktreeCleanupPolicy>(cfg),
             ],
             request: Some((
                 "SessionCreateCall",
@@ -4120,14 +4142,17 @@ wires: &["server.commands.update"],
             // First-class Project declarations (#3021). `Project` is
             // self-contained in every file that carries it, so the optional
             // source, locations and defaults travel with it.
-            decls: vec![
-                decl_of::<nession_protocol::contracts::project::v1::ProjectListPayload>(cfg),
-                decl_of::<nession_protocol::contracts::project::v1::ProjectListResponsePayload>(cfg),
-                decl_of::<nession_protocol::contracts::project::v1::Project>(cfg),
-                decl_of::<nession_protocol::contracts::project::v1::ProjectSource>(cfg),
-                decl_of::<nession_protocol::contracts::project::v1::ProjectLocation>(cfg),
-                decl_of::<nession_protocol::contracts::project::v1::ProjectSessionDefaults>(cfg),
-            ],
+            decls: {
+                let mut d = vec![
+                    decl_of::<nession_protocol::contracts::project::v1::ProjectListPayload>(cfg),
+                    decl_of::<nession_protocol::contracts::project::v1::ProjectListResponsePayload>(cfg),
+                    decl_of::<nession_protocol::contracts::project::v1::Project>(cfg),
+                    decl_of::<nession_protocol::contracts::project::v1::ProjectSource>(cfg),
+                    decl_of::<nession_protocol::contracts::project::v1::ProjectSessionDefaults>(cfg),
+                ];
+                d.extend(project_location_decls(cfg));
+                d
+            },
             request: Some((
                 "ProjectListCall",
                 nession_protocol::contracts::project::v1::ProjectListPayload::inline,
@@ -4144,14 +4169,17 @@ wires: &["server.commands.update"],
             id: "server.project.get",
             version: 1,
             wires: &["server.project.get"],
-            decls: vec![
-                decl_of::<nession_protocol::contracts::project::v1::ProjectGetPayload>(cfg),
-                decl_of::<nession_protocol::contracts::project::v1::ProjectGetResponsePayload>(cfg),
-                decl_of::<nession_protocol::contracts::project::v1::Project>(cfg),
-                decl_of::<nession_protocol::contracts::project::v1::ProjectSource>(cfg),
-                decl_of::<nession_protocol::contracts::project::v1::ProjectLocation>(cfg),
-                decl_of::<nession_protocol::contracts::project::v1::ProjectSessionDefaults>(cfg),
-            ],
+            decls: {
+                let mut d = vec![
+                    decl_of::<nession_protocol::contracts::project::v1::ProjectGetPayload>(cfg),
+                    decl_of::<nession_protocol::contracts::project::v1::ProjectGetResponsePayload>(cfg),
+                    decl_of::<nession_protocol::contracts::project::v1::Project>(cfg),
+                    decl_of::<nession_protocol::contracts::project::v1::ProjectSource>(cfg),
+                    decl_of::<nession_protocol::contracts::project::v1::ProjectSessionDefaults>(cfg),
+                ];
+                d.extend(project_location_decls(cfg));
+                d
+            },
             request: Some((
                 "ProjectGetCall",
                 nession_protocol::contracts::project::v1::ProjectGetPayload::inline,
@@ -4168,16 +4196,20 @@ wires: &["server.commands.update"],
             id: "server.project.create",
             version: 1,
             wires: &["server.project.create"],
-            decls: vec![
-                decl_of::<nession_protocol::contracts::project::v1::ProjectCreatePayload>(cfg),
-                decl_of::<nession_protocol::contracts::project::v1::ProjectCreateResponsePayload>(
-                    cfg,
-                ),
-                decl_of::<nession_protocol::contracts::project::v1::Project>(cfg),
-                decl_of::<nession_protocol::contracts::project::v1::ProjectSource>(cfg),
-                decl_of::<nession_protocol::contracts::project::v1::ProjectLocation>(cfg),
-                decl_of::<nession_protocol::contracts::project::v1::ProjectSessionDefaults>(cfg),
-            ],
+            decls: {
+                let mut d = vec![
+                    decl_of::<nession_protocol::contracts::project::v1::ProjectCreatePayload>(cfg),
+                    decl_of::<nession_protocol::contracts::project::v1::ProjectCreateResponsePayload>(cfg),
+                    decl_of::<nession_protocol::contracts::project::v1::Project>(cfg),
+                    decl_of::<nession_protocol::contracts::project::v1::ProjectSource>(cfg),
+                    decl_of::<nession_protocol::contracts::project::v1::ProjectSessionDefaults>(cfg),
+                    decl_of::<nession_protocol::contracts::project::v1::ProjectLocationInput>(cfg),
+                    decl_of::<nession_protocol::contracts::project::v1::ProjectLocationDraft>(cfg),
+                    decl_of::<nession_protocol::contracts::project::v1::LegacyProjectLocation>(cfg),
+                ];
+                d.extend(project_location_decls(cfg));
+                d
+            },
             request: Some((
                 "ProjectCreateCall",
                 nession_protocol::contracts::project::v1::ProjectCreatePayload::inline,
@@ -4196,16 +4228,20 @@ wires: &["server.commands.update"],
             id: "server.project.update",
             version: 1,
             wires: &["server.project.update"],
-            decls: vec![
-                decl_of::<nession_protocol::contracts::project::v1::ProjectUpdatePayload>(cfg),
-                decl_of::<nession_protocol::contracts::project::v1::ProjectUpdateResponsePayload>(
-                    cfg,
-                ),
-                decl_of::<nession_protocol::contracts::project::v1::Project>(cfg),
-                decl_of::<nession_protocol::contracts::project::v1::ProjectSource>(cfg),
-                decl_of::<nession_protocol::contracts::project::v1::ProjectLocation>(cfg),
-                decl_of::<nession_protocol::contracts::project::v1::ProjectSessionDefaults>(cfg),
-            ],
+            decls: {
+                let mut d = vec![
+                    decl_of::<nession_protocol::contracts::project::v1::ProjectUpdatePayload>(cfg),
+                    decl_of::<nession_protocol::contracts::project::v1::ProjectUpdateResponsePayload>(cfg),
+                    decl_of::<nession_protocol::contracts::project::v1::Project>(cfg),
+                    decl_of::<nession_protocol::contracts::project::v1::ProjectSource>(cfg),
+                    decl_of::<nession_protocol::contracts::project::v1::ProjectSessionDefaults>(cfg),
+                    decl_of::<nession_protocol::contracts::project::v1::ProjectLocationInput>(cfg),
+                    decl_of::<nession_protocol::contracts::project::v1::ProjectLocationDraft>(cfg),
+                    decl_of::<nession_protocol::contracts::project::v1::LegacyProjectLocation>(cfg),
+                ];
+                d.extend(project_location_decls(cfg));
+                d
+            },
             request: Some((
                 "ProjectUpdateCall",
                 nession_protocol::contracts::project::v1::ProjectUpdatePayload::inline,
@@ -4254,6 +4290,7 @@ wires: &["server.commands.update"],
                 decl_of::<nession_protocol::contracts::work::v1::WorkListResponsePayload>(cfg),
                 decl_of::<nession_protocol::contracts::work::v1::NativeWork>(cfg),
                 decl_of::<nession_protocol::contracts::work::v1::NativeWorkStatus>(cfg),
+                decl_of::<nession_protocol::contracts::project::v1::LocationCheckoutMode>(cfg),
             ],
             request: Some((
                 "WorkListCall",
@@ -4276,6 +4313,7 @@ wires: &["server.commands.update"],
                 decl_of::<nession_protocol::contracts::work::v1::WorkGetResponsePayload>(cfg),
                 decl_of::<nession_protocol::contracts::work::v1::NativeWork>(cfg),
                 decl_of::<nession_protocol::contracts::work::v1::NativeWorkStatus>(cfg),
+                decl_of::<nession_protocol::contracts::project::v1::LocationCheckoutMode>(cfg),
             ],
             request: Some((
                 "WorkGetCall",
@@ -4298,6 +4336,7 @@ wires: &["server.commands.update"],
                 decl_of::<nession_protocol::contracts::work::v1::WorkCreateResponsePayload>(cfg),
                 decl_of::<nession_protocol::contracts::work::v1::NativeWork>(cfg),
                 decl_of::<nession_protocol::contracts::work::v1::NativeWorkStatus>(cfg),
+                decl_of::<nession_protocol::contracts::project::v1::LocationCheckoutMode>(cfg),
             ],
             request: Some((
                 "WorkCreateCall",
@@ -4320,6 +4359,7 @@ wires: &["server.commands.update"],
                 decl_of::<nession_protocol::contracts::work::v1::WorkUpdateResponsePayload>(cfg),
                 decl_of::<nession_protocol::contracts::work::v1::NativeWork>(cfg),
                 decl_of::<nession_protocol::contracts::work::v1::NativeWorkStatus>(cfg),
+                decl_of::<nession_protocol::contracts::project::v1::LocationCheckoutMode>(cfg),
             ],
             request: Some((
                 "WorkUpdateCall",
@@ -6166,6 +6206,7 @@ wires: &["agent.file.cwd"],
     result.extend(chrome_units(cfg));
     result.extend(timer_units(cfg));
     result.extend(worker_units(cfg));
+    result.extend(project_location_units(cfg));
     result.extend(skills_units(cfg));
     result.extend(mcp_config_units(cfg));
     result
@@ -6182,6 +6223,7 @@ fn timer_units(cfg: &ts_rs::Config) -> Vec<Unit> {
             decl_of::<timer::TimerSchedule>(cfg),
             decl_of::<timer::TimerExecutorBinding>(cfg),
             decl_of::<timer::TimerPlacementPolicy>(cfg),
+            decl_of::<nession_protocol::contracts::project::v1::LocationCheckoutMode>(cfg),
             decl_of::<timer::TimerConnectivityMode>(cfg),
             decl_of::<timer::TimerOverlapPolicy>(cfg),
             decl_of::<timer::TimerMissedSlotPolicy>(cfg),
@@ -7346,6 +7388,7 @@ fn worker_units(cfg: &ts_rs::Config) -> Vec<Unit> {
             decl_of::<w::WorkerPermissionScope>(cfg),
             decl_of::<w::WorkerCleanupPolicy>(cfg),
             decl_of::<w::WorkerTarget>(cfg),
+            decl_of::<nession_protocol::contracts::project::v1::LocationCheckoutMode>(cfg),
             decl_of::<w::WorkerEnvSelection>(cfg),
             decl_of::<w::WorkerWorkRefKind>(cfg),
             decl_of::<w::WorkerWorkRef>(cfg),
@@ -7486,6 +7529,306 @@ fn worker_units(cfg: &ts_rs::Config) -> Vec<Unit> {
                 w::WorkerRunResponsePayload::inline,
                 schema_of::<w::WorkerRunResponsePayload>,
             )),
+        },
+    ]
+}
+
+fn project_location_decls(cfg: &ts_rs::Config) -> Vec<Decl> {
+    use nession_protocol::contracts::project::v1 as p;
+    vec![
+        decl_of::<p::ProjectLocation>(cfg),
+        decl_of::<p::LocationKind>(cfg),
+        decl_of::<p::LocationCheckoutPolicy>(cfg),
+        decl_of::<p::LocationCheckoutMode>(cfg),
+        decl_of::<p::RootProtection>(cfg),
+        decl_of::<nession_protocol::contracts::session::v1::ManagedToolchainRequest>(cfg),
+    ]
+}
+
+fn project_location_observation_decls(cfg: &ts_rs::Config) -> Vec<Decl> {
+    use nession_protocol::contracts::project::v1 as p;
+    vec![
+        decl_of::<p::ProjectLocationObservation>(cfg),
+        decl_of::<p::LocationAvailability>(cfg),
+        decl_of::<p::LocationGitTopology>(cfg),
+        decl_of::<p::ObservedWorktree>(cfg),
+        decl_of::<p::WorktreeOwnership>(cfg),
+        decl_of::<p::LocationManagedTelemetry>(cfg),
+        decl_of::<nession_protocol::contracts::workspace::v1::AgentWorkspaceStatus>(cfg),
+    ]
+}
+
+/// Unified Project Location & Git Worktree Isolation units (#5787).
+fn project_location_units(cfg: &ts_rs::Config) -> Vec<Unit> {
+    use nession_protocol::contracts::project::v1 as p;
+    vec![
+        Unit {
+            owner: "core",
+            id: "server.project.location.list",
+            version: 1,
+            wires: &["server.project.location.list"],
+            decls: {
+                let mut d = project_location_decls(cfg);
+                d.push(decl_of::<p::ProjectLocationListPayload>(cfg));
+                d.push(decl_of::<p::ProjectLocationListResponsePayload>(cfg));
+                d
+            },
+            request: Some((
+                "ProjectLocationListCall",
+                p::ProjectLocationListPayload::inline,
+                schema_of::<p::ProjectLocationListPayload>,
+            )),
+            response: Some((
+                "ProjectLocationListReply",
+                p::ProjectLocationListResponsePayload::inline,
+                schema_of::<p::ProjectLocationListResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.project.location.get",
+            version: 1,
+            wires: &["server.project.location.get"],
+            decls: {
+                let mut d = project_location_decls(cfg);
+                d.push(decl_of::<p::ProjectLocationGetPayload>(cfg));
+                d.push(decl_of::<p::ProjectLocationGetResponsePayload>(cfg));
+                d
+            },
+            request: Some((
+                "ProjectLocationGetCall",
+                p::ProjectLocationGetPayload::inline,
+                schema_of::<p::ProjectLocationGetPayload>,
+            )),
+            response: Some((
+                "ProjectLocationGetReply",
+                p::ProjectLocationGetResponsePayload::inline,
+                schema_of::<p::ProjectLocationGetResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.project.location.create",
+            version: 1,
+            wires: &["server.project.location.create"],
+            decls: {
+                let mut d = project_location_decls(cfg);
+                d.push(decl_of::<p::ProjectLocationCreatePayload>(cfg));
+                d.push(decl_of::<p::ProjectLocationCreateResponsePayload>(cfg));
+                d
+            },
+            request: Some((
+                "ProjectLocationCreateCall",
+                p::ProjectLocationCreatePayload::inline,
+                schema_of::<p::ProjectLocationCreatePayload>,
+            )),
+            response: Some((
+                "ProjectLocationCreateReply",
+                p::ProjectLocationCreateResponsePayload::inline,
+                schema_of::<p::ProjectLocationCreateResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.project.location.update",
+            version: 1,
+            wires: &["server.project.location.update"],
+            decls: {
+                let mut d = project_location_decls(cfg);
+                d.push(decl_of::<p::ProjectLocationUpdatePayload>(cfg));
+                d.push(decl_of::<p::ProjectLocationUpdateResponsePayload>(cfg));
+                d
+            },
+            request: Some((
+                "ProjectLocationUpdateCall",
+                p::ProjectLocationUpdatePayload::inline,
+                schema_of::<p::ProjectLocationUpdatePayload>,
+            )),
+            response: Some((
+                "ProjectLocationUpdateReply",
+                p::ProjectLocationUpdateResponsePayload::inline,
+                schema_of::<p::ProjectLocationUpdateResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.project.location.delete",
+            version: 1,
+            wires: &["server.project.location.delete"],
+            decls: vec![
+                decl_of::<p::ProjectLocationDeletePayload>(cfg),
+                decl_of::<p::ProjectLocationDeleteResponsePayload>(cfg),
+            ],
+            request: Some((
+                "ProjectLocationDeleteCall",
+                p::ProjectLocationDeletePayload::inline,
+                schema_of::<p::ProjectLocationDeletePayload>,
+            )),
+            response: Some((
+                "ProjectLocationDeleteReply",
+                p::ProjectLocationDeleteResponsePayload::inline,
+                schema_of::<p::ProjectLocationDeleteResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.project.location.observe",
+            version: 1,
+            wires: &["server.project.location.observe"],
+            decls: {
+                let mut d = project_location_observation_decls(cfg);
+                d.push(decl_of::<p::ProjectLocationObservePayload>(cfg));
+                d.push(decl_of::<p::ProjectLocationObserveResponsePayload>(cfg));
+                d
+            },
+            request: Some((
+                "ProjectLocationObserveCall",
+                p::ProjectLocationObservePayload::inline,
+                schema_of::<p::ProjectLocationObservePayload>,
+            )),
+            response: Some((
+                "ProjectLocationObserveReply",
+                p::ProjectLocationObserveResponsePayload::inline,
+                schema_of::<p::ProjectLocationObserveResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.project.location.worktree.list",
+            version: 1,
+            wires: &["server.project.location.worktree.list"],
+            decls: vec![
+                decl_of::<p::ProjectLocationWorktreeListPayload>(cfg),
+                decl_of::<p::ProjectLocationWorktreeListResponsePayload>(cfg),
+                decl_of::<p::ObservedWorktree>(cfg),
+                decl_of::<p::WorktreeOwnership>(cfg),
+            ],
+            request: Some((
+                "ProjectLocationWorktreeListCall",
+                p::ProjectLocationWorktreeListPayload::inline,
+                schema_of::<p::ProjectLocationWorktreeListPayload>,
+            )),
+            response: Some((
+                "ProjectLocationWorktreeListReply",
+                p::ProjectLocationWorktreeListResponsePayload::inline,
+                schema_of::<p::ProjectLocationWorktreeListResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.project.location.worktree.create",
+            version: 1,
+            wires: &["server.project.location.worktree.create"],
+            decls: vec![
+                decl_of::<p::ProjectLocationWorktreeCreatePayload>(cfg),
+                decl_of::<p::ProjectLocationWorktreeCreateResponsePayload>(cfg),
+                decl_of::<p::ObservedWorktree>(cfg),
+                decl_of::<p::WorktreeOwnership>(cfg),
+            ],
+            request: Some((
+                "ProjectLocationWorktreeCreateCall",
+                p::ProjectLocationWorktreeCreatePayload::inline,
+                schema_of::<p::ProjectLocationWorktreeCreatePayload>,
+            )),
+            response: Some((
+                "ProjectLocationWorktreeCreateReply",
+                p::ProjectLocationWorktreeCreateResponsePayload::inline,
+                schema_of::<p::ProjectLocationWorktreeCreateResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.project.location.worktree.remove",
+            version: 1,
+            wires: &["server.project.location.worktree.remove"],
+            decls: vec![
+                decl_of::<p::ProjectLocationWorktreeRemovePayload>(cfg),
+                decl_of::<p::ProjectLocationWorktreeRemoveResponsePayload>(cfg),
+                decl_of::<p::WorktreeRemovalStatus>(cfg),
+            ],
+            request: Some((
+                "ProjectLocationWorktreeRemoveCall",
+                p::ProjectLocationWorktreeRemovePayload::inline,
+                schema_of::<p::ProjectLocationWorktreeRemovePayload>,
+            )),
+            response: Some((
+                "ProjectLocationWorktreeRemoveReply",
+                p::ProjectLocationWorktreeRemoveResponsePayload::inline,
+                schema_of::<p::ProjectLocationWorktreeRemoveResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "agent.location.observe",
+            version: 1,
+            wires: &["agent.location.observe"],
+            decls: {
+                let mut d = project_location_decls(cfg);
+                d.extend(project_location_observation_decls(cfg));
+                d.push(decl_of::<p::AgentLocationObservePayload>(cfg));
+                d
+            },
+            request: Some((
+                "AgentLocationObserveCall",
+                p::AgentLocationObservePayload::inline,
+                schema_of::<p::AgentLocationObservePayload>,
+            )),
+            response: None,
+        },
+        Unit {
+            owner: "core",
+            id: "agent.location.worktree.list",
+            version: 1,
+            wires: &["agent.location.worktree.list"],
+            decls: vec![
+                decl_of::<p::AgentLocationWorktreeListPayload>(cfg),
+                decl_of::<p::LocationCheckoutPolicy>(cfg),
+                decl_of::<p::LocationCheckoutMode>(cfg),
+                decl_of::<p::RootProtection>(cfg),
+            ],
+            request: Some((
+                "AgentLocationWorktreeListCall",
+                p::AgentLocationWorktreeListPayload::inline,
+                schema_of::<p::AgentLocationWorktreeListPayload>,
+            )),
+            response: None,
+        },
+        Unit {
+            owner: "core",
+            id: "agent.location.worktree.create",
+            version: 1,
+            wires: &["agent.location.worktree.create"],
+            decls: vec![
+                decl_of::<p::AgentLocationWorktreeCreatePayload>(cfg),
+                decl_of::<p::LocationCheckoutPolicy>(cfg),
+                decl_of::<p::LocationCheckoutMode>(cfg),
+                decl_of::<p::RootProtection>(cfg),
+            ],
+            request: Some((
+                "AgentLocationWorktreeCreateCall",
+                p::AgentLocationWorktreeCreatePayload::inline,
+                schema_of::<p::AgentLocationWorktreeCreatePayload>,
+            )),
+            response: None,
+        },
+        Unit {
+            owner: "core",
+            id: "agent.location.worktree.remove",
+            version: 1,
+            wires: &["agent.location.worktree.remove"],
+            decls: vec![
+                decl_of::<p::AgentLocationWorktreeRemovePayload>(cfg),
+                decl_of::<p::WorktreeOwnership>(cfg),
+                decl_of::<p::LocationCheckoutPolicy>(cfg),
+                decl_of::<p::LocationCheckoutMode>(cfg),
+                decl_of::<p::RootProtection>(cfg),
+            ],
+            request: Some((
+                "AgentLocationWorktreeRemoveCall",
+                p::AgentLocationWorktreeRemovePayload::inline,
+                schema_of::<p::AgentLocationWorktreeRemovePayload>,
+            )),
+            response: None,
         },
     ]
 }

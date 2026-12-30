@@ -3722,6 +3722,7 @@ p2p_routes! { ctx, msg_type, payload_value;
                                 // direct view has no coordinator snapshot.
                                 activity: None,
                                 worker_provenance: None,
+                                workspace_binding: None,
                                 last_activity: chrono::Utc::now().to_rfc3339(),
                             }
                         })
@@ -3762,6 +3763,7 @@ p2p_routes! { ctx, msg_type, payload_value;
                                             project_revision: None,
                                             activity: None,
                                             worker_provenance: None,
+                                            workspace_binding: None,
                                             last_activity: chrono::Utc::now().to_rfc3339(),
                                         });
                                     }

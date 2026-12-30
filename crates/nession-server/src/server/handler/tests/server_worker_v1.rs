@@ -83,10 +83,14 @@ async fn seed_project(
         name: "nession".to_string(),
         description: None,
         source: None,
-        locations: vec![ProjectLocation {
-            agent_id: agent_id.to_string(),
-            path: path.to_string(),
-        }],
+        locations: vec![ProjectLocation::from_legacy(
+            project_id,
+            agent_id,
+            path,
+            true,
+            now.cast_unsigned(),
+            now.cast_unsigned(),
+        )],
         session_defaults: Some(ProjectSessionDefaults {
             shell: None,
             env_profile_ids,

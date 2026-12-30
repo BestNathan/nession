@@ -64,6 +64,8 @@ export interface RelayServerHandle {
   endRelay(sessionId: string): void;
   /** Proves retirement only for this binding's exact begin and physical socket. */
   retireRelay?(sessionId: string, begin: SentSocketMessage): Promise<boolean>;
+  /** Optional: wake/reconnect the underlying Server WS when disconnected. */
+  reconnectNow?(): Promise<void>;
 }
 
 /**
@@ -137,11 +139,22 @@ export function relayServerHandle(
       terminalServerApi.endRelay(sessionId);
     },
     retireRelay: async (sessionId, begin) => {
-      if (stale() || service.connectionState !== 'connected'
-        || service.physicalGeneration !== begin.physicalGeneration) { return false; }
-      const reply = await terminalServerApi.retireRelay(sessionId, begin.id);
-      return !stale() && service.physicalGeneration === begin.physicalGeneration
-        && reply.session_id === sessionId && reply.relay_request_id === begin.id;
+      const legGone = (): boolean =>
+        stale() || service.connectionState !== 'connected'
+        || service.physicalGeneration !== begin.physicalGeneration;
+      if (legGone()) { return true; }
+      try {
+        const reply = await terminalServerApi.retireRelay(sessionId, begin.id);
+        if (legGone()) { return true; }
+        return reply.session_id === sessionId && reply.relay_request_id === begin.id;
+      } catch (error) {
+        if (legGone()) { return true; }
+        throw error;
+      }
+    },
+    reconnectNow: () => {
+      if (stale()) { return Promise.resolve(); }
+      return service.reconnectNow();
     },
     sendRelayOutputApplied: (sessionName, ack) => {
       if (stale() || service.connectionState !== 'connected') { return false; }

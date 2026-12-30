@@ -79,6 +79,35 @@ SCs do not claim it. A brand-new state file suppresses trust but can still show
 onboarding screens first; the Agent image pre-seeds
 `hasCompletedOnboarding: true`, and this module does not write onboarding state.
 
+## Provider-Neutral `WorkspaceTrustAdapter` & `WorkspaceTrustRegistry` (#5787)
+
+`#5787` generalizes the `#4073` Claude-only post-create hook into a single
+provider-neutral `WorkspaceTrustAdapter` trait (`nession-coding-agent::workspace_trust`)
+and a single Agent-wide `WorkspaceTrustRegistry` (`nession-agent::workspace_trust`):
+
+| Adapter | Config File | Trust Key / Field | `untrust_workspace` on 4-gate Worktree Removal |
+| --- | --- | --- | --- |
+| `nession-claude-code` | `$CLAUDE_CONFIG_DIR/.claude.json` or `$HOME/.claude.json` | `projects[<repository_identity>].hasTrustDialogAccepted = true` | Returns `RetainedSharedKey` for linked worktrees sharing the main-repo key or when active Sessions remain; removes standalone key only with 0 active Sessions |
+| `nession-codex` | `$CODEX_HOME/config.toml` or `$HOME/.codex/config.toml` | `[projects."<canonical_cwd>"] trust_level = "trusted"` (`flock` + atomic TOML merge via `toml_edit`) | Removes that exact table when 0 active Sessions remain |
+| `nession-agy` | `$AGY_CONFIG_DIR/settings.json` or `$HOME/.gemini/antigravity-cli/settings.json` | `trustedWorkspaces` array (`flock` + atomic JSON merge; retains `AgyPtyLaunchSpec` inline `--settings`) | Removes that exact entry when 0 active Sessions remain |
+
+Lifecycle rules:
+- **Session create**: `WorkspaceTrustSessionHook` resolves live Session cwd +
+  `#170` env and invokes `registry.trust_all(&ctx)`. Failures emit warnings and
+  never roll back Session creation.
+- **Coding Agent enter**: `CodingAgentEndpoint::enter` / `enter_v2` re-check
+  `registry.trust_provider(provider_id, &ctx)` **fail-closed** before launching.
+- **Managed / Sandbox `/workspace`**: `nession-sandbox::workspace_trust`
+  prepares `/workspace` trust **inside** the isolated Sandbox mount namespace
+  against the Sandbox's own `$HOME` / provider config dirs (never fabricating
+  host-side trust for a container path).
+- **4-gate safe worktree removal**: after `git worktree remove` succeeds for a
+  `nession_managed` worktree, the Agent invokes `registry.untrust_all(&ctx)`
+  with `is_linked_worktree = true`. Never runs for `direct`,
+  `attached_existing`, or `external_discovered` directories.
+- All adapters refuse `$HOME`, ancestors of `$HOME`, worktree base roots, and
+  malformed config files (never overwriting).
+
 ## Resolution
 
 ```text

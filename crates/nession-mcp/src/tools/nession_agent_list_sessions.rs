@@ -631,6 +631,7 @@ mod tests {
             parent: Some(parent.clone()),
             coding_agent_binding: None,
             worker_provenance: None,
+            workspace_binding: None,
             last_activity: "2026-01-01T00:00:00Z".to_string(),
         };
         let from_server = SessionSummary::from_web_session(&web);

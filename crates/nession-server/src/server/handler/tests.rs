@@ -2057,6 +2057,7 @@ mod server_project_create_v1;
 mod server_project_delete_v1;
 mod server_project_get_v1;
 mod server_project_list_v1;
+mod server_project_location_v1;
 mod server_project_update_v1;
 mod server_session_attach_v1;
 mod server_session_create_v1;

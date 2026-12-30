@@ -939,10 +939,7 @@ async fn seed_project_with_defaults(
 }
 
 fn location(agent_id: &str, path: &str) -> ProjectLocation {
-    ProjectLocation {
-        agent_id: agent_id.to_string(),
-        path: path.to_string(),
-    }
+    ProjectLocation::from_legacy(PROJECT_ID, agent_id, path, false, 1, 1)
 }
 
 /// A Project-aware create validates the declared Existing Location, then sends
@@ -1338,7 +1335,16 @@ async fn project_session_create_rejects_a_directory_outside_the_project() {
 #[tokio::test]
 async fn project_session_create_requires_a_directory() {
     let mut h = handler_with_online_agent().await;
-    seed_project(&h, PROJECT_ID, vec![location("a1", "/srv/project")]).await;
+    // Two non-default locations on the same Agent make omitting location_id/working_dir ambiguous.
+    seed_project(
+        &h,
+        PROJECT_ID,
+        vec![
+            location("a1", "/srv/project"),
+            location("a1", "/srv/project-b"),
+        ],
+    )
+    .await;
 
     let reply = create_reply(
         &mut h,
@@ -1354,7 +1360,7 @@ async fn project_session_create_requires_a_directory() {
     assert!(reply["payload"]["error"]
         .as_str()
         .unwrap()
-        .contains("requires an Existing Location"));
+        .contains("requires a location_id or default Existing Location"));
 }
 
 /// The pre-Project create path is unchanged even when Projects exist.
@@ -2647,7 +2653,19 @@ async fn project_session_create_rejects_a_project_conflicting_with_the_parent() 
     let mut h = handler_with_online_agent().await;
     seed_project_parent(&h).await;
     let other_project = "project-f8ca064c-9e67-4acb-848e-d0a7b1991aaa";
-    seed_project(&h, other_project, vec![location("a1", "/srv/project")]).await;
+    seed_project(
+        &h,
+        other_project,
+        vec![ProjectLocation::from_legacy(
+            other_project,
+            "a1",
+            "/srv/project",
+            false,
+            1,
+            1,
+        )],
+    )
+    .await;
     let (sender, mut sink) = WsMessageSender::new();
     let generation = h.command_broker.new_connection_generation();
     h.command_broker.claim_agent("a1", generation, sender).await;
