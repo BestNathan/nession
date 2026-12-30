@@ -598,3 +598,62 @@ fn cache_observation_rejects_unknown_fields_and_projects_legacy_status() {
         );
     }
 }
+
+#[test]
+fn agent_image_mounts_response_carries_optional_mount_runtime_readiness() {
+    use crate::contracts::session::v1::SessionImageObservationCompleteness;
+
+    let legacy = serde_json::json!({
+        "success": true,
+        "agent_id": "agent-1",
+        "observed_at": 1_760_000_000,
+        "completeness": "complete",
+        "bindings": [],
+        "physical_mounts": []
+    });
+    let parsed_legacy: AgentImageMountsResponse = serde_json::from_value(legacy).unwrap();
+    assert_eq!(parsed_legacy.mount_runtime_ready, None);
+    assert_eq!(parsed_legacy.mount_runtime_reason, None);
+    assert_eq!(parsed_legacy.mount_runtime_missing, None);
+    let encoded_legacy = serde_json::to_value(&parsed_legacy).unwrap();
+    assert!(encoded_legacy.get("mount_runtime_ready").is_none());
+    assert!(encoded_legacy.get("mount_runtime_reason").is_none());
+    assert!(encoded_legacy.get("mount_runtime_missing").is_none());
+
+    let unavailable = AgentImageMountsResponse {
+        success: true,
+        agent_id: "agent-1".to_string(),
+        observed_at: 1_760_000_000,
+        completeness: SessionImageObservationCompleteness::Complete,
+        bindings: Vec::new(),
+        physical_mounts: Vec::new(),
+        mount_runtime_ready: Some(false),
+        mount_runtime_reason: Some("erofsfuse is not executable".to_string()),
+        mount_runtime_missing: Some(vec!["erofsfuse".to_string()]),
+        error: None,
+        error_kind: None,
+    };
+    let encoded = serde_json::to_value(&unavailable).unwrap();
+    assert_eq!(encoded["mount_runtime_ready"], false);
+    assert_eq!(
+        encoded["mount_runtime_reason"],
+        "erofsfuse is not executable"
+    );
+    assert_eq!(
+        encoded["mount_runtime_missing"],
+        serde_json::json!(["erofsfuse"])
+    );
+    let roundtrip: AgentImageMountsResponse = serde_json::from_value(encoded).unwrap();
+    assert_eq!(roundtrip, unavailable);
+
+    let ready = AgentImageMountsResponse {
+        mount_runtime_ready: Some(true),
+        mount_runtime_reason: None,
+        mount_runtime_missing: None,
+        ..unavailable
+    };
+    let encoded_ready = serde_json::to_value(&ready).unwrap();
+    assert_eq!(encoded_ready["mount_runtime_ready"], true);
+    assert!(encoded_ready.get("mount_runtime_reason").is_none());
+    assert!(encoded_ready.get("mount_runtime_missing").is_none());
+}

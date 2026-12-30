@@ -244,7 +244,7 @@ fn unescape_mount_point(value: &str) -> String {
 
 /// Filesystems whose loss on a recreated container would silently discard the
 /// cache. `overlay` is the container writable layer; `tmpfs`/`ramfs` are RAM.
-fn is_ephemeral_mount(fs_type: &str) -> bool {
+pub fn is_ephemeral_mount(fs_type: &str) -> bool {
     matches!(
         fs_type,
         "tmpfs"

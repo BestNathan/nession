@@ -285,6 +285,21 @@ pub async fn agent_mounts(
             resp.bindings.len(),
             resp.physical_mounts.len()
         );
+        match resp.mount_runtime_ready {
+            Some(true) => println!("Mount runtime: ready"),
+            Some(false) => {
+                println!(
+                    "Mount runtime: unavailable ({})",
+                    resp.mount_runtime_reason.as_deref().unwrap_or("unknown")
+                );
+                if let Some(ref missing) = resp.mount_runtime_missing {
+                    if !missing.is_empty() {
+                        println!("Missing prerequisites: {}", missing.join(", "));
+                    }
+                }
+            }
+            None => {}
+        }
         for b in &resp.bindings {
             println!(
                 "  binding={} owner={:?} alias={} path={} digest={} rev={} state={:?}",

@@ -43,36 +43,103 @@ impl MountSettings {
     }
 }
 
+/// Default FUSE unmount helper name, preferring `fusermount3` over legacy `fusermount`.
+pub fn default_fusermount() -> PathBuf {
+    if executable(Path::new("fusermount3")) {
+        PathBuf::from("fusermount3")
+    } else if executable(Path::new("fusermount")) {
+        PathBuf::from("fusermount")
+    } else {
+        PathBuf::from("fusermount3")
+    }
+}
+
+/// Default host helper settings for unprivileged Linux EROFS FUSE mounts.
+pub fn default_settings() -> MountSettings {
+    MountSettings::new("erofsfuse", default_fusermount())
+}
+
+/// Structured, read-only probe report for Linux EROFS FUSE prerequisites.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MountProbeReport {
+    pub ready: bool,
+    pub reason: Option<String>,
+    pub erofsfuse_path: PathBuf,
+    pub erofsfuse_available: bool,
+    pub fusermount_path: PathBuf,
+    pub fusermount_available: bool,
+    pub dev_fuse_path: PathBuf,
+    pub dev_fuse_accessible: bool,
+    pub dev_fuse_error: Option<String>,
+    pub missing_prerequisites: Vec<String>,
+}
+
 /// Read-only EROFS FUSE capability: executable helpers plus `/dev/fuse`.
 pub fn probe(settings: &MountSettings) -> (bool, Option<String>) {
-    if !executable(&settings.erofsfuse) {
-        return (
-            false,
-            Some(format!(
-                "{} is not executable",
-                settings.erofsfuse.display()
-            )),
-        );
-    }
-    if !executable(&settings.fusermount) {
-        return (
-            false,
-            Some(format!(
-                "{} is not executable",
-                settings.fusermount.display()
-            )),
-        );
-    }
-    match std::fs::OpenOptions::new()
+    let report = probe_detailed(settings);
+    (report.ready, report.reason)
+}
+
+/// Structured read-only EROFS FUSE probe inspecting `erofsfuse`, `fusermount`,
+/// and `/dev/fuse`.
+pub fn probe_detailed(settings: &MountSettings) -> MountProbeReport {
+    probe_detailed_with_dev_fuse(settings, Path::new("/dev/fuse"))
+}
+
+/// Testable structured EROFS FUSE probe with an explicit `dev_fuse_path`.
+pub fn probe_detailed_with_dev_fuse(
+    settings: &MountSettings,
+    dev_fuse_path: &Path,
+) -> MountProbeReport {
+    let erofsfuse_available = executable(&settings.erofsfuse);
+    let fusermount_available = executable(&settings.fusermount);
+    let (dev_fuse_accessible, dev_fuse_error) = match std::fs::OpenOptions::new()
         .read(true)
         .write(true)
-        .open("/dev/fuse")
+        .open(dev_fuse_path)
     {
         Ok(_) => (true, None),
-        Err(error) => (
-            false,
-            Some(format!("/dev/fuse is not readable and writable: {error}")),
-        ),
+        Err(error) => (false, Some(error.to_string())),
+    };
+
+    let mut missing_prerequisites = Vec::new();
+    let mut reasons = Vec::new();
+    if !erofsfuse_available {
+        missing_prerequisites.push(settings.erofsfuse.display().to_string());
+        reasons.push(format!(
+            "{} is not executable",
+            settings.erofsfuse.display()
+        ));
+    }
+    if !fusermount_available {
+        missing_prerequisites.push(settings.fusermount.display().to_string());
+        reasons.push(format!(
+            "{} is not executable",
+            settings.fusermount.display()
+        ));
+    }
+    if !dev_fuse_accessible {
+        missing_prerequisites.push(dev_fuse_path.display().to_string());
+        let err = dev_fuse_error.as_deref().unwrap_or("unavailable");
+        reasons.push(format!(
+            "{} is not readable and writable: {err}",
+            dev_fuse_path.display()
+        ));
+    }
+
+    let ready = erofsfuse_available && fusermount_available && dev_fuse_accessible;
+    let reason = (!reasons.is_empty()).then(|| reasons.join("; "));
+    MountProbeReport {
+        ready,
+        reason,
+        erofsfuse_path: settings.erofsfuse.clone(),
+        erofsfuse_available,
+        fusermount_path: settings.fusermount.clone(),
+        fusermount_available,
+        dev_fuse_path: dev_fuse_path.to_path_buf(),
+        dev_fuse_accessible,
+        dev_fuse_error,
+        missing_prerequisites,
     }
 }
 
@@ -468,5 +535,65 @@ mod tests {
     fn an_unmounted_directory_is_not_a_mount() {
         let root = tempfile::tempdir().unwrap();
         assert!(!is_mounted(root.path()));
+    }
+
+    #[test]
+    fn probe_detailed_reports_all_ready_when_helpers_and_device_are_usable() {
+        let root = tempfile::tempdir().unwrap();
+        let settings = settings(root.path());
+        make_executable(&settings.erofsfuse);
+        make_executable(&settings.fusermount);
+        let dev_fuse = root.path().join("fuse");
+        std::fs::write(&dev_fuse, b"").unwrap();
+
+        let report = probe_detailed_with_dev_fuse(&settings, &dev_fuse);
+        assert!(report.ready);
+        assert_eq!(report.reason, None);
+        assert!(report.erofsfuse_available);
+        assert!(report.fusermount_available);
+        assert!(report.dev_fuse_accessible);
+        assert_eq!(report.dev_fuse_error, None);
+        assert!(report.missing_prerequisites.is_empty());
+    }
+
+    #[test]
+    fn probe_detailed_lists_multiple_missing_prerequisites() {
+        let root = tempfile::tempdir().unwrap();
+        let settings = settings(root.path());
+        let dev_fuse = root.path().join("missing-fuse");
+
+        let report = probe_detailed_with_dev_fuse(&settings, &dev_fuse);
+        assert!(!report.ready);
+        assert!(!report.erofsfuse_available);
+        assert!(!report.fusermount_available);
+        assert!(!report.dev_fuse_accessible);
+        assert!(report.dev_fuse_error.is_some());
+        assert_eq!(report.missing_prerequisites.len(), 3);
+        let reason = report.reason.unwrap();
+        assert!(reason.contains("erofsfuse is not executable"), "{reason}");
+        assert!(reason.contains("fusermount3 is not executable"), "{reason}");
+        assert!(
+            reason.contains("missing-fuse is not readable and writable"),
+            "{reason}"
+        );
+    }
+
+    #[test]
+    fn probe_detailed_reports_missing_dev_fuse_only() {
+        let root = tempfile::tempdir().unwrap();
+        let settings = settings(root.path());
+        make_executable(&settings.erofsfuse);
+        make_executable(&settings.fusermount);
+        let dev_fuse = root.path().join("missing-fuse");
+
+        let report = probe_detailed_with_dev_fuse(&settings, &dev_fuse);
+        assert!(!report.ready);
+        assert!(report.erofsfuse_available);
+        assert!(report.fusermount_available);
+        assert!(!report.dev_fuse_accessible);
+        assert_eq!(
+            report.missing_prerequisites,
+            vec![dev_fuse.display().to_string()]
+        );
     }
 }
