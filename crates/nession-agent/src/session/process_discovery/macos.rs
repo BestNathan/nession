@@ -329,6 +329,39 @@ pub(super) fn executable_path(pid: u32) -> Option<String> {
     Some(String::from_utf8_lossy(path).into_owned())
 }
 
+fn c_char_field_string(bytes: &[libc::c_char]) -> Option<String> {
+    let raw: Vec<u8> = bytes
+        .iter()
+        .take_while(|&&b| b != 0)
+        .map(|&b| b.cast_unsigned())
+        .collect();
+    if raw.is_empty() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&raw).trim().to_string();
+    (!text.is_empty()).then_some(text)
+}
+
+/// Bounded OS command name from `PROC_PIDTBSDINFO` (`pbi_name` first, then
+/// `pbi_comm`). Used when `proc_pidpath` fails after an in-place binary
+/// replacement (e.g., CLI self-update on APFS).
+pub(super) fn process_comm(pid: u32) -> Option<String> {
+    let info = bsd_info(pid)?;
+    c_char_field_string(&info.pbi_name).or_else(|| c_char_field_string(&info.pbi_comm))
+}
+
+/// Fallback command basename when `proc_pidpath` fails for a live Pane child:
+/// prefers `pbi_name`/`pbi_comm` and otherwise inspects only `argv[0]` via
+/// `command_argv` (which stops strictly at `argc` and never reads `environ`).
+pub(super) fn process_command_fallback(pid: u32) -> Option<String> {
+    process_comm(pid)
+        .and_then(|raw| super::fallback_command_basename(&raw))
+        .or_else(|| {
+            let argv = command_argv(pid)?;
+            super::fallback_command_basename(argv.first()?)
+        })
+}
+
 fn rusage(pid: u32) -> Result<libc::rusage_info_v4, std::io::ErrorKind> {
     let mut info: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
     // SAFETY: `proc_pid_rusage` writes a full `rusage_info_v4` record into the

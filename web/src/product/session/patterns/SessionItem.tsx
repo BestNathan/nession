@@ -25,6 +25,11 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import type { AgentChannel, DomainState } from '@/product/session/model/domainState';
+import {
+  resolveSessionRowActivity,
+  type SessionRowActivity,
+} from '@/product/session/model/sessionAttention';
+import type { SessionExecutionProjection } from '@/generated/protocol/core/server-session-event-list/v1';
 import type { Session } from '@/types';
 import { chromeMonoRole, chromeSansRole } from '@/shared/typography/chromeRoles';
 
@@ -210,37 +215,17 @@ function workloadHint(session: Session): string {
  * therefore reads `unknown` whatever the last level was — the row must not
  * claim a working Session that nobody is currently observing.
  */
-interface EffectiveActivity {
-  state: 'working' | 'idle' | 'unknown';
-  attention: 'input_required' | null;
-  /** The Agent is offline/stale, so the level is not currently verified. */
-  stale: boolean;
-}
-
-function effectiveActivity(session: Session, domain: DomainState): EffectiveActivity {
-  if (domain.agent.channel !== 'online') {
-    return { state: 'unknown', attention: null, stale: true };
-  }
-  const reported = session.activity;
-  if (!reported) {
-    return { state: 'unknown', attention: null, stale: false };
-  }
-  const state = reported.state === 'working' || reported.state === 'idle'
-    ? reported.state
-    : 'unknown';
-  return {
-    state,
-    attention: reported.attention === 'input_required' ? 'input_required' : null,
-    stale: false,
-  };
-}
-
-function spokenActivity(activity: EffectiveActivity): string {
+function spokenActivity(activity: SessionRowActivity): string {
   if (activity.stale) {
     return 'Unknown — Agent unreachable, last observation unverified';
   }
   if (activity.attention === 'input_required') {
-    return 'Working — needs user input';
+    return activity.state === 'working'
+      ? 'Working — needs user input'
+      : 'Needs user input';
+  }
+  if (activity.state === 'failed') {
+    return 'Failed';
   }
   if (activity.state === 'working') {
     return 'Working';
@@ -252,7 +237,7 @@ function spokenActivity(activity: EffectiveActivity): string {
 }
 
 /**
- * The row's fixed-size Activity glyph (#3804).
+ * The row's fixed-size Activity glyph (#3804, #5807).
  *
  * One 12px slot for every state keeps the title and row geometry stable as the
  * level changes. The working arc is recognisable without motion; the spin is
@@ -260,10 +245,12 @@ function spokenActivity(activity: EffectiveActivity): string {
  * Monochrome by design: this is not a second colored status dot, and it never
  * encodes connectivity, lifecycle or attachment.
  */
-function SessionActivityGlyph({ activity }: { activity: EffectiveActivity }) {
+function SessionActivityGlyph({ activity }: { activity: SessionRowActivity }) {
   const spoken = spokenActivity(activity);
   const glyph = activity.attention === 'input_required' ? (
     <CircleAlert className="size-[length:var(--nession-icon-sm)] text-warning" />
+  ) : activity.state === 'failed' ? (
+    <TriangleAlert className="size-[length:var(--nession-icon-sm)] text-destructive" />
   ) : activity.state === 'working' ? (
     <LoaderCircle className="size-[length:var(--nession-icon-sm)] text-foreground motion-safe:animate-spin" />
   ) : activity.state === 'idle' ? (
@@ -291,6 +278,12 @@ export interface SessionItemProps {
   agentLabel: string;
   selected: boolean;
   compact?: boolean;
+  /** Canonical execution projection from `useSessionAttention()` (#5807). */
+  executionProjection?: SessionExecutionProjection;
+  /** True when the Session incarnation currently has open human attention (#5807). */
+  hasOpenAttention?: boolean;
+  /** Whether the Server connection is live (defaults to `true`). */
+  serverConnected?: boolean;
   onSelect: (session: Session) => void;
   /** Open the attach-settings (configure) dialog for this session. */
   onConfigure?: (session: Session) => void;
@@ -496,7 +489,7 @@ function SessionParentAssociation({
 function SessionRowDetails({
   session, agentLabel, showRecency, compact, association, activity, agent,
 }: Pick<SessionItemProps, 'session' | 'agentLabel' | 'association'> & {
-  showRecency: boolean; compact: boolean; activity: EffectiveActivity; agent: DomainState['agent'];
+  showRecency: boolean; compact: boolean; activity: SessionRowActivity; agent: DomainState['agent'];
 }) {
   return (
     <>
@@ -562,12 +555,21 @@ export function SessionItem({
   onAssociateProject,
   showRecency = true,
   compact = false,
+  executionProjection,
+  hasOpenAttention = false,
+  serverConnected = true,
   displayTitle,
   association = null,
   tree = null,
 }: SessionItemProps) {
   const title = displayTitle ?? session.session_name;
-  const activity = effectiveActivity(session, domain);
+  const activity = resolveSessionRowActivity({
+    session,
+    agentChannel: domain.agent.channel,
+    serverConnected,
+    executionProjection,
+    hasOpenAttention,
+  });
   const activityLabel = spokenActivity(activity);
   const meta = `${workloadHint(session)}, ${agentLabel}`;
   const description = sessionRowDescription(showRecency ? session.last_activity : null, domain.agent.copy);

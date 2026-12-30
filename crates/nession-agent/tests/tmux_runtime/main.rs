@@ -58,6 +58,8 @@ pub mod session {
         #[cfg(unix)]
         pub mod claude;
         #[cfg(unix)]
+        pub mod osc7501_runtime_tests;
+        #[cfg(unix)]
         pub mod runtime_tests;
         #[cfg(unix)]
         pub mod shell;

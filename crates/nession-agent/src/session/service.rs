@@ -5,13 +5,13 @@
 //! backend is constructed. A transport handler asks for a Session's backend;
 //! it never names `PtySession` or `ControlModeSession` itself.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use anyhow::Result;
 use tokio::sync::{mpsc, watch};
 
 use crate::config::AttachMode;
-use crate::tmux::control::{ControlModeSession, OutputStream};
+use crate::tmux::control::{ControlModeSession, OutputStream, PaneOutputTap};
 use crate::tmux::manager::SessionManager;
 use crate::tmux::pty::PtySession;
 
@@ -19,11 +19,27 @@ use crate::tmux::pty::PtySession;
 pub struct SessionService {
     tmux: Arc<SessionManager>,
     attach_mode: AttachMode,
+    pane_output_tap: OnceLock<PaneOutputTap>,
 }
 
 impl SessionService {
     pub fn new(tmux: Arc<SessionManager>, attach_mode: AttachMode) -> Self {
-        Self { tmux, attach_mode }
+        Self {
+            tmux,
+            attach_mode,
+            pane_output_tap: OnceLock::new(),
+        }
+    }
+
+    /// Attach a read-only per-Pane output tap (e.g., native OSC 7501 parser)
+    /// to every primary attachment (#5807).
+    pub fn set_pane_output_tap(&self, tap: PaneOutputTap) {
+        let _ = self.pane_output_tap.set(tap);
+    }
+
+    /// The configured read-only output tap, if any (used by Plain PTY attach).
+    pub fn pane_output_tap(&self) -> Option<&PaneOutputTap> {
+        self.pane_output_tap.get()
     }
 
     /// The tmux manager every Session operation runs on.
@@ -90,8 +106,15 @@ impl SessionService {
                     )
                     .await?
                 } else {
-                    ControlModeSession::attach(tmux, session_name, width, height, capture_lines)
-                        .await?
+                    ControlModeSession::attach_with_tap(
+                        tmux,
+                        session_name,
+                        width,
+                        height,
+                        capture_lines,
+                        self.pane_output_tap.get().cloned(),
+                    )
+                    .await?
                 };
                 Ok(AttachedBackend::Control {
                     session: Box::new(session),

@@ -64,7 +64,7 @@ const INTERACTIVE_SHELLS: &[&str] = &[
 /// This is a **yield**, not an observation: the matching provider must verify
 /// the workload and report its own state. Without one composed, the Pane is
 /// `unknown` rather than a Shell `working` claim derived from a name.
-const SPECIALIZED_FOREGROUND: &[&str] = &["claude", "codex", "qwen"];
+const SPECIALIZED_FOREGROUND: &[&str] = &["claude", "codex", "qwen", "agy", "agy.exe"];
 
 /// The generic Shell foreground-work provider.
 ///
@@ -262,6 +262,9 @@ mod tests {
     fn a_specialized_foreground_is_yielded_not_claimed() {
         assert_eq!(classify(&evidence("claude", Some(100), Some(100))), None);
         assert_eq!(classify(&evidence("codex", Some(200), Some(100))), None);
+        assert_eq!(classify(&evidence("agy", Some(200), Some(100))), None);
+        assert_eq!(classify(&evidence("AGY", Some(100), Some(100))), None);
+        assert_eq!(classify(&evidence("agy.exe", Some(200), Some(100))), None);
     }
 
     #[tokio::test]
@@ -269,6 +272,16 @@ mod tests {
         let provider = ShellActivityProvider::new();
         assert!(provider
             .probe(&context(Some("claude"), Some(42)))
+            .await
+            .unwrap()
+            .is_none());
+        assert!(provider
+            .probe(&context(Some("agy"), Some(42)))
+            .await
+            .unwrap()
+            .is_none());
+        assert!(provider
+            .probe(&context(Some("agy.exe"), Some(42)))
             .await
             .unwrap()
             .is_none());

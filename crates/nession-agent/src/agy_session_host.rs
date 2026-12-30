@@ -662,16 +662,10 @@ impl AgyHost for AgySessionHost {
                     }
                     let matched = executables
                         .into_iter()
-                        .filter(|proc_exec| {
-                            proc_exec
-                                .path
-                                .file_name()
-                                .and_then(OsStr::to_str)
-                                .is_some_and(is_agy_command)
-                        })
+                        .filter(|proc_exec| proc_exec.matches_command(is_agy_command))
                         .collect();
                     for proc_exec in table.collapse_pane_descendants(matched) {
-                        let Some(name) = proc_exec.path.file_name().and_then(OsStr::to_str) else {
+                        let Some(name) = proc_exec.matched_command_name(is_agy_command) else {
                             continue;
                         };
                         let desc = table.descendant_pids(proc_exec.pid);
@@ -941,12 +935,7 @@ impl AgyHost for AgySessionHost {
                     };
                     let matched = executables
                         .into_iter()
-                        .filter(|p| {
-                            p.path
-                                .file_name()
-                                .and_then(OsStr::to_str)
-                                .is_some_and(is_agy_command)
-                        })
+                        .filter(|p| p.matches_command(is_agy_command))
                         .collect();
                     let collapsed: Vec<_> = table
                         .collapse_pane_descendants(matched)

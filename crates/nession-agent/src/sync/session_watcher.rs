@@ -2,10 +2,11 @@
 
 use crate::connection::ServerClientHandle;
 use crate::session::activity::{
-    contexts_from_tmux, ActivityState, AttentionState, SessionActivityCoordinator,
-    SessionActivitySnapshot,
+    contexts_from_tmux, ActivityState, AttentionState, BackgroundOsc7501Observer, Osc7501Store,
+    SessionActivityCoordinator, SessionActivitySnapshot,
 };
 use crate::session::events::SessionEventProducer;
+use crate::session::registry::SessionRegistry;
 #[cfg(unix)]
 use crate::tmux::discovery::TmuxServerRegistry;
 use crate::tmux::manager::{SessionInfo, SessionManager};
@@ -136,7 +137,18 @@ pub struct SessionWatcher {
     /// Monotonic per-Session Activity generation, never reused in this process.
     activity_generations: HashMap<String, u64>,
     /// Canonical durable Session Event producer (#5581, #5658).
-    event_producer: SessionEventProducer,
+    /// The Agent's one Session Event producer (#5581, #5658, #5807), shared
+    /// with CodingAgentObserver and Osc7501Store when configured.
+    event_producer: Arc<SessionEventProducer>,
+    /// Optional shared OSC 7501 store retired on foreground/inventory changes (#5807).
+    osc7501_store: Option<Arc<Osc7501Store>>,
+    /// Immediate coalesced activity-reconcile wakeup fired by OSC 7501 transitions.
+    activity_wakeup: Option<Arc<tokio::sync::Notify>>,
+    /// Optional background OSC 7501 observer for unattached primary Sessions (#5807).
+    background_osc_observer: Option<Arc<BackgroundOsc7501Observer>>,
+    /// Shared SessionRegistry used to skip already-attached Sessions when
+    /// reconciling background OSC 7501 observers.
+    session_registry: Option<Arc<SessionRegistry>>,
     /// Read-only server registry for per-server inventory (#4601). Absent on a
     /// build without discovery or when discovery is disabled.
     #[cfg(unix)]
@@ -229,7 +241,7 @@ impl SessionWatcher {
         poll_interval_secs: u64,
     ) -> Self {
         let (shutdown_tx, shutdown_rx) = mpsc::channel(1);
-        let event_producer = SessionEventProducer::new(Arc::clone(handle.event_outbox()));
+        let event_producer = Arc::new(SessionEventProducer::new(Arc::clone(handle.event_outbox())));
         Self {
             handle,
             tmux,
@@ -240,6 +252,10 @@ impl SessionWatcher {
             published_activity: HashMap::new(),
             activity_generations: HashMap::new(),
             event_producer,
+            osc7501_store: None,
+            activity_wakeup: None,
+            background_osc_observer: None,
+            session_registry: None,
             #[cfg(unix)]
             discovery: None,
             #[cfg(unix)]
@@ -252,6 +268,37 @@ impl SessionWatcher {
             shutdown_tx,
             shutdown_rx,
         }
+    }
+
+    /// Share the runtime's single canonical [`SessionEventProducer`] (#5807)
+    /// so `SessionWatcher`, `CodingAgentObserver`, and `Osc7501Store` share one
+    /// blocker and execution transition table.
+    pub fn with_event_producer(mut self, producer: Arc<SessionEventProducer>) -> Self {
+        self.event_producer = producer;
+        self
+    }
+
+    /// Attach the shared [`Osc7501Store`] and immediate wakeup notifier (#5807).
+    pub fn with_osc7501(
+        mut self,
+        store: Arc<Osc7501Store>,
+        wakeup: Arc<tokio::sync::Notify>,
+    ) -> Self {
+        self.osc7501_store = Some(store);
+        self.activity_wakeup = Some(wakeup);
+        self
+    }
+
+    /// Attach the background OSC 7501 observer for unattached primary Sessions
+    /// plus the [`SessionRegistry`] used to avoid duplicating attached clients (#5807).
+    pub fn with_background_osc_observer(
+        mut self,
+        observer: Arc<BackgroundOsc7501Observer>,
+        registry: Arc<SessionRegistry>,
+    ) -> Self {
+        self.background_osc_observer = Some(observer);
+        self.session_registry = Some(registry);
+        self
     }
 
     /// Attach the single continuous Coding Agent observer (#5707) so session
@@ -374,7 +421,36 @@ impl SessionWatcher {
             }
         };
         let contexts = contexts_from_tmux(sessions, &panes);
+        if let Some(store) = self.osc7501_store.as_ref() {
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            store.sync_inventory(&contexts, now_ms);
+        }
         Some(activity.reconcile(&contexts).await)
+    }
+
+    /// Reconcile background OSC 7501 observers and subtract their internal
+    /// tmux client count from reported `attached_clients` so unattached
+    /// Sessions never appear user-attached (#5807).
+    ///
+    /// Snapshot counts *before* reconciling because `sessions` was enumerated
+    /// before observers were opened or closed for this poll.
+    async fn reconcile_background_osc(&self, sessions: &mut [SessionInfo]) {
+        let Some(observer) = self.background_osc_observer.as_ref() else {
+            return;
+        };
+        let prev_counts: Vec<u32> = sessions
+            .iter()
+            .map(|session| observer.active_client_count(&session.name))
+            .collect();
+        for (session, prev) in sessions.iter_mut().zip(prev_counts) {
+            session.attached_clients = session.attached_clients.saturating_sub(prev);
+        }
+        let registry = self.session_registry.as_deref();
+        observer
+            .reconcile_sessions(sessions, |name| {
+                registry.is_some_and(|reg| reg.is_attached(name))
+            })
+            .await;
     }
 
     /// Publish Activity levels that changed since the last successful enqueue.
@@ -460,12 +536,36 @@ impl SessionWatcher {
         let mut ticker = tokio::time::interval(self.poll_interval);
         // Skip the immediate first tick.
         ticker.tick().await;
+        let wakeup = self.activity_wakeup.clone();
 
         loop {
+            let notify_fut = async {
+                match wakeup.as_ref() {
+                    Some(notify) => notify.notified().await,
+                    None => std::future::pending::<()>().await,
+                }
+            };
             tokio::select! {
                 _ = ticker.tick() => {
                     if let Err(e) = self.poll_and_sync().await {
                         error!("Session watcher poll error: {:#}", e);
+                    }
+                }
+                _ = notify_fut => {
+                    // Coalesce rapid OSC 7501 bursts into a single activity refresh.
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    if self.handle.is_connected() {
+                        if let Ok(mut sessions) = self.tmux.list_sessions().await {
+                            self.reconcile_background_osc(&mut sessions).await;
+                            if let Some(activity) = self.reconcile_activity(&sessions).await {
+                                let now_ms = chrono::Utc::now().timestamp_millis();
+                                self.event_producer
+                                    .reconcile_activity_snapshots(&activity, now_ms);
+                                if let Err(e) = self.publish_activity(&activity, false) {
+                                    warn!("Immediate OSC 7501 activity publish failed: {:#}", e);
+                                }
+                            }
+                        }
                     }
                 }
                 _ = self.shutdown_rx.recv() => {
@@ -501,7 +601,7 @@ impl SessionWatcher {
             // reconnect intent stays set and `prev_sessions` is untouched, so
             // the next poll retries the full re-sync instead of telling the
             // Server that every live Session disappeared (#2804).
-            let current_sessions = match self.tmux.list_sessions().await {
+            let mut current_sessions = match self.tmux.list_sessions().await {
                 Ok(sessions) => sessions,
                 Err(e) => {
                     warn!(
@@ -512,6 +612,7 @@ impl SessionWatcher {
                     return Ok(());
                 }
             };
+            self.reconcile_background_osc(&mut current_sessions).await;
 
             // Activity is Agent-local and does not depend on the current
             // reconnect intent; refresh it from this verified enumeration
@@ -634,7 +735,7 @@ impl SessionWatcher {
         // Same distinction as the full re-sync: `Err` says tmux could not be
         // asked, not that it answered with no Sessions. Retain the previous
         // snapshot and send nothing; a later successful poll converges.
-        let current_sessions = match self.tmux.list_sessions().await {
+        let mut current_sessions = match self.tmux.list_sessions().await {
             Ok(sessions) => sessions,
             Err(e) => {
                 warn!(
@@ -644,6 +745,7 @@ impl SessionWatcher {
                 return Ok(());
             }
         };
+        self.reconcile_background_osc(&mut current_sessions).await;
 
         // Build a map of current sessions for easy lookup.
         let mut current_map: HashMap<String, SessionInfo> = HashMap::new();

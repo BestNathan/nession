@@ -108,7 +108,9 @@ use crate::netwatch;
 use crate::protocol::served_descriptors;
 use crate::server::AgentServer;
 use crate::session::activity::{
-    ClaudeActivityProvider, SessionActivityCoordinator, ShellActivityProvider,
+    AgyActivityProvider, AgyActivitySource, BackgroundOsc7501Observer, ClaudeActivityProvider,
+    NoAgyActivitySource, Osc7501Store, OscStatusActivityProvider, ProviderAgyActivitySource,
+    SessionActivityCoordinator, ShellActivityProvider,
 };
 use crate::session_env::AgentSessionEnvironment;
 use crate::sync::heartbeat::HeartbeatLoop;
@@ -563,12 +565,20 @@ pub async fn run(
     let shared_event_producer = Arc::new(crate::session::events::SessionEventProducer::new(
         Arc::clone(&shared_event_outbox),
     ));
+    // Shared native OSC 7501 store + immediate watcher wakeup (#5807).
+    let activity_wakeup = Arc::new(tokio::sync::Notify::new());
+    let osc7501_store = Arc::new(
+        Osc7501Store::new()
+            .with_event_producer(Arc::clone(&shared_event_producer))
+            .with_activity_wakeup(Arc::clone(&activity_wakeup)),
+    );
     // One Claude Activity adapter instance (#4664 D6, #5695 SC-06): shared by
     // ClaudeSessionHost, MCP tools, the coordinator, and the Claude session context.
     let claude_activity = Arc::new(ClaudeActivityProvider::new(
         &agent_id,
         Arc::clone(&tmux_for_client),
     ));
+    claude_activity.attach_osc7501(Arc::clone(&osc7501_store));
     // One canonical ClaudeCodeAgentExtension read owner shared by legacy
     // `nession_claude_*` MCP read/control routes and `ClaudePtyDriver`'s
     // post-write transcript readback verifier (zero duplicate state engine).
@@ -582,6 +592,7 @@ pub async fn run(
         providers: Vec<Arc<dyn nession_coding_agent::Provider>>,
         history_scopes: Arc<dyn nession_coding_agent::HistoryScopeResolver>,
         claude_provider: Option<Arc<nession_claude_code::provider::ClaudeProvider>>,
+        agy_provider: Option<Arc<dyn nession_coding_agent::Provider>>,
         agy_host: Option<Arc<crate::agy_session_host::AgySessionHost>>,
     }
     let agy_plugin_ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -623,6 +634,7 @@ pub async fn run(
             ),
         ]));
         let claude_handle = Arc::clone(&claude_provider);
+        let agy_provider_handle = Arc::clone(&agy_provider);
         CodingAgentComposition {
             providers: vec![
                 codex_provider as Arc<dyn nession_coding_agent::Provider>,
@@ -631,6 +643,7 @@ pub async fn run(
             ],
             history_scopes: routed_scopes,
             claude_provider: Some(claude_handle),
+            agy_provider: Some(agy_provider_handle),
             agy_host: Some(agy_host_handle),
         }
     };
@@ -639,14 +652,26 @@ pub async fn run(
         providers: Vec::new(),
         history_scopes: Arc::new(crate::coding_agent::NoPersistentHistory),
         claude_provider: None,
+        agy_provider: None,
         agy_host: None,
     };
     let CodingAgentComposition {
         providers: coding_agent_providers,
         history_scopes,
         claude_provider: claude_provider_handle,
+        agy_provider: agy_provider_handle,
         agy_host: agy_host_handle,
     } = coding_agent_composition;
+    let agy_activity_source: Arc<dyn AgyActivitySource> = match agy_provider_handle {
+        Some(provider) => Arc::new(ProviderAgyActivitySource::new(provider)),
+        None => Arc::new(NoAgyActivitySource),
+    };
+    let agy_activity = Arc::new(AgyActivityProvider::new(
+        &agent_id,
+        Arc::clone(&tmux_for_client),
+        agy_activity_source,
+        Arc::clone(&osc7501_store),
+    ));
     let coding_agent_receipts = match nession_common::paths::agent_coding_agent_receipts_path() {
         Ok(path) => match nession_coding_agent::ReceiptStore::open_file(&path) {
             Ok(store) => Arc::new(store),
@@ -943,6 +968,68 @@ pub async fn run(
     // ControlLease as a direct peer. `start` consumes the listener, so take the
     // handles before it.
     let (session_registry, session_service) = agent_server.session_runtime();
+    let session_registry_for_watcher = Arc::clone(&session_registry);
+    // Tap raw per-Pane PTY output from attached Sessions into the shared
+    // OSC 7501 store without altering forwarded terminal bytes (#5807).
+    {
+        let tap_store = Arc::clone(&osc7501_store);
+        let tap_tmux = Arc::clone(&tmux_for_client);
+        let tap_instances: Arc<std::sync::Mutex<std::collections::HashMap<String, String>>> =
+            Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        let store_for_cb = Arc::clone(&tap_store);
+        session_service.set_pane_output_tap(Arc::new(move |session_name, pane_id, bytes| {
+            if let Some((inst, _)) = store_for_cb.active_pane_identity(session_name) {
+                let _ = store_for_cb.feed_bytes(
+                    session_name,
+                    &inst,
+                    pane_id,
+                    bytes,
+                    std::time::SystemTime::now(),
+                );
+                return;
+            }
+            if let Some(inst) = tap_instances
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(session_name)
+                .cloned()
+            {
+                let _ = store_for_cb.feed_bytes(
+                    session_name,
+                    &inst,
+                    pane_id,
+                    bytes,
+                    std::time::SystemTime::now(),
+                );
+                return;
+            }
+            let tmux = Arc::clone(&tap_tmux);
+            let cache = Arc::clone(&tap_instances);
+            let store = Arc::clone(&store_for_cb);
+            let name = session_name.to_string();
+            let pane = pane_id.to_string();
+            let chunk = bytes.to_vec();
+            tokio::spawn(async move {
+                if let Ok(inst) = tmux.session_instance_id(&name).await {
+                    {
+                        let mut map = cache
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if map.len() >= 512 && !map.contains_key(&name) {
+                            map.clear();
+                        }
+                        map.insert(name.clone(), inst.clone());
+                    }
+                    let _ =
+                        store.feed_bytes(&name, &inst, &pane, &chunk, std::time::SystemTime::now());
+                }
+            });
+        }));
+    }
+    let background_osc_observer = Arc::new(BackgroundOsc7501Observer::new(
+        Arc::clone(&tmux_for_client),
+        Arc::clone(&osc7501_store),
+    ));
     // Wire the first-class opt-in `ClaudePtyDriver` onto the exact same
     // `ClaudeProvider` and canonical `ClaudeCodeAgentExtension` reader (#5695 SC-06).
     // Attaching it never enables silent RPC-to-PTY fallback on `Provider::submit`.
@@ -1107,7 +1194,12 @@ pub async fn run(
         // observations without being part of this Agent's provider set.
         let activity = SessionActivityCoordinator::new(
             agent_id.clone(),
-            compose_activity_providers(&ext_registry, claude_activity),
+            compose_activity_providers(
+                &ext_registry,
+                claude_activity,
+                agy_activity,
+                Arc::clone(&osc7501_store),
+            ),
         )
         .context("cannot compose this agent's Session Activity providers")?;
 
@@ -1267,6 +1359,12 @@ pub async fn run(
             Arc::clone(&tmux_for_client),
             config.session_poll_interval_secs,
         )
+        .with_event_producer(Arc::clone(&shared_event_producer))
+        .with_osc7501(Arc::clone(&osc7501_store), Arc::clone(&activity_wakeup))
+        .with_background_osc_observer(
+            Arc::clone(&background_osc_observer),
+            Arc::clone(&session_registry_for_watcher),
+        )
         .with_coding_agent_observer(coding_agent_observer_handle.clone());
         let watcher = match activity.clone() {
             Some(activity) => watcher.with_activity(activity),
@@ -1399,6 +1497,7 @@ pub async fn run(
             error!("Error shutting down session watcher: {:#}", e);
         }
     }
+    background_osc_observer.shutdown().await;
     #[cfg(unix)]
     if let Some(handle) = discovery_shutdown {
         let _ = handle.send(true);
@@ -1565,6 +1664,8 @@ fn compose_providers_with_agy(
 pub fn compose_activity_providers(
     registry: &ExtensionRegistry,
     claude_activity: Arc<ClaudeActivityProvider>,
+    agy_activity: Arc<AgyActivityProvider>,
+    osc7501_store: Arc<Osc7501Store>,
 ) -> Vec<Arc<dyn SessionActivityProvider>> {
     let mut providers = registry.activity_providers();
     // The Claude adapter consumes #3779's source-owned status reader and owns
@@ -1572,6 +1673,11 @@ pub fn compose_activity_providers(
     // instance is attached to the Claude session context (#4664 D6), so the
     // read path and the Activity projection share one observation cache.
     providers.push(claude_activity);
+    // AGY owns AGY Panes (preferring PTY-native OSC 7501 over fenced Hook
+    // attribution without fabricating a conversation_id, #5807).
+    providers.push(agy_activity);
+    // Generic OSC 7501 owner for non-AGY, non-Claude CLIs (e.g., Codex, SSH).
+    providers.push(Arc::new(OscStatusActivityProvider::new(osc7501_store)));
     providers.push(Arc::new(ShellActivityProvider::new()));
     providers
 }
@@ -1958,16 +2064,25 @@ mod tests {
             None,
         )
         .expect("the runtime's own providers must compose");
+        let osc7501_store = Arc::new(Osc7501Store::new());
+        let agy_activity = Arc::new(AgyActivityProvider::new(
+            "agent-test",
+            Arc::new(SessionManager::new()),
+            Arc::new(NoAgyActivitySource),
+            Arc::clone(&osc7501_store),
+        ));
         let providers = compose_activity_providers(
             &registry,
             Arc::new(ClaudeActivityProvider::new(
                 "agent-test",
                 Arc::new(SessionManager::new()),
             )),
+            agy_activity,
+            osc7501_store,
         );
         let ids: Vec<&'static str> = providers.iter().map(|provider| provider.id()).collect();
 
-        for expected in ["claude-code", "shell"] {
+        for expected in ["claude-code", "agy", "osc7501", "shell"] {
             assert_eq!(
                 ids.iter().filter(|id| **id == expected).count(),
                 1,

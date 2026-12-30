@@ -1378,17 +1378,18 @@ impl SessionEventProducer {
                         provenance: SessionEventProvenance::Native,
                     };
                     let attention_ref = format!("{provider_id}:{blocker_key}");
-                    let is_canonical_perm = blocker_key.starts_with("perm:");
+                    let is_canonical_perm =
+                        blocker_key.starts_with("perm:") || blocker_key.starts_with("osc7501:");
                     let provider_raw_perm_prefix = format!("{provider_id}:perm:");
                     let is_legacy_perm = blocker_key.starts_with(&provider_raw_perm_prefix);
                     let is_generic_wait = blocker_key == "permission_required"
                         || blocker_key == "input_required"
                         || is_legacy_perm;
                     if is_canonical_perm {
-                        // Canonical structured/correlated permission supersedes
-                        // paired generic runtime-wait and raw provider-host
-                        // markers for the same (instance, provider) so only one
-                        // actionable row shows (#5755).
+                        // Canonical structured/correlated permission (or OSC 7501
+                        // blocker) supersedes paired generic runtime-wait and
+                        // raw provider-host markers for the same (instance,
+                        // provider) so only one actionable row shows (#5755, #5807).
                         let superseded_keys: Vec<String> = tracked
                             .open_blockers
                             .iter()
@@ -1428,7 +1429,7 @@ impl SessionEventProducer {
                     }
                     let suppressed_by_canonical = is_generic_wait
                         && tracked.open_blockers.iter().any(|(k, b)| {
-                            k.starts_with("perm:")
+                            (k.starts_with("perm:") || k.starts_with("osc7501:"))
                                 && b.attention_ref
                                     .strip_prefix(&provider_id)
                                     .is_some_and(|rest| rest.starts_with(':'))
@@ -1569,6 +1570,7 @@ impl SessionEventProducer {
                         now_ms,
                         &mut drafts,
                     );
+                    let prev_execution = tracked.execution;
                     let target_state = if completed_turn {
                         SessionExecutionState::Completed
                     } else {
@@ -1595,6 +1597,34 @@ impl SessionEventProducer {
                                 occurred_at_ms: now_ms,
                                 detail: SessionEventDetail::Execution {
                                     status: SessionExecutionState::Completed,
+                                    reason: None,
+                                    recoverable: false,
+                                },
+                            });
+                        } else if matches!(
+                            prev_execution,
+                            Some(
+                                SessionExecutionState::Running
+                                    | SessionExecutionState::Waiting
+                                    | SessionExecutionState::Unknown
+                            )
+                        ) {
+                            // Publish the non-terminal transition back to `Idle`
+                            // so Server projections stop displaying `running` /
+                            // `waiting` without fabricating `ExecutionCompleted` (#5807).
+                            drafts.push(SessionEventDraft {
+                                session_name: session_name.to_string(),
+                                instance_id: instance_id.to_string(),
+                                server_instance_id: None,
+                                native_session_id: None,
+                                event_type: SessionEventType::SessionStarted,
+                                source,
+                                execution_ref,
+                                correlation_id: None,
+                                causation_id: None,
+                                occurred_at_ms: now_ms,
+                                detail: SessionEventDetail::Execution {
+                                    status: SessionExecutionState::Idle,
                                     reason: None,
                                     recoverable: false,
                                 },
@@ -1743,6 +1773,26 @@ impl SessionEventProducer {
                     let prov = provider_id
                         .clone()
                         .unwrap_or_else(|| "coding-agent".to_string());
+                    // Avoid emitting a generic `input_required` marker when an
+                    // authoritative `perm:*` or `osc7501:*` blocker is already
+                    // open for this exact `(instance_id, provider_id)`.
+                    let has_structured_blocker = {
+                        let map = self
+                            .instances
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        map.get(&snap.session_instance_id).is_some_and(|tracked| {
+                            tracked.open_blockers.iter().any(|(k, b)| {
+                                (k.starts_with("perm:") || k.starts_with("osc7501:"))
+                                    && b.attention_ref
+                                        .strip_prefix(&prov)
+                                        .is_some_and(|rest| rest.starts_with(':'))
+                            })
+                        })
+                    };
+                    if has_structured_blocker {
+                        continue;
+                    }
                     NativeWorkloadObservation::HumanBlocker {
                         source_kind: SessionEventSourceKind::Provider,
                         provider_id: prov.clone(),
@@ -1765,12 +1815,36 @@ impl SessionEventProducer {
                     summary: None,
                     recoverable: false,
                 },
-                (ActivityState::Idle, _) => NativeWorkloadObservation::Idle {
-                    source_kind,
-                    provider_id,
-                    execution_ref: workload_ref,
-                    completed_turn: false,
-                },
+                (ActivityState::Idle, _) => {
+                    // Preserve explicit `Completed` or `Failed` states for the
+                    // same provider (e.g., OSC 7501 `done` / `error` mapped to
+                    // non-spinning `ActivityState::Idle`).
+                    let preserve_terminal = {
+                        let map = self
+                            .instances
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        map.get(&snap.session_instance_id).is_some_and(|tracked| {
+                            tracked.provider_id == provider_id
+                                && matches!(
+                                    tracked.execution,
+                                    Some(
+                                        SessionExecutionState::Completed
+                                            | SessionExecutionState::Failed
+                                    )
+                                )
+                        })
+                    };
+                    if preserve_terminal {
+                        continue;
+                    }
+                    NativeWorkloadObservation::Idle {
+                        source_kind,
+                        provider_id,
+                        execution_ref: workload_ref,
+                        completed_turn: false,
+                    }
+                }
                 (ActivityState::Unknown, _) => NativeWorkloadObservation::Unknown { provider_id },
             };
 
@@ -1780,6 +1854,81 @@ impl SessionEventProducer {
                 observation,
                 now_ms,
             );
+        }
+    }
+
+    /// Resolve any open `osc7501:*` attention blockers on `(session_name,
+    /// instance_id)` when `state=clear`, a foreground command exit, or Session
+    /// removal retires OSC 7501 status (#5807).
+    pub fn resolve_osc7501_blockers(
+        &self,
+        session_name: &str,
+        instance_id: &str,
+        provider_id: Option<&str>,
+        now_ms: i64,
+    ) {
+        if session_name.trim().is_empty() || instance_id.trim().is_empty() {
+            return;
+        }
+        let drafts = {
+            let mut map = self
+                .instances
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(tracked) = map.get_mut(instance_id) else {
+                return;
+            };
+            let keys: Vec<String> = tracked
+                .open_blockers
+                .iter()
+                .filter(|(k, b)| {
+                    k.starts_with("osc7501:")
+                        && match provider_id {
+                            Some(prov) => b
+                                .attention_ref
+                                .strip_prefix(prov)
+                                .is_some_and(|rest| rest.starts_with(':')),
+                            None => true,
+                        }
+                })
+                .map(|(k, _)| k.clone())
+                .collect();
+            let mut out = Vec::with_capacity(keys.len());
+            for key in keys {
+                if let Some(removed) = tracked.open_blockers.remove(&key) {
+                    let resolved_provider = provider_id.map(str::to_string).or_else(|| {
+                        removed
+                            .attention_ref
+                            .split_once(':')
+                            .map(|(p, _)| p.to_string())
+                    });
+                    out.push(SessionEventDraft {
+                        session_name: session_name.to_string(),
+                        instance_id: instance_id.to_string(),
+                        server_instance_id: None,
+                        native_session_id: None,
+                        event_type: SessionEventType::AttentionResolved,
+                        source: SessionEventSource {
+                            kind: SessionEventSourceKind::Provider,
+                            provider_id: resolved_provider,
+                            provenance: SessionEventProvenance::Native,
+                        },
+                        execution_ref: None,
+                        correlation_id: None,
+                        causation_id: None,
+                        occurred_at_ms: now_ms,
+                        detail: SessionEventDetail::AttentionResolved {
+                            attention_ref: removed.attention_ref,
+                            status: SessionAttentionStatus::Resolved,
+                            reason: Some("osc7501_cleared".to_string()),
+                        },
+                    });
+                }
+            }
+            out
+        };
+        for draft in drafts {
+            let _ = self.outbox.enqueue(draft);
         }
     }
 
@@ -2566,5 +2715,141 @@ mod tests {
             .collect();
         assert!(final_resolved.contains(&"agy:perm:perm-aaa".to_string()));
         assert!(!final_resolved.contains(&"agy:perm:perm-bbb".to_string()));
+    }
+
+    #[test]
+    fn osc7501_blockers_supersede_generic_wait_and_idle_transitions_without_false_completion() {
+        let outbox = SessionEventOutbox::in_memory("agent-1");
+        let producer = SessionEventProducer::new(Arc::clone(&outbox));
+
+        // 1. Generic runtime wait opens first.
+        producer.observe_native_workload(
+            "work",
+            INST_1,
+            NativeWorkloadObservation::HumanBlocker {
+                source_kind: SessionEventSourceKind::Provider,
+                provider_id: "agy".into(),
+                blocker_key: "input_required".into(),
+                reason: SessionAttentionReason::Input,
+                severity: SessionAttentionSeverity::Normal,
+                title: "agy waiting".into(),
+                summary: "generic".into(),
+                reference: None,
+                execution_ref: None,
+            },
+            200,
+        );
+        // 2. Authoritative OSC 7501 blocker supersedes generic marker.
+        producer.observe_native_workload(
+            "work",
+            INST_1,
+            NativeWorkloadObservation::HumanBlocker {
+                source_kind: SessionEventSourceKind::Provider,
+                provider_id: "agy".into(),
+                blocker_key: "osc7501:permission".into(),
+                reason: SessionAttentionReason::Approval,
+                severity: SessionAttentionSeverity::Urgent,
+                title: "agy permission required".into(),
+                summary: "Run cargo test?".into(),
+                reference: None,
+                execution_ref: None,
+            },
+            201,
+        );
+        let events = outbox.next_ready_batch(100);
+        assert!(events.iter().any(|e| matches!(
+            &e.detail,
+            SessionEventDetail::AttentionResolved { attention_ref, .. }
+                if attention_ref == "agy:input_required"
+        )));
+
+        // 3. Reconcile snapshot with InputRequired does not duplicate generic blocker.
+        producer.reconcile_activity_snapshots(
+            &[SessionActivitySnapshot {
+                session_name: "work".into(),
+                session_instance_id: INST_1.into(),
+                state: ActivityState::Working,
+                attention: Some(AttentionState::InputRequired),
+                capability_id: Some("agy".into()),
+                panes: Vec::new(),
+                observed_at: None,
+            }],
+            202,
+        );
+        assert!(outbox.next_ready_batch(100).is_empty());
+
+        // 4. `resolve_osc7501_blockers` clears `osc7501:permission`.
+        producer.resolve_osc7501_blockers("work", INST_1, Some("agy"), 203);
+        let cleared = outbox.next_ready_batch(100);
+        assert!(cleared.iter().any(|e| matches!(
+            &e.detail,
+            SessionEventDetail::AttentionResolved { attention_ref, .. }
+                if attention_ref == "agy:osc7501:permission"
+        )));
+
+        // 5. Running -> Idle (completed_turn = false) emits Execution { Idle },
+        //    never ExecutionCompleted.
+        producer.observe_native_workload(
+            "work",
+            INST_1,
+            NativeWorkloadObservation::Running {
+                source_kind: SessionEventSourceKind::Provider,
+                provider_id: Some("agy".into()),
+                execution_ref: None,
+                summary: None,
+                recoverable: false,
+            },
+            204,
+        );
+        let _ = outbox.next_ready_batch(100);
+        producer.observe_native_workload(
+            "work",
+            INST_1,
+            NativeWorkloadObservation::Idle {
+                source_kind: SessionEventSourceKind::Provider,
+                provider_id: Some("agy".into()),
+                execution_ref: None,
+                completed_turn: false,
+            },
+            205,
+        );
+        let idle_events = outbox.next_ready_batch(100);
+        assert!(idle_events.iter().any(|e| matches!(
+            &e.detail,
+            SessionEventDetail::Execution {
+                status: SessionExecutionState::Idle,
+                ..
+            }
+        )));
+        assert!(!idle_events
+            .iter()
+            .any(|e| e.event_type == SessionEventType::ExecutionCompleted));
+
+        // 6. Explicit Failed is preserved when reconcile_activity_snapshots reports Idle.
+        producer.observe_native_workload(
+            "work",
+            INST_1,
+            NativeWorkloadObservation::Failed {
+                source_kind: SessionEventSourceKind::Provider,
+                provider_id: Some("agy".into()),
+                execution_ref: None,
+                summary: "boom".into(),
+            },
+            206,
+        );
+        let _ = outbox.next_ready_batch(100);
+        producer.reconcile_activity_snapshots(
+            &[SessionActivitySnapshot {
+                session_name: "work".into(),
+                session_instance_id: INST_1.into(),
+                state: ActivityState::Idle,
+                attention: None,
+                capability_id: Some("agy".into()),
+                panes: Vec::new(),
+                observed_at: None,
+            }],
+            207,
+        );
+        assert!(outbox.next_ready_batch(100).is_empty());
     }
 }

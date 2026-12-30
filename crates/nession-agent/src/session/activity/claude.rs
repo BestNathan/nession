@@ -44,6 +44,7 @@ use nession_common::session_activity::{
     WorkloadClass,
 };
 
+use super::osc7501::{is_claude_pane as is_claude_osc_pane, Osc7501Store};
 use crate::claude_control::AgentClaudeControl;
 use crate::session::process_discovery;
 use crate::tmux::manager::SessionManager;
@@ -64,6 +65,7 @@ pub struct ClaudeActivityProvider {
     agent_id: String,
     tmux: Arc<SessionManager>,
     control: Arc<dyn ClaudeControl>,
+    osc7501: StdMutex<Option<Arc<Osc7501Store>>>,
     observations: StdMutex<HashMap<String, CachedObservation>>,
     sequence: AtomicU64,
 }
@@ -114,9 +116,19 @@ impl ClaudeActivityProvider {
             agent_id: agent_id.into(),
             tmux,
             control,
+            osc7501: StdMutex::new(None),
             observations: StdMutex::new(HashMap::new()),
             sequence: AtomicU64::new(0),
         }
+    }
+
+    /// Attach the shared OSC 7501 store so Claude Panes emitting native
+    /// OSC 7501 status frames update immediately under `claude-code` (#5807).
+    pub fn attach_osc7501(&self, store: Arc<Osc7501Store>) {
+        *self
+            .osc7501
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(store);
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, CachedObservation>> {
@@ -233,6 +245,33 @@ impl SessionActivityProvider for ClaudeActivityProvider {
         &self,
         context: &SessionActivityContext,
     ) -> anyhow::Result<Option<ActivityLevel>> {
+        let fg_cmd = context
+            .foreground
+            .as_ref()
+            .and_then(|foreground| foreground.command.as_deref());
+        let osc_store = self
+            .osc7501
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(store) = osc_store {
+            if let Some(status) = store.get(
+                &context.session_name,
+                &context.session_instance_id,
+                &context.pane_id,
+            ) {
+                if is_claude_osc_pane(Some(&status), fg_cmd) {
+                    let (state, attention) = status.to_activity_level();
+                    return Ok(Some(ActivityLevel {
+                        state,
+                        attention,
+                        workload_ref: status.id,
+                        source_generation: status.source_generation,
+                        observed_at: status.observed_at,
+                    }));
+                }
+            }
+        }
         let key = format!("{}\0{}", context.session_name, context.session_instance_id);
         let foreground = context
             .foreground

@@ -16,14 +16,20 @@
 //!                                  ownership + aggregation      Server/Web (#3804)
 //! ```
 
+pub mod agy;
 pub mod claude;
 pub mod coordinator;
+pub mod osc7501;
+pub mod osc_observer;
 pub mod shell;
 
 use std::collections::BTreeMap;
 
 use nession_tmux::ops::PaneSummary;
 
+pub use agy::{
+    AgyActivityProvider, AgyActivitySource, NoAgyActivitySource, ProviderAgyActivitySource,
+};
 pub use claude::ClaudeActivityProvider;
 pub use coordinator::{
     ActivityCompositionError, ActivityReporterHandle, SessionActivityCoordinator,
@@ -33,6 +39,11 @@ pub use nession_common::session_activity::{
     ForegroundFacts, PaneActivitySnapshot, ReportOutcome, SessionActivityContext,
     SessionActivityProvider, SessionActivitySnapshot, WorkloadClass,
 };
+pub use osc7501::{
+    Osc7501BlockedKind, Osc7501Frame, Osc7501PaneStatus, Osc7501State, Osc7501Store,
+    Osc7501StreamParser, OscStatusActivityProvider,
+};
+pub use osc_observer::BackgroundOsc7501Observer;
 pub use shell::ShellActivityProvider;
 
 use crate::tmux::manager::SessionInfo;

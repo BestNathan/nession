@@ -128,6 +128,27 @@ for (const viewport of [
     await panel.getByTestId('session-filters-done').click();
     await expect(page.getByTestId('session-item-row')).toHaveCount(3);
 
+    // Unified SessionItem activity projection matches canonical executionBySession (#5807).
+    await expect(
+      page.locator('[data-session-row="devbox-01:staging-deploy"]'),
+    ).toHaveAttribute('data-activity', 'working');
+    await expect(
+      page.locator('[data-session-row="devbox-01:design-system"]'),
+    ).toHaveAttribute('data-activity', 'idle');
+    await expect(
+      page.locator('[data-session-row="macbook:dotfiles"]'),
+    ).toHaveAttribute('data-activity', 'idle');
+    await expect(
+      page
+        .locator('[data-session-row="devbox-01:design-system"]')
+        .locator('[data-testid="session-item-activity"] svg'),
+    ).not.toHaveClass(/animate-spin/);
+    await expect(
+      page
+        .locator('[data-session-row="macbook:dotfiles"]')
+        .locator('[data-testid="session-item-activity"] svg'),
+    ).not.toHaveClass(/animate-spin/);
+
     // 3. Collapsing Needs attention preserves live count; collapsing Web Sidebar to 56px rail
     //    exposes `! 3` attention shortcut that re-expands and focuses Needs attention.
     await page.getByTestId('needs-attention-toggle').click();

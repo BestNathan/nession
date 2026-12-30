@@ -91,7 +91,19 @@ pub(super) fn process_start(pid: u32) -> Option<(u64, u64)> {
 }
 
 pub(super) fn executable_path(pid: u32) -> Option<std::path::PathBuf> {
-    fs::read_link(Path::new(PROC_ROOT).join(pid.to_string()).join("exe")).ok()
+    fs::read_link(Path::new(PROC_ROOT).join(pid.to_string()).join("exe"))
+        .ok()
+        .map(super::normalize_executable_path)
+}
+
+/// Bounded read of `/proc/<pid>/comm` (never reads `environ`).
+pub(super) fn process_comm(pid: u32) -> Option<String> {
+    use std::io::Read;
+    let file = fs::File::open(Path::new(PROC_ROOT).join(pid.to_string()).join("comm")).ok()?;
+    let mut buf = String::new();
+    file.take(256).read_to_string(&mut buf).ok()?;
+    let trimmed = buf.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
 /// Read-only list of regular file paths currently held open by `pid` via

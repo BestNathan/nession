@@ -54,7 +54,6 @@ impl TmuxAgySessionContext {
         #[cfg(unix)]
         {
             use crate::session::process_discovery::{process_start, ProcessTable};
-            use std::ffi::OsStr;
 
             let Ok(panes) = self.tmux.list_panes().await else {
                 return Vec::new();
@@ -86,16 +85,10 @@ impl TmuxAgySessionContext {
                     }
                     let matched = executables
                         .into_iter()
-                        .filter(|proc_exec| {
-                            proc_exec
-                                .path
-                                .file_name()
-                                .and_then(OsStr::to_str)
-                                .is_some_and(is_agy_command)
-                        })
+                        .filter(|proc_exec| proc_exec.matches_command(is_agy_command))
                         .collect();
                     for proc_exec in table.collapse_pane_descendants(matched) {
-                        let Some(name) = proc_exec.path.file_name().and_then(OsStr::to_str) else {
+                        let Some(name) = proc_exec.matched_command_name(is_agy_command) else {
                             continue;
                         };
                         let start_time_ms = Some(

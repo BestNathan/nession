@@ -169,14 +169,77 @@ pub(crate) fn open_file_paths(pid: u32) -> Vec<std::path::PathBuf> {
     }
 }
 
-/// Executable evidence for one authorized Pane. No argv or
-/// environment is needed, even for processes that are not Codex.
+/// Strip Linux's trailing `" (deleted)"` suffix from an executable symlink path
+/// when the on-disk binary has been replaced (e.g., CLI self-update) while the
+/// process remains alive.
+pub(crate) fn normalize_executable_path(path: std::path::PathBuf) -> std::path::PathBuf {
+    let raw = path.to_string_lossy();
+    if let Some(stripped) = raw.strip_suffix(" (deleted)") {
+        if !stripped.is_empty() {
+            return std::path::PathBuf::from(stripped);
+        }
+    }
+    path
+}
+
+/// Extract a bounded, clean command basename from an OS `comm` / `argv[0]`
+/// string after stripping any trailing `" (deleted)"` marker.
+pub(crate) fn fallback_command_basename(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let trimmed = trimmed.strip_suffix(" (deleted)").unwrap_or(trimmed).trim();
+    let base = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed).trim();
+    (!base.is_empty()).then(|| base.to_string())
+}
+
+/// Executable evidence for one authorized Pane. No environment is needed, even
+/// for processes that are not Coding Agents.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PaneExecutable {
     pub pid: u32,
     pub ppid: Option<u32>,
     pub start: (u64, u64),
     pub path: std::path::PathBuf,
+    /// Bounded OS command name (`pbi_name`/`pbi_comm` on macOS, `/proc/<pid>/comm`
+    /// on Linux) retained for self-update resilient matching within the
+    /// verified Pane PID/TTY/`process_start` boundary.
+    pub comm: Option<String>,
+}
+
+impl PaneExecutable {
+    /// Return the command name matching `pred`, checking the normalized
+    /// executable filename first and falling back to `comm` (for binaries
+    /// atomically replaced during self-update within the verified Pane tree).
+    pub(crate) fn matched_command_name(&self, pred: impl Fn(&str) -> bool) -> Option<&str> {
+        if let Some(name) = self.path.file_name().and_then(std::ffi::OsStr::to_str) {
+            if pred(name) {
+                return Some(name);
+            }
+        }
+        if let Some(comm) = self.comm.as_deref() {
+            if pred(comm) {
+                return Some(comm);
+            }
+        }
+        None
+    }
+
+    pub(crate) fn matches_command(&self, pred: impl Fn(&str) -> bool) -> bool {
+        self.matched_command_name(pred).is_some()
+    }
+
+    /// Preferred command basename for display: normalized executable filename
+    /// when non-empty, else `comm`.
+    #[allow(dead_code)]
+    pub(crate) fn effective_command_name(&self) -> Option<&str> {
+        self.path
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .filter(|name| !name.is_empty())
+            .or(self.comm.as_deref())
+    }
 }
 
 pub(crate) struct ProcessTable(HashMap<u32, ProcessFacts>);
@@ -208,17 +271,31 @@ impl ProcessTable {
                 continue;
             };
             #[cfg(target_os = "linux")]
-            let path = linux::executable_path(pid);
+            let (path, comm) = {
+                let comm = linux::process_comm(pid).and_then(|raw| fallback_command_basename(&raw));
+                let path = linux::executable_path(pid)
+                    .map(normalize_executable_path)
+                    .or_else(|| comm.as_deref().map(std::path::PathBuf::from));
+                (path, comm)
+            };
             #[cfg(target_os = "macos")]
-            let path = macos::executable_path(pid).map(std::path::PathBuf::from);
+            let (path, comm) = {
+                let comm = macos::process_comm(pid).and_then(|raw| fallback_command_basename(&raw));
+                let path = macos::executable_path(pid)
+                    .map(std::path::PathBuf::from)
+                    .map(normalize_executable_path)
+                    .or_else(|| macos::process_command_fallback(pid).map(std::path::PathBuf::from));
+                (path, comm)
+            };
             #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-            let path: Option<std::path::PathBuf> = None;
+            let (path, comm): (Option<std::path::PathBuf>, Option<String>) = (None, None);
             if let Some(path) = path.filter(|_| process_start(pid) == Some(start)) {
                 evidence.push(PaneExecutable {
                     pid,
                     ppid: facts.ppid,
                     start,
                     path,
+                    comm,
                 });
             }
         }

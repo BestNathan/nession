@@ -114,6 +114,11 @@ struct BudgetedOutput {
     bytes: u32,
 }
 
+/// Read-only tap invoked for each raw Pane output chunk observed on a tmux
+/// Control Mode (or Plain PTY) stream. Implementations MUST be non-blocking,
+/// must not retain screen buffers, and cannot mutate forwarded bytes (#5807).
+pub type PaneOutputTap = Arc<dyn Fn(&str, &str, &[u8]) + Send + Sync>;
+
 /// The Agent's half of the output handoff. Taking a chunk releases exactly the
 /// credit that chunk holds, so the adapter's byte accounting cannot drift.
 pub struct OutputStream {
@@ -321,7 +326,34 @@ impl ControlModeSession {
         watch::Receiver<(u16, u16)>,
         Option<Vec<u8>>,
     )> {
-        Self::attach_mode(tmux, session_name, width, height, capture_lines, false).await
+        Self::attach_mode(
+            tmux,
+            session_name,
+            width,
+            height,
+            capture_lines,
+            false,
+            None,
+        )
+        .await
+    }
+
+    /// Variant of [`Self::attach`] that taps raw per-Pane output bytes without
+    /// altering forwarded terminal output (#5807).
+    pub async fn attach_with_tap(
+        tmux: &TmuxDep,
+        session_name: &str,
+        width: u16,
+        height: u16,
+        capture_lines: Option<u32>,
+        tap: Option<PaneOutputTap>,
+    ) -> Result<(
+        Self,
+        OutputStream,
+        watch::Receiver<(u16, u16)>,
+        Option<Vec<u8>>,
+    )> {
+        Self::attach_mode(tmux, session_name, width, height, capture_lines, false, tap).await
     }
 
     /// Attach without any healing command on the endpoint.
@@ -341,7 +373,7 @@ impl ControlModeSession {
         watch::Receiver<(u16, u16)>,
         Option<Vec<u8>>,
     )> {
-        Self::attach_mode(tmux, session_name, width, height, capture_lines, true).await
+        Self::attach_mode(tmux, session_name, width, height, capture_lines, true, None).await
     }
 
     async fn attach_mode(
@@ -351,6 +383,7 @@ impl ControlModeSession {
         height: u16,
         capture_lines: Option<u32>,
         observing: bool,
+        tap: Option<PaneOutputTap>,
     ) -> Result<(
         Self,
         OutputStream,
@@ -400,9 +433,12 @@ impl ControlModeSession {
                     &mut events,
                     session_name,
                     lines,
-                    &output_tx,
-                    &resize_tx,
-                    &observed,
+                    BootstrapSink {
+                        output: &output_tx,
+                        resize_tx: &resize_tx,
+                        observed: &observed,
+                        tap: tap.as_ref(),
+                    },
                 )
                 .await
             }
@@ -415,6 +451,8 @@ impl ControlModeSession {
             output_tx,
             resize_tx,
             Arc::clone(&observed),
+            session_name.to_string(),
+            tap,
         ));
 
         Ok((
@@ -629,15 +667,26 @@ impl PreCaptureBuffer {
 /// block is entirely capture body. [`TmuxEvent::CaptureStarted`] is the
 /// boundary: dropping everything up to [`TmuxEvent::Capture`] would also drop
 /// the output that follows the read.
+struct BootstrapSink<'a> {
+    output: &'a OutputSink,
+    resize_tx: &'a watch::Sender<(u16, u16)>,
+    observed: &'a ObservedWindowSize,
+    tap: Option<&'a PaneOutputTap>,
+}
+
 async fn take_bootstrap(
     client: &TmuxClient,
     events: &mut EventStream,
     session_name: &str,
     lines: u32,
-    output: &OutputSink,
-    resize_tx: &watch::Sender<(u16, u16)>,
-    observed: &ObservedWindowSize,
+    sink: BootstrapSink<'_>,
 ) -> Option<Vec<u8>> {
+    let BootstrapSink {
+        output,
+        resize_tx,
+        observed,
+        tap,
+    } = sink;
     let mut buffered = PreCaptureBuffer::new();
     let mut barrier_passed = false;
     let mut abandoned = false;
@@ -652,6 +701,9 @@ async fn take_bootstrap(
         match tokio::time::timeout_at(handshake_deadline, events.recv()).await {
             Ok(Some(TmuxEvent::Handshaken)) => break true,
             Ok(Some(TmuxEvent::Output(chunk))) => {
+                if let Some(tap) = tap {
+                    tap(session_name, &chunk.pane_id, &chunk.data);
+                }
                 if abandoned {
                     // The bound was exceeded: the capture is abandoned, so
                     // there is no snapshot this output is covered by.
@@ -717,6 +769,9 @@ async fn take_bootstrap(
             // The pane read happened here: later output is live.
             TmuxEvent::CaptureStarted => barrier_passed = true,
             TmuxEvent::Output(chunk) => {
+                if let Some(tap) = tap {
+                    tap(session_name, &chunk.pane_id, &chunk.data);
+                }
                 if barrier_passed || abandoned {
                     let _ = output.send(chunk.data).await;
                 } else if !buffered.push(chunk.data) {
@@ -761,10 +816,15 @@ async fn forward_events(
     output: OutputSink,
     resize_tx: watch::Sender<(u16, u16)>,
     observed: ObservedWindowSize,
+    session_name: String,
+    tap: Option<PaneOutputTap>,
 ) {
     while let Some(event) = events.recv().await {
         match event {
             TmuxEvent::Output(chunk) => {
+                if let Some(tap) = tap.as_ref() {
+                    tap(&session_name, &chunk.pane_id, &chunk.data);
+                }
                 if !matches!(output.send(chunk.data).await, OutputOutcome::Sent) {
                     // The Agent consumer stalled past the handoff budget, or
                     // the session is being torn down. Ending the forwarder
@@ -1033,9 +1093,12 @@ mod tests {
                 &mut events,
                 "work",
                 10,
-                &output_tx,
-                &resize_tx,
-                &observed,
+                BootstrapSink {
+                    output: &output_tx,
+                    resize_tx: &resize_tx,
+                    observed: &observed,
+                    tap: None,
+                },
             ),
             fake,
         );
@@ -1106,9 +1169,12 @@ mod tests {
                 &mut events,
                 "work",
                 10,
-                &output_tx,
-                &resize_tx,
-                &observed,
+                BootstrapSink {
+                    output: &output_tx,
+                    resize_tx: &resize_tx,
+                    observed: &observed,
+                    tap: None,
+                },
             ),
             fake,
         );
@@ -1227,6 +1293,8 @@ mod tests {
             output,
             resize_tx,
             Arc::clone(&observed),
+            "work".to_string(),
+            None,
         ));
 
         // The resize receiver stays alive but is never read (capacity 16 in the

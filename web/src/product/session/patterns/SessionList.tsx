@@ -13,6 +13,7 @@ import {
   type SessionRelationView,
 } from '@/product/session/model/sessionRelations';
 import { useSessionMetadata } from '@/product/session/hooks/useSessionMetadata';
+import { useSessionAttention } from '@/product/session/hooks/sessionAttentionState';
 import { metadataDisplayTitle } from '@/product/session/model/sessionMetadata';
 import type { Agent, Session } from '@/types';
 import { chromeSansRole } from '@/shared/typography/chromeRoles';
@@ -65,24 +66,46 @@ function parentAssociation(
  * (#2789). Kept as a tiny component so the shared row pattern stays pure and
  * each row subscribes only to its own entry.
  */
+function hasMatchingOpenAttention(
+  requests: readonly { status: string; instance_id: string }[] | undefined,
+  instanceId: string | null | undefined,
+): boolean {
+  if (!requests || requests.length === 0) {
+    return false;
+  }
+  return requests.some(
+    (req) =>
+      (req.status === 'pending' || req.status === 'acknowledged') &&
+      (!instanceId || req.instance_id === instanceId),
+  );
+}
+
 function SessionListRow({
   relation,
   relationshipMode,
   onToggleExpanded,
   ...props
-}: Omit<SessionItemProps, 'displayTitle' | 'association' | 'tree'> & {
+}: Omit<SessionItemProps, 'displayTitle' | 'association' | 'tree' | 'executionProjection' | 'hasOpenAttention'> & {
   relation: SessionRelation;
   relationshipMode: boolean;
   onToggleExpanded?: (sessionId: string) => void;
 }) {
   const entry = useSessionMetadata(props.session.session_id);
   const parentEntry = useSessionMetadata(relation.parentSession?.session_id ?? null);
+  const attention = useSessionAttention();
+  const executionProjection = attention.executionBySession.get(props.session.session_id);
+  const hasOpenAttention = hasMatchingOpenAttention(
+    attention.openAttentionBySession.get(props.session.session_id),
+    props.session.instance_id,
+  );
   const parentTitle = relation.parentSession
     ? metadataDisplayTitle(parentEntry.metadata, relation.parentSession.session_name)
     : null;
   return (
     <SessionItem
       {...props}
+      executionProjection={executionProjection}
+      hasOpenAttention={hasOpenAttention}
       displayTitle={metadataDisplayTitle(entry.metadata, props.session.session_name)}
       association={parentAssociation(relation, relationshipMode, parentTitle)}
       tree={
@@ -109,6 +132,8 @@ export interface SessionListProps {
   attachFailedId?: string | null;
   loading?: boolean;
   isSearchActive?: boolean;
+  /** Whether the Server connection is live (forwarded to `SessionItem`). */
+  serverConnected?: boolean;
   onSelect: (session: Session) => void;
   onConfigure?: (session: Session) => void;
   onKill?: (session: Session) => void;
@@ -219,6 +244,7 @@ function SessionListRows({
   attachFailedId = null,
   loading = false,
   isSearchActive = false,
+  serverConnected = true,
   onSelect,
   onConfigure,
   onKill,
@@ -284,6 +310,7 @@ function SessionListRows({
         agentLabel={agent ? agentDisplayName(agent) : session.agent_id}
         selected={selectedId === session.session_id}
         compact={compactRows}
+        serverConnected={serverConnected}
         onSelect={onSelect}
         onConfigure={onConfigure}
         onKill={onKill}

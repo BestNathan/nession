@@ -558,4 +558,132 @@ describe('Session Activity (#3804)', () => {
     expect(screen.getByTestId('session-item-meta').textContent).toBe(meta);
     expect(screen.queryByTestId('session-item-attention')).not.toBeInTheDocument();
   });
+
+  it('renders unified canonical projection for fenced AGY, idle, completed, failed, and waiting (#5807)', () => {
+    const fencedAgy: Session = {
+      ...session,
+      instance_id: 'inst-1',
+      foreground_command: 'agy',
+      activity: {
+        state: 'working',
+        attention: null,
+        capability_id: 'shell',
+        observed_at_ms: 1000,
+      },
+      coding_agent_binding: {
+        provider_id: 'agy',
+        binding_state: 'unbound',
+        activity: 'unknown',
+        waiting_reason: null,
+        binding_reason: 'shared_server_hook_crosstalk_fenced',
+        control_mode: 'observation_only',
+        freshness: 'current',
+        updated_at_ms: 1000,
+      },
+    };
+
+    const { rerender } = render(
+      <SessionItem
+        session={fencedAgy}
+        domain={domain}
+        agentLabel="devbox-01"
+        selected={false}
+        onSelect={vi.fn()}
+        executionProjection={{
+          agent_id: fencedAgy.agent_id,
+          session_id: fencedAgy.session_id,
+          instance_id: 'inst-1',
+          execution: 'running',
+          provider_id: 'shell',
+          provenance: 'observed',
+          updated_at_ms: 1000,
+          last_meaningful_at_ms: 1000,
+        }}
+      />,
+    );
+    expect(screen.getByTestId('session-item-row')).toHaveAttribute('data-activity', 'unknown');
+    expect(screen.getByTestId('session-item-activity').innerHTML).not.toMatch(/animate-spin/);
+
+    rerender(
+      <SessionItem
+        session={fencedAgy}
+        domain={domain}
+        agentLabel="devbox-01"
+        selected={false}
+        onSelect={vi.fn()}
+        executionProjection={{
+          agent_id: fencedAgy.agent_id,
+          session_id: fencedAgy.session_id,
+          instance_id: 'inst-1',
+          execution: 'running',
+          provider_id: 'agy',
+          provenance: 'native',
+          updated_at_ms: 2000,
+          last_meaningful_at_ms: 2000,
+        }}
+      />,
+    );
+    expect(screen.getByTestId('session-item-row')).toHaveAttribute('data-activity', 'working');
+    expect(screen.getByTestId('session-item-activity').innerHTML).toMatch(/animate-spin/);
+
+    rerender(
+      <SessionItem
+        session={fencedAgy}
+        domain={domain}
+        agentLabel="devbox-01"
+        selected={false}
+        onSelect={vi.fn()}
+        executionProjection={{
+          agent_id: fencedAgy.agent_id,
+          session_id: fencedAgy.session_id,
+          instance_id: 'inst-1',
+          execution: 'failed',
+          provider_id: 'agy',
+          provenance: 'native',
+          updated_at_ms: 3000,
+          last_meaningful_at_ms: 3000,
+        }}
+      />,
+    );
+    expect(screen.getByTestId('session-item-row')).toHaveAttribute('data-activity', 'failed');
+    expect(screen.getByTestId('session-item-activity').innerHTML).not.toMatch(/animate-spin/);
+
+    rerender(
+      <SessionItem
+        session={fencedAgy}
+        domain={domain}
+        agentLabel="devbox-01"
+        selected={false}
+        onSelect={vi.fn()}
+        executionProjection={{
+          agent_id: fencedAgy.agent_id,
+          session_id: fencedAgy.session_id,
+          instance_id: 'inst-1',
+          execution: 'completed',
+          provider_id: 'agy',
+          provenance: 'native',
+          updated_at_ms: 4000,
+          last_meaningful_at_ms: 4000,
+        }}
+      />,
+    );
+    expect(screen.getByTestId('session-item-row')).toHaveAttribute('data-activity', 'idle');
+    expect(screen.getByTestId('session-item-activity').innerHTML).not.toMatch(/animate-spin/);
+
+    rerender(
+      <SessionItem
+        session={fencedAgy}
+        domain={domain}
+        agentLabel="devbox-01"
+        selected={false}
+        onSelect={vi.fn()}
+        hasOpenAttention
+      />,
+    );
+    expect(screen.getByTestId('session-item-row')).toHaveAttribute(
+      'data-attention',
+      'input_required',
+    );
+    expect(screen.getByTestId('session-item-activity').innerHTML).not.toMatch(/animate-spin/);
+  });
 });

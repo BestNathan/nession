@@ -131,6 +131,7 @@ export class XtermEmulator implements TerminalEmulator {
   private readonly clearListeners = new Set<() => void>();
   private modeDisposables: TerminalDisposable[] = [];
   private osc8Disposable: TerminalDisposable | null = null;
+  private osc7501Disposable: TerminalDisposable | null = null;
   private modeSignature: string;
   private currentBufferGeneration = 1;
   private lastBufferKind: 'normal' | 'alternate' = 'normal';
@@ -213,6 +214,16 @@ export class XtermEmulator implements TerminalEmulator {
       this.terminal.buffer.onBufferChange(() => this.handleBufferKindChange()),
     ];
     this.installOsc8Observer();
+    this.installOsc7501Handler();
+  }
+
+  /**
+   * Absorb native OSC 7501 (Program Status Protocol) sequences without visual
+   * artifacts or unsolicited PTY replies during replay (#5807). The Agent owns
+   * authoritative status parsing directly from the tmux Pane byte stream.
+   */
+  private installOsc7501Handler(): void {
+    this.osc7501Disposable = this.terminal.parser.registerOscHandler(7501, () => true);
   }
 
   private handleBufferKindChange(): void {
@@ -468,6 +479,8 @@ export class XtermEmulator implements TerminalEmulator {
     this.clearListeners.clear();
     this.osc8Disposable?.dispose();
     this.osc8Disposable = null;
+    this.osc7501Disposable?.dispose();
+    this.osc7501Disposable = null;
     this.activeOsc8 = null;
     this.osc8ByBuffer.normal.clear();
     this.osc8ByBuffer.alternate.clear();
