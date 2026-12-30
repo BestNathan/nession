@@ -19,6 +19,9 @@ export interface ReferencePresentationState {
   readonly allowedMatchIds: readonly string[] | null;
   readonly anchorRect: TerminalClientRect | null;
   readonly pinned: boolean;
+  readonly hoveredReferenceId: string | null;
+  readonly hoveredOccurrenceId: string | null;
+  readonly highlightRects: readonly TerminalClientRect[];
 }
 
 export const EMPTY_PRESENTATION_STATE: ReferencePresentationState = {
@@ -30,6 +33,9 @@ export const EMPTY_PRESENTATION_STATE: ReferencePresentationState = {
   allowedMatchIds: null,
   anchorRect: null,
   pinned: false,
+  hoveredReferenceId: null,
+  hoveredOccurrenceId: null,
+  highlightRects: [],
 };
 
 export interface ReferencePresentationOptions {
@@ -40,11 +46,38 @@ export interface ReferencePresentationOptions {
 const DEFAULT_HOVER_ENTER_MS = 300;
 const DEFAULT_HOVER_LEAVE_MS = 200;
 
+function sameRects(a: readonly TerminalClientRect[], b: readonly TerminalClientRect[]): boolean {
+  if (a.length !== b.length) {
+    return false;
+  }
+  for (let i = 0; i < a.length; i += 1) {
+    const ra = a[i]!;
+    const rb = b[i]!;
+    if (
+      ra.left !== rb.left ||
+      ra.top !== rb.top ||
+      ra.width !== rb.width ||
+      ra.height !== rb.height
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function rectsForHit(hit: ReferenceHitResult): readonly TerminalClientRect[] {
+  return hit.highlightRects && hit.highlightRects.length > 0
+    ? hit.highlightRects
+    : [hit.anchorRect];
+}
+
 /**
- * Shared state machine for Hover Picker/View and Capsule References Peek (#4877).
+ * Shared state machine for Hover Range Highlight (0ms), Hover Picker/View (300ms),
+ * and Capsule References Peek (#4877/#5793).
  *
  * - Single-match references ALWAYS open the Picker first (never auto-skip).
- * - Hover opens after 300ms and closes 200ms after leaving unless pinned.
+ * - Hover highlight renders immediately (0ms) ahead of the 300ms Picker delay.
+ * - Hover closes 200ms after leaving unless pinned.
  * - Selecting a capability pins the View until explicit close/outside/Escape/invalidation.
  * - Reacts to store invalidation: revoked capability falls back to Picker or closes cleanly.
  */
@@ -83,6 +116,70 @@ export class ReferencePresentationController {
     this.listeners.clear();
   }
 
+  setHoverHighlight(hit: ReferenceHitResult): void {
+    if (this.state.pinned && this.state.surface === 'hover') {
+      return;
+    }
+    if (this.state.surface === 'capsule') {
+      return;
+    }
+    const nextRects = rectsForHit(hit);
+    if (
+      this.state.hoveredReferenceId === hit.reference.id &&
+      this.state.hoveredOccurrenceId === hit.occurrence.id &&
+      sameRects(this.state.highlightRects, nextRects)
+    ) {
+      return;
+    }
+    this.setState({
+      ...this.state,
+      hoveredReferenceId: hit.reference.id,
+      hoveredOccurrenceId: hit.occurrence.id,
+      highlightRects: nextRects,
+    });
+  }
+
+  clearHoverHighlight(): void {
+    if (this.state.pinned && this.state.surface === 'hover') {
+      return;
+    }
+    if (this.state.surface === 'hover' && this.state.phase !== null && this.pointerInPanel) {
+      return;
+    }
+    if (
+      this.state.hoveredReferenceId === null &&
+      this.state.hoveredOccurrenceId === null &&
+      this.state.highlightRects.length === 0
+    ) {
+      return;
+    }
+    this.setState({
+      ...this.state,
+      hoveredReferenceId: null,
+      hoveredOccurrenceId: null,
+      highlightRects: [],
+    });
+  }
+
+  updateHighlightRects(rects: readonly TerminalClientRect[]): void {
+    if (sameRects(this.state.highlightRects, rects)) {
+      return;
+    }
+    if (rects.length === 0) {
+      this.setState({
+        ...this.state,
+        hoveredReferenceId: null,
+        hoveredOccurrenceId: null,
+        highlightRects: [],
+      });
+      return;
+    }
+    this.setState({
+      ...this.state,
+      highlightRects: rects,
+    });
+  }
+
   scheduleHoverOpen(hit: ReferenceHitResult): void {
     if (this.state.pinned && this.state.surface === 'hover') {
       return;
@@ -90,6 +187,7 @@ export class ReferencePresentationController {
     if (this.state.surface === 'capsule') {
       return;
     }
+    this.setHoverHighlight(hit);
     this.clearLeaveTimer();
     if (
       this.state.surface === 'hover' &&
@@ -112,6 +210,9 @@ export class ReferencePresentationController {
   scheduleHoverClose(): void {
     this.clearEnterTimer();
     if (this.state.surface !== 'hover' || this.state.pinned || this.pointerInPanel) {
+      if (!this.state.pinned && this.state.surface === null) {
+        this.clearHoverHighlight();
+      }
       return;
     }
     this.clearLeaveTimer();
@@ -135,13 +236,9 @@ export class ReferencePresentationController {
   openCapsuleList(): void {
     this.clearTimers();
     this.setState({
+      ...EMPTY_PRESENTATION_STATE,
       surface: 'capsule',
       phase: 'list',
-      referenceId: null,
-      occurrenceId: null,
-      selectedMatchId: null,
-      allowedMatchIds: null,
-      anchorRect: null,
       pinned: true,
     });
   }
@@ -157,6 +254,9 @@ export class ReferencePresentationController {
       allowedMatchIds: hit.matches.map((m) => m.id),
       anchorRect: hit.anchorRect,
       pinned,
+      hoveredReferenceId: surface === 'hover' ? hit.reference.id : null,
+      hoveredOccurrenceId: surface === 'hover' ? hit.occurrence.id : null,
+      highlightRects: surface === 'hover' ? rectsForHit(hit) : [],
     });
   }
 
@@ -172,6 +272,9 @@ export class ReferencePresentationController {
       allowedMatchIds: null,
       anchorRect: null,
       pinned: true,
+      hoveredReferenceId: null,
+      hoveredOccurrenceId: null,
+      highlightRects: [],
     });
   }
 
@@ -215,7 +318,11 @@ export class ReferencePresentationController {
   dismiss(): void {
     this.clearTimers();
     this.pointerInPanel = false;
-    if (this.state.phase === null && this.state.surface === null) {
+    if (
+      this.state.phase === null &&
+      this.state.surface === null &&
+      this.state.highlightRects.length === 0
+    ) {
       return;
     }
     this.setState(EMPTY_PRESENTATION_STATE);
@@ -251,7 +358,16 @@ export class ReferencePresentationController {
   }
 
   private reconcileWithStore(): void {
+    const hoverInvalid = this.isHoveredOccurrenceInvalid();
     if (!this.state.referenceId) {
+      if (hoverInvalid) {
+        this.setState({
+          ...this.state,
+          hoveredReferenceId: null,
+          hoveredOccurrenceId: null,
+          highlightRects: [],
+        });
+      }
       return;
     }
     const resolved = this.resolveCurrent();
@@ -268,8 +384,35 @@ export class ReferencePresentationController {
         ...this.state,
         phase: 'picker',
         selectedMatchId: null,
+        ...(hoverInvalid
+          ? { hoveredReferenceId: null, hoveredOccurrenceId: null, highlightRects: [] }
+          : {}),
+      });
+      return;
+    }
+    if (hoverInvalid) {
+      this.setState({
+        ...this.state,
+        hoveredReferenceId: null,
+        hoveredOccurrenceId: null,
+        highlightRects: [],
       });
     }
+  }
+
+  private isHoveredOccurrenceInvalid(): boolean {
+    if (!this.state.hoveredReferenceId) {
+      return false;
+    }
+    const ref = this.store.get(this.state.hoveredReferenceId);
+    if (!ref) {
+      return true;
+    }
+    if (!this.state.hoveredOccurrenceId) {
+      return false;
+    }
+    const occ = ref.occurrences.find((item) => item.id === this.state.hoveredOccurrenceId);
+    return !occ || !occ.locatable;
   }
 
   private clearEnterTimer(): void {

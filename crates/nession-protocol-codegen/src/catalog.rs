@@ -4900,6 +4900,30 @@ wires: &["server.commands.update"],
         },
         Unit {
             owner: "core",
+            id: "server.image.pull.policy.get",
+            version: 1,
+            wires: &["server.image.pull.policy.get"],
+            decls: vec![
+                decl_of::<nession_protocol::contracts::image::v1::ImagePullPolicyGetPayload>(cfg),
+                decl_of::<nession_protocol::contracts::image::v1::ImagePullPolicyGetResponsePayload>(
+                    cfg,
+                ),
+                decl_of::<nession_protocol::contracts::image::v1::ImagePullPolicySummary>(cfg),
+                decl_of::<nession_protocol::contracts::image::v1::ImagePullErrorKind>(cfg),
+            ],
+            request: Some((
+                "ImagePullPolicyGetCall",
+                nession_protocol::contracts::image::v1::ImagePullPolicyGetPayload::inline,
+                schema_of::<nession_protocol::contracts::image::v1::ImagePullPolicyGetPayload>,
+            )),
+            response: Some((
+                "ImagePullPolicyGetReply",
+                nession_protocol::contracts::image::v1::ImagePullPolicyGetResponsePayload::inline,
+                schema_of::<nession_protocol::contracts::image::v1::ImagePullPolicyGetResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
             id: "agent.terminal.output.applied",
             version: 1,
             wires: &["agent.terminal.output.applied"],

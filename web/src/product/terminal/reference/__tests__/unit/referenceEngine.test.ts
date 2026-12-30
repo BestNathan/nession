@@ -137,23 +137,74 @@ describe('Terminal Reference Engine (SC-01/02/03/08/10)', () => {
     engine.updateContext({ scope: makeScope({ instanceId: 'inst-2' }) });
     expect(engine.store.size).toBe(0);
 
-    // Reflow updates coordinates without dropping Reference identity; invalidated generation marks non-locatable.
+    // Reflow updates coordinates (same revision) without dropping Reference identity; invalidated generation marks non-locatable.
     const reflowed = makeLine('See https://example.org/a', {
       logicalLineId: 'L2',
       startBufferLine: 1,
       endBufferLine: 1,
+      revision: 1,
     });
     engine.scanLines([reflowed], 'live', 'visible');
     engine.store.syncVisibleLines(
       'normal',
       1,
       { start: 1, end: 10 },
-      new Map([['L2', { startBufferLine: 5, endBufferLine: 6, revision: 2 }]]),
+      new Map([['L2', { startBufferLine: 5, endBufferLine: 6, revision: 1 }]]),
     );
     expect(engine.store.get('id:url:https://example.org/a')!.occurrences[0]!.span.startBufferLine).toBe(5);
 
     engine.store.invalidateBuffer('normal', 2);
     expect(engine.store.get('id:url:https://example.org/a')!.occurrences[0]!.locatable).toBe(false);
+  });
+
+  it('SC-03: evicts stale occurrences when logicalLineId advances revision and suppresses no-op emits', () => {
+    const registry = new TerminalReferenceRegistry();
+    registry.register(urlReferenceContribution);
+    const engine = new TerminalReferenceEngine({
+      scope: makeScope(),
+      registry,
+    });
+    const emitListener = vi.fn();
+    engine.store.subscribe(emitListener);
+
+    const rev1 = makeLine('https://example.org/first', {
+      logicalLineId: 'L-stream',
+      revision: 1,
+      startBufferLine: 1,
+      endBufferLine: 1,
+    });
+    engine.scanLines([rev1], 'live', 'visible');
+    expect(engine.store.findHit(rev1, 4)).not.toBeNull();
+    const emitsAfterFirst = emitListener.mock.calls.length;
+
+    // Identical rescan must not emit redundant store updates.
+    engine.scanLines([rev1], 'live', 'visible');
+    expect(emitListener).toHaveBeenCalledTimes(emitsAfterFirst);
+
+    // Overwrite line with revision 2 -> rev1 ghost occurrence MUST be evicted.
+    const rev2 = makeLine('https://example.org/second', {
+      logicalLineId: 'L-stream',
+      revision: 2,
+      startBufferLine: 1,
+      endBufferLine: 1,
+    });
+    engine.handleContentChange({
+      kind: 'lines',
+      buffer: 'normal',
+      generation: 1,
+      origin: 'live',
+      visibleStartLine: 1,
+      visibleEndLine: 10,
+      changedLines: [rev2],
+    });
+
+    // Old revision line cannot hit anything.
+    expect(engine.store.findHit(rev1, 4)).toBeNull();
+    expect(engine.store.get('id:url:https://example.org/first')).toBeUndefined();
+    // New revision hits the updated reference.
+    const hit2 = engine.store.findHit(rev2, 4);
+    expect(hit2).not.toBeNull();
+    expect(hit2!.reference.id).toBe('id:url:https://example.org/second');
   });
 
   it('SC-03: #4899 domain fixture publishes only on confirmed single-repo verification and fences stale scopes', async () => {

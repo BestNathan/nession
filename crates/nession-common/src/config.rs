@@ -40,6 +40,12 @@ pub const TERMINAL_WEB_FONT_SIZE_ENV: &str = "NESSION_TERMINAL_WEB_FONT_SIZE";
 /// catalog file (`.toml` or `.json`) used to resolve Project
 /// `session_defaults.sandbox_policy_ref` (#5559).
 pub const SANDBOX_POLICIES_PATH_ENV: &str = "SERVER_SANDBOX_POLICIES_PATH";
+/// Process environment variable holding comma-separated authorized OCI pull
+/// origin entries (`[image_pull] origins`) (#4887, #5790).
+pub const IMAGE_PULL_ORIGINS_ENV: &str = "NESSION_IMAGE_PULL_ORIGINS";
+/// Process environment variable holding comma-separated cross-authority blob
+/// redirect hosts (`[image_pull] redirect_hosts`) (#4887, #5790).
+pub const IMAGE_PULL_REDIRECT_HOSTS_ENV: &str = "NESSION_IMAGE_PULL_REDIRECT_HOSTS";
 
 /// Parse and range-check a fixed column count.
 pub fn parse_terminal_cols(raw: &str) -> Result<u16, String> {
@@ -266,6 +272,239 @@ pub struct ServerConfig {
     /// Disabled by default (`enabled = false`): zero background tasks or egress.
     #[serde(default)]
     pub telemetry: nession_telemetry::TelemetryRuntimeConfig,
+    /// Optional declarative OCI pull origin & redirect policy (`#5790`).
+    /// Empty by default (fail-closed): no external registry is authorized.
+    #[serde(default)]
+    pub image_pull: ImagePullConfig,
+}
+
+/// Declarative `[image_pull]` section for `server-config.toml` (#5790).
+///
+/// Matches the `NESSION_IMAGE_PULL_ORIGINS` and `NESSION_IMAGE_PULL_REDIRECT_HOSTS`
+/// environment variables. Explicitly set environment variables override the
+/// corresponding TOML list (including clearing it to empty/fail-closed when set
+/// to an empty or whitespace-only string); unset environment variables preserve
+/// the TOML values. Empty defaults fail closed (`OriginDenied`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImagePullConfig {
+    /// Authorized external OCI registry origin entries (e.g. `ghcr.io/bestnathan/`
+    /// or `http://127.0.0.1:5000/team/`). Empty disables external OCI pulls.
+    #[serde(default)]
+    pub origins: Vec<String>,
+    /// Extra `host` or `host:port` redirect targets allowed for cross-authority
+    /// `GET`/`HEAD` blob CDN redirects (e.g. `pkg-containers.githubusercontent.com`).
+    #[serde(default)]
+    pub redirect_hosts: Vec<String>,
+}
+
+impl ImagePullConfig {
+    /// Parse comma-separated environment variable entries, trimming whitespace
+    /// and dropping empty items.
+    pub fn parse_csv_entries(raw: &str) -> Vec<String> {
+        raw.split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// Apply `NESSION_IMAGE_PULL_ORIGINS` and `NESSION_IMAGE_PULL_REDIRECT_HOSTS`
+    /// overrides from the provided lookup function.
+    ///
+    /// An explicitly set env var (`Some`) overrides the corresponding field;
+    /// an empty/whitespace-only env var clears that list (fail-closed). An
+    /// unset env var (`None`) preserves the TOML field.
+    pub fn apply_env_overrides_with(&mut self, get: impl Fn(&str) -> Option<String>) {
+        if let Some(raw) = get(IMAGE_PULL_ORIGINS_ENV) {
+            self.origins = Self::parse_csv_entries(&raw);
+        }
+        if let Some(raw) = get(IMAGE_PULL_REDIRECT_HOSTS_ENV) {
+            self.redirect_hosts = Self::parse_csv_entries(&raw);
+        }
+    }
+
+    /// Validate `[image_pull]` entries without echoing any credential-bearing input.
+    pub fn validate(&self) -> anyhow::Result<()> {
+        for raw in &self.origins {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                anyhow::bail!("[image_pull] origins entries must not be empty");
+            }
+            if trimmed.chars().any(char::is_control) {
+                anyhow::bail!("[image_pull] origins entries must not contain control characters");
+            }
+            let rest = if let Some(stripped) = trimmed.strip_prefix("http://") {
+                stripped
+            } else if let Some(stripped) = trimmed.strip_prefix("https://") {
+                stripped
+            } else if trimmed.contains("://") {
+                anyhow::bail!(
+                    "[image_pull] origins entries must use http://, https://, or no scheme"
+                );
+            } else {
+                trimmed
+            };
+            if rest.contains('?') || rest.contains('#') {
+                anyhow::bail!(
+                    "[image_pull] origins entries must not contain query strings or fragments"
+                );
+            }
+            let authority = rest.split_once('/').map_or(rest, |(host, _)| host);
+            if authority.is_empty() {
+                anyhow::bail!("[image_pull] origins entries must include a registry authority");
+            }
+            if authority.contains('@') {
+                // Never echo the entry because it may carry embedded credentials.
+                anyhow::bail!(
+                    "[image_pull] origins must not contain embedded credentials or userinfo"
+                );
+            }
+        }
+        for raw in &self.redirect_hosts {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                anyhow::bail!("[image_pull] redirect_hosts entries must not be empty");
+            }
+            if trimmed.chars().any(char::is_control) || trimmed.chars().any(char::is_whitespace) {
+                anyhow::bail!(
+                    "[image_pull] redirect_hosts entries must not contain whitespace or control characters"
+                );
+            }
+            if trimmed.contains('@') {
+                // Never echo the entry because it may carry embedded credentials.
+                anyhow::bail!(
+                    "[image_pull] redirect_hosts must not contain embedded credentials or userinfo"
+                );
+            }
+            if trimmed.contains("://")
+                || trimmed.contains('/')
+                || trimmed.contains('*')
+                || trimmed.contains('?')
+                || trimmed.contains('#')
+            {
+                anyhow::bail!(
+                    "[image_pull] redirect_hosts entries must be exact host or host:port values"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Defensively strip any query, fragment, or embedded `userinfo@` from an
+    /// origin entry and return its canonical display string.
+    ///
+    /// Preserves `http://` when plaintext HTTP is configured; omits `https://`
+    /// for canonical TLS display. Returns `None` if no authority remains.
+    pub fn redact_origin_entry(raw: &str) -> Option<String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let without_frag = trimmed.split_once('#').map_or(trimmed, |(left, _)| left);
+        let without_query = without_frag
+            .split_once('?')
+            .map_or(without_frag, |(left, _)| left);
+        let (scheme_prefix, rest) = if let Some(stripped) = without_query.strip_prefix("http://") {
+            ("http://", stripped)
+        } else if let Some(stripped) = without_query.strip_prefix("https://") {
+            ("", stripped)
+        } else if let Some((_, after_scheme)) = without_query.split_once("://") {
+            ("", after_scheme)
+        } else {
+            ("", without_query)
+        };
+        let (authority, prefix) = match rest.split_once('/') {
+            Some((host, p)) if !p.is_empty() => (host, Some(p)),
+            Some((host, _)) => (host, None),
+            None => (rest, None),
+        };
+        let clean_authority = authority
+            .rsplit_once('@')
+            .map_or(authority, |(_, host)| host)
+            .trim();
+        if clean_authority.is_empty() {
+            return None;
+        }
+        match prefix {
+            Some(p) => Some(format!("{scheme_prefix}{clean_authority}/{p}")),
+            None => Some(format!("{scheme_prefix}{clean_authority}")),
+        }
+    }
+
+    /// Defensively strip any `userinfo@`, query, or fragment from a redirect host.
+    pub fn redact_redirect_host_entry(raw: &str) -> Option<String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let without_q = trimmed
+            .split_once(['?', '#'])
+            .map_or(trimmed, |(left, _)| left);
+        let clean = without_q
+            .rsplit_once('@')
+            .map_or(without_q, |(_, host)| host)
+            .trim();
+        (!clean.is_empty()).then(|| clean.to_string())
+    }
+
+    /// Inspect process proxy environment variables and return strictly booleans:
+    /// `(proxy_configured, https_proxy_configured, no_proxy_configured)`.
+    pub fn detect_proxy_presence() -> (bool, bool, bool) {
+        Self::detect_proxy_presence_from(|name| std::env::var(name).ok())
+    }
+
+    /// Testable half of [`Self::detect_proxy_presence`].
+    pub fn detect_proxy_presence_from(get: impl Fn(&str) -> Option<String>) -> (bool, bool, bool) {
+        let is_set = |name: &str| get(name).is_some_and(|v| !v.trim().is_empty());
+        let https_proxy_configured = is_set("HTTPS_PROXY") || is_set("https_proxy");
+        let other_proxy_configured = is_set("HTTP_PROXY")
+            || is_set("http_proxy")
+            || is_set("ALL_PROXY")
+            || is_set("all_proxy");
+        let proxy_configured = https_proxy_configured || other_proxy_configured;
+        let no_proxy_configured = is_set("NO_PROXY") || is_set("no_proxy");
+        (
+            proxy_configured,
+            https_proxy_configured,
+            no_proxy_configured,
+        )
+    }
+
+    /// Build a redacted, secret-free summary suitable for startup logs,
+    /// `--print-config`, and read-only policy inspection (#5790).
+    pub fn redacted_summary(
+        &self,
+    ) -> nession_protocol::contracts::image::v1::ImagePullPolicySummary {
+        self.redacted_summary_with(|name| std::env::var(name).ok())
+    }
+
+    /// Testable half of [`Self::redacted_summary`].
+    pub fn redacted_summary_with(
+        &self,
+        get: impl Fn(&str) -> Option<String>,
+    ) -> nession_protocol::contracts::image::v1::ImagePullPolicySummary {
+        let origins: Vec<String> = self
+            .origins
+            .iter()
+            .filter_map(|entry| Self::redact_origin_entry(entry))
+            .collect();
+        let redirect_hosts: Vec<String> = self
+            .redirect_hosts
+            .iter()
+            .filter_map(|entry| Self::redact_redirect_host_entry(entry))
+            .collect();
+        let (proxy_configured, https_proxy_configured, no_proxy_configured) =
+            Self::detect_proxy_presence_from(get);
+        nession_protocol::contracts::image::v1::ImagePullPolicySummary {
+            enabled: !origins.is_empty(),
+            origins,
+            redirect_hosts,
+            proxy_configured,
+            https_proxy_configured,
+            no_proxy_configured,
+        }
+    }
 }
 
 /// Cooperative runtime ownership configuration supplied for one instance.
@@ -516,6 +755,7 @@ impl ServerConfig {
         self.telemetry
             .apply_env_overrides_with(&get)
             .map_err(|e| anyhow::anyhow!("invalid telemetry environment override: {e}"))?;
+        self.image_pull.apply_env_overrides_with(&get);
         Ok(())
     }
 
@@ -585,6 +825,7 @@ impl ServerConfig {
                 &[],
             )
             .map_err(|e| anyhow::anyhow!("invalid [telemetry] configuration: {e}"))?;
+        self.image_pull.validate()?;
         Ok(())
     }
 
@@ -725,6 +966,7 @@ impl Default for ServerConfig {
             mcp: McpConfig::default(),
             runtime_handoff: None,
             telemetry: nession_telemetry::TelemetryRuntimeConfig::default(),
+            image_pull: ImagePullConfig::default(),
         }
     }
 }
@@ -1412,6 +1654,226 @@ sandbox_policies_path = "/etc/nession/sandbox_policies.toml"
             assert!(
                 bad.validate().is_err(),
                 "expected sandbox_policies_path={invalid:?} to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn image_pull_defaults_empty_and_fails_closed() {
+        let config = parse_server("listen_address = \"127.0.0.1:0\"\nauth_token = \"\"\n");
+        assert!(config.image_pull.origins.is_empty());
+        assert!(config.image_pull.redirect_hosts.is_empty());
+        config.validate().expect("empty image_pull is valid");
+        let summary = config.image_pull.redacted_summary_with(|_| None);
+        assert!(!summary.enabled);
+        assert!(summary.origins.is_empty());
+        assert!(summary.redirect_hosts.is_empty());
+        assert!(!summary.proxy_configured);
+        assert!(!summary.https_proxy_configured);
+        assert!(!summary.no_proxy_configured);
+    }
+
+    #[test]
+    fn image_pull_toml_and_env_precedence_are_deterministic() {
+        let base = parse_server(
+            "listen_address = \"127.0.0.1:0\"\n\
+             auth_token = \"tok\"\n\
+             [image_pull]\n\
+             origins = [\"ghcr.io/bestnathan/\", \"http://127.0.0.1:5000/team/\"]\n\
+             redirect_hosts = [\"pkg-containers.githubusercontent.com\"]\n",
+        );
+        base.validate().expect("valid [image_pull]");
+        assert_eq!(
+            base.image_pull.origins,
+            vec![
+                "ghcr.io/bestnathan/".to_string(),
+                "http://127.0.0.1:5000/team/".to_string()
+            ]
+        );
+        assert_eq!(
+            base.image_pull.redirect_hosts,
+            vec!["pkg-containers.githubusercontent.com".to_string()]
+        );
+
+        // Unset env preserves TOML.
+        let mut toml_only = base.clone();
+        toml_only.apply_env_overrides_from(|_| None).unwrap();
+        assert_eq!(toml_only.image_pull, base.image_pull);
+
+        // Partial env override replaces only the specified key.
+        let mut partial = base.clone();
+        partial
+            .apply_env_overrides_from(|name| {
+                (name == IMAGE_PULL_ORIGINS_ENV)
+                    .then(|| " ghcr.io/other/ , , https://reg.example.com/team/ ".to_string())
+            })
+            .unwrap();
+        assert_eq!(
+            partial.image_pull.origins,
+            vec![
+                "ghcr.io/other/".to_string(),
+                "https://reg.example.com/team/".to_string()
+            ]
+        );
+        assert_eq!(
+            partial.image_pull.redirect_hosts,
+            vec!["pkg-containers.githubusercontent.com".to_string()]
+        );
+
+        // Explicit empty env clears TOML value (fail-closed override).
+        let mut cleared = base;
+        cleared
+            .apply_env_overrides_from(|name| match name {
+                IMAGE_PULL_ORIGINS_ENV => Some("   ".to_string()),
+                IMAGE_PULL_REDIRECT_HOSTS_ENV => Some(String::new()),
+                _ => None,
+            })
+            .unwrap();
+        assert!(cleared.image_pull.origins.is_empty());
+        assert!(cleared.image_pull.redirect_hosts.is_empty());
+        assert!(!cleared.image_pull.redacted_summary_with(|_| None).enabled);
+
+        // Env-only overrides empty TOML.
+        let mut env_only = ServerConfig {
+            listen_address: "127.0.0.1:0".to_string(),
+            ..Default::default()
+        };
+        env_only
+            .apply_env_overrides_from(|name| match name {
+                IMAGE_PULL_ORIGINS_ENV => Some("ghcr.io/bestnathan/nession-toolchain".to_string()),
+                IMAGE_PULL_REDIRECT_HOSTS_ENV => {
+                    Some("pkg-containers.githubusercontent.com, cdn.example.com:443".to_string())
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            env_only.image_pull.origins,
+            vec!["ghcr.io/bestnathan/nession-toolchain".to_string()]
+        );
+        assert_eq!(
+            env_only.image_pull.redirect_hosts,
+            vec![
+                "pkg-containers.githubusercontent.com".to_string(),
+                "cdn.example.com:443".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn image_pull_validation_rejects_userinfo_and_malformed_entries_without_leaking_secrets() {
+        let with_userinfo = ServerConfig {
+            listen_address: "127.0.0.1:0".to_string(),
+            image_pull: ImagePullConfig {
+                origins: vec!["https://alice:supersecret@ghcr.io/bestnathan/".to_string()],
+                redirect_hosts: Vec::new(),
+            },
+            ..Default::default()
+        };
+        let err = with_userinfo
+            .validate()
+            .expect_err("userinfo in origins must be refused");
+        assert!(!err.to_string().contains("alice"));
+        assert!(!err.to_string().contains("supersecret"));
+
+        for bad_origin in [
+            "",
+            "   ",
+            "ftp://ghcr.io/org/",
+            "https://ghcr.io/org/?token=secret",
+            "https://ghcr.io/org/#frag",
+            "https:///org/",
+            "ghcr.io/org\nline",
+        ] {
+            let cfg = ServerConfig {
+                listen_address: "127.0.0.1:0".to_string(),
+                image_pull: ImagePullConfig {
+                    origins: vec![bad_origin.to_string()],
+                    redirect_hosts: Vec::new(),
+                },
+                ..Default::default()
+            };
+            assert!(
+                cfg.validate().is_err(),
+                "expected origin {bad_origin:?} to be rejected"
+            );
+        }
+
+        for bad_redirect in [
+            "",
+            "https://pkg-containers.githubusercontent.com",
+            "*.githubusercontent.com",
+            "cdn.example.com/path",
+            "user:topsecret@cdn.example.com",
+            "cdn.example.com?a=1",
+            "cdn.example.com#x",
+            "cdn example.com",
+        ] {
+            let cfg = ServerConfig {
+                listen_address: "127.0.0.1:0".to_string(),
+                image_pull: ImagePullConfig {
+                    origins: Vec::new(),
+                    redirect_hosts: vec![bad_redirect.to_string()],
+                },
+                ..Default::default()
+            };
+            let err = cfg.validate().expect_err(&format!(
+                "expected redirect {bad_redirect:?} to be rejected"
+            ));
+            assert!(!err.to_string().contains("topsecret"));
+        }
+
+        // Unknown fields in [image_pull] must be refused.
+        let unknown: Result<ServerConfig, _> = toml::from_str(
+            "listen_address = \"127.0.0.1:0\"\n\
+             tls_cert_path = \"\"\n\
+             tls_key_path = \"\"\n\
+             auth_token = \"\"\n\
+             [image_pull]\n\
+             token = \"should-fail\"\n",
+        );
+        assert!(unknown.is_err());
+    }
+
+    #[test]
+    fn image_pull_redacted_summary_strips_credentials_and_proxy_values() {
+        assert_eq!(
+            ImagePullConfig::redact_origin_entry("https://u:p@ghcr.io/org/repo?x=1"),
+            Some("ghcr.io/org/repo".to_string())
+        );
+        assert_eq!(
+            ImagePullConfig::redact_origin_entry("http://u:p@127.0.0.1:5000/team/#f"),
+            Some("http://127.0.0.1:5000/team/".to_string())
+        );
+        assert_eq!(
+            ImagePullConfig::redact_origin_entry("ghcr.io/bestnathan/"),
+            Some("ghcr.io/bestnathan/".to_string())
+        );
+
+        let cfg = ImagePullConfig {
+            origins: vec!["https://u:p@ghcr.io/org/repo?x=1".to_string()],
+            redirect_hosts: vec!["pkg-containers.githubusercontent.com".to_string()],
+        };
+        let summary = cfg.redacted_summary_with(|name| match name {
+            "HTTPS_PROXY" => Some("http://alice:supersecret@10.0.0.1:7895".to_string()),
+            "NO_PROXY" => Some("localhost,.svc".to_string()),
+            _ => None,
+        });
+        assert!(summary.enabled);
+        assert_eq!(summary.origins, vec!["ghcr.io/org/repo".to_string()]);
+        assert_eq!(
+            summary.redirect_hosts,
+            vec!["pkg-containers.githubusercontent.com".to_string()]
+        );
+        assert!(summary.proxy_configured);
+        assert!(summary.https_proxy_configured);
+        assert!(summary.no_proxy_configured);
+
+        let serialized = serde_json::to_string(&summary).unwrap();
+        for forbidden in ["alice", "supersecret", "10.0.0.1", "7895", "u:p", "x=1"] {
+            assert!(
+                !serialized.contains(forbidden),
+                "redacted summary leaked {forbidden:?}: {serialized}"
             );
         }
     }

@@ -753,3 +753,65 @@ fn agent_image_mounts_response_carries_optional_mount_runtime_readiness() {
     assert!(encoded_ready.get("mount_runtime_reason").is_none());
     assert!(encoded_ready.get("mount_runtime_missing").is_none());
 }
+
+#[test]
+fn pull_policy_contract_round_trips_and_rejects_unknown_fields() {
+    let payload_value = serde_json::json!({});
+    let parsed: ImagePullPolicyGetPayload =
+        serde_json::from_value(payload_value).expect("empty object parses");
+    assert_eq!(parsed, ImagePullPolicyGetPayload {});
+
+    assert!(
+        serde_json::from_value::<ImagePullPolicyGetPayload>(serde_json::json!({
+            "unexpected": true
+        }))
+        .is_err(),
+        "unknown fields on ImagePullPolicyGetPayload must be rejected"
+    );
+
+    let summary = ImagePullPolicySummary {
+        enabled: true,
+        origins: vec!["ghcr.io/bestnathan/".to_string()],
+        redirect_hosts: vec!["pkg-containers.githubusercontent.com".to_string()],
+        proxy_configured: true,
+        https_proxy_configured: true,
+        no_proxy_configured: false,
+    };
+    let response = ImagePullPolicyGetResponsePayload {
+        success: true,
+        policy: Some(summary.clone()),
+        error: None,
+        error_kind: None,
+    };
+    let encoded = serde_json::to_value(&response).expect("serialize response");
+    assert_eq!(encoded["success"], true);
+    assert_eq!(encoded["policy"]["enabled"], true);
+    assert_eq!(
+        encoded["policy"]["origins"],
+        serde_json::json!(["ghcr.io/bestnathan/"])
+    );
+    assert_eq!(
+        encoded["policy"]["redirect_hosts"],
+        serde_json::json!(["pkg-containers.githubusercontent.com"])
+    );
+    assert_eq!(encoded["policy"]["proxy_configured"], true);
+    assert_eq!(encoded["policy"]["https_proxy_configured"], true);
+    assert_eq!(encoded["policy"]["no_proxy_configured"], false);
+    assert!(encoded.get("error").is_none());
+    assert!(encoded.get("error_kind").is_none());
+
+    let decoded: ImagePullPolicyGetResponsePayload =
+        serde_json::from_value(encoded).expect("deserialize response");
+    assert_eq!(decoded, response);
+    assert_eq!(decoded.policy, Some(summary));
+
+    let denied = ImagePullPolicyGetResponsePayload {
+        success: false,
+        policy: None,
+        error: Some("Not authenticated".to_string()),
+        error_kind: Some(ImagePullErrorKind::Unauthorized),
+    };
+    let denied_round_trip: ImagePullPolicyGetResponsePayload =
+        serde_json::from_value(serde_json::to_value(&denied).unwrap()).unwrap();
+    assert_eq!(denied_round_trip, denied);
+}

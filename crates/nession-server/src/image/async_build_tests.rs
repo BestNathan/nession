@@ -220,6 +220,7 @@ fn options(dir: &Path, max_concurrent: usize) -> ImageManagerOptions {
         build_stage_timeout: Some(Duration::from_secs(30)),
         build_log_max_bytes: DEFAULT_BUILD_LOG_MAX_BYTES,
         build_retention_secs: 60,
+        pull_policy: Default::default(),
     }
 }
 

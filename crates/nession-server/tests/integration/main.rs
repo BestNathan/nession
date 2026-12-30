@@ -11,6 +11,7 @@ mod full_stack;
 mod handler;
 mod handoff;
 mod image_build_restart;
+mod image_pull_policy;
 mod mcp;
 mod mcp_release;
 mod offline_grace;

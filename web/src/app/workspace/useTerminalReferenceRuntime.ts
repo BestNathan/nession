@@ -32,6 +32,7 @@ export interface UseTerminalReferenceRuntimeOptions {
   readonly session: Session | null;
   readonly agent: Agent | undefined;
   readonly fileOps: FileOps | null;
+  readonly workspaceRoot?: string;
   readonly experience: ReferenceExperience;
   readonly capabilityStates?: Readonly<Record<string, 'unavailable' | 'available' | 'relevant' | 'active'>>;
   readonly extraContributions?: readonly TerminalReferenceContribution[];
@@ -56,18 +57,29 @@ function buildScope(session: Session | null, agent: Agent | undefined): Referenc
   };
 }
 
+function buildServices(
+  fileOps: FileOps | null,
+  workspaceRoot: string | undefined,
+): Readonly<Record<string, unknown>> {
+  return {
+    ...(fileOps ? { fileOps } : {}),
+    ...(workspaceRoot ? { workspaceRoot } : {}),
+  };
+}
+
 function createRuntimeInstance(params: {
   key: string;
   scope: ReferenceScope;
   registry: TerminalReferenceRegistry;
   fileOps: FileOps | null;
+  workspaceRoot?: string;
   capabilityStates?: Readonly<Record<string, 'unavailable' | 'available' | 'relevant' | 'active'>>;
 }): RuntimeInstance {
-  const { key, scope, registry, fileOps, capabilityStates } = params;
+  const { key, scope, registry, fileOps, workspaceRoot, capabilityStates } = params;
   const engine = new TerminalReferenceEngine({
     scope,
     registry,
-    services: fileOps ? { fileOps } : {},
+    services: buildServices(fileOps, workspaceRoot),
     capabilityStates: {
       ...(fileOps ? {} : { files: 'unavailable' as const }),
       ...(capabilityStates ?? {}),
@@ -88,7 +100,17 @@ function disposeRuntime(instance: RuntimeInstance | null): void {
 export function useTerminalReferenceRuntime(
   options: UseTerminalReferenceRuntimeOptions,
 ): TerminalReferenceRuntime | null {
-  const { session, agent, fileOps, experience, capabilityStates, extraContributions, onOpenWorkspaceFocus, onOpenExternalUrl } = options;
+  const {
+    session,
+    agent,
+    fileOps,
+    workspaceRoot,
+    experience,
+    capabilityStates,
+    extraContributions,
+    onOpenWorkspaceFocus,
+    onOpenExternalUrl,
+  } = options;
   const controllerRef = useRef<TerminalController | null>(null);
   const registry = useMemo(() => {
     const reg = new TerminalReferenceRegistry();
@@ -105,11 +127,11 @@ export function useTerminalReferenceRuntime(
     : null;
 
   const [instance, setInstance] = useState<RuntimeInstance | null>(() =>
-    identityKey ? createRuntimeInstance({ key: identityKey, scope, registry, fileOps, capabilityStates }) : null,
+    identityKey ? createRuntimeInstance({ key: identityKey, scope, registry, fileOps, workspaceRoot, capabilityStates }) : null,
   );
   const activeInstance = instance && instance.key === identityKey ? instance : null;
-  const latestRef = useRef({ scope, fileOps, capabilityStates, registry });
-  latestRef.current = { scope, fileOps, capabilityStates, registry };
+  const latestRef = useRef({ scope, fileOps, workspaceRoot, capabilityStates, registry });
+  latestRef.current = { scope, fileOps, workspaceRoot, capabilityStates, registry };
 
   useEffect(() => {
     if (!identityKey) {
@@ -125,6 +147,7 @@ export function useTerminalReferenceRuntime(
         scope: cur.scope,
         registry: cur.registry,
         fileOps: cur.fileOps,
+        workspaceRoot: cur.workspaceRoot,
         capabilityStates: cur.capabilityStates,
       });
     });
@@ -134,14 +157,14 @@ export function useTerminalReferenceRuntime(
     if (!activeInstance) { return; }
     activeInstance.engine.updateContext({
       scope,
-      services: fileOps ? { fileOps } : {},
+      services: buildServices(fileOps, workspaceRoot),
       capabilityStates: {
         ...(fileOps ? {} : { files: 'unavailable' as const }),
         ...(capabilityStates?.[CLAUDE_CODE_ID] === 'unavailable' ? { [CLAUDE_CODE_ID]: 'unavailable' as const } : {}),
         ...(capabilityStates ?? {}),
       },
     });
-  }, [activeInstance, capabilityStates, fileOps, scope]);
+  }, [activeInstance, capabilityStates, fileOps, scope, workspaceRoot]);
 
   const activeRef = useRef<RuntimeInstance | null>(activeInstance);
   activeRef.current = activeInstance;

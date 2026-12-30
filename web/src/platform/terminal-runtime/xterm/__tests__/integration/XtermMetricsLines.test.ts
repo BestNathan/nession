@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import { Terminal } from '@xterm/xterm';
-import { logicalLinePoint, readLogicalLine } from '../../XtermMetrics';
+import { logicalLinePoint, readLogicalLine, spanClientRects } from '../../XtermMetrics';
 
 /** xterm.open() needs matchMedia in jsdom, the same stub the other suites use. */
 Object.defineProperty(window, 'matchMedia', {
@@ -80,6 +80,35 @@ describe('readLogicalLine (#2581 SC-05)', () => {
     // A continuation is not the start of a logical line; answering there would
     // duplicate every match once per visual row.
     expect(readLogicalLine(term, 2).text).toBe('');
+    term.dispose();
+  });
+
+  it('skips empty trailing padding cells when wrapping a wide CJK glyph (#5793 SC-02)', async () => {
+    const term = makeTerminal(5, 4);
+    // 4 ASCII chars (cols 0..3) + wide '中' (width 2) forces wrap to row 2,
+    // leaving col 4 on row 1 as an empty padding cell (getChars() === '').
+    await write(term, 'abcd中文');
+
+    const line = readLogicalLine(term, 1);
+    expect(line.text).toBe('abcd中文');
+    expect(line.text).not.toContain(' ');
+    term.dispose();
+  });
+
+  it('emits tight per-row rectangles via spanClientRects across wrapped lines (#5793 SC-02)', async () => {
+    const term = makeTerminal(10, 4);
+    await write(term, '0123456789src/foo.rs');
+
+    const line = readLogicalLine(term, 1);
+    const start = line.text.indexOf('789src');
+    const end = line.text.length;
+    const rects = spanClientRects(term, line, start, end);
+
+    expect(rects).toHaveLength(2);
+    expect(rects[1]!.top).toBeGreaterThan(rects[0]!.top);
+    expect(rects[0]!.width).toBeGreaterThan(0);
+    expect(rects[1]!.width).toBeGreaterThan(rects[0]!.width);
+    expect(spanClientRects(term, line, 5, 5)).toEqual([]);
     term.dispose();
   });
 });

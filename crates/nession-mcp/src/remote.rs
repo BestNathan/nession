@@ -385,6 +385,19 @@ impl ClusterBackend for RemoteClusterBackend {
         Self::close(connection).await;
         Ok(reply)
     }
+
+    async fn image_pull_policy_get(
+        &self,
+    ) -> Result<nession_protocol::contracts::image::v1::ImagePullPolicyGetResponsePayload, ToolError>
+    {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .get_image_pull_policy()
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
 }
 
 async fn connect_server(

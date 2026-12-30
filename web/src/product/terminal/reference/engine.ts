@@ -3,7 +3,7 @@ import type {
   TerminalContentChange,
 } from '@/platform/terminal-runtime/emulator';
 import type { TerminalContentObserver } from '@/platform/terminal-runtime/TerminalContentObserver';
-import { recognizeCommonCandidates } from './commonRecognizers';
+import { parseObservedLine, parseObservedLines } from './commonRecognizers';
 import { TerminalReferenceRegistry } from './registry';
 import { SessionReferenceStore, type StoreHitResult } from './store';
 import {
@@ -30,15 +30,39 @@ export interface TerminalReferenceEngineOptions {
   readonly capabilityStates?: Readonly<Record<string, 'unavailable' | 'available' | 'relevant' | 'active'>>;
 }
 
+interface ScannedLineEntry {
+  readonly revision: number;
+  readonly contextRevision: number;
+  readonly origin: 'live' | 'replay';
+}
+
+const MAX_SCANNED_LINE_CACHE = 2000;
+
 function nowMs(): number {
   return typeof performance !== 'undefined' && typeof performance.now === 'function'
     ? performance.now()
     : Date.now();
 }
 
+function lineCacheKey(line: ObservedLogicalLine): string {
+  return `${line.buffer}:${line.generation}:${line.logicalLineId}`;
+}
+
+function rawTextForCandidate(
+  candidate: ReferenceCandidate,
+  lineMap: ReadonlyMap<string, ObservedLogicalLine>,
+): string {
+  if (candidate.span.segments && candidate.span.segments.length > 0) {
+    return candidate.raw;
+  }
+  const source = lineMap.get(candidate.span.logicalLineId);
+  return source ? source.text.slice(candidate.span.start, candidate.span.end) : candidate.raw;
+}
+
 /**
  * Orchestrates common + autonomous Terminal Reference discovery, bounded
- * verification, scoped aggregation, and plugin fault isolation (#4877).
+ * wrap-stitching, verification, scoped aggregation, and plugin fault
+ * isolation (#4877/#5793).
  *
  * Holds zero hardcoded capability names (no Claude/Git special cases).
  */
@@ -53,6 +77,7 @@ export class TerminalReferenceEngine {
   private observerUnsub: (() => void) | null = null;
   private observer: TerminalContentObserver | null = null;
   private readonly diagnostics: ReferenceDiagnostic[] = [];
+  private readonly scannedLines = new Map<string, ScannedLineEntry>();
 
   private readonly metrics = {
     batchesScanned: 0,
@@ -114,6 +139,7 @@ export class TerminalReferenceEngine {
   dispose(): void {
     this.detachObserver();
     this.scheduler.abortAll();
+    this.scannedLines.clear();
   }
 
   updateContext(params: {
@@ -127,11 +153,16 @@ export class TerminalReferenceEngine {
     }
     if (params.capabilityStates) {
       this.capabilityStates = params.capabilityStates;
+      let stateChanged = false;
       for (const [capId, prevState] of Object.entries(prevStates)) {
         if (prevState !== 'unavailable' && params.capabilityStates[capId] === 'unavailable') {
           this.scheduler.abortCapability(capId);
           this.store.revokeCapability(capId);
+          stateChanged = true;
         }
+      }
+      if (stateChanged) {
+        this.scannedLines.clear();
       }
     }
     if (params.scope) {
@@ -139,6 +170,7 @@ export class TerminalReferenceEngine {
       const nextKey = buildScopeKey(params.scope);
       if (prevKey !== nextKey || params.scope.contextRevision !== this.scope.contextRevision) {
         this.scope = params.scope;
+        this.scannedLines.clear();
         this.scheduler.setScope(params.scope);
         this.store.resetScope(params.scope);
         const visible = this.observer?.snapshotVisibleLines() ?? [];
@@ -151,12 +183,14 @@ export class TerminalReferenceEngine {
 
   disableCapability(capabilityId: string): void {
     this.capabilityStates = { ...this.capabilityStates, [capabilityId]: 'unavailable' };
+    this.scannedLines.clear();
     this.scheduler.abortCapability(capabilityId);
     this.store.revokeCapability(capabilityId);
   }
 
   handleContentChange(change: TerminalContentChange): void {
     if (change.kind === 'clear' || change.kind === 'reset') {
+      this.scannedLines.clear();
       this.scheduler.abortAll();
       this.store.invalidateBuffer(change.buffer, change.generation);
       if (change.changedLines.length > 0) {
@@ -165,6 +199,7 @@ export class TerminalReferenceEngine {
       return;
     }
     if (change.kind === 'buffer-change') {
+      this.scannedLines.clear();
       this.store.invalidateBuffer(change.buffer, change.generation);
     }
     const reflowed = new Map<string, { startBufferLine: number; endBufferLine: number; revision: number }>();
@@ -187,8 +222,9 @@ export class TerminalReferenceEngine {
   }
 
   /**
-   * Synchronously scan one batch of logical lines with cooperative slice
-   * yielding. Visible lines are always processed before background lines.
+   * Synchronously scan one batch of logical lines with TUI hard-wrap stitching
+   * and cooperative slice yielding. Visible lines are always processed before
+   * background lines.
    */
   scanLines(
     lines: readonly ObservedLogicalLine[],
@@ -196,13 +232,15 @@ export class TerminalReferenceEngine {
     priority: VerificationPriority,
   ): void {
     const startMs = nowMs();
+    this.evictRevisionsForLines(lines);
+
     const visible = lines.filter((line) => line.visible);
     const background = lines.filter((line) => !line.visible);
     const context = this.buildContext(origin);
     const eligible = this.eligibleContributions(context);
 
-    for (const line of visible) {
-      this.scanOneLine(line, eligible, context, priority);
+    if (visible.length > 0) {
+      this.scanVisibleBatch(visible, eligible, context, priority);
     }
     for (const line of background) {
       if (nowMs() - startMs >= this.sliceBudgetMs) {
@@ -218,23 +256,42 @@ export class TerminalReferenceEngine {
     this.metrics.lastScanDurationMs = duration;
   }
 
-  /** Passive on-demand hit test used by Web pointer hover (#4877 SC-04/SC-07). */
+  /**
+   * Passive on-demand hit test used by Web pointer hover (#4877/#5793).
+   * Reuses cached scans for already-scanned `(logicalLineId, revision)` so
+   * repeated `pointermove` events trigger zero redundant rescans or store emits.
+   */
   hitTest(clientX: number, clientY: number): ReferenceHitResult | null {
     const hit = this.observer?.hitTestPoint(clientX, clientY);
     if (!hit || hit.offset < 0) {
       return null;
     }
-    const context = this.buildContext('live');
-    const eligible = this.eligibleContributions(context);
-    this.scanOneLine(hit.line, eligible, context, 'explicit');
+    const cached = this.scannedLines.get(lineCacheKey(hit.line));
+    const alreadyScanned =
+      cached !== undefined &&
+      cached.revision === hit.line.revision &&
+      cached.contextRevision === this.scope.contextRevision &&
+      cached.origin === 'live';
+
+    if (!alreadyScanned) {
+      const windowLines =
+        this.observer?.readLogicalWindow?.(hit.line.startBufferLine, 3) ?? [hit.line];
+      this.evictRevisionsForLines(windowLines);
+      const context = this.buildContext('live');
+      const eligible = this.eligibleContributions(context);
+      this.scanVisibleBatch(windowLines, eligible, context, 'explicit');
+    }
 
     const stored: StoreHitResult | null = this.store.findHit(hit.line, hit.offset);
     if (!stored) {
       return null;
     }
+    const rects = this.observer?.spanClientRects?.(stored.occurrence.span);
+    const highlightRects = rects && rects.length > 0 ? rects : [hit.anchorRect];
     return {
       ...stored,
       anchorRect: hit.anchorRect,
+      highlightRects,
     };
   }
 
@@ -245,6 +302,47 @@ export class TerminalReferenceEngine {
       capabilityStates: this.capabilityStates,
       services: this.services,
     };
+  }
+
+  private evictRevisionsForLines(lines: readonly ObservedLogicalLine[]): void {
+    const groups = new Map<string, { buffer: 'normal' | 'alternate'; generation: number; revisions: Map<string, number> }>();
+    for (const line of lines) {
+      const groupKey = `${line.buffer}:${line.generation}`;
+      let group = groups.get(groupKey);
+      if (!group) {
+        group = { buffer: line.buffer, generation: line.generation, revisions: new Map() };
+        groups.set(groupKey, group);
+      }
+      const prev = group.revisions.get(line.logicalLineId);
+      if (prev === undefined || line.revision > prev) {
+        group.revisions.set(line.logicalLineId, line.revision);
+      }
+    }
+    for (const group of groups.values()) {
+      this.store.evictStaleLineRevisions(group.buffer, group.generation, group.revisions);
+    }
+  }
+
+  private recordScannedLine(line: ObservedLogicalLine, origin: 'live' | 'replay'): void {
+    const key = lineCacheKey(line);
+    const prev = this.scannedLines.get(key);
+    const mergedOrigin = prev && prev.revision === line.revision && prev.contextRevision === this.scope.contextRevision && prev.origin === 'live'
+      ? 'live'
+      : origin;
+    this.scannedLines.set(key, {
+      revision: line.revision,
+      contextRevision: this.scope.contextRevision,
+      origin: mergedOrigin,
+    });
+    if (this.scannedLines.size > MAX_SCANNED_LINE_CACHE) {
+      const dropCount = this.scannedLines.size - Math.floor(MAX_SCANNED_LINE_CACHE / 2);
+      let dropped = 0;
+      for (const mapKey of this.scannedLines.keys()) {
+        this.scannedLines.delete(mapKey);
+        dropped += 1;
+        if (dropped >= dropCount) { break; }
+      }
+    }
   }
 
   private eligibleContributions(context: ReferenceContext): TerminalReferenceContribution[] {
@@ -269,6 +367,44 @@ export class TerminalReferenceEngine {
     return eligible;
   }
 
+  private scanVisibleBatch(
+    lines: readonly ObservedLogicalLine[],
+    eligible: readonly TerminalReferenceContribution[],
+    context: ReferenceContext,
+    priority: VerificationPriority,
+  ): void {
+    const lineMap = new Map<string, ObservedLogicalLine>();
+    for (const line of lines) {
+      lineMap.set(line.logicalLineId, line);
+      this.metrics.linesScanned += 1;
+    }
+    const candidates = parseObservedLines(lines);
+    this.metrics.candidatesEmitted += candidates.length;
+
+    for (const contribution of eligible) {
+      const discoveries: { discovery: ReferenceDiscovery; raw: string; visible: boolean; hints?: unknown }[] = [];
+      this.collectCandidateMatches({ contribution, candidates, lineMap, context, out: discoveries });
+      for (const line of lines) {
+        this.collectAutonomousDiscoveries(contribution, line, context, discoveries);
+      }
+      for (const item of discoveries) {
+        this.metrics.discoveriesEmitted += 1;
+        this.processDiscovery({
+          contribution,
+          discovery: item.discovery,
+          raw: item.raw,
+          visible: item.visible,
+          hints: item.hints,
+          context,
+          priority,
+        });
+      }
+    }
+    for (const line of lines) {
+      this.recordScannedLine(line, context.origin);
+    }
+  }
+
   private scanOneLine(
     line: ObservedLogicalLine,
     eligible: readonly TerminalReferenceContribution[],
@@ -276,17 +412,13 @@ export class TerminalReferenceEngine {
     priority: VerificationPriority,
   ): void {
     this.metrics.linesScanned += 1;
-    const candidates = recognizeCommonCandidates(line);
+    const candidates = parseObservedLine(line);
     this.metrics.candidatesEmitted += candidates.length;
-
-    const candidateBySpan = new Map<string, ReferenceCandidate>();
-    for (const c of candidates) {
-      candidateBySpan.set(`${c.span.start}:${c.span.end}`, c);
-    }
+    const lineMap = new Map<string, ObservedLogicalLine>([[line.logicalLineId, line]]);
 
     for (const contribution of eligible) {
-      const discoveries: { discovery: ReferenceDiscovery; raw: string; hints?: unknown }[] = [];
-      this.collectCandidateMatches(contribution, candidates, context, discoveries);
+      const discoveries: { discovery: ReferenceDiscovery; raw: string; visible: boolean; hints?: unknown }[] = [];
+      this.collectCandidateMatches({ contribution, candidates, lineMap, context, out: discoveries });
       this.collectAutonomousDiscoveries(contribution, line, context, discoveries);
       for (const item of discoveries) {
         this.metrics.discoveriesEmitted += 1;
@@ -294,28 +426,33 @@ export class TerminalReferenceEngine {
           contribution,
           discovery: item.discovery,
           raw: item.raw,
-          visible: line.visible,
+          visible: item.visible,
           hints: item.hints,
           context,
           priority,
         });
       }
     }
-    void candidateBySpan;
+    this.recordScannedLine(line, context.origin);
   }
 
-  private collectCandidateMatches(
-    contribution: TerminalReferenceContribution,
-    candidates: readonly ReferenceCandidate[],
-    context: ReferenceContext,
-    out: { discovery: ReferenceDiscovery; raw: string; hints?: unknown }[],
-  ): void {
+  private collectCandidateMatches(params: {
+    contribution: TerminalReferenceContribution;
+    candidates: readonly ReferenceCandidate[];
+    lineMap: ReadonlyMap<string, ObservedLogicalLine>;
+    context: ReferenceContext;
+    out: { discovery: ReferenceDiscovery; raw: string; visible: boolean; hints?: unknown }[];
+  }): void {
+    const { contribution, candidates, lineMap, context, out } = params;
     if (!contribution.match) { return; }
     for (const candidate of candidates) {
       try {
         const matched = contribution.match(candidate, context);
+        const sourceLine = lineMap.get(candidate.span.logicalLineId);
+        const visible = sourceLine ? sourceLine.visible : true;
+        const raw = rawTextForCandidate(candidate, lineMap);
         for (const discovery of matched) {
-          out.push({ discovery, raw: candidate.raw, hints: candidate.hints });
+          out.push({ discovery, raw, visible, hints: candidate.hints });
         }
       } catch (error) {
         this.recordDiagnostic(contribution.capabilityId, 'match', error);
@@ -327,7 +464,7 @@ export class TerminalReferenceEngine {
     contribution: TerminalReferenceContribution,
     line: ObservedLogicalLine,
     context: ReferenceContext,
-    out: { discovery: ReferenceDiscovery; raw: string; hints?: unknown }[],
+    out: { discovery: ReferenceDiscovery; raw: string; visible: boolean; hints?: unknown }[],
   ): void {
     if (!contribution.recognize) { return; }
     try {
@@ -337,7 +474,7 @@ export class TerminalReferenceEngine {
       );
       for (const discovery of recognized) {
         const raw = line.text.slice(discovery.span.start, discovery.span.end);
-        out.push({ discovery, raw });
+        out.push({ discovery, raw, visible: line.visible });
       }
     } catch (error) {
       this.recordDiagnostic(contribution.capabilityId, 'recognize', error);

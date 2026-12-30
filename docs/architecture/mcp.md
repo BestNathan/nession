@@ -1455,6 +1455,7 @@ serialized in the same order as the standard flags.
 | server_env_list, server_env_get | true | false | false | Server ENV store reads |
 | server_session_env_binding_get | true | false | false | Server desired and observed binding read |
 | server_image_list | true | false | false | Image catalog list or inspect, no pull |
+| server_image_pull_policy_get | true | false | false | Read-only redacted Server OCI pull policy (`server.image.pull.policy.get`), no credentials or mutation (#5790) |
 | server_project_session_list | false | true | false | Optional force refresh reconciles durable registry and can release binding state |
 | agent_get_session_metadata | false | true | false | `SessionMetadataStore::read_current` can initialize or replace an invalid legacy tmux identity |
 | agent_mounts | false | true | false | Agent mount observation may resolve or repair Session identity |
