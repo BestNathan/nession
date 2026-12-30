@@ -118,7 +118,7 @@ pub use cache::repository::CacheRepositoryStore;
 #[cfg(feature = "cache")]
 pub use cache::store::CacheBlobStore;
 #[cfg(feature = "cache")]
-pub use cache::{CachedImage, DownloadGrant, ErofsCache, PinGuard};
+pub use cache::{is_ephemeral_mount, CachedImage, DownloadGrant, ErofsCache, PinGuard};
 #[cfg(all(feature = "catalog", feature = "registry-service"))]
 pub use catalog::CatalogRepositoryPublisher;
 #[cfg(feature = "catalog")]
@@ -128,7 +128,7 @@ pub use contracts::{BlobStore, RepositoryManifest, RepositoryStore};
 #[cfg(feature = "build")]
 pub use git::{GitCommandRunner, GitSnapshot, GitTarget, ProcessGitRunner};
 #[cfg(all(feature = "mount", target_os = "linux"))]
-pub use mount::ErofsMount;
+pub use mount::{ErofsMount, MountProbeReport};
 #[cfg(all(feature = "mount", target_os = "linux"))]
 pub use mount_manager::{
     current_mount_namespace_id, BlobPinGuard, BlobPinner, ConsumerRef, MountLease, MountManager,
