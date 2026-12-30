@@ -1,9 +1,12 @@
-//! `nession_server_image_list` — Server-owned image catalog list/inspect (#4930).
+//! `nession_server_image_list` — Server-owned canonical image library list/inspect (#4930, #5791).
 //!
+//! Backed by `server.image.library.list` and `server.image.library.get`.
 //! Strictly read-only: never pulls, prepares, or mounts an image.
 
 use async_trait::async_trait;
-use nession_protocol::contracts::image::v1::{ImageDescriptor, ImageGetPayload, ImageListPayload};
+use nession_protocol::contracts::image::v1::{
+    ImageLibraryEntry, ImageLibraryGetPayload, ImageLibraryLayer, ImageLibraryListPayload,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -15,10 +18,15 @@ pub struct NessionServerImageList;
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Arguments {
-    /// Optional image digest (`sha256:...`) or alias to inspect a single image.
-    /// Omit to list images in the Server catalog.
+    /// Optional manifest digest (`sha256:...`), layer digest, `repository:tag`,
+    /// or unambiguous legacy alias to inspect a single image. Omit to list images
+    /// in the canonical Server catalog library.
     #[serde(default)]
     image_ref: Option<String>,
+    /// Optional exact Server Catalog repository filter (list mode) or scope
+    /// for a bare tag (inspect mode).
+    #[serde(default)]
+    repository: Option<String>,
     /// Optional substring query when listing images.
     #[serde(default)]
     query: Option<String>,
@@ -27,33 +35,107 @@ struct Arguments {
     limit: Option<u32>,
 }
 
-/// Typed summary of one catalog image returned by `nession_server_image_list` (#4930).
+/// One descriptor layer of a canonical catalog image (#5791).
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub struct ImageCatalogLayer {
+    /// Immutable object digest (`sha256:...`).
+    pub digest: String,
+    /// OCI media type of the descriptor object.
+    pub media_type: String,
+    /// Verified byte size of the object.
+    pub size_bytes: u64,
+    /// Catalog reference role (for example `layer`, `config`, or `device`).
+    pub role: String,
+}
+
+impl From<ImageLibraryLayer> for ImageCatalogLayer {
+    fn from(layer: ImageLibraryLayer) -> Self {
+        Self {
+            digest: layer.digest,
+            media_type: layer.media_type,
+            size_bytes: layer.size_bytes,
+            role: layer.role,
+        }
+    }
+}
+
+/// Typed canonical summary of one catalog image returned by `nession_server_image_list` (#4930, #5791).
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct ImageCatalogEntry {
-    /// Immutable image digest (`sha256:...`), if published.
+    /// Immutable OCI Manifest/Index/Composite digest, when readable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest_digest: Option<String>,
+    /// Immutable image digest (`manifest_digest` when readable, otherwise legacy row digest).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub digest: Option<String>,
-    /// Optional logical alias or tag assigned in the Server catalog.
+    /// Server Catalog repository name, when present.
+    #[serde(default)]
+    pub repository: String,
+    /// Mutable repository-scoped Tags resolving to `manifest_digest`, sorted.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Optional legacy alias or first catalog tag.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alias: Option<String>,
+    /// Target platform (`os/arch`), when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
+    /// Advisory `io.nession.kind` role (`base_runtime`, `tool`, or `directory`), when readable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_kind: Option<String>,
+    /// Primary EROFS layer digest, when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer_digest: Option<String>,
+    /// Descriptor edges of this catalog revision.
+    #[serde(default)]
+    pub layers: Vec<ImageCatalogLayer>,
+    /// Original external OCI reference when imported via `server.image.pull.*`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_ref: Option<String>,
     /// Total image byte size in the Server blob store.
     pub size_bytes: u64,
     /// Unix timestamp (seconds) when the image was created.
     pub created_at: u64,
 }
 
-impl From<ImageDescriptor> for ImageCatalogEntry {
-    fn from(d: ImageDescriptor) -> Self {
+impl From<ImageLibraryEntry> for ImageCatalogEntry {
+    fn from(entry: ImageLibraryEntry) -> Self {
+        let digest = entry
+            .manifest_digest
+            .clone()
+            .or_else(|| entry.image.digest.clone());
+        let layer_digest = entry
+            .layers
+            .iter()
+            .find(|l| l.role == "layer")
+            .map(|l| l.digest.clone());
+        let alias = entry
+            .image
+            .alias
+            .clone()
+            .or_else(|| entry.tags.first().cloned());
         Self {
-            digest: d.digest,
-            alias: d.alias,
-            size_bytes: d.size_bytes,
-            created_at: d.created_at,
+            manifest_digest: entry.manifest_digest,
+            digest,
+            repository: entry.repository,
+            tags: entry.tags,
+            alias,
+            platform: entry.platform,
+            image_kind: entry.image_kind,
+            layer_digest,
+            layers: entry
+                .layers
+                .into_iter()
+                .map(ImageCatalogLayer::from)
+                .collect(),
+            origin_ref: entry.origin_ref,
+            size_bytes: entry.image.size_bytes,
+            created_at: entry.image.created_at,
         }
     }
 }
 
-/// Stabilized MCP output for `nession_server_image_list` (#4930).
+/// Stabilized MCP output for `nession_server_image_list` (#4930, #5791).
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct ImageCatalogOutput {
     /// Whether the catalog query succeeded.
@@ -76,9 +158,10 @@ impl ToolHandler for NessionServerImageList {
     }
 
     fn description(&self) -> &'static str {
-        "Read-only list or inspect of EROFS images in the Nession Server catalog. Pass image_ref \
-         (sha256 digest or alias) to inspect one image, or omit it to list available images. \
-         Never triggers a pull or mount."
+        "Read-only list or inspect of EROFS images in the canonical Nession Server catalog \
+         library (`server.image.library.*`). Pass image_ref (manifest digest, layer digest, \
+         repository:tag, or unambiguous legacy alias) to inspect one image, or omit it to list \
+         available images. Never triggers a pull or mount."
     }
 
     fn input_schema(&self) -> Map<String, Value> {
@@ -95,42 +178,47 @@ impl ToolHandler for NessionServerImageList {
         arguments: Map<String, Value>,
     ) -> Result<Value, ToolError> {
         let args: Arguments = parse_arguments(arguments)?;
+        let repository = args
+            .repository
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
         if let Some(raw_ref) = args
             .image_ref
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            let (digest, alias) = if raw_ref.starts_with("sha256:") {
-                (Some(raw_ref.to_string()), None)
-            } else {
-                (None, Some(raw_ref.to_string()))
-            };
             let reply = context
                 .cluster
-                .image_get(ImageGetPayload { digest, alias })
+                .image_library_get(ImageLibraryGetPayload {
+                    reference: raw_ref.to_string(),
+                    repository,
+                })
                 .await?;
             let out = ImageCatalogOutput {
                 success: reply.success,
                 images: None,
-                image: reply.image.map(ImageCatalogEntry::from),
+                image: reply.entry.map(ImageCatalogEntry::from),
                 error: reply.error,
             };
             return reply_value(&out);
         }
         let reply = context
             .cluster
-            .image_list(ImageListPayload {
+            .image_library_list(ImageLibraryListPayload {
                 query: args.query.unwrap_or_default(),
+                repository: repository.unwrap_or_default(),
                 limit: args.limit.unwrap_or(100),
                 offset: 0,
             })
             .await?;
         let out = ImageCatalogOutput {
-            success: reply.error.is_none(),
+            success: reply.success,
             images: Some(
                 reply
-                    .images
+                    .entries
                     .into_iter()
                     .map(ImageCatalogEntry::from)
                     .collect(),

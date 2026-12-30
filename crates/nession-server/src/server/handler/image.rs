@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use crate::image::{BuildListPage, ImageError, ImageLibraryPage, ImageListPage};
 use crate::server::handler::{reply_json, HandlerAction};
 use nession_protocol::contracts::image::v1::{
-    ImageBuildDescriptor, ImageDescriptor, ImageReferenceImpact, ImageTagUpdate,
+    ImageBuildDescriptor, ImageDescriptor, ImageLibraryEntry, ImageReferenceImpact, ImageTagUpdate,
 };
 
 pub(super) fn image_success_reply(id: &str, wire: &str, image: &ImageDescriptor) -> HandlerAction {
@@ -62,6 +62,15 @@ pub(super) fn image_library_reply(id: &str, wire: &str, page: &ImageLibraryPage)
         payload.insert("next_offset".to_string(), json!(next_offset));
     }
     reply_json(id, wire, Value::Object(payload))
+}
+
+/// One single-image Library inspection reply (#5791).
+pub(super) fn image_library_entry_reply(
+    id: &str,
+    wire: &str,
+    entry: &ImageLibraryEntry,
+) -> HandlerAction {
+    reply_json(id, wire, json!({ "success": true, "entry": entry }))
 }
 
 /// One committed Tag CAS mutation.

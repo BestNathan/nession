@@ -192,8 +192,23 @@ pub fn units() -> Vec<Unit> {
 fn render(unit: &Unit, cfg: &Config) -> String {
     let mut out = String::new();
     header(&mut out, &format!("{} / v{}", unit.id, unit.version));
+    if let Some(legacy) = unit.legacy() {
+        let _ = writeln!(
+            out,
+            "// Legacy: superseded by `{}` — {}\n",
+            legacy.superseded_by, legacy.note
+        );
+    }
 
-    let _ = writeln!(out, "/** The canonical protocol id. Not the wire type. */");
+    if let Some(legacy) = unit.legacy() {
+        let _ = writeln!(
+            out,
+            "/** The canonical protocol id. Not the wire type.\n * @deprecated Superseded by `{}`. {}\n */",
+            legacy.superseded_by, legacy.note
+        );
+    } else {
+        let _ = writeln!(out, "/** The canonical protocol id. Not the wire type. */");
+    }
     let _ = writeln!(out, "export const PROTOCOL = '{}';", unit.id);
     let _ = writeln!(
         out,
@@ -209,10 +224,18 @@ fn render(unit: &Unit, cfg: &Config) -> String {
             .join(", ")
     );
     if let [only] = unit.wires {
-        let _ = writeln!(
-            out,
-            "/**\n * The only projection this contract travels as.\n *\n * Absent, deliberately, on a contract served over more than one transport: it\n * has no single wire, and a caller that needs one has to say which it means.\n * `WIRES` is always there.\n */"
-        );
+        if let Some(legacy) = unit.legacy() {
+            let _ = writeln!(
+                out,
+                "/**\n * The only projection this contract travels as.\n *\n * @deprecated Superseded by `{}`. {}\n *\n * Absent, deliberately, on a contract served over more than one transport: it\n * has no single wire, and a caller that needs one has to say which it means.\n * `WIRES` is always there.\n */",
+                legacy.superseded_by, legacy.note
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "/**\n * The only projection this contract travels as.\n *\n * Absent, deliberately, on a contract served over more than one transport: it\n * has no single wire, and a caller that needs one has to say which it means.\n * `WIRES` is always there.\n */"
+            );
+        }
         let _ = writeln!(out, "export const WIRE = '{only}';");
     }
     let _ = writeln!(out, "/** The contract version these shapes are. */");

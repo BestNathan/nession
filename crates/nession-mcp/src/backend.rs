@@ -156,23 +156,25 @@ pub trait ClusterBackend: Send + Sync {
         payload: ClientSessionEnvBindingReapplyPayload,
     ) -> Result<ClientSessionEnvBindingResponsePayload, ToolError>;
 
-    /// `nession_server_image_list` — list images in the Server catalog (#4930).
-    async fn image_list(
+    /// `nession_server_image_list` — list images in the canonical Server Catalog Library (#4930, #5791).
+    async fn image_library_list(
         &self,
-        _payload: nession_protocol::contracts::image::v1::ImageListPayload,
-    ) -> Result<nession_protocol::contracts::image::v1::ImageListResponsePayload, ToolError> {
+        _payload: nession_protocol::contracts::image::v1::ImageLibraryListPayload,
+    ) -> Result<nession_protocol::contracts::image::v1::ImageLibraryListResponsePayload, ToolError>
+    {
         Err(ToolError::unavailable(
-            "this MCP host cannot query the Server image catalog",
+            "this MCP host cannot query the Server image library",
         ))
     }
 
-    /// `nession_server_image_list` (inspect mode) — inspect one image by digest (#4930).
-    async fn image_get(
+    /// `nession_server_image_list` (inspect mode) — inspect one image in the canonical Server Catalog Library (#4930, #5791).
+    async fn image_library_get(
         &self,
-        _payload: nession_protocol::contracts::image::v1::ImageGetPayload,
-    ) -> Result<nession_protocol::contracts::image::v1::ImageGetResponsePayload, ToolError> {
+        _payload: nession_protocol::contracts::image::v1::ImageLibraryGetPayload,
+    ) -> Result<nession_protocol::contracts::image::v1::ImageLibraryGetResponsePayload, ToolError>
+    {
         Err(ToolError::unavailable(
-            "this MCP host cannot inspect images in the Server catalog",
+            "this MCP host cannot inspect images in the Server image library",
         ))
     }
 

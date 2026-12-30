@@ -97,6 +97,11 @@ fn entry(unit: &Unit, gen: &mut SchemaGenerator) -> Value {
     e.insert("owner".into(), json!(unit.owner));
     e.insert("version".into(), json!(unit.version));
     e.insert("wires".into(), json!(unit.wires));
+    if let Some(legacy) = unit.legacy() {
+        e.insert("legacy".into(), json!(true));
+        e.insert("superseded_by".into(), json!(legacy.superseded_by));
+        e.insert("legacy_note".into(), json!(legacy.note));
+    }
     e.insert("request".into(), half(unit.request, gen));
     e.insert("response".into(), half(unit.response, gen));
     Value::Object(e)

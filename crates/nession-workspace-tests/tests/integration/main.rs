@@ -5,6 +5,7 @@
 // this leaf crate breaks the workspace dev-dependency cycles.
 
 mod full_chain;
+mod image_library_unification;
 mod peer_registry;
 mod relay;
 mod sandbox_policy_defaults;

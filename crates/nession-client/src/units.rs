@@ -129,6 +129,14 @@ impl UnitRequest for ClientSessionKillPayload {
     type Reply = ClientSessionKillResponsePayload;
 }
 
+impl UnitRequest for nession_protocol::contracts::image::v1::ImageLibraryListPayload {
+    type Reply = nession_protocol::contracts::image::v1::ImageLibraryListResponsePayload;
+}
+
+impl UnitRequest for nession_protocol::contracts::image::v1::ImageLibraryGetPayload {
+    type Reply = nession_protocol::contracts::image::v1::ImageLibraryGetResponsePayload;
+}
+
 impl UnitRequest for nession_protocol::contracts::image::v1::ImageListPayload {
     type Reply = nession_protocol::contracts::image::v1::ImageListResponsePayload;
 }
@@ -1107,7 +1115,28 @@ impl ClientConnection {
         .await
     }
 
-    /// `server.image.list` — list images in the Server catalog (#4930).
+    /// `server.image.library.list` — list images in the canonical Server Catalog Library (#3799, #5791).
+    pub async fn list_image_library(
+        &mut self,
+        payload: nession_protocol::contracts::image::v1::ImageLibraryListPayload,
+    ) -> Result<nession_protocol::contracts::image::v1::ImageLibraryListResponsePayload, ClientError>
+    {
+        self.request(proto_msg(wire::SERVER_IMAGE_LIBRARY_LIST, payload))
+            .await
+    }
+
+    /// `server.image.library.get` — inspect one image in the canonical Server Catalog Library (#5791).
+    pub async fn get_image_library(
+        &mut self,
+        payload: nession_protocol::contracts::image::v1::ImageLibraryGetPayload,
+    ) -> Result<nession_protocol::contracts::image::v1::ImageLibraryGetResponsePayload, ClientError>
+    {
+        self.request(proto_msg(wire::SERVER_IMAGE_LIBRARY_GET, payload))
+            .await
+    }
+
+    /// Legacy `server.image.list` (superseded by `list_image_library`, #5791).
+    /// Retained only for historical backward compatibility.
     pub async fn list_images(
         &mut self,
         payload: nession_protocol::contracts::image::v1::ImageListPayload,
@@ -1116,7 +1145,8 @@ impl ClientConnection {
             .await
     }
 
-    /// `server.image.get` — inspect one image by digest or reference (#4930).
+    /// Legacy `server.image.get` (superseded by `get_image_library`, #5791).
+    /// Retained only for historical backward compatibility.
     pub async fn get_image(
         &mut self,
         payload: nession_protocol::contracts::image::v1::ImageGetPayload,
