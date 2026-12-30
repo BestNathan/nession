@@ -8,6 +8,7 @@
 //! generic `ExecutorRegistry` and durable `RunManager`.
 
 pub mod executor;
+pub mod executors_v2;
 pub mod run_manager;
 pub mod scheduler;
 pub mod session_executor;
@@ -256,6 +257,40 @@ impl AgentTimerStore {
         entry.desired.clone()
     }
 
+    /// Clean up a consumed one-shot OS scheduler unit/plist (e.g. `launchd`
+    /// `StartCalendarInterval` `Once` schedule lacks a year field and would
+    /// otherwise re-fire yearly, #5771). Preserves ownership marker checks.
+    pub fn cleanup_consumed_once(&self, timer_id: &str, epoch: u64, revision: u64) -> bool {
+        let is_matching_once = {
+            let Ok(guard) = self.inner.lock() else {
+                return false;
+            };
+            let Some(entry) = guard.entries.get(timer_id) else {
+                return false;
+            };
+            if entry.tombstone.is_some() || entry.epoch != epoch || entry.revision != revision {
+                return false;
+            }
+            entry.desired.as_ref().is_some_and(|d| {
+                matches!(
+                    d.definition.schedule,
+                    nession_protocol::contracts::timer::v1::TimerSchedule::Once { .. }
+                )
+            })
+        };
+        if !is_matching_once {
+            return false;
+        }
+        if let Ok(provider) = self.registry.select_active() {
+            if let Err(err) = provider.remove(timer_id) {
+                warn!("Failed to clean up consumed one-shot timer `{timer_id}`: {err}");
+                return false;
+            }
+            return true;
+        }
+        false
+    }
+
     /// Snapshot all observed entries for reconnect reporting to Server.
     pub fn observed_snapshot(&self) -> Vec<TimerObservedEntry> {
         self.inner
@@ -498,6 +533,7 @@ mod tests {
             agent_id: "agent-a".into(),
             epoch,
             lease: None,
+            materialized: None,
         }
     }
 

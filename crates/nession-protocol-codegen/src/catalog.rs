@@ -6111,6 +6111,23 @@ fn timer_units(cfg: &ts_rs::Config) -> Vec<Unit> {
             decl_of::<timer::TimerSessionProvenance>(cfg),
             decl_of::<timer::SessionExecutorConfig>(cfg),
             decl_of::<timer::TimerRunRecord>(cfg),
+            // Multi-execution contracts (#5771)
+            decl_of::<timer::WorkerVersionMode>(cfg),
+            decl_of::<timer::WorkerExecutionConfig>(cfg),
+            decl_of::<timer::SessionSubmitExecutionConfig>(cfg),
+            decl_of::<timer::MaterializedWorkerExecution>(cfg),
+            decl_of::<timer::MaterializedExecution>(cfg),
+            decl_of::<nession_protocol::contracts::env::v1::EnvSource>(cfg),
+            decl_of::<nession_protocol::contracts::env::v1::EnvSnapshot>(cfg),
+            decl_of::<nession_protocol::contracts::worker::v1::WorkerWorkRefKind>(cfg),
+            decl_of::<nession_protocol::contracts::worker::v1::WorkerWorkRef>(cfg),
+            decl_of::<nession_protocol::contracts::worker::v1::WorkerCleanupPolicy>(cfg),
+            decl_of::<nession_protocol::contracts::worker::v1::WorkerProviderId>(cfg),
+            decl_of::<nession_protocol::contracts::worker::v1::WorkerLaunchMode>(cfg),
+            decl_of::<nession_protocol::contracts::worker::v1::WorkerPermissionScope>(cfg),
+            decl_of::<nession_protocol::contracts::worker::prompt_composer::ResolvedWorkContext>(
+                cfg,
+            ),
         ]
     };
     vec![

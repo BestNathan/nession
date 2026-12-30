@@ -199,6 +199,120 @@ impl WorkerLauncher {
         })
     }
 
+    /// Return the effective `#170` ENV file references for a resolved Worker
+    /// target (`InheritProject` reads `project.session_defaults.env_profile_ids`;
+    /// `Replace` uses the Worker's explicit `env_files`).
+    pub fn effective_env_files(target: &ResolvedWorkerTarget) -> Vec<EnvFileRef> {
+        match target.env_selection_mode {
+            EnvSelectionMode::Inherit => target
+                .project_row
+                .as_ref()
+                .and_then(|p| p.session_defaults.as_ref())
+                .map(|d| {
+                    d.env_profile_ids
+                        .iter()
+                        .map(|name| EnvFileRef {
+                            name: name.clone(),
+                            source: EnvSource::Server,
+                            agent_id: None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            EnvSelectionMode::Replace => target.env_files.clone(),
+        }
+    }
+
+    /// Resolve the effective `SandboxPolicy` for Server-side materialization
+    /// (#5771), honoring Project `sandbox_policy_ref` or Worker
+    /// `sandbox_profile` (already conflict-checked by `resolve_target`).
+    pub fn resolve_effective_sandbox_policy(
+        sandbox_policies: &SandboxPolicyCatalog,
+        target: &ResolvedWorkerTarget,
+    ) -> Result<Option<SandboxPolicy>, WorkerServiceError> {
+        if let Some(policy) = &target.sandbox_policy {
+            return Ok(Some(policy.clone()));
+        }
+        let Some(project_ref) = target
+            .project_row
+            .as_ref()
+            .and_then(|p| p.session_defaults.as_ref())
+            .and_then(|d| d.sandbox_policy_ref.as_deref())
+        else {
+            return Ok(None);
+        };
+        let Some(project_id) = target.project_id.as_deref() else {
+            return Ok(None);
+        };
+        let resolved = sandbox_policies
+            .resolve(project_ref, project_id, &target.agent_id)
+            .map_err(|e| WorkerServiceError::new(WorkerErrorKind::SandboxRefused, e.to_string()))?;
+        Ok(Some(resolved.policy))
+    }
+
+    /// Canonical writer for durable `worker_session_provenance` and optional
+    /// `#2541` `Work <-> Session` binding, shared by manual Worker launches and
+    /// `#5771` Timer `worker_execution` runs.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn record_session_provenance_and_work_binding(
+        db: &crate::db::Database,
+        session_id: &str,
+        agent_id: &str,
+        instance_id: &str,
+        origin: &str,
+        worker_id: &str,
+        worker_revision: u64,
+        work_ref: Option<&nession_protocol::contracts::worker::v1::WorkerWorkRef>,
+        now_ms: i64,
+    ) -> Result<
+        (
+            SessionWorkerProvenance,
+            Option<WorkerWorkSessionBindingReceipt>,
+        ),
+        WorkerServiceError,
+    > {
+        let provenance = SessionWorkerProvenance {
+            origin: origin.to_string(),
+            worker_id: worker_id.to_string(),
+            worker_revision,
+            work_ref: work_ref.cloned(),
+        };
+        db.record_worker_session_provenance(session_id, instance_id, &provenance, now_ms)
+            .await
+            .map_err(|e| {
+                WorkerServiceError::new(
+                    WorkerErrorKind::Unavailable,
+                    format!("Session created, but failed to persist Worker provenance: {e}"),
+                )
+            })?;
+        let binding = match work_ref {
+            Some(wr) => {
+                let now_secs = u64::try_from((now_ms / 1000).max(0)).unwrap_or(0);
+                let receipt = db
+                    .upsert_work_session_binding(
+                        wr,
+                        agent_id,
+                        session_id,
+                        instance_id,
+                        "active",
+                        now_secs,
+                    )
+                    .await
+                    .map_err(|e| {
+                        WorkerServiceError::new(
+                            WorkerErrorKind::Unavailable,
+                            format!(
+                                "Session created, but failed to persist Work <-> Session binding: {e}"
+                            ),
+                        )
+                    })?;
+                Some(receipt)
+            }
+            None => None,
+        };
+        Ok((provenance, binding))
+    }
+
     /// Mint a valid, unique tmux Session name for a Worker launch.
     pub fn build_session_name(worker: &WorkerDefinition) -> String {
         let slug: String = worker
@@ -383,52 +497,22 @@ impl WorkerLauncher {
             .clone()
             .unwrap_or_else(|| "unknown".to_string());
 
-        let provenance = SessionWorkerProvenance {
-            origin: "worker".to_string(),
-            worker_id: worker.worker_id.clone(),
-            worker_revision: worker.revision,
-            work_ref: run.work_ref.clone(),
-        };
-
         let now_ms = chrono::Utc::now().timestamp_millis();
-        if let Err(e) = handler
-            .db_arc()
-            .record_worker_session_provenance(&session_id, &instance_id, &provenance, now_ms)
-            .await
+        let (provenance, work_binding) = match Self::record_session_provenance_and_work_binding(
+            &handler.db_arc(),
+            &session_id,
+            &target.agent_id,
+            &instance_id,
+            "worker",
+            &worker.worker_id,
+            worker.revision,
+            run.work_ref.as_ref(),
+            now_ms,
+        )
+        .await
         {
-            return failure_outcome(
-                WorkerErrorKind::Unavailable,
-                format!("Session created, but failed to persist Worker provenance: {e}"),
-            );
-        }
-
-        let work_binding: Option<WorkerWorkSessionBindingReceipt> = match &run.work_ref {
-            Some(work_ref) => {
-                let now_secs = u64::try_from(chrono::Utc::now().timestamp().max(0)).unwrap_or(0);
-                match handler
-                    .db_arc()
-                    .upsert_work_session_binding(
-                        work_ref,
-                        &target.agent_id,
-                        &session_id,
-                        &instance_id,
-                        "active",
-                        now_secs,
-                    )
-                    .await
-                {
-                    Ok(receipt) => Some(receipt),
-                    Err(e) => {
-                        return failure_outcome(
-                            WorkerErrorKind::Unavailable,
-                            format!(
-                                "Session created, but failed to persist Work <-> Session binding: {e}"
-                            ),
-                        );
-                    }
-                }
-            }
-            None => None,
+            Ok(pair) => pair,
+            Err(err) => return failure_outcome(err.kind, err.message),
         };
 
         // Enter configured provider + launch mode and submit composed prompt

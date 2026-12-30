@@ -4,14 +4,55 @@ import {
   createDefaultTimerDraft,
   deriveTimerStatus,
   draftFromDefinition,
+  executionLineageSummary,
   filterTimers,
   formatScheduleLabel,
-  parseSessionExecutorConfig,
+  parseSessionSubmitExecutionConfig,
+  parseWorkerExecutionConfig,
+  SESSION_SUBMIT_EXECUTOR_TYPE,
   validateTimerDraft,
+  WORKER_EXECUTOR_TYPE,
 } from '../../model';
-import type { TimerSummary } from '../../TimerPlugin';
+import type { TimerSummary, WorkerDefinition } from '../../TimerPlugin';
 
-function sampleSummary(overrides: Partial<TimerSummary['assignment']> = {}, enabled = true): TimerSummary {
+const WORKERS: WorkerDefinition[] = [
+  {
+    worker_id: 'worker-audit',
+    name: 'Auditor',
+    description: 'Read-only auditor',
+    revision: 3,
+    target: { kind: 'project', project_id: 'nession', agent_id: 'agent-a', path: '/srv/nession' },
+    env_selection: { kind: 'replace', env_files: ['audit.env'] },
+    sandbox_profile: 'read_only',
+    permission_scope: 'read_only',
+    provider_id: 'codex',
+    launch_mode: 'managed_acp',
+    base_prompt: 'Inspect repo.',
+    cleanup_policy: 'reclaim_on_success',
+    default_timeout_seconds: 600,
+    created_at_ms: 1,
+    updated_at_ms: 1,
+  },
+  {
+    worker_id: 'worker-other-proj',
+    name: 'Other Project Worker',
+    description: 'Targets different project',
+    revision: 1,
+    target: { kind: 'project', project_id: 'other', agent_id: 'agent-a', path: '/srv/other' },
+    env_selection: { kind: 'inherit_project' },
+    sandbox_profile: 'read_only',
+    permission_scope: 'read_only',
+    provider_id: 'claude-code',
+    launch_mode: 'managed_acp',
+    base_prompt: 'Check.',
+    cleanup_policy: 'retain_always',
+    default_timeout_seconds: 300,
+    created_at_ms: 1,
+    updated_at_ms: 1,
+  },
+];
+
+function sampleWorkerSummary(overrides: Partial<TimerSummary['assignment']> = {}, enabled = true): TimerSummary {
   return {
     timer: {
       timer_id: 'timer-1',
@@ -20,25 +61,23 @@ function sampleSummary(overrides: Partial<TimerSummary['assignment']> = {}, enab
       description: 'Read-only health check',
       schedule: { kind: 'cron', expression: '0 9 * * *', timezone: 'Asia/Shanghai' },
       executor: {
-        executor_type: 'session',
+        executor_type: WORKER_EXECUTOR_TYPE,
         executor_version: 1,
         config_revision: 1,
         config: {
-          mode: 'new_session',
-          prompt: 'Inspect repo health',
-          project_id: 'nession',
-          provider_id: 'claude-code',
-          model: 'sonnet-4',
-          sandbox_profile: 'read_only',
-          permission_scope: 'read_only',
-          cleanup_policy: 'reclaim_on_success',
+          worker_id: 'worker-audit',
+          version_mode: 'follow_latest',
+          pinned_revision: null,
+          work_ref: { kind: 'github_issue', ref_key: '#5771' },
+          extra_prompt: 'Focus on lifecycle.',
+          cleanup_policy_override: null,
         },
       },
-      placement_policy: { kind: 'agent', agent_id: 'agent-a' },
+      placement_policy: { kind: 'project_location_affinity', project_id: 'nession', agent_id: 'agent-a', path: '/srv/nession' },
       execution_policy: {
-        connectivity_mode: { kind: 'online_required' },
-        overlap: { kind: 'skip' },
-        timeout_seconds: 300,
+        connectivity_mode: { kind: 'offline_allowed', lease_ttl_seconds: 3600 },
+        overlap: { kind: 'queue', max_depth: 4 },
+        timeout_seconds: 600,
         max_retries: 0,
         missed_slot: 'skip',
         missing_target: 'block',
@@ -56,90 +95,120 @@ function sampleSummary(overrides: Partial<TimerSummary['assignment']> = {}, enab
       applied_revision: 2,
       deployment_status: 'ready',
       provider_kind: 'systemd',
+      materialized_worker_id: 'worker-audit',
+      materialized_worker_revision: 3,
       updated_at_ms: 1,
       ...overrides,
     },
   };
 }
 
-describe('timer model', () => {
-  it('validates names, HH:MM, prompt, existing vs new mode, and agy sandbox cap', () => {
-    const base = createDefaultTimerDraft({ agentId: 'agent-a', projectId: 'nession' });
-    expect(validateTimerDraft(base)).toMatch(/Name is required/);
+describe('timer multi-execution model', () => {
+  it('validates worker_execution and session_submit_execution without model/account_ref duplication', () => {
+    const base = createDefaultTimerDraft({
+      agentId: 'agent-a',
+      projectId: 'nession',
+      defaultWorkerId: 'worker-audit',
+    });
+    expect('model' in base).toBe(false);
+    expect('accountRef' in base).toBe(false);
+    expect(validateTimerDraft(base, WORKERS)).toMatch(/Name is required/);
 
     base.name = 'Health check';
     base.timeHHMM = '99:99';
-    expect(validateTimerDraft(base)).toMatch(/HH:MM/);
+    expect(validateTimerDraft(base, WORKERS)).toMatch(/HH:MM/);
 
     base.timeHHMM = '09:30';
-    expect(validateTimerDraft(base)).toMatch(/Prompt/);
+    expect(validateTimerDraft(base, WORKERS)).toBeNull();
 
-    base.prompt = 'Audit repo';
-    expect(validateTimerDraft(base)).toBeNull();
-
-    // agy forbids explicit sandbox override
     expect(
-      validateTimerDraft({ ...base, providerId: 'agy', sandboxProfile: 'read_only' }),
-    ).toMatch(/sandbox_profile/);
+      validateTimerDraft({ ...base, versionMode: 'pinned', pinnedRevision: '0' }, WORKERS),
+    ).toMatch(/Pinned revision/);
     expect(
-      validateTimerDraft({ ...base, providerId: 'agy', sandboxProfile: '' }),
+      validateTimerDraft({ ...base, versionMode: 'pinned', pinnedRevision: '2' }, WORKERS),
     ).toBeNull();
 
-    // cross-project refused
+    // cross-project worker refused for project-owned Timer
     expect(
-      validateTimerDraft({ ...base, ownerKind: 'project', ownerId: 'nession', projectId: 'other' }),
+      validateTimerDraft({ ...base, workerId: 'worker-other-proj' }, WORKERS),
     ).toMatch(/different Project/);
 
-    // existing session requires both name and instance_id
+    // session_submit_execution requires agent, session, instance_id, and prompt
+    const submitDraft = {
+      ...base,
+      executionType: 'session_submit_execution' as const,
+      targetSession: '',
+      targetInstanceId: '',
+      prompt: '',
+    };
+    expect(validateTimerDraft(submitDraft, WORKERS)).toMatch(/instance_id/);
     expect(
-      validateTimerDraft({ ...base, sessionMode: 'existing_session', targetSession: '', targetInstanceId: '' }),
-    ).toMatch(/instance_id/);
+      validateTimerDraft({ ...submitDraft, targetSession: 'dev', targetInstanceId: 'inst-1' }, WORKERS),
+    ).toMatch(/Prompt/);
     expect(
-      validateTimerDraft({ ...base, sessionMode: 'existing_session', targetSession: 'dev', targetInstanceId: 'i1' }),
+      validateTimerDraft(
+        { ...submitDraft, targetSession: 'dev', targetInstanceId: 'inst-1', prompt: 'Check status' },
+        WORKERS,
+      ),
     ).toBeNull();
   });
 
-  it('builds session v1 payload forcing retain_always on existing_session and null sandbox on agy', () => {
-    const existing = createDefaultTimerDraft({
+  it('builds strict worker_execution and session_submit_execution payloads', () => {
+    const workerDraft = createDefaultTimerDraft({
       agentId: 'agent-a',
       projectId: 'nession',
-      sessionName: 'dev',
-      instanceId: 'inst-1',
+      defaultWorkerId: 'worker-audit',
     });
-    existing.name = 'Review';
-    existing.prompt = 'Review PR';
-    existing.sessionMode = 'existing_session';
-    existing.cleanupPolicy = 'reclaim_on_success';
-    const existingPayload = buildPayloadFromDraft(existing);
-    expect(existingPayload.executor.config.cleanup_policy).toBe('retain_always');
+    workerDraft.name = 'Worker audit';
+    workerDraft.workRefKind = 'github_issue';
+    workerDraft.workRefKey = '#5771';
+    const workerPayload = buildPayloadFromDraft(workerDraft, WORKERS);
+    expect(workerPayload.executor.executor_type).toBe(WORKER_EXECUTOR_TYPE);
+    expect(workerPayload.placement_policy.kind).toBe('project_location_affinity');
+    expect('model' in (workerPayload.executor.config as Record<string, unknown>)).toBe(false);
+    expect('account_ref' in (workerPayload.executor.config as Record<string, unknown>)).toBe(false);
 
-    const agyDraft = createDefaultTimerDraft({ agentId: 'agent-a', projectId: 'nession' });
-    agyDraft.name = 'Agy audit';
-    agyDraft.prompt = 'Audit';
-    agyDraft.providerId = 'agy';
-    agyDraft.sandboxProfile = 'read_only';
-    const agyPayload = buildPayloadFromDraft(agyDraft);
-    expect(agyPayload.executor.config.sandbox_profile).toBeNull();
+    const submitDraft = {
+      ...workerDraft,
+      executionType: 'session_submit_execution' as const,
+      targetSession: 'review',
+      targetInstanceId: 'inst-9',
+      prompt: 'Summarize diff',
+    };
+    const submitPayload = buildPayloadFromDraft(submitDraft, WORKERS);
+    expect(submitPayload.executor.executor_type).toBe(SESSION_SUBMIT_EXECUTOR_TYPE);
+    expect(submitPayload.placement_policy).toEqual({
+      kind: 'session_affinity',
+      agent_id: 'agent-a',
+      session_name: 'review',
+      instance_id: 'inst-9',
+    });
+    expect('model' in (submitPayload.executor.config as Record<string, unknown>)).toBe(false);
   });
 
   it('derives desired vs observed status honestly', () => {
-    const ready = sampleSummary();
+    const ready = sampleWorkerSummary();
     expect(deriveTimerStatus(ready.timer, ready.assignment, true).isReady).toBe(true);
     expect(deriveTimerStatus(ready.timer, ready.assignment, false).label).toMatch(/Agent offline/);
     expect(deriveTimerStatus(ready.timer, { ...ready.assignment!, deployment_status: 'blocked' }, true).tone).toBe('danger');
     expect(deriveTimerStatus(ready.timer, { ...ready.assignment!, applied_revision: 1 }, true).label).toMatch(/Pending/);
-    expect(deriveTimerStatus(sampleSummary({}, false).timer, ready.assignment, true).label).toBe('Paused');
+    expect(deriveTimerStatus(sampleWorkerSummary({}, false).timer, ready.assignment, true).label).toBe('Paused');
   });
 
-  it('round-trips definition to draft, formats schedules, and filters', () => {
-    const s = sampleSummary();
+  it('round-trips definitions, summarizes lineage, formats local once schedule, and filters', () => {
+    const s = sampleWorkerSummary();
     const roundTripped = draftFromDefinition(s.timer);
+    expect(roundTripped.executionType).toBe('worker_execution');
+    expect(roundTripped.workerId).toBe('worker-audit');
     expect(roundTripped.timeHHMM).toBe('09:00');
+    expect(executionLineageSummary(s.timer, s.assignment)).toContain('worker-audit@r3');
+    expect(parseWorkerExecutionConfig(s.timer.executor.config)?.version_mode).toBe('follow_latest');
+    expect(parseSessionSubmitExecutionConfig({ target_session: 's1', target_instance_id: 'i1', prompt: 'hi' })?.target_session).toBe('s1');
     expect(formatScheduleLabel(s.timer.schedule)).toContain('Asia/Shanghai');
     expect(formatScheduleLabel({ kind: 'interval', every_seconds: 3600 })).toBe('Every hour');
-    expect(parseSessionExecutorConfig(s.timer.executor.config)?.mode).toBe('new_session');
-    expect(filterTimers([s], 'audit', 'new_session', () => true)).toHaveLength(1);
-    expect(filterTimers([s], 'missing', 'all', () => true)).toHaveLength(0);
+    expect(formatScheduleLabel({ kind: 'once', run_at_ms: 1_735_200_000_000 })).toContain('local TZ');
+    expect(filterTimers([s], 'worker-audit@r3', 'worker_execution', () => true)).toHaveLength(1);
+    expect(filterTimers([s], '', 'session_submit_execution', () => true)).toHaveLength(0);
     expect(filterTimers([s], '', 'pending', () => false)).toHaveLength(1);
   });
 });

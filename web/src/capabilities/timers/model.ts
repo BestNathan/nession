@@ -1,9 +1,7 @@
 import type { CapabilityId } from '@/product/capability';
 import type {
-  SessionCleanupPolicy,
   SessionExecutorConfig,
-  SessionExecutorMode,
-  SessionPermissionScope,
+  SessionSubmitExecutionConfig,
   TimerAssignment,
   TimerDefinition,
   TimerDeploymentStatus,
@@ -13,63 +11,32 @@ import type {
   TimerRunStatus,
   TimerSchedule,
   TimerSummary,
+  WorkerCleanupPolicy,
+  WorkerDefinition,
+  WorkerExecutionConfig,
+  WorkerProviderId,
+  WorkerVersionMode,
+  WorkerWorkRef,
+  WorkerWorkRefKind,
 } from './TimerPlugin';
 
 export const TIMERS_CAPABILITY_ID: CapabilityId = 'timers';
 export const TIMERS_TITLE = 'Timers';
-export const SESSION_EXECUTOR_TYPE = 'session';
-export const SESSION_EXECUTOR_VERSION = 1;
+export const WORKER_EXECUTOR_TYPE = 'worker_execution';
+export const WORKER_EXECUTOR_VERSION = 1;
+export const SESSION_SUBMIT_EXECUTOR_TYPE = 'session_submit_execution';
+export const SESSION_SUBMIT_EXECUTOR_VERSION = 1;
 
-export type TimerProviderId = 'claude-code' | 'codex' | 'agy';
-
-export interface TimerProviderCapability {
-  id: TimerProviderId;
-  label: string;
-  models: readonly string[];
-  accounts: readonly string[];
-  supportsSandboxOverride: boolean;
-  note: string;
-}
+export type TimerExecutionType = 'worker_execution' | 'session_submit_execution';
+export type TimerFilterMode = 'all' | 'worker_execution' | 'session_submit_execution' | 'pending';
+export type TimerWorkRefDraftKind = 'none' | WorkerWorkRefKind;
+export type TimerCleanupOverride = 'inherit' | WorkerCleanupPolicy;
 
 /**
- * Authoritative client projection of Rust `supported_provider_capabilities`
- * (`crates/nession-protocol/src/contracts/timer/v1.rs`).
+ * Unified multi-execution Timer draft (#5771).
+ * Intentionally excludes `model` and `account_ref`: both are owned solely by
+ * `#170` ENV profiles referenced by the Worker or Session.
  */
-export const TIMER_PROVIDER_CAPABILITIES: Record<TimerProviderId, TimerProviderCapability> = {
-  'claude-code': {
-    id: 'claude-code',
-    label: 'Claude Code',
-    models: ['sonnet-4', 'opus-4'],
-    accounts: ['default', 'team-eng'],
-    supportsSandboxOverride: true,
-    note: 'Supports read_only enforcement, model override, account ref, and sandbox override.',
-  },
-  codex: {
-    id: 'codex',
-    label: 'Codex',
-    models: ['o4-mini', 'codex-1'],
-    accounts: ['default'],
-    supportsSandboxOverride: true,
-    note: 'Supports read_only or workspace_write sandbox overrides.',
-  },
-  agy: {
-    id: 'agy',
-    label: 'Antigravity (agy)',
-    models: ['gemini-pro', 'gemini-flash'],
-    accounts: ['default', 'workspace-sso'],
-    supportsSandboxOverride: false,
-    note: 'Provider-managed isolation; explicit sandbox profile override is disabled.',
-  },
-};
-
-export const TIMER_PROVIDER_LIST: readonly TimerProviderCapability[] = [
-  TIMER_PROVIDER_CAPABILITIES['claude-code'],
-  TIMER_PROVIDER_CAPABILITIES.codex,
-  TIMER_PROVIDER_CAPABILITIES.agy,
-];
-
-export type TimerFilterMode = 'all' | 'existing_session' | 'new_session' | 'pending';
-
 export interface TimerDraft {
   name: string;
   description: string;
@@ -79,23 +46,25 @@ export interface TimerDraft {
   timeHHMM: string;
   timezone: string;
   intervalSeconds: number;
-  sessionMode: SessionExecutorMode;
+  onceLocalDateTime: string;
+  executionType: TimerExecutionType;
+  // worker_execution fields
+  workerId: string;
+  versionMode: WorkerVersionMode;
+  pinnedRevision: string;
+  extraPrompt: string;
+  cleanupPolicyOverride: TimerCleanupOverride;
+  // session_submit_execution fields
+  agentId: string;
   targetSession: string;
   targetInstanceId: string;
+  submitProviderId: '' | WorkerProviderId;
   expectedConversationId: string;
-  projectId: string;
-  workspaceTemplate: string;
-  providerId: TimerProviderId;
-  model: string;
-  accountRef: string;
-  envProfile: string;
-  sandboxProfile: string;
-  permissionScope: SessionPermissionScope;
-  cleanupPolicy: SessionCleanupPolicy;
   prompt: string;
-  placementKind: 'agent' | 'session_affinity' | 'project_location_affinity';
-  agentId: string;
-  locationPath: string;
+  // shared optional pure Work reference (#2541)
+  workRefKind: TimerWorkRefDraftKind;
+  workRefKey: string;
+  // execution policy
   connectivityMode: 'online_required' | 'offline_allowed';
   leaseTtlSeconds: number;
   overlapKind: 'skip' | 'queue';
@@ -105,11 +74,18 @@ export interface TimerDraft {
   enabled: boolean;
 }
 
+function defaultOnceLocalValue(): string {
+  const d = new Date(Date.now() + 3600_000);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 export function createDefaultTimerDraft(defaults: {
   agentId?: string;
   projectId?: string;
   sessionName?: string;
   instanceId?: string;
+  defaultWorkerId?: string;
 }): TimerDraft {
   return {
     name: '',
@@ -120,28 +96,26 @@ export function createDefaultTimerDraft(defaults: {
     timeHHMM: '09:00',
     timezone: 'Asia/Shanghai',
     intervalSeconds: 3600,
-    sessionMode: 'new_session',
+    onceLocalDateTime: defaultOnceLocalValue(),
+    executionType: 'worker_execution',
+    workerId: defaults.defaultWorkerId ?? '',
+    versionMode: 'follow_latest',
+    pinnedRevision: '1',
+    extraPrompt: '',
+    cleanupPolicyOverride: 'inherit',
+    agentId: defaults.agentId ?? '',
     targetSession: defaults.sessionName ?? '',
     targetInstanceId: defaults.instanceId ?? '',
+    submitProviderId: '',
     expectedConversationId: '',
-    projectId: defaults.projectId ?? '',
-    workspaceTemplate: 'default',
-    providerId: 'claude-code',
-    model: 'sonnet-4',
-    accountRef: 'default',
-    envProfile: 'default',
-    sandboxProfile: 'read_only',
-    permissionScope: 'read_only',
-    cleanupPolicy: 'reclaim_on_success',
     prompt: '',
-    placementKind: 'agent',
-    agentId: defaults.agentId ?? '',
-    locationPath: '',
-    connectivityMode: 'online_required',
+    workRefKind: 'none',
+    workRefKey: '',
+    connectivityMode: 'offline_allowed',
     leaseTtlSeconds: 3600,
-    overlapKind: 'skip',
+    overlapKind: 'queue',
     maxQueueDepth: 4,
-    timeoutSeconds: 300,
+    timeoutSeconds: 600,
     missedSlot: 'skip',
     enabled: true,
   };
@@ -151,7 +125,65 @@ function asString(value: unknown): string | null {
   return typeof value === 'string' ? value : null;
 }
 
-export function parseSessionExecutorConfig(raw: unknown): SessionExecutorConfig | null {
+function parseWorkRef(raw: unknown): WorkerWorkRef | null {
+  if (!raw || typeof raw !== 'object') {
+    return null;
+  }
+  const obj = raw as Record<string, unknown>;
+  if ((obj.kind === 'native' || obj.kind === 'github_issue') && typeof obj.ref_key === 'string') {
+    return { kind: obj.kind, ref_key: obj.ref_key };
+  }
+  return null;
+}
+
+export function parseWorkerExecutionConfig(raw: unknown): WorkerExecutionConfig | null {
+  if (!raw || typeof raw !== 'object') {
+    return null;
+  }
+  const obj = raw as Record<string, unknown>;
+  const workerId = asString(obj.worker_id);
+  if (!workerId) {
+    return null;
+  }
+  const cleanup =
+    obj.cleanup_policy_override === 'reclaim_on_success' || obj.cleanup_policy_override === 'retain_always'
+      ? obj.cleanup_policy_override
+      : null;
+  return {
+    worker_id: workerId,
+    version_mode: obj.version_mode === 'pinned' ? 'pinned' : 'follow_latest',
+    pinned_revision: typeof obj.pinned_revision === 'number' ? obj.pinned_revision : null,
+    work_ref: parseWorkRef(obj.work_ref),
+    extra_prompt: asString(obj.extra_prompt),
+    cleanup_policy_override: cleanup,
+  };
+}
+
+export function parseSessionSubmitExecutionConfig(raw: unknown): SessionSubmitExecutionConfig | null {
+  if (!raw || typeof raw !== 'object') {
+    return null;
+  }
+  const obj = raw as Record<string, unknown>;
+  const targetSession = asString(obj.target_session);
+  const targetInstanceId = asString(obj.target_instance_id);
+  if (!targetSession || !targetInstanceId) {
+    return null;
+  }
+  const provider =
+    obj.provider_id === 'claude-code' || obj.provider_id === 'codex' || obj.provider_id === 'agy'
+      ? obj.provider_id
+      : null;
+  return {
+    target_session: targetSession,
+    target_instance_id: targetInstanceId,
+    provider_id: provider,
+    expected_conversation_id: asString(obj.expected_conversation_id),
+    prompt: asString(obj.prompt) ?? '',
+    work_ref: parseWorkRef(obj.work_ref),
+  };
+}
+
+export function parseLegacySessionExecutorConfig(raw: unknown): SessionExecutorConfig | null {
   if (!raw || typeof raw !== 'object') {
     return null;
   }
@@ -174,68 +206,120 @@ export function parseSessionExecutorConfig(raw: unknown): SessionExecutorConfig 
   };
 }
 
-function parseProviderId(raw: string | null | undefined): TimerProviderId {
-  if (raw === 'codex' || raw === 'agy') {
-    return raw;
+export function executionLineageSummary(
+  timer: TimerDefinition,
+  assignment?: TimerAssignment | null,
+): string {
+  const execType = timer.executor.executor_type;
+  if (execType === WORKER_EXECUTOR_TYPE) {
+    const cfg = parseWorkerExecutionConfig(timer.executor.config);
+    const rev = assignment?.materialized_worker_revision ?? cfg?.pinned_revision;
+    const revPart = rev ? `@r${rev}` : '';
+    const modePart = cfg?.version_mode === 'pinned' ? 'pinned' : 'follow_latest';
+    return `${cfg?.worker_id ?? 'worker'}${revPart} · ${modePart}`;
   }
-  return 'claude-code';
+  if (execType === SESSION_SUBMIT_EXECUTOR_TYPE) {
+    const cfg = parseSessionSubmitExecutionConfig(timer.executor.config);
+    if (cfg) {
+      return `session:${cfg.target_session}@${cfg.target_instance_id} · never reclaim`;
+    }
+    return 'session_submit_execution';
+  }
+  return `${execType} v${timer.executor.executor_version} (legacy)`;
 }
 
-function extractScheduleFields(schedule: TimerSchedule): {
-  scheduleKind: TimerDraft['scheduleKind'];
-  timeHHMM: string;
-  timezone: string;
-  intervalSeconds: number;
-} {
+function extractScheduleFields(schedule: TimerSchedule) {
   if (schedule.kind === 'cron') {
     const parts = schedule.expression.trim().split(/\s+/);
     const min = parts[0]?.padStart(2, '0') ?? '00';
     const hr = parts[1]?.padStart(2, '0') ?? '09';
-    return { scheduleKind: 'daily', timeHHMM: `${hr}:${min}`, timezone: schedule.timezone, intervalSeconds: 3600 };
+    return {
+      scheduleKind: 'daily' as const,
+      timeHHMM: `${hr}:${min}`,
+      timezone: schedule.timezone,
+      intervalSeconds: 3600,
+      onceLocalDateTime: defaultOnceLocalValue(),
+    };
   }
   if (schedule.kind === 'interval') {
-    return { scheduleKind: 'interval', timeHHMM: '09:00', timezone: 'UTC', intervalSeconds: schedule.every_seconds };
+    return {
+      scheduleKind: 'interval' as const,
+      timeHHMM: '09:00',
+      timezone: 'UTC',
+      intervalSeconds: schedule.every_seconds,
+      onceLocalDateTime: defaultOnceLocalValue(),
+    };
   }
-  return { scheduleKind: 'once', timeHHMM: '09:00', timezone: 'UTC', intervalSeconds: 3600 };
-}
-
-function extractSessionFields(def: TimerDefinition) {
-  const cfg = parseSessionExecutorConfig(def.executor.config);
-  const providerId = parseProviderId(cfg?.provider_id);
-  const placement = def.placement_policy;
-  const projectOwner = def.owner.kind === 'project' ? def.owner.project_id : '';
+  const d = new Date(schedule.run_at_ms);
+  const pad = (n: number) => String(n).padStart(2, '0');
   return {
-    sessionMode: cfg?.mode ?? 'new_session',
-    targetSession: cfg?.target_session ?? (placement.kind === 'session_affinity' ? placement.session_name : ''),
-    targetInstanceId: cfg?.target_instance_id ?? (placement.kind === 'session_affinity' ? placement.instance_id : ''),
-    expectedConversationId: cfg?.expected_conversation_id ?? '',
-    projectId: cfg?.project_id ?? projectOwner,
-    workspaceTemplate: cfg?.workspace_template ?? 'default',
-    providerId,
-    model: cfg?.model ?? TIMER_PROVIDER_CAPABILITIES[providerId].models[0],
-    accountRef: cfg?.account_ref ?? 'default',
-    envProfile: cfg?.env_profile ?? 'default',
-    sandboxProfile: cfg?.sandbox_profile ?? '',
-    permissionScope: cfg?.permission_scope ?? 'read_only',
-    cleanupPolicy: cfg?.cleanup_policy ?? 'retain_always',
-    prompt: cfg?.prompt ?? '',
+    scheduleKind: 'once' as const,
+    timeHHMM: '09:00',
+    timezone: 'UTC',
+    intervalSeconds: 3600,
+    onceLocalDateTime: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`,
   };
 }
 
+function applyExecutorConfigToDraft(base: TimerDraft, def: TimerDefinition): void {
+  if (def.executor.executor_type === WORKER_EXECUTOR_TYPE) {
+    const cfg = parseWorkerExecutionConfig(def.executor.config);
+    if (cfg) {
+      base.workerId = cfg.worker_id;
+      base.versionMode = cfg.version_mode;
+      base.pinnedRevision = cfg.pinned_revision ? String(cfg.pinned_revision) : '1';
+      base.extraPrompt = cfg.extra_prompt ?? '';
+      base.cleanupPolicyOverride = cfg.cleanup_policy_override ?? 'inherit';
+      base.workRefKind = cfg.work_ref?.kind ?? 'none';
+      base.workRefKey = cfg.work_ref?.ref_key ?? '';
+    }
+    return;
+  }
+  if (def.executor.executor_type === SESSION_SUBMIT_EXECUTOR_TYPE) {
+    const cfg = parseSessionSubmitExecutionConfig(def.executor.config);
+    if (cfg) {
+      base.targetSession = cfg.target_session;
+      base.targetInstanceId = cfg.target_instance_id;
+      base.submitProviderId = cfg.provider_id ?? '';
+      base.expectedConversationId = cfg.expected_conversation_id ?? '';
+      base.prompt = cfg.prompt;
+      base.workRefKind = cfg.work_ref?.kind ?? 'none';
+      base.workRefKey = cfg.work_ref?.ref_key ?? '';
+    }
+    return;
+  }
+  const legacy = parseLegacySessionExecutorConfig(def.executor.config);
+  if (legacy) {
+    base.executionType = 'session_submit_execution';
+    base.prompt = legacy.prompt;
+    base.targetSession = legacy.target_session ?? base.targetSession;
+    base.targetInstanceId = legacy.target_instance_id ?? base.targetInstanceId;
+  }
+}
+
 export function draftFromDefinition(def: TimerDefinition): TimerDraft {
-  const placement = def.placement_policy;
   const conn = def.execution_policy.connectivity_mode;
   const overlap = def.execution_policy.overlap;
-  return {
+  const base: TimerDraft = {
     name: def.name,
     description: def.description ?? '',
     ownerKind: def.owner.kind,
     ownerId: def.owner.kind === 'project' ? def.owner.project_id : def.owner.owner_id,
     ...extractScheduleFields(def.schedule),
-    ...extractSessionFields(def),
-    placementKind: placement.kind,
-    agentId: placement.agent_id ?? '',
-    locationPath: placement.kind === 'project_location_affinity' ? (placement.path ?? '') : '',
+    executionType: def.executor.executor_type === SESSION_SUBMIT_EXECUTOR_TYPE ? 'session_submit_execution' : 'worker_execution',
+    workerId: '',
+    versionMode: 'follow_latest',
+    pinnedRevision: '1',
+    extraPrompt: '',
+    cleanupPolicyOverride: 'inherit',
+    agentId: def.placement_policy.agent_id ?? '',
+    targetSession: def.placement_policy.kind === 'session_affinity' ? def.placement_policy.session_name : '',
+    targetInstanceId: def.placement_policy.kind === 'session_affinity' ? def.placement_policy.instance_id : '',
+    submitProviderId: '',
+    expectedConversationId: '',
+    prompt: '',
+    workRefKind: 'none',
+    workRefKey: '',
     connectivityMode: conn.kind,
     leaseTtlSeconds: conn.kind === 'offline_allowed' ? conn.lease_ttl_seconds : 3600,
     overlapKind: overlap.kind === 'queue' ? 'queue' : 'skip',
@@ -244,41 +328,41 @@ export function draftFromDefinition(def: TimerDefinition): TimerDraft {
     missedSlot: def.execution_policy.missed_slot,
     enabled: def.enabled,
   };
+  applyExecutorConfigToDraft(base, def);
+  return base;
 }
 
-function validateSessionSection(draft: TimerDraft): string | null {
-  if (draft.sessionMode === 'existing_session') {
-    if (!draft.targetSession.trim() || !draft.targetInstanceId.trim()) {
-      return 'Existing Session mode requires exact session name and instance_id.';
+function validateWorkerDraft(draft: TimerDraft, workers: readonly WorkerDefinition[]): string | null {
+  if (!draft.workerId.trim()) {
+    return 'Select a Worker template.';
+  }
+  if (draft.versionMode === 'pinned') {
+    const rev = Number(draft.pinnedRevision);
+    if (!Number.isInteger(rev) || rev < 1) {
+      return 'Pinned revision must be an integer >= 1.';
     }
-    return null;
   }
-  if (!draft.projectId.trim()) {
-    return 'New Session mode requires a project_id.';
-  }
-  if (!TIMER_PROVIDER_CAPABILITIES[draft.providerId].supportsSandboxOverride && draft.sandboxProfile.trim() !== '') {
-    return `Provider ${draft.providerId} does not support sandbox_profile override.`;
-  }
-  if (draft.ownerKind === 'project' && draft.projectId.trim() !== draft.ownerId.trim()) {
-    return 'Project-owned Timer cannot create a Session in a different Project.';
+  const chosen = workers.find((w) => w.worker_id === draft.workerId);
+  if (chosen && draft.ownerKind === 'project' && chosen.target.kind === 'project' && chosen.target.project_id !== draft.ownerId.trim()) {
+    return 'Project-owned Timer cannot reference a Worker targeting a different Project.';
   }
   return null;
 }
 
-function validatePlacementSection(draft: TimerDraft): string | null {
-  if (draft.placementKind === 'agent' && !draft.agentId.trim()) {
-    return 'Select a target Agent.';
+function validateSessionSubmitDraft(draft: TimerDraft): string | null {
+  if (!draft.agentId.trim()) {
+    return 'Select the Agent hosting the target Session.';
   }
-  if (draft.placementKind === 'session_affinity' && (!draft.agentId.trim() || !draft.targetSession.trim() || !draft.targetInstanceId.trim())) {
-    return 'Session affinity requires Agent, session name, and instance_id.';
+  if (!draft.targetSession.trim() || !draft.targetInstanceId.trim()) {
+    return 'Session Submit Execution requires both target Session name and pinned instance_id.';
   }
-  if (draft.placementKind === 'project_location_affinity' && !draft.projectId.trim()) {
-    return 'Project Location affinity requires a project_id.';
+  if (!draft.prompt.trim()) {
+    return 'Prompt is required for Session Submit Execution.';
   }
   return null;
 }
 
-export function validateTimerDraft(draft: TimerDraft): string | null {
+export function validateTimerDraft(draft: TimerDraft, workers: readonly WorkerDefinition[] = []): string | null {
   if (!draft.name.trim()) {
     return 'Name is required.';
   }
@@ -288,10 +372,15 @@ export function validateTimerDraft(draft: TimerDraft): string | null {
   if (draft.scheduleKind === 'interval' && (!Number.isFinite(draft.intervalSeconds) || draft.intervalSeconds < 10)) {
     return 'Interval must be at least 10 seconds.';
   }
-  if (!draft.prompt.trim()) {
-    return 'Prompt is required for session v1.';
+  if (draft.scheduleKind === 'once' && Number.isNaN(new Date(draft.onceLocalDateTime).getTime())) {
+    return 'Enter a valid local date and time for a Once schedule.';
   }
-  return validateSessionSection(draft) ?? validatePlacementSection(draft);
+  if (draft.workRefKind !== 'none' && !draft.workRefKey.trim()) {
+    return 'Enter a Work reference key or select None.';
+  }
+  return draft.executionType === 'worker_execution'
+    ? validateWorkerDraft(draft, workers)
+    : validateSessionSubmitDraft(draft);
 }
 
 function buildSchedule(draft: TimerDraft): TimerSchedule {
@@ -299,7 +388,8 @@ function buildSchedule(draft: TimerDraft): TimerSchedule {
     return { kind: 'interval', every_seconds: Math.max(10, Math.round(draft.intervalSeconds)), start_at_ms: null };
   }
   if (draft.scheduleKind === 'once') {
-    return { kind: 'once', run_at_ms: Date.now() + 3600_000 };
+    const parsed = new Date(draft.onceLocalDateTime).getTime();
+    return { kind: 'once', run_at_ms: Number.isNaN(parsed) ? Date.now() + 3600_000 : parsed };
   }
   const [hourRaw, minRaw] = draft.timeHHMM.trim().split(':');
   return {
@@ -309,56 +399,33 @@ function buildSchedule(draft: TimerDraft): TimerSchedule {
   };
 }
 
-function buildExecutorConfig(draft: TimerDraft): SessionExecutorConfig {
-  if (draft.sessionMode === 'existing_session') {
-    return {
-      mode: 'existing_session',
-      prompt: draft.prompt.trim(),
-      target_session: draft.targetSession.trim(),
-      target_instance_id: draft.targetInstanceId.trim(),
-      expected_conversation_id: draft.expectedConversationId.trim() || null,
-      provider_id: draft.providerId,
-      permission_scope: draft.permissionScope,
-      cleanup_policy: 'retain_always',
-    };
+function buildWorkRef(draft: TimerDraft): WorkerWorkRef | null {
+  if (draft.workRefKind === 'none' || !draft.workRefKey.trim()) {
+    return null;
   }
-  const caps = TIMER_PROVIDER_CAPABILITIES[draft.providerId];
-  return {
-    mode: 'new_session',
-    prompt: draft.prompt.trim(),
-    project_id: draft.projectId.trim(),
-    workspace_template: draft.workspaceTemplate.trim() || null,
-    provider_id: draft.providerId,
-    model: draft.model.trim() || null,
-    account_ref: draft.accountRef.trim() || null,
-    env_profile: draft.envProfile.trim() || null,
-    sandbox_profile: caps.supportsSandboxOverride ? (draft.sandboxProfile.trim() || null) : null,
-    permission_scope: draft.permissionScope,
-    cleanup_policy: draft.cleanupPolicy,
-  };
+  return { kind: draft.workRefKind, ref_key: draft.workRefKey.trim() };
 }
 
-function buildPlacement(draft: TimerDraft): TimerPlacementPolicy {
-  if (draft.placementKind === 'session_affinity') {
-    return {
-      kind: 'session_affinity',
-      agent_id: draft.agentId.trim(),
-      session_name: draft.targetSession.trim(),
-      instance_id: draft.targetInstanceId.trim(),
-    };
-  }
-  if (draft.placementKind === 'project_location_affinity') {
+function buildPlacementForWorker(draft: TimerDraft, workers: readonly WorkerDefinition[]): TimerPlacementPolicy {
+  const chosen = workers.find((w) => w.worker_id === draft.workerId);
+  if (chosen?.target.kind === 'project') {
     return {
       kind: 'project_location_affinity',
-      project_id: draft.projectId.trim(),
-      agent_id: draft.agentId.trim() || null,
-      path: draft.locationPath.trim() || null,
+      project_id: chosen.target.project_id,
+      agent_id: chosen.target.agent_id ?? (draft.agentId.trim() || null),
+      path: chosen.target.path ?? null,
     };
+  }
+  if (chosen?.target.kind === 'direct') {
+    return { kind: 'agent', agent_id: chosen.target.agent_id };
   }
   return { kind: 'agent', agent_id: draft.agentId.trim() };
 }
 
-export function buildPayloadFromDraft(draft: TimerDraft): {
+export function buildPayloadFromDraft(
+  draft: TimerDraft,
+  workers: readonly WorkerDefinition[] = [],
+): {
   owner: TimerOwner;
   name: string;
   description: string | null;
@@ -367,12 +434,52 @@ export function buildPayloadFromDraft(draft: TimerDraft): {
     executor_type: string;
     executor_version: number;
     config_revision: number;
-    config: SessionExecutorConfig;
+    config: WorkerExecutionConfig | SessionSubmitExecutionConfig;
   };
   placement_policy: TimerPlacementPolicy;
   execution_policy: TimerExecutionPolicy;
   enabled: boolean;
 } {
+  const workRef = buildWorkRef(draft);
+  const executor =
+    draft.executionType === 'worker_execution'
+      ? {
+          executor_type: WORKER_EXECUTOR_TYPE,
+          executor_version: WORKER_EXECUTOR_VERSION,
+          config_revision: 1,
+          config: {
+            worker_id: draft.workerId.trim(),
+            version_mode: draft.versionMode,
+            pinned_revision: draft.versionMode === 'pinned' ? Number(draft.pinnedRevision) : null,
+            work_ref: workRef,
+            extra_prompt: draft.extraPrompt.trim() || null,
+            cleanup_policy_override: draft.cleanupPolicyOverride === 'inherit' ? null : draft.cleanupPolicyOverride,
+          } satisfies WorkerExecutionConfig,
+        }
+      : {
+          executor_type: SESSION_SUBMIT_EXECUTOR_TYPE,
+          executor_version: SESSION_SUBMIT_EXECUTOR_VERSION,
+          config_revision: 1,
+          config: {
+            target_session: draft.targetSession.trim(),
+            target_instance_id: draft.targetInstanceId.trim(),
+            provider_id: draft.submitProviderId || null,
+            expected_conversation_id: draft.expectedConversationId.trim() || null,
+            prompt: draft.prompt.trim(),
+            work_ref: workRef,
+          } satisfies SessionSubmitExecutionConfig,
+        };
+
+  const placementPolicy: TimerPlacementPolicy =
+    draft.executionType === 'session_submit_execution'
+      ? {
+          kind: 'session_affinity',
+          agent_id: draft.agentId.trim(),
+          session_name: draft.targetSession.trim(),
+          instance_id: draft.targetInstanceId.trim(),
+        }
+      : buildPlacementForWorker(draft, workers);
+
   return {
     owner:
       draft.ownerKind === 'project'
@@ -381,13 +488,8 @@ export function buildPayloadFromDraft(draft: TimerDraft): {
     name: draft.name.trim(),
     description: draft.description.trim() || null,
     schedule: buildSchedule(draft),
-    executor: {
-      executor_type: SESSION_EXECUTOR_TYPE,
-      executor_version: SESSION_EXECUTOR_VERSION,
-      config_revision: 1,
-      config: buildExecutorConfig(draft),
-    },
-    placement_policy: buildPlacement(draft),
+    executor,
+    placement_policy: placementPolicy,
     execution_policy: {
       connectivity_mode:
         draft.connectivityMode === 'offline_allowed'
@@ -418,7 +520,7 @@ export function formatScheduleLabel(schedule: TimerSchedule): string {
     return `Every ${schedule.every_seconds}s`;
   }
   if (schedule.kind === 'once') {
-    return `Once · ${new Date(schedule.run_at_ms).toISOString().slice(0, 16).replace('T', ' ')}`;
+    return `Once · ${new Date(schedule.run_at_ms).toLocaleString()} (local TZ)`;
   }
   return `Cron · ${schedule.expression} (${schedule.timezone})`;
 }
@@ -463,7 +565,7 @@ export function runOutcomeTone(status: TimerRunStatus): 'neutral' | 'warn' | 'da
   if (status === 'failed' || status === 'blocked') {
     return 'danger';
   }
-  if (status === 'unknown' || status === 'waiting_attention' || status === 'running') {
+  if (status === 'unknown' || status === 'waiting_attention' || status === 'running' || status === 'scheduled') {
     return 'warn';
   }
   return 'neutral';
@@ -477,11 +579,11 @@ export function filterTimers(
 ): TimerSummary[] {
   const q = search.trim().toLowerCase();
   return summaries.filter((entry) => {
-    const cfg = parseSessionExecutorConfig(entry.timer.executor.config);
-    if (filter === 'existing_session' && cfg?.mode !== 'existing_session') {
+    const execType = entry.timer.executor.executor_type;
+    if (filter === 'worker_execution' && execType !== WORKER_EXECUTOR_TYPE) {
       return false;
     }
-    if (filter === 'new_session' && cfg?.mode !== 'new_session') {
+    if (filter === 'session_submit_execution' && execType !== SESSION_SUBMIT_EXECUTOR_TYPE) {
       return false;
     }
     if (filter === 'pending') {
@@ -494,7 +596,14 @@ export function filterTimers(
       return true;
     }
     const owner = entry.timer.owner.kind === 'project' ? entry.timer.owner.project_id : entry.timer.owner.owner_id;
-    return [entry.timer.name, entry.timer.timer_id, owner, cfg?.mode ?? '', cfg?.provider_id ?? '', entry.assignment?.agent_id ?? '']
+    return [
+      entry.timer.name,
+      entry.timer.timer_id,
+      owner,
+      execType,
+      executionLineageSummary(entry.timer, entry.assignment),
+      entry.assignment?.agent_id ?? '',
+    ]
       .join(' ')
       .toLowerCase()
       .includes(q);

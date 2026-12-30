@@ -22,45 +22,88 @@ import {
   WIRE as UPDATE_WIRE,
   type TimerUpdatePayload,
 } from '@/generated/protocol/core/server-timer-update/v1';
+import {
+  WIRE as WORKER_LIST_WIRE,
+  type WorkerDefinition,
+} from '@/generated/protocol/core/server-worker-list/v1';
 import { FIXTURE_AGENTS } from './fixtureData';
 
 interface FixtureTimerState {
   timers: TimerSummary[];
+  workers: WorkerDefinition[];
   runs: Record<string, TimerRunRecord[]>;
   forceConflict: boolean;
   seq: number;
 }
 
-function seedTimers(): TimerSummary[] {
+function seedWorkers(): WorkerDefinition[] {
   const onlineAgent = FIXTURE_AGENTS[0]?.agent_id ?? 'agent-alpha';
   const offlineAgent = FIXTURE_AGENTS[1]?.agent_id ?? 'agent-beta';
+  return [
+    {
+      worker_id: 'worker-audit',
+      name: 'Repo Health Auditor',
+      description: 'Read-only repository health and CI audit Worker.',
+      revision: 3,
+      target: { kind: 'project', project_id: 'nession', agent_id: onlineAgent, path: '/srv/nession' },
+      env_selection: { kind: 'replace', env_files: ['audit.env'] },
+      sandbox_profile: 'read_only',
+      permission_scope: 'read_only',
+      provider_id: 'codex',
+      launch_mode: 'managed_acp',
+      base_prompt: 'Inspect build/test health and summarize blockers.\n\n{{work}}',
+      cleanup_policy: 'reclaim_on_success',
+      default_timeout_seconds: 600,
+      created_at_ms: 1_700_000_000_000,
+      updated_at_ms: 1_700_000_000_000,
+    },
+    {
+      worker_id: 'worker-offline-check',
+      name: 'Offline Diagnostics Worker',
+      description: 'Pinned Worker template for disconnected Agent execution.',
+      revision: 2,
+      target: { kind: 'direct', agent_id: offlineAgent, working_dir: '/srv/diag' },
+      env_selection: { kind: 'replace', env_files: [] },
+      sandbox_profile: 'read_only',
+      permission_scope: 'read_only',
+      provider_id: 'claude-code',
+      launch_mode: 'interactive_tui',
+      base_prompt: 'Collect local health diagnostics.',
+      cleanup_policy: 'retain_always',
+      default_timeout_seconds: 300,
+      created_at_ms: 1_700_000_000_000,
+      updated_at_ms: 1_700_000_000_000,
+    },
+  ];
+}
+
+function seedWorkerTimers(onlineAgent: string, offlineAgent: string): TimerSummary[] {
   return [
     {
       timer: {
         timer_id: 'timer-01',
         owner: { kind: 'project', project_id: 'nession' },
-        name: 'Daily code review',
-        description: 'Inspect open changes in read-only mode.',
+        name: 'Daily repo audit',
+        description: 'Follow latest Worker revision and auto-reclaim on success.',
         schedule: { kind: 'cron', expression: '0 9 * * *', timezone: 'Asia/Shanghai' },
         executor: {
-          executor_type: 'session',
+          executor_type: 'worker_execution',
           executor_version: 1,
           config_revision: 1,
           config: {
-            mode: 'existing_session',
-            prompt: 'Review open changes against repository principles.',
-            target_session: 'review',
-            target_instance_id: 'inst-rev-01',
-            provider_id: 'claude-code',
-            permission_scope: 'read_only',
-            cleanup_policy: 'retain_always',
+            worker_id: 'worker-audit',
+            version_mode: 'follow_latest',
+            pinned_revision: null,
+            work_ref: { kind: 'github_issue', ref_key: 'BestNathan/nession#5771' },
+            extra_prompt: 'Focus on timer lifecycle invariants.',
+            cleanup_policy_override: null,
           },
         },
-        placement_policy: { kind: 'agent', agent_id: onlineAgent },
+        placement_policy: { kind: 'project_location_affinity', project_id: 'nession', agent_id: onlineAgent, path: '/srv/nession' },
         execution_policy: {
-          connectivity_mode: { kind: 'online_required' },
-          overlap: { kind: 'skip' },
-          timeout_seconds: 300,
+          connectivity_mode: { kind: 'offline_allowed', lease_ttl_seconds: 3600 },
+          overlap: { kind: 'queue', max_depth: 4 },
+          timeout_seconds: 600,
           max_retries: 0,
           missed_slot: 'skip',
           missing_target: 'block',
@@ -79,37 +122,41 @@ function seedTimers(): TimerSummary[] {
         deployment_status: 'ready',
         provider_kind: 'systemd',
         next_due_at_ms: 1_735_092_000_000,
+        materialized_worker_id: 'worker-audit',
+        materialized_worker_revision: 3,
+        materialized_working_dir: '/srv/nession',
+        materialized_provider_id: 'codex',
+        materialized_launch_mode: 'managed_acp',
+        materialized_cleanup_policy: 'reclaim_on_success',
+        materialized_env_files: ['audit.env'],
         updated_at_ms: 1_700_000_000_000,
       },
     },
     {
       timer: {
         timer_id: 'timer-02',
-        owner: { kind: 'project', project_id: 'nession' },
-        name: 'Repository health audit',
-        description: null,
+        owner: { kind: 'user', owner_id: 'owner' },
+        name: 'Pinned offline check',
+        description: 'Pinned to worker-offline-check@r2 for offline execution.',
         schedule: { kind: 'interval', every_seconds: 3600, start_at_ms: null },
         executor: {
-          executor_type: 'session',
+          executor_type: 'worker_execution',
           executor_version: 1,
           config_revision: 1,
           config: {
-            mode: 'new_session',
-            prompt: 'Inspect build/test health in read-only mode.',
-            project_id: 'nession',
-            workspace_template: 'default',
-            provider_id: 'codex',
-            model: 'codex-1',
-            sandbox_profile: 'read_only',
-            permission_scope: 'read_only',
-            cleanup_policy: 'reclaim_on_success',
+            worker_id: 'worker-offline-check',
+            version_mode: 'pinned',
+            pinned_revision: 2,
+            work_ref: null,
+            extra_prompt: null,
+            cleanup_policy_override: null,
           },
         },
         placement_policy: { kind: 'agent', agent_id: offlineAgent },
         execution_policy: {
-          connectivity_mode: { kind: 'online_required' },
+          connectivity_mode: { kind: 'offline_allowed', lease_ttl_seconds: 7200 },
           overlap: { kind: 'skip' },
-          timeout_seconds: 600,
+          timeout_seconds: 300,
           max_retries: 0,
           missed_slot: 'bounded_catch_up',
           missing_target: 'block',
@@ -128,10 +175,77 @@ function seedTimers(): TimerSummary[] {
         deployment_status: 'pending',
         provider_kind: null,
         next_due_at_ms: null,
+        materialized_worker_id: 'worker-offline-check',
+        materialized_worker_revision: 2,
+        materialized_working_dir: '/srv/diag',
+        materialized_provider_id: 'claude-code',
+        materialized_launch_mode: 'interactive_tui',
+        materialized_cleanup_policy: 'retain_always',
+        materialized_env_files: [],
         updated_at_ms: 1_700_000_000_000,
       },
     },
   ];
+}
+
+function seedSessionSubmitTimer(onlineAgent: string): TimerSummary {
+  return {
+    timer: {
+      timer_id: 'timer-03',
+      owner: { kind: 'project', project_id: 'nession' },
+      name: 'Ping review session',
+      description: 'Submit prompt to a pinned live Session (never auto-reclaimed).',
+      schedule: { kind: 'once', run_at_ms: 1_735_200_000_000 },
+      executor: {
+        executor_type: 'session_submit_execution',
+        executor_version: 1,
+        config_revision: 1,
+        config: {
+          target_session: 'review',
+          target_instance_id: 'inst-rev-01',
+          provider_id: 'claude-code',
+          expected_conversation_id: null,
+          prompt: 'Check open review comments.',
+          work_ref: { kind: 'github_issue', ref_key: 'BestNathan/nession#5771' },
+        },
+      },
+      placement_policy: {
+        kind: 'session_affinity',
+        agent_id: onlineAgent,
+        session_name: 'review',
+        instance_id: 'inst-rev-01',
+      },
+      execution_policy: {
+        connectivity_mode: { kind: 'online_required' },
+        overlap: { kind: 'skip' },
+        timeout_seconds: 180,
+        max_retries: 0,
+        missed_slot: 'skip',
+        missing_target: 'block',
+      },
+      enabled: true,
+      revision: 1,
+      created_at_ms: 1_700_000_000_000,
+      updated_at_ms: 1_700_000_000_000,
+    },
+    assignment: {
+      timer_id: 'timer-03',
+      agent_id: onlineAgent,
+      epoch: 1,
+      desired_revision: 1,
+      applied_revision: 1,
+      deployment_status: 'ready',
+      provider_kind: 'launchd',
+      next_due_at_ms: 1_735_200_000_000,
+      updated_at_ms: 1_700_000_000_000,
+    },
+  };
+}
+
+function seedTimers(): TimerSummary[] {
+  const onlineAgent = FIXTURE_AGENTS[0]?.agent_id ?? 'agent-alpha';
+  const offlineAgent = FIXTURE_AGENTS[1]?.agent_id ?? 'agent-beta';
+  return [...seedWorkerTimers(onlineAgent, offlineAgent), seedSessionSubmitTimer(onlineAgent)];
 }
 
 function seedRuns(): Record<string, TimerRunRecord[]> {
@@ -148,7 +262,7 @@ function seedRuns(): Record<string, TimerRunRecord[]> {
         planned_slot_ms: 1_735_005_600_000,
         idempotency_key: 'slot:timer-01:1:1735005600000',
         trigger_source: 'native_scheduler',
-        executor_type: 'session',
+        executor_type: 'worker_execution',
         executor_version: 1,
         status: 'running',
         attempt: 1,
@@ -159,8 +273,37 @@ function seedRuns(): Record<string, TimerRunRecord[]> {
         updated_at_ms: 1_735_005_610_000,
         session_name: 'timer-run-9102',
         session_instance_id: 'inst-9102',
-        provider_id: 'claude-code',
-        business_outcome: 'Waiting for provider turn completion receipt…',
+        runtime_instance_id: 'rt-9102',
+        worker_id: 'worker-audit',
+        worker_revision: 3,
+        work_ref: 'github_issue:BestNathan/nession#5771',
+        provider_id: 'codex',
+        business_outcome: 'Waiting for #5581 session completion event…',
+        cleanup_status: 'pending',
+        keep_session: false,
+      },
+      {
+        run_id: 'run-9103',
+        timer_id: 'timer-01',
+        agent_id: onlineAgent,
+        epoch: 1,
+        desired_revision: 3,
+        config_revision: 1,
+        planned_slot_ms: 1_735_009_200_000,
+        idempotency_key: 'slot:timer-01:1:1735009200000',
+        trigger_source: 'native_scheduler',
+        executor_type: 'worker_execution',
+        executor_version: 1,
+        status: 'scheduled',
+        attempt: 1,
+        created_at_ms: 1_735_005_620_000,
+        possible_external_side_effect: false,
+        exactly_once_guaranteed: false,
+        local_log_retained: false,
+        updated_at_ms: 1_735_005_620_000,
+        worker_id: 'worker-audit',
+        worker_revision: 3,
+        business_outcome: 'Queued behind active run-9102.',
         cleanup_status: 'pending',
         keep_session: false,
       },
@@ -174,7 +317,7 @@ function seedRuns(): Record<string, TimerRunRecord[]> {
         planned_slot_ms: 1_734_919_200_000,
         idempotency_key: 'slot:timer-01:1:1734919200000',
         trigger_source: 'native_scheduler',
-        executor_type: 'session',
+        executor_type: 'worker_execution',
         executor_version: 1,
         status: 'unknown',
         attempt: 1,
@@ -185,8 +328,11 @@ function seedRuns(): Record<string, TimerRunRecord[]> {
         updated_at_ms: 1_734_919_260_000,
         session_name: 'timer-run-8811',
         session_instance_id: 'inst-8811',
-        provider_id: 'claude-code',
-        business_outcome: 'Agent restarted after submission receipt; no blind retry.',
+        runtime_instance_id: 'rt-8811',
+        worker_id: 'worker-audit',
+        worker_revision: 2,
+        provider_id: 'codex',
+        business_outcome: 'Lifecycle timeout reached with ambiguous stop receipt.',
         cleanup_status: 'retained',
         keep_session: false,
         attention_reason: 'Confirm turn state before re-running',
@@ -198,6 +344,9 @@ function seedRuns(): Record<string, TimerRunRecord[]> {
 function handleRead(state: FixtureTimerState, type: string, payload: Record<string, unknown>): unknown | undefined {
   if (type === LIST_WIRE) {
     return { timers: [...state.timers], error: null };
+  }
+  if (type === WORKER_LIST_WIRE) {
+    return { workers: [...state.workers], error: null };
   }
   if (type === GET_WIRE) {
     const hit = state.timers.find((t) => t.timer.timer_id === String(payload.timer_id ?? ''));
@@ -222,6 +371,8 @@ function handleCreate(state: FixtureTimerState, p: TimerCreatePayload): unknown 
   const id = p.timer_id ?? `timer-${++state.seq}`;
   const agentId = p.placement_policy.agent_id ?? FIXTURE_AGENTS[0]?.agent_id ?? 'agent-alpha';
   const isOnline = FIXTURE_AGENTS.find((a) => a.agent_id === agentId)?.status === 'online';
+  const cfg = p.executor.config as Record<string, unknown>;
+  const worker = typeof cfg?.worker_id === 'string' ? state.workers.find((w) => w.worker_id === cfg.worker_id) : undefined;
   const entry: TimerSummary = {
     timer: {
       timer_id: id,
@@ -245,6 +396,12 @@ function handleCreate(state: FixtureTimerState, p: TimerCreatePayload): unknown 
       applied_revision: isOnline ? 1 : null,
       deployment_status: isOnline ? 'ready' : 'pending',
       provider_kind: isOnline ? 'systemd' : null,
+      materialized_worker_id: worker?.worker_id ?? null,
+      materialized_worker_revision: worker ? (cfg.version_mode === 'pinned' && typeof cfg.pinned_revision === 'number' ? cfg.pinned_revision : worker.revision) : null,
+      materialized_provider_id: worker?.provider_id ?? null,
+      materialized_launch_mode: worker?.launch_mode ?? null,
+      materialized_cleanup_policy: worker?.cleanup_policy ?? null,
+      materialized_env_files: worker?.env_selection.kind === 'replace' ? worker.env_selection.env_files : [],
       updated_at_ms: Date.now(),
     },
   };
@@ -298,7 +455,7 @@ function handleRunAction(state: FixtureTimerState, type: string, payload: Record
       planned_slot_ms: Date.now(),
       idempotency_key: String(payload.idempotency_key ?? `manual-${state.seq}`),
       trigger_source: 'manual',
-      executor_type: 'session',
+      executor_type: hit?.timer.executor.executor_type ?? 'worker_execution',
       executor_version: 1,
       status: 'completed',
       attempt: 1,
@@ -368,6 +525,7 @@ export function fixtureTimersSurface(search: string): PluginSurface {
   const scenario = new URLSearchParams(search).get('timers');
   const state: FixtureTimerState = {
     timers: scenario === 'empty' ? [] : seedTimers(),
+    workers: seedWorkers(),
     runs: scenario === 'empty' ? {} : seedRuns(),
     forceConflict: scenario === 'conflict',
     seq: 100,

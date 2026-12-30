@@ -29,6 +29,7 @@ mod m020_agent_lifecycle_tombstones;
 mod m021_session_binding_projection;
 mod m022_work_v1;
 mod m023_workers;
+mod m024_timer_multi_execution;
 
 pub struct Migrator;
 
@@ -59,6 +60,7 @@ impl MigratorTrait for Migrator {
             Box::new(m021_session_binding_projection::Migration),
             Box::new(m022_work_v1::Migration),
             Box::new(m023_workers::Migration),
+            Box::new(m024_timer_multi_execution::Migration),
         ]
     }
 }

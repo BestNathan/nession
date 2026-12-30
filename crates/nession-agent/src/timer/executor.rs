@@ -17,9 +17,10 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use nession_protocol::contracts::timer::v1::{
-    TimerExecutorAvailability, TimerExecutorBinding, TimerExecutorDescriptor, TimerExecutorKey,
-    TimerSessionCleanupStatus,
+    MaterializedExecution, TimerExecutorAvailability, TimerExecutorBinding,
+    TimerExecutorDescriptor, TimerExecutorKey, TimerSessionCleanupStatus,
 };
+use nession_protocol::contracts::worker::prompt_composer::ResolvedWorkContext;
 use serde_json::{Map, Value};
 use thiserror::Error;
 
@@ -48,6 +49,10 @@ pub struct ExecutorInvocationContext {
     pub config: Value,
     pub granted_permissions: Vec<String>,
     pub fencing_token: String,
+    /// Server pre-materialized execution snapshot (#5771) persisted `0600` on Agent.
+    pub materialized: Option<MaterializedExecution>,
+    /// Ephemeral live Work context resolved for online manual triggers (#5771).
+    pub resolved_work_context: Option<ResolvedWorkContext>,
 }
 
 /// Receipt returned by [`TimerExecutorHandler::prepare`].
@@ -70,6 +75,11 @@ pub struct ExecutorSessionMeta {
     pub cleanup_status: Option<TimerSessionCleanupStatus>,
     pub keep_session: Option<bool>,
     pub attention_reason: Option<String>,
+    // ── Multi-execution lineage (#5771) ─────────────────────────────────
+    pub worker_id: Option<String>,
+    pub worker_revision: Option<u64>,
+    pub runtime_instance_id: Option<String>,
+    pub work_ref: Option<String>,
 }
 
 /// Outcome returned by [`TimerExecutorHandler::start`].
@@ -101,6 +111,7 @@ pub struct ExecutorObserveContext {
     pub event_cursor: Option<String>,
     pub session_name: Option<String>,
     pub session_instance_id: Option<String>,
+    pub runtime_instance_id: Option<String>,
     pub provider_id: Option<String>,
     pub native_turn_ref: Option<String>,
 }
@@ -141,6 +152,7 @@ pub struct ExecutorCancelContext {
     pub reason: String,
     pub session_name: Option<String>,
     pub session_instance_id: Option<String>,
+    pub runtime_instance_id: Option<String>,
     pub provider_id: Option<String>,
     pub native_turn_ref: Option<String>,
 }
@@ -486,21 +498,41 @@ pub fn validate_against_schema(schema: &Value, value: &Value, path: &str) -> Res
     let Some(schema_obj) = schema.as_object() else {
         return Ok(());
     };
-    if let Some(expected_type) = schema_obj.get("type").and_then(Value::as_str) {
-        let matches = match expected_type {
-            "object" => value.is_object(),
-            "array" => value.is_array(),
-            "string" => value.is_string(),
-            "integer" => value.is_i64() || value.is_u64(),
-            "number" => value.is_number(),
-            "boolean" => value.is_boolean(),
-            "null" => value.is_null(),
-            other => {
-                return Err(format!("{path}: unsupported schema type `{other}`"));
-            }
+    if let Some(type_spec) = schema_obj.get("type") {
+        let match_one = |expected_type: &str| -> Result<bool, String> {
+            Ok(match expected_type {
+                "object" => value.is_object(),
+                "array" => value.is_array(),
+                "string" => value.is_string(),
+                "integer" => value.is_i64() || value.is_u64(),
+                "number" => value.is_number(),
+                "boolean" => value.is_boolean(),
+                "null" => value.is_null(),
+                other => return Err(format!("{path}: unsupported schema type `{other}`")),
+            })
         };
-        if !matches {
-            return Err(format!("{path}: expected JSON type `{expected_type}`"));
+        if let Some(expected_type) = type_spec.as_str() {
+            if !match_one(expected_type)? {
+                return Err(format!("{path}: expected JSON type `{expected_type}`"));
+            }
+        } else if let Some(types) = type_spec.as_array() {
+            let mut matched = false;
+            let mut names = Vec::with_capacity(types.len());
+            for entry in types {
+                let Some(expected_type) = entry.as_str() else {
+                    return Err(format!("{path}: unsupported non-string schema type entry"));
+                };
+                names.push(expected_type);
+                if match_one(expected_type)? {
+                    matched = true;
+                }
+            }
+            if !matched {
+                return Err(format!(
+                    "{path}: expected JSON type in [{}]",
+                    names.join(", ")
+                ));
+            }
         }
     }
     if let Some(allowed) = schema_obj.get("enum").and_then(Value::as_array) {

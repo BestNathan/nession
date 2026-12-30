@@ -4,17 +4,19 @@ import { Input } from '@/components/ui/input';
 import { cn } from '@/shared/lib/utils';
 import { chromeLabelRole, chromeSansRole } from '@/shared/typography/chromeRoles';
 import type { Agent } from '@/types';
+import type { WorkerDefinition, WorkerProviderId, WorkerVersionMode } from '../TimerPlugin';
 import {
-  TIMER_PROVIDER_CAPABILITIES,
-  TIMER_PROVIDER_LIST,
   validateTimerDraft,
+  type TimerCleanupOverride,
   type TimerDraft,
-  type TimerProviderId,
+  type TimerExecutionType,
+  type TimerWorkRefDraftKind,
 } from '../model';
 
 export interface TimerFormProps {
   initialDraft: TimerDraft;
   agents: readonly Agent[];
+  workers: readonly WorkerDefinition[];
   isEdit: boolean;
   isApp: boolean;
   submitting: boolean;
@@ -25,6 +27,11 @@ export interface TimerFormProps {
 
 const SELECT_CLS = cn(
   'w-full rounded-[var(--nession-radius-control)] border border-input bg-background px-[var(--nession-shell-space-2)] py-[var(--nession-shell-space-2)] text-foreground disabled:opacity-50',
+  chromeSansRole('caption'),
+);
+
+const TEXTAREA_CLS = cn(
+  'w-full rounded-[var(--nession-radius-control)] border border-input bg-background px-[var(--nession-shell-space-2)] py-[var(--nession-shell-space-2)] text-foreground',
   chromeSansRole('caption'),
 );
 
@@ -45,17 +52,31 @@ function TimerFormBasicsAndSchedule({ draft, update }: { draft: TimerDraft; upda
       <section className="flex flex-col gap-[var(--nession-shell-space-2)]">
         <h3 className={cn('text-foreground', chromeSansRole('secondary'))}>Basics</h3>
         <Field label="Name">
-          <Input data-testid="timer-draft-name" value={draft.name} onChange={(e) => update('name', e.target.value)} placeholder="Daily repository audit" />
+          <Input
+            data-testid="timer-draft-name"
+            value={draft.name}
+            onChange={(e) => update('name', e.target.value)}
+            placeholder="Daily repository audit"
+          />
         </Field>
         <div className="grid gap-[var(--nession-shell-space-2)] sm:grid-cols-2">
           <Field label="Owner kind">
-            <select data-testid="timer-draft-owner-kind" className={SELECT_CLS} value={draft.ownerKind} onChange={(e) => update('ownerKind', e.target.value === 'project' ? 'project' : 'user')}>
+            <select
+              data-testid="timer-draft-owner-kind"
+              className={SELECT_CLS}
+              value={draft.ownerKind}
+              onChange={(e) => update('ownerKind', e.target.value === 'project' ? 'project' : 'user')}
+            >
               <option value="project">Project</option>
               <option value="user">User</option>
             </select>
           </Field>
           <Field label={draft.ownerKind === 'project' ? 'Project ID' : 'Owner ID'}>
-            <Input data-testid="timer-draft-owner-id" value={draft.ownerId} onChange={(e) => update('ownerId', e.target.value)} />
+            <Input
+              data-testid="timer-draft-owner-id"
+              value={draft.ownerId}
+              onChange={(e) => update('ownerId', e.target.value)}
+            />
           </Field>
         </div>
       </section>
@@ -64,23 +85,51 @@ function TimerFormBasicsAndSchedule({ draft, update }: { draft: TimerDraft; upda
         <h3 className={cn('text-foreground', chromeSansRole('secondary'))}>Schedule</h3>
         <div className="grid gap-[var(--nession-shell-space-2)] sm:grid-cols-3">
           <Field label="Frequency">
-            <select data-testid="timer-draft-schedule" className={SELECT_CLS} value={draft.scheduleKind} onChange={(e) => update('scheduleKind', e.target.value as TimerDraft['scheduleKind'])}>
+            <select
+              data-testid="timer-draft-schedule"
+              className={SELECT_CLS}
+              value={draft.scheduleKind}
+              onChange={(e) => update('scheduleKind', e.target.value as TimerDraft['scheduleKind'])}
+            >
               <option value="daily">Daily</option>
               <option value="interval">Interval</option>
-              <option value="once">Once</option>
+              <option value="once">Once (local TZ)</option>
             </select>
           </Field>
           {draft.scheduleKind === 'daily' ? (
             <Field label="Time (HH:MM)">
-              <Input data-testid="timer-draft-time" value={draft.timeHHMM} onChange={(e) => update('timeHHMM', e.target.value)} placeholder="09:00" />
+              <Input
+                data-testid="timer-draft-time"
+                value={draft.timeHHMM}
+                onChange={(e) => update('timeHHMM', e.target.value)}
+                placeholder="09:00"
+              />
             </Field>
           ) : draft.scheduleKind === 'interval' ? (
             <Field label="Every (seconds)">
-              <Input data-testid="timer-draft-interval" type="number" value={draft.intervalSeconds} onChange={(e) => update('intervalSeconds', Number(e.target.value))} />
+              <Input
+                data-testid="timer-draft-interval"
+                type="number"
+                value={draft.intervalSeconds}
+                onChange={(e) => update('intervalSeconds', Number(e.target.value))}
+              />
             </Field>
-          ) : null}
+          ) : (
+            <Field label="Local date & time">
+              <Input
+                data-testid="timer-draft-once-local"
+                type="datetime-local"
+                value={draft.onceLocalDateTime}
+                onChange={(e) => update('onceLocalDateTime', e.target.value)}
+              />
+            </Field>
+          )}
           <Field label="Timezone">
-            <Input data-testid="timer-draft-timezone" value={draft.timezone} onChange={(e) => update('timezone', e.target.value)} />
+            <Input
+              data-testid="timer-draft-timezone"
+              value={draft.timezone}
+              onChange={(e) => update('timezone', e.target.value)}
+            />
           </Field>
         </div>
       </section>
@@ -88,74 +137,145 @@ function TimerFormBasicsAndSchedule({ draft, update }: { draft: TimerDraft; upda
   );
 }
 
-function TimerFormNewSessionFields({
+function WorkRefFields({ draft, update }: { draft: TimerDraft; update: UpdateFn }) {
+  return (
+    <div className="grid gap-[var(--nession-shell-space-2)] sm:grid-cols-2">
+      <Field label="Work reference (optional)">
+        <select
+          data-testid="timer-draft-work-ref-kind"
+          className={SELECT_CLS}
+          value={draft.workRefKind}
+          onChange={(e) => update('workRefKind', e.target.value as TimerWorkRefDraftKind)}
+        >
+          <option value="none">None</option>
+          <option value="github_issue">GitHub Issue</option>
+          <option value="native">Native Work</option>
+        </select>
+      </Field>
+      {draft.workRefKind !== 'none' ? (
+        <Field label={draft.workRefKind === 'github_issue' ? 'Issue ref (owner/repo#number)' : 'Work key (work-...)'}>
+          <Input
+            data-testid="timer-draft-work-ref-key"
+            value={draft.workRefKey}
+            onChange={(e) => update('workRefKey', e.target.value)}
+            placeholder={draft.workRefKind === 'github_issue' ? 'BestNathan/nession#5771' : 'work-id'}
+          />
+        </Field>
+      ) : null}
+    </div>
+  );
+}
+
+function WorkerExecutionFields({
   draft,
+  workers,
+  agents,
   update,
-  onProviderChange,
 }: {
   draft: TimerDraft;
+  workers: readonly WorkerDefinition[];
+  agents: readonly Agent[];
   update: UpdateFn;
-  onProviderChange: (providerId: TimerProviderId) => void;
 }) {
-  const caps = TIMER_PROVIDER_CAPABILITIES[draft.providerId];
+  const chosen = workers.find((w) => w.worker_id === draft.workerId);
+  const derivedAgentId = chosen?.target.agent_id ?? draft.agentId;
+  const derivedAgent = agents.find((a) => a.agent_id === derivedAgentId);
+  const targetSummary = chosen
+    ? chosen.target.kind === 'project'
+      ? `Project ${chosen.target.project_id}${chosen.target.path ? ` (${chosen.target.path})` : ''}`
+      : `Direct ${chosen.target.agent_id}:${chosen.target.working_dir}`
+    : 'No Worker selected';
+
   return (
     <>
       <div className="grid gap-[var(--nession-shell-space-2)] sm:grid-cols-2">
-        <Field label="Provider">
-          <select data-testid="timer-draft-provider" className={SELECT_CLS} value={draft.providerId} onChange={(e) => onProviderChange(e.target.value as TimerProviderId)}>
-            {TIMER_PROVIDER_LIST.map((p) => (
-              <option key={p.id} value={p.id}>{p.label}</option>
+        <Field label="Worker template">
+          <select
+            data-testid="timer-draft-worker-id"
+            className={SELECT_CLS}
+            value={draft.workerId}
+            onChange={(e) => update('workerId', e.target.value)}
+          >
+            <option value="">Select Worker…</option>
+            {workers.map((w) => (
+              <option key={w.worker_id} value={w.worker_id}>
+                {w.name} ({w.worker_id} · r{w.revision})
+              </option>
             ))}
           </select>
         </Field>
-        <Field label="Model">
-          <select data-testid="timer-draft-model" className={SELECT_CLS} value={draft.model} onChange={(e) => update('model', e.target.value)}>
-            {caps.models.map((m) => (
-              <option key={m} value={m}>{m}</option>
-            ))}
+        <Field label="Version mode">
+          <select
+            data-testid="timer-draft-version-mode"
+            className={SELECT_CLS}
+            value={draft.versionMode}
+            onChange={(e) => update('versionMode', e.target.value as WorkerVersionMode)}
+          >
+            <option value="follow_latest">follow_latest (auto re-materialize)</option>
+            <option value="pinned">pinned (lock revision)</option>
           </select>
         </Field>
       </div>
-      <div className="grid gap-[var(--nession-shell-space-2)] sm:grid-cols-2">
-        <Field label="Project ID">
-          <Input data-testid="timer-draft-project-id" value={draft.projectId} onChange={(e) => update('projectId', e.target.value)} />
+
+      {draft.versionMode === 'pinned' ? (
+        <Field label="Pinned revision">
+          <Input
+            data-testid="timer-draft-pinned-revision"
+            type="number"
+            min={1}
+            value={draft.pinnedRevision}
+            onChange={(e) => update('pinnedRevision', e.target.value)}
+          />
         </Field>
-        <Field label="Workspace template">
-          <Input data-testid="timer-draft-template" value={draft.workspaceTemplate} onChange={(e) => update('workspaceTemplate', e.target.value)} />
-        </Field>
-      </div>
-      <div className="grid gap-[var(--nession-shell-space-2)] sm:grid-cols-2">
-        <Field label="Permission scope">
-          <select data-testid="timer-draft-permission" className={SELECT_CLS} value={draft.permissionScope} onChange={(e) => update('permissionScope', e.target.value === 'workspace_write' ? 'workspace_write' : 'read_only')}>
-            <option value="read_only">read_only (enforced)</option>
-            <option value="workspace_write">workspace_write</option>
-          </select>
-        </Field>
-        <Field label="Sandbox profile">
-          <select data-testid="timer-draft-sandbox" disabled={!caps.supportsSandboxOverride} className={SELECT_CLS} value={caps.supportsSandboxOverride ? draft.sandboxProfile : ''} onChange={(e) => update('sandboxProfile', e.target.value)}>
-            {!caps.supportsSandboxOverride ? (
-              <option value="">Provider-managed (override disabled)</option>
-            ) : (
-              <>
-                <option value="read_only">read_only</option>
-                <option value="workspace_write">workspace_write</option>
-              </>
-            )}
-          </select>
-        </Field>
-      </div>
-      <Field label="Cleanup policy">
-        <select data-testid="timer-draft-cleanup" className={SELECT_CLS} value={draft.cleanupPolicy} onChange={(e) => update('cleanupPolicy', e.target.value === 'retain_always' ? 'retain_always' : 'reclaim_on_success')}>
-          <option value="reclaim_on_success">Reclaim on confirmed success</option>
-          <option value="retain_always">Always retain Session</option>
+      ) : null}
+
+      <WorkRefFields draft={draft} update={update} />
+
+      <Field label="Extra prompt (optional)">
+        <textarea
+          data-testid="timer-draft-extra-prompt"
+          rows={3}
+          value={draft.extraPrompt}
+          onChange={(e) => update('extraPrompt', e.target.value)}
+          placeholder="Appended after the Worker base prompt and resolved Work context"
+          className={TEXTAREA_CLS}
+        />
+      </Field>
+
+      <Field label="Cleanup policy override">
+        <select
+          data-testid="timer-draft-cleanup-override"
+          className={SELECT_CLS}
+          value={draft.cleanupPolicyOverride}
+          onChange={(e) => update('cleanupPolicyOverride', e.target.value as TimerCleanupOverride)}
+        >
+          <option value="inherit">Inherit from Worker</option>
+          <option value="reclaim_on_success">reclaim_on_success</option>
+          <option value="retain_always">retain_always</option>
         </select>
       </Field>
-      <p className={cn('text-muted-foreground', chromeSansRole('caption'))}>{caps.note}</p>
+
+      <div
+        data-testid="timer-placement-preview"
+        className={cn(
+          'rounded-[var(--nession-radius-surface)] border border-border bg-muted/40 p-[var(--nession-shell-space-2)]',
+          chromeSansRole('caption'),
+        )}
+      >
+        <p>
+          Derived placement: <strong>{targetSummary}</strong>
+          {derivedAgentId ? ` · Agent ${derivedAgentId}` : ''}
+          {derivedAgent ? ` (${derivedAgent.status === 'online' ? 'online' : 'offline'})` : ''}
+        </p>
+        <p className="mt-[var(--nession-shell-space-1)] text-muted-foreground">
+          Model, account, ENV files, and Sandbox are owned solely by the Worker and #170 ENV profiles (not configured on the Timer).
+        </p>
+      </div>
     </>
   );
 }
 
-function TimerFormPlacementAndPolicy({
+function SessionSubmitExecutionFields({
   draft,
   agents,
   update,
@@ -164,59 +284,157 @@ function TimerFormPlacementAndPolicy({
   agents: readonly Agent[];
   update: UpdateFn;
 }) {
-  const resolvedAgent = agents.find((a) => a.agent_id === draft.agentId);
+  const hostAgent = agents.find((a) => a.agent_id === draft.agentId);
   return (
     <>
-      <section className="flex flex-col gap-[var(--nession-shell-space-2)]">
-        <h3 className={cn('text-foreground', chromeSansRole('secondary'))}>Placement</h3>
-        <div className="grid gap-[var(--nession-shell-space-2)] sm:grid-cols-2">
-          <Field label="Selection mode">
-            <select data-testid="timer-draft-placement" className={SELECT_CLS} value={draft.placementKind} onChange={(e) => update('placementKind', e.target.value as TimerDraft['placementKind'])}>
-              <option value="agent">Specific Agent</option>
-              <option value="session_affinity">Session affinity</option>
-              <option value="project_location_affinity">Project Location affinity</option>
-            </select>
-          </Field>
-          <Field label="Agent">
-            <select data-testid="timer-draft-agent" className={SELECT_CLS} value={draft.agentId} onChange={(e) => update('agentId', e.target.value)}>
-              <option value="">Select Agent…</option>
-              {agents.map((agent) => (
-                <option key={agent.agent_id} value={agent.agent_id}>
-                  {agent.agent_id} ({agent.status === 'online' ? 'online' : 'offline'})
-                </option>
-              ))}
-            </select>
-          </Field>
-        </div>
-        <div data-testid="timer-placement-preview" className={cn('rounded-[var(--nession-radius-surface)] border border-border bg-muted/40 p-[var(--nession-shell-space-2)]', chromeSansRole('caption'))}>
-          Resolved Agent: <strong>{draft.agentId || 'unresolved'}</strong> ·{' '}
-          {resolvedAgent?.status === 'online'
-            ? 'Online; deployment will reconcile after save.'
-            : 'Offline or unconfirmed; saves on Server as Pending (never Ready).'}
-        </div>
-      </section>
+      <div className="grid gap-[var(--nession-shell-space-2)] sm:grid-cols-2">
+        <Field label="Host Agent">
+          <select
+            data-testid="timer-draft-agent"
+            className={SELECT_CLS}
+            value={draft.agentId}
+            onChange={(e) => update('agentId', e.target.value)}
+          >
+            <option value="">Select Agent…</option>
+            {agents.map((agent) => (
+              <option key={agent.agent_id} value={agent.agent_id}>
+                {agent.agent_id} ({agent.status === 'online' ? 'online' : 'offline'})
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Provider (optional guard)">
+          <select
+            data-testid="timer-draft-submit-provider"
+            className={SELECT_CLS}
+            value={draft.submitProviderId}
+            onChange={(e) => update('submitProviderId', e.target.value as '' | WorkerProviderId)}
+          >
+            <option value="">Any active runtime</option>
+            <option value="claude-code">Claude Code</option>
+            <option value="codex">Codex</option>
+            <option value="agy">Antigravity (agy)</option>
+          </select>
+        </Field>
+      </div>
 
-      <details className="rounded-[var(--nession-radius-surface)] border border-border bg-muted/20 p-[var(--nession-shell-space-3)]">
-        <summary className={cn('cursor-pointer text-foreground', chromeSansRole('secondary'))}>Execution &amp; offline policy</summary>
-        <div className="mt-[var(--nession-shell-space-2)] grid gap-[var(--nession-shell-space-2)] sm:grid-cols-2">
-          <Field label="Connectivity mode">
-            <select data-testid="timer-draft-connectivity" className={SELECT_CLS} value={draft.connectivityMode} onChange={(e) => update('connectivityMode', e.target.value === 'offline_allowed' ? 'offline_allowed' : 'online_required')}>
-              <option value="online_required">online_required</option>
-              <option value="offline_allowed">offline_allowed (bounded lease)</option>
-            </select>
-          </Field>
-          <Field label="Timeout (seconds)">
-            <Input data-testid="timer-draft-timeout" type="number" value={draft.timeoutSeconds} onChange={(e) => update('timeoutSeconds', Number(e.target.value))} />
-          </Field>
-        </div>
-      </details>
+      <div className="grid gap-[var(--nession-shell-space-2)] sm:grid-cols-2">
+        <Field label="Target Session name">
+          <Input
+            data-testid="timer-draft-target-session"
+            value={draft.targetSession}
+            onChange={(e) => update('targetSession', e.target.value)}
+            placeholder="review"
+          />
+        </Field>
+        <Field label="Pinned instance_id">
+          <Input
+            data-testid="timer-draft-target-instance"
+            value={draft.targetInstanceId}
+            onChange={(e) => update('targetInstanceId', e.target.value)}
+            placeholder="inst-..."
+          />
+        </Field>
+      </div>
+
+      <Field label="Expected conversation ID (optional guard)">
+        <Input
+          data-testid="timer-draft-expected-conv"
+          value={draft.expectedConversationId}
+          onChange={(e) => update('expectedConversationId', e.target.value)}
+        />
+      </Field>
+
+      <WorkRefFields draft={draft} update={update} />
+
+      <Field label="Prompt">
+        <textarea
+          data-testid="timer-draft-prompt"
+          rows={3}
+          value={draft.prompt}
+          onChange={(e) => update('prompt', e.target.value)}
+          placeholder="Prompt submitted directly to the pinned live Session"
+          className={TEXTAREA_CLS}
+        />
+      </Field>
+
+      <div
+        data-testid="timer-placement-preview"
+        className={cn(
+          'rounded-[var(--nession-radius-surface)] border border-border bg-muted/40 p-[var(--nession-shell-space-2)]',
+          chromeSansRole('caption'),
+        )}
+      >
+        <p>
+          Locked placement: <strong>SessionAffinity</strong> ({draft.agentId || 'unselected'}:{draft.targetSession || '?'}@{draft.targetInstanceId || '?'})
+          {hostAgent ? ` · ${hostAgent.status === 'online' ? 'online' : 'offline'}` : ''}
+        </p>
+        <p className="mt-[var(--nession-shell-space-1)] text-muted-foreground">
+          Borrowed live Sessions are never auto-reclaimed (<code>cleanup_status = not_applicable</code>, <code>keep_session = true</code>).
+        </p>
+      </div>
     </>
+  );
+}
+
+function TimerPolicySection({ draft, update }: { draft: TimerDraft; update: UpdateFn }) {
+  return (
+    <details className="rounded-[var(--nession-radius-surface)] border border-border bg-muted/20 p-[var(--nession-shell-space-3)]">
+      <summary className={cn('cursor-pointer text-foreground', chromeSansRole('secondary'))}>
+        Execution &amp; offline policy
+      </summary>
+      <div className="mt-[var(--nession-shell-space-2)] grid gap-[var(--nession-shell-space-2)] sm:grid-cols-2">
+        <Field label="Connectivity mode">
+          <select
+            data-testid="timer-draft-connectivity"
+            className={SELECT_CLS}
+            value={draft.connectivityMode}
+            onChange={(e) => update('connectivityMode', e.target.value === 'offline_allowed' ? 'offline_allowed' : 'online_required')}
+          >
+            <option value="offline_allowed">offline_allowed (materialized lease)</option>
+            <option value="online_required">online_required</option>
+          </select>
+        </Field>
+        <Field label="Overlap policy">
+          <select
+            data-testid="timer-draft-overlap"
+            className={SELECT_CLS}
+            value={draft.overlapKind}
+            onChange={(e) => update('overlapKind', e.target.value === 'queue' ? 'queue' : 'skip')}
+          >
+            <option value="queue">queue (FIFO dequeue)</option>
+            <option value="skip">skip</option>
+          </select>
+        </Field>
+        {draft.overlapKind === 'queue' ? (
+          <Field label="Max queue depth">
+            <Input
+              data-testid="timer-draft-max-queue-depth"
+              type="number"
+              min={1}
+              value={draft.maxQueueDepth}
+              onChange={(e) => update('maxQueueDepth', Number(e.target.value))}
+            />
+          </Field>
+        ) : null}
+        <Field label="Timeout (seconds)">
+          <Input
+            data-testid="timer-draft-timeout"
+            type="number"
+            min={5}
+            value={draft.timeoutSeconds}
+            onChange={(e) => update('timeoutSeconds', Number(e.target.value))}
+          />
+        </Field>
+      </div>
+    </details>
   );
 }
 
 export function TimerForm({
   initialDraft,
   agents,
+  workers,
   isEdit,
   isApp,
   submitting,
@@ -233,21 +451,9 @@ export function TimerForm({
     setDraft((prev) => ({ ...prev, [key]: value }));
   };
 
-  const handleProviderChange = (providerId: TimerProviderId) => {
-    const nextCaps = TIMER_PROVIDER_CAPABILITIES[providerId];
-    setLocalError(null);
-    setDraft((prev) => ({
-      ...prev,
-      providerId,
-      model: nextCaps.models[0],
-      accountRef: nextCaps.accounts[0],
-      sandboxProfile: nextCaps.supportsSandboxOverride ? prev.sandboxProfile : '',
-    }));
-  };
-
   const handleFormSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    const err = validateTimerDraft(draft);
+    const err = validateTimerDraft(draft, workers);
     if (err) {
       setLocalError(err);
       return;
@@ -257,49 +463,48 @@ export function TimerForm({
   };
 
   return (
-    <form data-testid="timer-form" noValidate onSubmit={(event) => { void handleFormSubmit(event); }} className="flex min-h-0 flex-1 flex-col">
-      <div data-testid="timer-form-scroll-body" className="flex min-h-0 flex-1 flex-col gap-[var(--nession-shell-space-4)] overflow-y-auto p-[var(--nession-shell-space-1)]">
+    <form
+      data-testid="timer-form"
+      noValidate
+      onSubmit={(event) => {
+        void handleFormSubmit(event);
+      }}
+      className="flex min-h-0 flex-1 flex-col"
+    >
+      <div
+        data-testid="timer-form-scroll-body"
+        className="flex min-h-0 flex-1 flex-col gap-[var(--nession-shell-space-4)] overflow-y-auto p-[var(--nession-shell-space-1)]"
+      >
         <TimerFormBasicsAndSchedule draft={draft} update={update} />
 
         <section className="flex flex-col gap-[var(--nession-shell-space-2)]">
-          <h3 className={cn('text-foreground', chromeSansRole('secondary'))}>Executor · <code>session v1</code></h3>
-          <Field label="Registered Executor">
-            <select data-testid="timer-draft-executor" disabled className={SELECT_CLS} value="session:1">
-              <option value="session:1">session · v1 (P0 only — no script editor)</option>
+          <h3 className={cn('text-foreground', chromeSansRole('secondary'))}>Execution</h3>
+          <Field label="Execution type">
+            <select
+              data-testid="timer-draft-executor-type"
+              className={SELECT_CLS}
+              value={draft.executionType}
+              onChange={(e) => update('executionType', e.target.value as TimerExecutionType)}
+            >
+              <option value="worker_execution">Worker Execution (worker_execution v1)</option>
+              <option value="session_submit_execution">Session Submit Execution (session_submit_execution v1)</option>
             </select>
           </Field>
-          <Field label="Session mode">
-            <select data-testid="timer-draft-mode" className={SELECT_CLS} value={draft.sessionMode} onChange={(e) => update('sessionMode', e.target.value === 'existing_session' ? 'existing_session' : 'new_session')}>
-              <option value="new_session">New Session (managed lifecycle)</option>
-              <option value="existing_session">Existing Session (borrow &amp; prompt)</option>
-            </select>
-          </Field>
-          {draft.sessionMode === 'existing_session' ? (
-            <div className="grid gap-[var(--nession-shell-space-2)] sm:grid-cols-2">
-              <Field label="Target Session name">
-                <Input data-testid="timer-draft-target-session" value={draft.targetSession} onChange={(e) => update('targetSession', e.target.value)} />
-              </Field>
-              <Field label="Pinned instance_id">
-                <Input data-testid="timer-draft-target-instance" value={draft.targetInstanceId} onChange={(e) => update('targetInstanceId', e.target.value)} />
-              </Field>
-            </div>
+
+          {draft.executionType === 'worker_execution' ? (
+            <WorkerExecutionFields draft={draft} workers={workers} agents={agents} update={update} />
           ) : (
-            <TimerFormNewSessionFields draft={draft} update={update} onProviderChange={handleProviderChange} />
+            <SessionSubmitExecutionFields draft={draft} agents={agents} update={update} />
           )}
-          <Field label="Prompt">
-            <textarea
-              data-testid="timer-draft-prompt"
-              rows={3}
-              value={draft.prompt}
-              onChange={(e) => update('prompt', e.target.value)}
-              placeholder="Instruction sent to the Session (not a security boundary)"
-              className={cn('w-full rounded-[var(--nession-radius-control)] border border-input bg-background px-[var(--nession-shell-space-2)] py-[var(--nession-shell-space-2)] text-foreground', chromeSansRole('caption'))}
-            />
-          </Field>
         </section>
 
-        <TimerFormPlacementAndPolicy draft={draft} agents={agents} update={update} />
-        {errorMessage ? <p role="alert" data-testid="timer-form-error" className={cn('text-destructive', chromeSansRole('caption'))}>{errorMessage}</p> : null}
+        <TimerPolicySection draft={draft} update={update} />
+
+        {errorMessage ? (
+          <p role="alert" data-testid="timer-form-error" className={cn('text-destructive', chromeSansRole('caption'))}>
+            {errorMessage}
+          </p>
+        ) : null}
       </div>
 
       <div
@@ -307,7 +512,11 @@ export function TimerForm({
         data-workspace-fixed-role="context"
         className="flex shrink-0 items-center justify-end gap-[var(--nession-shell-space-2)] border-t border-border pt-[var(--nession-shell-space-3)]"
       >
-        {!isApp ? <Button type="button" variant="outline" size="sm" onClick={() => onCancel()}>Cancel</Button> : null}
+        {!isApp ? (
+          <Button type="button" variant="outline" size="sm" onClick={() => onCancel()}>
+            Cancel
+          </Button>
+        ) : null}
         <Button type="submit" size="sm" disabled={submitting} data-testid="timer-form-submit">
           {submitting ? 'Saving…' : isEdit ? 'Save changes' : 'Create Timer'}
         </Button>

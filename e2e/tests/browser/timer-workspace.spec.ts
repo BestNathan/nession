@@ -22,41 +22,47 @@ async function openAppTimers(page: Page, query = ''): Promise<void> {
 test.describe('Web 1180', () => {
   test.use({ viewport: { width: 1180, height: 900 } });
 
-  test('SC-01: browse, search, filter, empty states and detail depth', async ({ page }) => {
+  test('SC-01 / 5771 SC-08: browse, search, filter by execution type, lineage and empty states', async ({ page }) => {
     await openWebTimers(page);
-    await expect(page.getByTestId('timer-row-timer-01')).toBeVisible();
+    await expect(page.getByTestId('timer-row-timer-01')).toContainText(/worker-audit@r3/i);
     await expect(page.getByTestId('timer-status-timer-02')).toContainText(/Pending/i);
+    await expect(page.getByTestId('timer-row-timer-03')).toContainText(/review@inst-rev-01/i);
     await expect(page.getByTestId('timer-detail-view')).toHaveCount(0);
 
     await page.getByTestId('timer-search-input').fill('nonexistent-xyz');
     await expect(page.getByTestId('timer-search-empty')).toBeVisible();
     await page.getByTestId('timer-search-input').fill('');
-    await page.getByTestId('timer-filter-select').selectOption('new_session');
-    await expect(page.getByTestId('timer-row-timer-02')).toBeVisible();
+    await page.getByTestId('timer-filter-select').selectOption('session_submit_execution');
+    await expect(page.getByTestId('timer-row-timer-03')).toBeVisible();
     await expect(page.getByTestId('timer-row-timer-01')).toHaveCount(0);
 
     await openWebTimers(page, '&timers=empty');
     await expect(page.getByTestId('timer-empty-state')).toBeVisible();
   });
 
-  test('SC-02: create dialog locks session v1, validates draft, disables agy sandbox, and handles conflict', async ({ page }) => {
+  test('SC-02 / 5771 SC-08: create dialog selects multi-execution type, omits model/account_ref, validates and handles conflict', async ({ page }) => {
     await openWebTimers(page);
     await page.getByTestId('timer-create-button').click();
     await expect(page.getByTestId('timer-dialog')).toBeVisible();
-    await expect(page.getByTestId('timer-draft-executor')).toBeDisabled();
-    await expect(page.getByTestId('timer-draft-sandbox')).toBeEnabled();
+    await expect(page.getByTestId('timer-draft-executor-type')).toHaveValue('worker_execution');
+    await expect(page.getByTestId('timer-draft-model')).toHaveCount(0);
+    await expect(page.getByTestId('timer-draft-sandbox')).toHaveCount(0);
 
-    await page.getByTestId('timer-draft-provider').selectOption('agy');
-    await expect(page.getByTestId('timer-draft-sandbox')).toBeDisabled();
+    await page.getByTestId('timer-draft-version-mode').selectOption('pinned');
+    await expect(page.getByTestId('timer-draft-pinned-revision')).toBeVisible();
 
-    await page.getByTestId('timer-draft-name').fill('Offline Audit');
+    await page.getByTestId('timer-draft-executor-type').selectOption('session_submit_execution');
+    await expect(page.getByTestId('timer-placement-preview')).toContainText(/SessionAffinity/i);
+
+    await page.getByTestId('timer-draft-name').fill('Review Ping');
     await page.getByTestId('timer-draft-time').fill('99:99');
     await page.getByTestId('timer-form-submit').click();
     await expect(page.getByTestId('timer-form-error')).toContainText(/HH:MM/);
-    await expect(page.getByTestId('timer-draft-name')).toHaveValue('Offline Audit');
+    await expect(page.getByTestId('timer-draft-name')).toHaveValue('Review Ping');
 
     await page.getByTestId('timer-draft-time').fill('10:30');
-    await page.getByTestId('timer-draft-project-id').fill('proj-demo');
+    await page.getByTestId('timer-draft-target-session').fill('review');
+    await page.getByTestId('timer-draft-target-instance').fill('inst-rev-01');
     await page.getByTestId('timer-draft-prompt').fill('Inspect repo read-only');
     await page.getByTestId('timer-form-submit').click();
     await expect(page.getByTestId('timer-detail-view')).toBeVisible();
@@ -68,12 +74,13 @@ test.describe('Web 1180', () => {
     await expect(page.getByTestId('timer-form-error')).toContainText(/Revision conflict/i);
   });
 
-  test('SC-03: run history separates outcome vs business result, cancel, keep session and diagnostics', async ({ page }) => {
+  test('SC-03: run history shows lineage, scheduled/unknown badges, cancel and keep session', async ({ page }) => {
     await openWebTimers(page);
     await page.getByTestId('timer-row-timer-01').click();
     await expect(page.getByTestId('timer-diagnostics')).toBeVisible();
     await page.getByTestId('timer-tab-runs').click();
-    await expect(page.getByTestId('timer-run-card-run-9102')).toBeVisible();
+    await expect(page.getByTestId('timer-run-card-run-9102')).toContainText(/rt-9102/i);
+    await expect(page.getByTestId('timer-run-card-run-9103')).toContainText(/scheduled/i);
     await expect(page.getByTestId('timer-run-card-run-8811')).toContainText(/possible external effect/i);
 
     await page.getByTestId('timer-cancel-run-run-9102').click();
@@ -97,7 +104,7 @@ test.describe('Web 1024', () => {
 });
 
 test.describe('App 390 / 375 and Web->App->Web round-trip', () => {
-  test('SC-04 / 5675 SC-07: single App header/back, full-page form, and responsive round-trip', async ({ page }) => {
+  test('SC-04 / 5675 SC-07 / 5771 SC-08: single App header/back, full-page form, and responsive round-trip', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await openAppTimers(page);
     await page.getByTestId('timer-row-timer-01').click();

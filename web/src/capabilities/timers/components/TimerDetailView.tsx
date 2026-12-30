@@ -7,9 +7,11 @@ import type { TimerRunRecord, TimerSummary } from '../TimerPlugin';
 import {
   deriveTimerStatus,
   formatScheduleLabel,
-  parseSessionExecutorConfig,
+  parseSessionSubmitExecutionConfig,
+  parseWorkerExecutionConfig,
   runOutcomeTone,
-  TIMER_PROVIDER_CAPABILITIES,
+  SESSION_SUBMIT_EXECUTOR_TYPE,
+  WORKER_EXECUTOR_TYPE,
   type TimerStatusDisplay,
 } from '../model';
 
@@ -51,6 +53,37 @@ function Fact({ label, value, mono = false }: { label: string; value: string; mo
   );
 }
 
+function ExecutionSnapshotFacts({ summary }: { summary: TimerSummary }) {
+  const { timer, assignment } = summary;
+  if (timer.executor.executor_type === WORKER_EXECUTOR_TYPE) {
+    const cfg = parseWorkerExecutionConfig(timer.executor.config);
+    const rev = assignment?.materialized_worker_revision ?? cfg?.pinned_revision;
+    const workerLine = `${assignment?.materialized_worker_id ?? cfg?.worker_id ?? 'worker'}${rev ? `@r${rev}` : ''} (${cfg?.version_mode ?? 'follow_latest'})`;
+    const envFiles = assignment?.materialized_env_files?.length ? assignment.materialized_env_files.join(', ') : 'none';
+    return (
+      <>
+        <Fact label="Execution type" value="Worker Execution (worker_execution v1)" />
+        <Fact label="Worker lineage" value={workerLine} mono />
+        <Fact label="Cleanup / Launch" value={`${assignment?.materialized_cleanup_policy ?? cfg?.cleanup_policy_override ?? 'inherit'} · ${assignment?.materialized_launch_mode ?? 'materializing'}`} mono />
+        <Fact label="Materialized working dir" value={assignment?.materialized_working_dir ?? 'Pending materialization'} mono />
+        <Fact label="Provider / ENV files" value={`${assignment?.materialized_provider_id ?? 'pending'} · ${envFiles}`} mono />
+      </>
+    );
+  }
+  if (timer.executor.executor_type === SESSION_SUBMIT_EXECUTOR_TYPE) {
+    const cfg = parseSessionSubmitExecutionConfig(timer.executor.config);
+    return (
+      <>
+        <Fact label="Execution type" value="Session Submit Execution (session_submit_execution v1)" />
+        <Fact label="SessionAffinity target" value={cfg ? `${cfg.target_session}@${cfg.target_instance_id}` : 'unresolved'} mono />
+        <Fact label="Cleanup policy" value="not_applicable (never auto-reclaim; keep_session = true)" />
+        {cfg?.work_ref ? <Fact label="Work reference" value={`${cfg.work_ref.kind}:${cfg.work_ref.ref_key}`} mono /> : null}
+      </>
+    );
+  }
+  return <Fact label="Execution type" value={`${timer.executor.executor_type} v${timer.executor.executor_version} (legacy)`} />;
+}
+
 function TimerOverviewSection({
   summary,
   status,
@@ -61,16 +94,10 @@ function TimerOverviewSection({
   agentOnline: boolean;
 }) {
   const { timer, assignment } = summary;
-  const cfg = parseSessionExecutorConfig(timer.executor.config);
-  const providerCaps =
-    cfg?.provider_id === 'codex' || cfg?.provider_id === 'agy' || cfg?.provider_id === 'claude-code'
-      ? TIMER_PROVIDER_CAPABILITIES[cfg.provider_id]
-      : null;
   const nextDue = assignment?.next_due_at_ms
     ? new Date(assignment.next_due_at_ms).toISOString().slice(0, 16).replace('T', ' ')
     : status.label;
   const applied = assignment?.applied_revision ? `r${assignment.applied_revision} applied` : 'unapplied';
-  const cleanup = cfg?.mode === 'existing_session' ? 'never auto-reclaim' : (cfg?.cleanup_policy ?? 'reclaim_on_success');
 
   return (
     <div className="flex min-w-0 flex-col gap-[var(--nession-shell-space-4)]">
@@ -78,14 +105,12 @@ function TimerOverviewSection({
         <Fact label="Schedule" value={formatScheduleLabel(timer.schedule)} mono />
         <Fact label="Next due" value={nextDue} mono />
         <Fact label="Desired vs Observed" value={`r${timer.revision} desired · ${applied}`} mono />
-        <Fact label="Executor mode" value={cfg?.mode === 'existing_session' ? 'Existing Session (borrowed)' : 'New Session (managed)'} />
-        <Fact label="Provider" value={providerCaps ? `${providerCaps.label}${cfg?.model ? ` · ${cfg.model}` : ''}` : (cfg?.provider_id ?? 'Not set')} />
-        <Fact label="Permission / Cleanup" value={`${cfg?.permission_scope ?? 'read_only'} · ${cleanup}`} />
+        <ExecutionSnapshotFacts summary={summary} />
       </div>
 
       <details data-testid="timer-diagnostics" className="group rounded-[var(--nession-radius-surface)] border border-border bg-muted/30 p-[var(--nession-shell-space-3)]">
         <summary className="flex cursor-pointer list-none items-center justify-between gap-[var(--nession-shell-space-2)] text-foreground [&::-webkit-details-marker]:hidden">
-          <span className={chromeSansRole('secondary')}>Deployment &amp; provider diagnostics</span>
+          <span className={chromeSansRole('secondary')}>Deployment &amp; lifecycle diagnostics</span>
           <ChevronDown aria-hidden className="size-[length:var(--nession-icon-sm)] text-muted-foreground transition-transform group-open:rotate-180" />
         </summary>
         <div className="mt-[var(--nession-shell-space-3)] grid min-w-0 gap-[var(--nession-shell-space-3)] sm:grid-cols-2">
@@ -97,7 +122,7 @@ function TimerOverviewSection({
             value={`${timer.execution_policy.connectivity_mode.kind} · overlap ${timer.execution_policy.overlap.kind} · timeout ${timer.execution_policy.timeout_seconds}s`}
           />
           <Fact label="Exactly-once" value="Not guaranteed (unknown retained on ambiguous exit)" />
-          <Fact label="Raw logs" value="Retained locally on Agent (0600)" />
+          <Fact label="Raw logs" value="Agent-local only (Server never persists raw logs)" />
         </div>
       </details>
     </div>
@@ -114,6 +139,35 @@ function canKeepRunSession(run: TimerRunRecord): boolean {
   );
 }
 
+function formatRunSessionLine(run: TimerRunRecord): string | null {
+  if (!run.session_name) {
+    return null;
+  }
+  const parts = [`${run.agent_id}:${run.session_name}${run.session_instance_id ? `@${run.session_instance_id}` : ''}`];
+  if (run.runtime_instance_id) {
+    parts.push(`(runtime ${run.runtime_instance_id})`);
+  }
+  const meta: string[] = [];
+  if (run.cleanup_status) {
+    meta.push(`cleanup: ${run.cleanup_status}`);
+  }
+  if (run.keep_session) {
+    meta.push('keep_session');
+  }
+  return meta.length > 0 ? `${parts.join(' ')} · ${meta.join(' · ')}` : parts.join(' ');
+}
+
+function formatRunWorkerLine(run: TimerRunRecord): string | null {
+  const parts: string[] = [];
+  if (run.worker_id) {
+    parts.push(`${run.worker_id}${run.worker_revision ? `@r${run.worker_revision}` : ''}`);
+  }
+  if (run.work_ref) {
+    parts.push(`work ${run.work_ref}`);
+  }
+  return parts.length > 0 ? parts.join(' · ') : null;
+}
+
 function TimerRunCard({
   run,
   mutating,
@@ -125,12 +179,11 @@ function TimerRunCard({
   onCancelRun: (runId: string) => void;
   onKeepSession: (runId: string) => void;
 }) {
-  const canCancel = run.status === 'running' || run.status === 'waiting_attention';
+  const canCancel = run.status === 'running' || run.status === 'waiting_attention' || run.status === 'scheduled';
   const canKeep = canKeepRunSession(run);
   const businessResult = run.business_outcome ?? run.result_summary ?? run.error_reason ?? 'Pending';
-  const sessionLine = run.session_name
-    ? `${run.agent_id}:${run.session_name}${run.session_instance_id ? `@${run.session_instance_id}` : ''}${run.cleanup_status ? ` · cleanup: ${run.cleanup_status}` : ''}`
-    : null;
+  const sessionLine = formatRunSessionLine(run);
+  const workerLine = formatRunWorkerLine(run);
 
   return (
     <article
@@ -140,7 +193,13 @@ function TimerRunCard({
       <div className="flex flex-wrap items-center justify-between gap-[var(--nession-shell-space-2)]">
         <div className="flex flex-wrap items-center gap-[var(--nession-shell-space-2)]">
           <span className={cn('text-foreground', chromeMonoRole('metadata'))}>{run.run_id}</span>
-          <span className={cn('rounded-[var(--nession-radius-control)] border px-[var(--nession-shell-space-2)] py-[var(--nession-shell-space-1)]', chromeLabelRole('metadata'), toneClass(runOutcomeTone(run.status)))}>
+          <span
+            className={cn(
+              'rounded-[var(--nession-radius-control)] border px-[var(--nession-shell-space-2)] py-[var(--nession-shell-space-1)]',
+              chromeLabelRole('metadata'),
+              toneClass(runOutcomeTone(run.status)),
+            )}
+          >
             {run.status}
           </span>
           {run.possible_external_side_effect ? (
@@ -154,12 +213,15 @@ function TimerRunCard({
             </span>
           ) : null}
         </div>
-        <span className={cn('text-muted-foreground', chromeMonoRole('metadata'))}>{run.trigger_source} · r{run.desired_revision}</span>
+        <span className={cn('text-muted-foreground', chromeMonoRole('metadata'))}>
+          {run.executor_type} · {run.trigger_source} · r{run.desired_revision}
+        </span>
       </div>
 
       <p className={cn('text-foreground', chromeSansRole('caption'))}>
         <strong>Business result:</strong> {businessResult}
       </p>
+      {workerLine ? <p className={cn('text-muted-foreground', chromeMonoRole('metadata'))}>Worker / Work: {workerLine}</p> : null}
       {sessionLine ? <p className={cn('text-muted-foreground', chromeMonoRole('metadata'))}>Session: {sessionLine}</p> : null}
       {run.attention_reason ? <p className={cn('text-destructive', chromeSansRole('caption'))}>Attention: {run.attention_reason}</p> : null}
 
@@ -195,7 +257,12 @@ export function TimerDetailView(props: TimerDetailViewProps) {
   return (
     <div data-testid="timer-detail-view" className="flex min-w-0 flex-col gap-[var(--nession-shell-space-4)]">
       {!isApp ? (
-        <button type="button" data-testid="timer-detail-back" onClick={() => props.onBack()} className={cn('inline-flex w-fit items-center gap-[var(--nession-shell-space-2)] text-muted-foreground hover:text-foreground', chromeSansRole('caption'))}>
+        <button
+          type="button"
+          data-testid="timer-detail-back"
+          onClick={() => props.onBack()}
+          className={cn('inline-flex w-fit items-center gap-[var(--nession-shell-space-2)] text-muted-foreground hover:text-foreground', chromeSansRole('caption'))}
+        >
           <ArrowLeft aria-hidden className="size-[length:var(--nession-icon-sm)]" />
           All Timers
         </button>
@@ -205,7 +272,7 @@ export function TimerDetailView(props: TimerDetailViewProps) {
         <div className="flex min-w-0 flex-col gap-[var(--nession-shell-space-1)]">
           <h2 className={cn('text-foreground', chromeSansRole('primary'))}>{timer.name}</h2>
           <p className={cn('text-muted-foreground', chromeMonoRole('metadata'))}>
-            {timer.timer_id} · executor {timer.executor.executor_type} v{timer.executor.executor_version} · desired r{timer.revision}
+            {timer.timer_id} · {timer.executor.executor_type} v{timer.executor.executor_version} · desired r{timer.revision}
           </p>
         </div>
         <span data-testid="timer-detail-status" className={cn('shrink-0 rounded-[var(--nession-radius-control)] border px-[var(--nession-shell-space-2)] py-[var(--nession-shell-space-1)]', chromeLabelRole('metadata'), toneClass(st.tone))}>

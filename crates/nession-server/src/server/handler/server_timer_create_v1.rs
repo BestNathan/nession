@@ -47,9 +47,10 @@ impl ConnectionHandler {
                         &timer,
                         &assignment.agent_id,
                         assignment.epoch,
-                        Vec::new(),
+                        crate::timer::TimerService::authorized_permissions_for(&timer),
                         chrono::Utc::now().timestamp_millis(),
                     )),
+                    materialized: None,
                 }),
                 None,
             )

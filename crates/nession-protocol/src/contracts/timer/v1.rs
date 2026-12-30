@@ -56,6 +56,23 @@ pub const SESSION_EXECUTOR_PERMISSION: &str = "timer.executor.session.run";
 pub const SESSION_EXECUTOR_PROMPT_MAX_CHARS: usize = 8192;
 pub const SESSION_EXECUTOR_REF_MAX_CHARS: usize = 128;
 
+// ── Multi-Execution Constants (#5771) ───────────────────────────────────
+
+pub const WORKER_EXECUTOR_TYPE: &str = "worker_execution";
+pub const WORKER_EXECUTOR_VERSION: u32 = 1;
+pub const WORKER_EXECUTOR_PERMISSION: &str = "timer.executor.worker.run";
+pub const SESSION_SUBMIT_EXECUTOR_TYPE: &str = "session_submit_execution";
+pub const SESSION_SUBMIT_EXECUTOR_VERSION: u32 = 1;
+pub const SESSION_SUBMIT_EXECUTOR_PERMISSION: &str = "timer.executor.session_submit.run";
+
+use crate::contracts::env::v1::EnvSnapshot;
+use crate::contracts::worker::prompt_composer::ResolvedWorkContext;
+use crate::contracts::worker::v1::{
+    reject_forbidden_worker_fields, validate_worker_id, validate_worker_work_ref,
+    WorkerCleanupPolicy, WorkerLaunchMode, WorkerPermissionScope, WorkerProviderId, WorkerWorkRef,
+    WORKER_EXTRA_PROMPT_MAX_CHARS,
+};
+
 /// Canonical wire strings for Server-side notification pushes (identity,
 /// revision and coarse status only — never raw config or secrets).
 pub const TIMERS_CHANGED_EVENT_VERSION: u32 = 1;
@@ -372,6 +389,21 @@ pub struct TimerAssignment {
     pub last_run_at_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_run_error: Option<String>,
+    // ── Non-secret materialized Worker projection (#5771) ───────────────
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub materialized_worker_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub materialized_worker_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub materialized_working_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub materialized_provider_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub materialized_launch_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub materialized_cleanup_policy: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub materialized_env_files: Vec<String>,
     pub updated_at_ms: i64,
 }
 
@@ -418,6 +450,10 @@ pub struct TimerDesiredItem {
     pub epoch: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lease: Option<TimerExecutionLease>,
+    /// Server pre-materialized execution snapshot (#5771), persisted `0600`
+    /// on the Agent for offline autonomy and pinned-revision lineage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub materialized: Option<MaterializedExecution>,
 }
 
 // ── Server Operations ───────────────────────────────────────────────────
@@ -998,6 +1034,15 @@ pub struct TimerRunRecord {
     pub keep_session: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attention_reason: Option<String>,
+    // ── Multi-execution lineage (#5771) ─────────────────────────────────
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_instance_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_ref: Option<String>,
 }
 
 /// One-way Agent → Server sanitized run-history report (`server.agent.timer-runs`).
@@ -1108,6 +1153,10 @@ pub struct AgentTimerRunNowPayload {
     pub desired_revision: u64,
     pub idempotency_key: String,
     pub lease: TimerExecutionLease,
+    /// Ephemeral live Work context resolved by Server for online manual runs
+    /// (#5771); never persisted in Server SQLite (#2541).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_work_context: Option<ResolvedWorkContext>,
 }
 
 /// `agent.timer.run-now` reply.
@@ -1141,6 +1190,116 @@ pub struct AgentTimerCancelRunResponsePayload {
     pub run: Option<TimerRunRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+// ── Multi-Execution Contracts (#5771) ───────────────────────────────────
+
+/// Version tracking policy for `worker_execution` Timers (#5771).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkerVersionMode {
+    #[default]
+    FollowLatest,
+    Pinned,
+}
+
+impl WorkerVersionMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::FollowLatest => "follow_latest",
+            Self::Pinned => "pinned",
+        }
+    }
+}
+
+/// Strict config schema for `worker_execution` v1 (`timer.executor.worker.run`).
+/// Intentionally excludes `model` and `account_ref` (#170 ENV owns them).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkerExecutionConfig {
+    pub worker_id: String,
+    #[serde(default)]
+    pub version_mode: WorkerVersionMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_ref: Option<WorkerWorkRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleanup_policy_override: Option<WorkerCleanupPolicy>,
+}
+
+/// Strict config schema for `session_submit_execution` v1
+/// (`timer.executor.session_submit.run`). Borrows an existing Session and
+/// never auto-reclaims it. Intentionally excludes `model` and `account_ref`.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionSubmitExecutionConfig {
+    pub target_session: String,
+    pub target_instance_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<WorkerProviderId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_conversation_id: Option<String>,
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_ref: Option<WorkerWorkRef>,
+}
+
+/// Server pre-materialized snapshot for a `worker_execution` v1 Timer (#5771).
+/// Delivered exclusively on `TimerDesiredItem` (stored `0600` on Agent) so
+/// `offline_allowed` runs preserve autonomy and exact `worker_id@revision`
+/// audit lineage. `env_snapshots` are never projected back to Web/App.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MaterializedWorkerExecution {
+    pub worker_id: String,
+    pub worker_name: String,
+    pub worker_revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    pub agent_id: String,
+    pub working_dir: String,
+    #[serde(default)]
+    pub env_files: Vec<String>,
+    #[serde(default)]
+    pub env_snapshots: Vec<EnvSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_profile: Option<String>,
+    /// Serialized `SandboxPolicy` JSON (typed as `unknown` in Web codegen
+    /// because native cgroup keys like `memory.max` are dot-separated).
+    #[cfg_attr(feature = "codegen", ts(type = "unknown"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_policy: Option<Value>,
+    pub permission_scope: WorkerPermissionScope,
+    pub provider_id: WorkerProviderId,
+    pub launch_mode: WorkerLaunchMode,
+    pub base_prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_ref: Option<WorkerWorkRef>,
+    pub cleanup_policy: WorkerCleanupPolicy,
+    pub default_timeout_seconds: u64,
+    pub materialized_at_ms: i64,
+}
+
+/// Polymorphic pre-materialized execution snapshot carried on `TimerDesiredItem`.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MaterializedExecution {
+    Worker(MaterializedWorkerExecution),
 }
 
 // ── P0 Session Executor Contracts (#5675) ───────────────────────────────
@@ -1831,7 +1990,108 @@ pub fn validate_executor_binding(
         )));
     }
     reject_raw_secrets(&binding.config, "executor.config")?;
+    // Strictly validate built-in multi-execution bindings (#5771) while
+    // keeping unknown future executor types extensible on ExecutorRegistry.
+    if exec_type == WORKER_EXECUTOR_TYPE && binding.executor_version == WORKER_EXECUTOR_VERSION {
+        let _ = validate_worker_execution_config(&binding.config)?;
+    } else if exec_type == SESSION_SUBMIT_EXECUTOR_TYPE
+        && binding.executor_version == SESSION_SUBMIT_EXECUTOR_VERSION
+    {
+        let _ = validate_session_submit_execution_config(&binding.config)?;
+    }
     Ok(())
+}
+
+/// Strictly validate `worker_execution` v1 config JSON (#5771).
+/// Rejects `model`, `account_ref` (#170 ENV owns them), unknown keys,
+/// invalid `version_mode`/`pinned_revision` pairs, bad `work_ref`, and raw
+/// secrets.
+pub fn validate_worker_execution_config(
+    raw: &Value,
+) -> Result<WorkerExecutionConfig, TimerValidationError> {
+    reject_forbidden_worker_fields(raw).map_err(|e| TimerValidationError::invalid(e.message))?;
+    let cfg: WorkerExecutionConfig = serde_json::from_value(raw.clone()).map_err(|e| {
+        TimerValidationError::invalid(format!("invalid worker_execution config: {e}"))
+    })?;
+    validate_worker_id(&cfg.worker_id).map_err(|e| TimerValidationError::invalid(e.message))?;
+    match (cfg.version_mode, cfg.pinned_revision) {
+        (WorkerVersionMode::Pinned, Some(rev)) if rev >= 1 => {}
+        (WorkerVersionMode::Pinned, _) => {
+            return Err(TimerValidationError::invalid(
+                "worker_execution version_mode `pinned` requires pinned_revision >= 1",
+            ));
+        }
+        (WorkerVersionMode::FollowLatest, Some(_)) => {
+            return Err(TimerValidationError::invalid(
+                "worker_execution version_mode `follow_latest` must not specify pinned_revision",
+            ));
+        }
+        (WorkerVersionMode::FollowLatest, None) => {}
+    }
+    if let Some(work_ref) = &cfg.work_ref {
+        validate_worker_work_ref(work_ref).map_err(|e| TimerValidationError::invalid(e.message))?;
+    }
+    if let Some(extra) = cfg.extra_prompt.as_deref() {
+        if extra.chars().count() > WORKER_EXTRA_PROMPT_MAX_CHARS {
+            return Err(TimerValidationError::invalid(format!(
+                "worker_execution extra_prompt must be at most {WORKER_EXTRA_PROMPT_MAX_CHARS} characters"
+            )));
+        }
+        reject_raw_secrets(
+            &Value::String(extra.to_string()),
+            "executor.config.extra_prompt",
+        )?;
+    }
+    Ok(cfg)
+}
+
+/// Strictly validate `session_submit_execution` v1 config JSON (#5771).
+/// Rejects `model`, `account_ref` (#170 ENV owns them), unknown keys,
+/// `cleanup_policy`, empty prompt/targets, bad `work_ref`, and raw secrets.
+pub fn validate_session_submit_execution_config(
+    raw: &Value,
+) -> Result<SessionSubmitExecutionConfig, TimerValidationError> {
+    reject_forbidden_worker_fields(raw).map_err(|e| TimerValidationError::invalid(e.message))?;
+    let cfg: SessionSubmitExecutionConfig = serde_json::from_value(raw.clone()).map_err(|e| {
+        TimerValidationError::invalid(format!("invalid session_submit_execution config: {e}"))
+    })?;
+    validate_non_empty_bounded(
+        &cfg.target_session,
+        SESSION_EXECUTOR_REF_MAX_CHARS,
+        "target_session",
+    )?;
+    validate_non_empty_bounded(
+        &cfg.target_instance_id,
+        SESSION_EXECUTOR_REF_MAX_CHARS,
+        "target_instance_id",
+    )?;
+    if let Some(conv) = cfg.expected_conversation_id.as_deref() {
+        validate_non_empty_bounded(
+            conv,
+            SESSION_EXECUTOR_REF_MAX_CHARS,
+            "expected_conversation_id",
+        )?;
+        reject_raw_secrets(
+            &Value::String(conv.to_string()),
+            "executor.config.expected_conversation_id",
+        )?;
+    }
+    let prompt = cfg.prompt.trim();
+    if prompt.is_empty() {
+        return Err(TimerValidationError::invalid(
+            "session_submit_execution prompt must not be empty",
+        ));
+    }
+    if prompt.chars().count() > SESSION_EXECUTOR_PROMPT_MAX_CHARS {
+        return Err(TimerValidationError::invalid(format!(
+            "session_submit_execution prompt must be at most {SESSION_EXECUTOR_PROMPT_MAX_CHARS} characters"
+        )));
+    }
+    reject_raw_secrets(&Value::String(cfg.prompt.clone()), "executor.config.prompt")?;
+    if let Some(work_ref) = &cfg.work_ref {
+        validate_worker_work_ref(work_ref).map_err(|e| TimerValidationError::invalid(e.message))?;
+    }
+    Ok(cfg)
 }
 
 /// Validates an execution authorization lease (#3809).
@@ -1932,6 +2192,9 @@ pub fn validate_timer_run_record(record: &TimerRunRecord) -> Result<(), TimerVal
         ("run.event_cursor", &record.event_cursor),
         ("run.business_outcome", &record.business_outcome),
         ("run.attention_reason", &record.attention_reason),
+        ("run.worker_id", &record.worker_id),
+        ("run.runtime_instance_id", &record.runtime_instance_id),
+        ("run.work_ref", &record.work_ref),
     ] {
         if let Some(text) = val {
             if text.chars().count() > TIMER_SUMMARY_MAX_CHARS {

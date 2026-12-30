@@ -302,6 +302,10 @@ fn run_record_and_lease_validation_enforce_honesty_and_secret_bounds() {
         cleanup_status: None,
         keep_session: None,
         attention_reason: None,
+        worker_id: None,
+        worker_revision: None,
+        runtime_instance_id: None,
+        work_ref: None,
     };
     assert!(validate_timer_run_record(&valid_run).is_ok());
     assert!(validate_timer_run_record(&TimerRunRecord {
@@ -411,4 +415,112 @@ fn session_executor_v1_config_and_provider_capability_matrix() {
         ..existing_missing_inst
     };
     assert!(validate_session_executor_config(&existing_ok, "project", "proj-alpha").is_ok());
+}
+
+#[test]
+fn worker_execution_and_session_submit_execution_strict_contracts() {
+    use super::v1::{
+        validate_executor_binding, validate_session_submit_execution_config,
+        validate_worker_execution_config, TimerExecutorBinding, WorkerVersionMode,
+        SESSION_SUBMIT_EXECUTOR_TYPE, SESSION_SUBMIT_EXECUTOR_VERSION, WORKER_EXECUTOR_TYPE,
+        WORKER_EXECUTOR_VERSION,
+    };
+
+    // Valid follow_latest worker_execution
+    let ok_follow = json!({
+        "worker_id": "worker-daily-audit",
+        "version_mode": "follow_latest",
+        "extra_prompt": "Focus on regressions."
+    });
+    let parsed = validate_worker_execution_config(&ok_follow).unwrap();
+    assert_eq!(parsed.version_mode, WorkerVersionMode::FollowLatest);
+    assert!(validate_executor_binding(&TimerExecutorBinding {
+        executor_type: WORKER_EXECUTOR_TYPE.into(),
+        executor_version: WORKER_EXECUTOR_VERSION,
+        config_revision: 1,
+        config: ok_follow,
+    })
+    .is_ok());
+
+    // Valid pinned worker_execution with work_ref and cleanup override
+    let ok_pinned = json!({
+        "worker_id": "worker-daily-audit",
+        "version_mode": "pinned",
+        "pinned_revision": 3,
+        "work_ref": { "kind": "github_issue", "ref_key": "BestNathan/nession#5771" },
+        "cleanup_policy_override": "retain_always"
+    });
+    assert!(validate_worker_execution_config(&ok_pinned).is_ok());
+
+    // Pinned without revision rejected
+    assert!(validate_worker_execution_config(&json!({
+        "worker_id": "worker-daily-audit",
+        "version_mode": "pinned"
+    }))
+    .is_err());
+
+    // Follow latest with pinned_revision rejected
+    assert!(validate_worker_execution_config(&json!({
+        "worker_id": "worker-daily-audit",
+        "version_mode": "follow_latest",
+        "pinned_revision": 2
+    }))
+    .is_err());
+
+    // Forbidden duplicate ENV fields rejected on worker_execution
+    for bad in [
+        json!({ "worker_id": "worker-a", "model": "opus-4" }),
+        json!({ "worker_id": "worker-a", "account_ref": "team" }),
+        json!({ "worker_id": "worker-a", "unknown_field": true }),
+        json!({ "worker_id": "bad-prefix" }),
+        json!({ "worker_id": "worker-a", "extra_prompt": "key sk-secret123" }),
+    ] {
+        assert!(
+            validate_worker_execution_config(&bad).is_err(),
+            "expected worker_execution rejection for {bad}"
+        );
+    }
+
+    // Valid session_submit_execution
+    let ok_submit = json!({
+        "target_session": "review",
+        "target_instance_id": "inst-42",
+        "provider_id": "codex",
+        "expected_conversation_id": "conv-9",
+        "prompt": "Summarize open blockers.",
+        "work_ref": { "kind": "native", "ref_key": "work-abc" }
+    });
+    assert!(validate_session_submit_execution_config(&ok_submit).is_ok());
+    assert!(validate_executor_binding(&TimerExecutorBinding {
+        executor_type: SESSION_SUBMIT_EXECUTOR_TYPE.into(),
+        executor_version: SESSION_SUBMIT_EXECUTOR_VERSION,
+        config_revision: 1,
+        config: ok_submit,
+    })
+    .is_ok());
+
+    // Forbidden fields and invalid combos rejected on session_submit_execution
+    for bad in [
+        json!({ "target_session": "s", "target_instance_id": "i", "prompt": "hi", "model": "o4-mini" }),
+        json!({ "target_session": "s", "target_instance_id": "i", "prompt": "hi", "account_ref": "acc" }),
+        json!({ "target_session": "s", "target_instance_id": "i", "prompt": "hi", "cleanup_policy": "reclaim_on_success" }),
+        json!({ "target_session": "s", "target_instance_id": "i", "prompt": "   " }),
+        json!({ "target_session": "", "target_instance_id": "i", "prompt": "hi" }),
+        json!({ "target_session": "s", "target_instance_id": "", "prompt": "hi" }),
+        json!({ "target_session": "s", "target_instance_id": "i", "prompt": "tok ghp_123456" }),
+    ] {
+        assert!(
+            validate_session_submit_execution_config(&bad).is_err(),
+            "expected session_submit_execution rejection for {bad}"
+        );
+    }
+
+    // Future custom executor types remain extensible!
+    assert!(validate_executor_binding(&TimerExecutorBinding {
+        executor_type: "command_execution".into(),
+        executor_version: 1,
+        config_revision: 1,
+        config: json!({ "profile": "safe" }),
+    })
+    .is_ok());
 }

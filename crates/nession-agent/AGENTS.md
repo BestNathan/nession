@@ -129,20 +129,26 @@ The deterministic enforcement owner is `scripts/check-tmux-socket.sh`:
 
 Historical tmux specs/plans under `docs/superpowers/` are provenance, not a competing current runtime contract.
 
-## Timer Session Executor (#5675)
+## Timer Multi-Execution & Lifecycle (#5675, #5771)
 
-- P0 registers exactly one versioned `session` v1 Executor inside `#3809`'s
-  single canonical `ExecutorRegistry` (`src/timer/session_executor.rs`). Never
-  add a second registry, scheduler, or event bus.
-- Execution delegates to canonical `SessionManager` and `CodingAgentEndpoint`;
-  completion consumes `#5581` events (with expired-cursor snapshot fallback) and
-  is never inferred from quiet terminal output.
-- Borrowed (`existing_session`) Sessions are never auto-reclaimed. Run-owned
-  (`new_session`) reclaim requires confirmed completion, durable `result_ref`,
-  matching `@nession_instance_id`, persisted history, no open attention, no
-  human takeover, no active dependent work, and `keep_session == false`.
-  `agent.timer.keep-session` persists the detach fence durably before
-  notifying the Executor.
+- All built-in Executors register inside `#3809`'s single canonical
+  `ExecutorRegistry`: `worker_execution` v1 (`src/timer/executors_v2.rs`),
+  `session_submit_execution` v1 (`src/timer/executors_v2.rs`), and legacy
+  `session` v1 (`src/timer/session_executor.rs`). Never add a second registry,
+  scheduler, or event bus.
+- Execution delegates to canonical `SessionManager` (real `working_dir`, `#170`
+  `env_snapshots`, Sandbox barrier, provenance options) and
+  `CodingAgentEndpoint` (real `runtime_instance_id`, never tmux
+  `instance_id`); completion consumes `#5581` events from `SessionEventOutbox`'s
+  bounded local ring (with honest snapshot fallback) and is never inferred from
+  quiet terminal output.
+- Borrowed (`session_submit_execution` / `existing_session`) Sessions are never
+  auto-reclaimed. Run-owned (`worker_execution` / `new_session`) reclaim
+  requires all 9 safety conditions and `keep_session == false` (re-read
+  atomically right before `finalize`).
+- Background lifecycle tick runs `fire_internal_due` → `drain_trigger_queue`
+  (cleaning up consumed `Once` plists) → `tick_lifecycle` (`enforce_timeouts`,
+  `observe_active_runs`, `dequeue_scheduled_runs`).
 
 ## Runtime / concurrency
 

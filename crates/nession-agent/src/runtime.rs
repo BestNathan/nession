@@ -674,14 +674,32 @@ pub async fn run(
             Arc::clone(&tmux_for_client),
             Arc::clone(&coding_agent),
             Arc::clone(&shared_event_outbox),
-        ),
+        )
+        .with_session_metadata(Arc::clone(&session_metadata))
+        .with_terminal_cols(config.terminal_cols),
     );
     let mut executor_builder = crate::timer::executor::ExecutorRegistryBuilder::new();
     executor_builder
         .register(Arc::new(
+            crate::timer::executors_v2::WorkerExecutionHandler::new(Arc::clone(
+                &session_executor_adapter,
+            )
+                as Arc<dyn crate::timer::session_executor::SessionRuntimeAdapter>),
+        ))
+        .context("register worker_execution v1 Timer Executor")?;
+    executor_builder
+        .register(Arc::new(
+            crate::timer::executors_v2::SessionSubmitExecutionHandler::new(Arc::clone(
+                &session_executor_adapter,
+            )
+                as Arc<dyn crate::timer::session_executor::SessionRuntimeAdapter>),
+        ))
+        .context("register session_submit_execution v1 Timer Executor")?;
+    executor_builder
+        .register(Arc::new(
             crate::timer::session_executor::SessionExecutor::new(session_executor_adapter),
         ))
-        .context("register P0 session v1 Timer Executor")?;
+        .context("register legacy session v1 Timer Executor")?;
     let shared_executors = Arc::new(executor_builder.build());
     let (shared_timer_store, shared_timer_run_manager) =
         match nession_common::paths::ensure_runtime_dir() {
@@ -745,13 +763,20 @@ pub async fn run(
             }
         };
     {
+        let drain_store = Arc::clone(&shared_timer_store);
         let drain_mgr = Arc::clone(&shared_timer_run_manager);
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(std::time::Duration::from_secs(2));
             loop {
                 ticker.tick().await;
                 let now_ms = chrono::Utc::now().timestamp_millis();
+                // 1. Fire internal fallback triggers when active (#5771 SC-07).
+                let _ = drain_store.scheduler().fire_internal_due(now_ms);
+                // 2. Drain durable trigger queue (and clean up consumed Once plists).
                 let _ = drain_mgr.drain_trigger_queue(now_ms).await;
+                // 3. Enforce full-lifecycle timeouts, observe active #5581 runs,
+                //    and FIFO-dequeue Queue runs (#5771 SC-05, SC-06, SC-07).
+                drain_mgr.tick_lifecycle(now_ms).await;
             }
         });
     }
