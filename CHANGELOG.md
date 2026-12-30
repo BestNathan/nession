@@ -2207,3 +2207,10 @@
 - Categories: architecture, erofs, images, server, storage, security, agent, workspace, sandbox, registry
 - Reason: Record #5789 (PR #5795, main 82ea3492b436fd8d65dde130e1a9ae17eefd64ca): native Linux host EROFS FUSE readiness truth reporting via single nession_erofs::mount::probe_detailed() owner, optional mount_runtime_ready/reason/missing fields on AgentImageMountsResponse/nession_agent_mounts/CLI, strictly read-only nession agent doctor host/FUSE/cache diagnostics, and owner decision 1=B (no third-party erofsfuse bundling; remediation via deploy/build-erofs-utils.sh)
 - Source: https://github.com/BestNathan/nession/issues/5789
+
+## 2026-12-30T10:51:44Z | update | Global EROFS Image Manager
+- Path: topics/engineering/global-erofs-image-manager.md
+- Topic: engineering
+- Categories: architecture, erofs, images, server, storage, security, agent, workspace, sandbox, registry
+- Reason: Record #5791 (PR #5803, main 66d584289b5f2b4402ab3a29e1cc9589081bc5b1): unify Web, CLI, and MCP image catalog queries onto canonical server.image.library.list/get (with manifest_digest/layer_digest/repository:tag lookup), enrich nession_server_image_pull summary with local_repository/local_tag/layer_digest, mark server.image.list/get legacy/superseded in codegen/TS/docs while keeping legacy handlers, and record owner decision 3=B
+- Source: https://github.com/BestNathan/nession/issues/5791
