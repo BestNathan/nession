@@ -2066,4 +2066,48 @@ test.describe('Terminal file references', () => {
     await resetMouseAndAlt();
     await expect(page.getByTestId('terminal-surface')).toBeVisible();
   });
+
+  // #5793 SC-02/SC-05: Web hover over a soft- or TUI hard-wrapped URL renders
+  // immediate multi-row pointer-events-none highlight segments, resolves the
+  // full stitched URL (not a truncated prefix), and clears cleanly on Escape.
+  test('Web: wrapped URL hover highlights all physical rows and resolves complete URL (#5793)', async ({ page }) => {
+    test.skip(!process.env.CI, 'real stack available in CI only');
+    const runtime = { server_port: E2E_SERVER_PORT, home: E2E_RUN_DIR };
+    seedTerminalFiles(runtime.home);
+    await openFileLinkShell(page, expect, runtime, 'e2e-5793-wrap');
+
+    const part1 = 'https://docs.example.org/architecture/terminal-reference/';
+    const part2 = 'wrap-stitching/details-section-5793';
+    const fullUrl = part1 + part2;
+    await runFileLinkCommand(
+      page,
+      expect,
+      `printf '│ ${part1} │\\n│ ${part2.padEnd(part1.length, ' ')} │\\n'`,
+    );
+
+    // Resting surface has zero highlight overlay chrome.
+    await expect(page.getByTestId('terminal-reference-highlight-overlay')).toHaveCount(0);
+
+    const point = await fileReferencePoint(page, part1);
+    await page.mouse.move(point.x + 2, point.y);
+
+    // Highlight overlay appears immediately (ahead of the 300ms Picker) across both rows.
+    const overlay = page.getByTestId('terminal-reference-highlight-overlay');
+    await expect(overlay).toBeVisible({ timeout: 2_000 });
+    await expect(overlay).toHaveCSS('pointer-events', 'none');
+    const segments = page.getByTestId('terminal-reference-highlight-segment');
+    await expect(segments).toHaveCount(2);
+
+    // Hover Picker resolves the complete stitched URL, not the truncated first row.
+    const popover = page.getByTestId('terminal-reference-popover');
+    await expect(popover).toBeVisible({ timeout: 10_000 });
+    await popover.getByTestId('terminal-reference-option-url').click();
+    await expect(popover.getByTestId('reference-view-url')).toContainText(fullUrl);
+    await expect(segments).toHaveCount(2);
+
+    // Escape closes Picker and clears highlight overlay.
+    await page.keyboard.press('Escape');
+    await expect(popover).toHaveCount(0);
+    await expect(page.getByTestId('terminal-reference-highlight-overlay')).toHaveCount(0);
+  });
 });

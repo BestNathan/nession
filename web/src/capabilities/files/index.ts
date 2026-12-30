@@ -59,5 +59,6 @@ export {
 } from './model/terminalFileReference';
 export {
   filesReferenceContribution,
+  clearFilesVerificationCache,
   type FilesResolvedData,
 } from './referenceContribution';

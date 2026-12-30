@@ -130,18 +130,26 @@ describe('ReferencePresentationController lifecycle', () => {
       events.push(`${controller.snapshot.surface}:${controller.snapshot.phase}`);
     });
 
-    // Cancel hover before delay expires.
+    // Hover highlight reveals immediately (0ms) ahead of the 300ms Picker delay.
     controller.scheduleHoverOpen(hit);
+    expect(controller.snapshot.phase).toBeNull();
+    expect(controller.snapshot.highlightRects).toEqual([hit.anchorRect]);
+    expect(controller.snapshot.hoveredReferenceId).toBe(hit.reference.id);
+
     vi.advanceTimersByTime(150);
     controller.cancelHoverEnter();
+    controller.clearHoverHighlight();
     vi.advanceTimersByTime(300);
     expect(controller.snapshot.phase).toBeNull();
+    expect(controller.snapshot.highlightRects).toEqual([]);
 
-    // Hover opens Picker after delay.
+    // Hover opens Picker after delay and retains highlight.
     controller.scheduleHoverOpen(hit);
+    expect(controller.snapshot.highlightRects).toEqual([hit.anchorRect]);
     vi.advanceTimersByTime(300);
     expect(controller.snapshot.surface).toBe('hover');
     expect(controller.snapshot.phase).toBe('picker');
+    expect(controller.snapshot.highlightRects).toEqual([hit.anchorRect]);
 
     // Re-scheduling on the same hit does not reset.
     controller.scheduleHoverOpen(hit);
@@ -172,11 +180,13 @@ describe('ReferencePresentationController lifecycle', () => {
     vi.advanceTimersByTime(500);
     expect(controller.snapshot.phase).toBe('view');
 
-    // Back returns view -> picker -> dismiss on hover.
+    // Back returns view -> picker -> dismiss on hover (and clears highlight).
     controller.back();
     expect(controller.snapshot.phase).toBe('picker');
+    expect(controller.snapshot.highlightRects).toEqual([hit.anchorRect]);
     controller.back();
     expect(controller.snapshot.phase).toBeNull();
+    expect(controller.snapshot.highlightRects).toEqual([]);
     // Dismissing while already closed is a no-op.
     controller.dismiss();
     expect(events.length).toBeGreaterThan(0);

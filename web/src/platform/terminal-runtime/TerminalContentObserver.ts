@@ -1,5 +1,6 @@
 import type {
   ObservedLogicalLine,
+  TerminalClientRect,
   TerminalContentChange,
   TerminalContentChangeKind,
   TerminalDisposable,
@@ -153,6 +154,52 @@ export class TerminalContentObserver {
     }
     const { start, end } = this.visibleRange();
     return this.collectRange(start, end, true);
+  }
+
+  readLogicalWindow(centerBufferLine: number, radius = 3): readonly ObservedLogicalLine[] {
+    if (!this.emulator || !this.emulator.readLogicalLineAt) {
+      return [];
+    }
+    const buf = this.emulator.readBuffer();
+    const start = Math.max(1, centerBufferLine - radius);
+    const end = Math.min(buf.length, centerBufferLine + radius);
+    const vis = this.visibleRange();
+    const result: ObservedLogicalLine[] = [];
+    const seenStarts = new Set<number>();
+    for (let row = start; row <= end; row += 1) {
+      const visible = row >= vis.start && row <= vis.end;
+      const observed = this.readAndRegister(row, visible);
+      if (observed && !seenStarts.has(observed.startBufferLine)) {
+        seenStarts.add(observed.startBufferLine);
+        result.push(observed);
+      }
+    }
+    return result;
+  }
+
+  spanClientRects(span: {
+    buffer: 'normal' | 'alternate';
+    generation: number;
+    startBufferLine: number;
+    start: number;
+    end: number;
+    segments?: readonly { startBufferLine: number; start: number; end: number }[];
+  }): readonly TerminalClientRect[] {
+    if (
+      !this.emulator?.spanClientRects ||
+      span.buffer !== this.currentBuffer ||
+      span.generation !== this.currentGeneration
+    ) {
+      return [];
+    }
+    if (span.segments && span.segments.length > 0) {
+      const rects: TerminalClientRect[] = [];
+      for (const seg of span.segments) {
+        rects.push(...this.emulator.spanClientRects(seg.startBufferLine, seg.start, seg.end));
+      }
+      return rects;
+    }
+    return this.emulator.spanClientRects(span.startBufferLine, span.start, span.end);
   }
 
   hitTestPoint(clientX: number, clientY: number): TerminalPointHit | null {
@@ -441,6 +488,7 @@ export class TerminalContentObserver {
       text: capped.text,
       osc8Spans: capped.osc8Spans,
       visible,
+      ...(this.emulator?.cols ? { cols: this.emulator.cols } : {}),
     };
   }
 

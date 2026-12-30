@@ -103,6 +103,7 @@ export interface ObservedLogicalLine {
   readonly text: string;
   readonly osc8Spans: readonly TerminalOsc8Span[];
   readonly visible: boolean;
+  readonly cols?: number;
 }
 
 /** Passive hit-test answer for a viewport client coordinate (#4877). */
@@ -205,6 +206,11 @@ export interface TerminalEmulator {
   } | null;
   bufferGeneration?(): number;
   hitTestPoint?(clientX: number, clientY: number): TerminalPointHit | null;
+  spanClientRects?(
+    startBufferLine: number,
+    startOffset: number,
+    endOffset: number,
+  ): readonly TerminalClientRect[];
   scrollToBufferLine?(bufferLineNumber: number): void;
 
   /**

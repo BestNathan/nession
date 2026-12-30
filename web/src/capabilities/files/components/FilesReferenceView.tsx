@@ -11,6 +11,8 @@ export interface FilesMatchData {
   readonly column?: number;
   readonly isAbsolute: boolean;
   readonly isHomePath: boolean;
+  readonly diffPrefix?: 'a' | 'b';
+  readonly resolvedPath?: string;
 }
 
 export interface FilesResolvedData {

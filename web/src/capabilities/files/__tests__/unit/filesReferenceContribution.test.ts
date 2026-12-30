@@ -1,11 +1,18 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  clearFilesVerificationCache,
   filesReferenceContribution,
   resolveTerminalFileReference,
   type FileEntry,
   type FileOps,
 } from '../../index';
-import type { ReferenceContext, ReferenceMatch } from '@/product/terminal/reference';
+import type { ObservedLogicalLine } from '@/platform/terminal-runtime/emulator';
+import {
+  TerminalReferenceEngine,
+  TerminalReferenceRegistry,
+  type ReferenceContext,
+  type ReferenceMatch,
+} from '@/product/terminal/reference';
 
 function makeFileOps(overrides: Partial<FileOps> = {}): FileOps {
   return {
@@ -55,6 +62,10 @@ function entry(path: string, isDir = false): FileEntry {
 
 describe('filesReferenceContribution', () => {
   const view = filesReferenceContribution.views[0]!;
+
+  beforeEach(() => {
+    clearFilesVerificationCache();
+  });
 
   it('participates only when fileOps service is present', () => {
     expect(filesReferenceContribution.participates?.(makeContext())).toBe(false);
@@ -188,6 +199,122 @@ describe('filesReferenceContribution', () => {
     expect(res).toEqual({
       ok: true,
       target: { path: 'src/deep/target.py', name: 'target.py', size: 12, line: 7, column: 3 },
+    });
+  });
+
+  it('SC-04: gates ambiguous and unverified relative paths via verify() with parent-dir caching and zero replay calls', async () => {
+    const listDir = vi.fn(async (dir: string) => {
+      if (dir === 'src') {
+        return { entries: [entry('src/real.ts'), entry('src/other.ts')] };
+      }
+      return { entries: [] };
+    });
+    const getCwd = vi.fn(async () => ({ path: '' }));
+    const fileOps = makeFileOps({ listDir, getCwd });
+
+    const registry = new TerminalReferenceRegistry();
+    registry.register(filesReferenceContribution);
+    const engine = new TerminalReferenceEngine({
+      scope: {
+        sessionId: 'sess-verify',
+        instanceId: 'inst-1',
+        agentId: 'agent-1',
+        sourceId: 'src-verify',
+        contextRevision: 1,
+      },
+      registry,
+      services: { fileOps },
+    });
+
+    const line: ObservedLogicalLine = {
+      buffer: 'normal',
+      generation: 1,
+      logicalLineId: 'L1',
+      revision: 1,
+      startBufferLine: 1,
+      endBufferLine: 1,
+      text: 'Check src/real.ts src/other.ts src/missing.ts fake.ts',
+      osc8Spans: [],
+      visible: true,
+    };
+
+    // Replay must issue zero network/service calls.
+    engine.scanLines([line], 'replay', 'visible');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(listDir).not.toHaveBeenCalled();
+    expect(engine.store.size).toBe(0);
+
+    // Live scan schedules verification; nothing enters store until confirmed.
+    engine.scanLines([line], 'live', 'visible');
+    expect(engine.store.size).toBe(0);
+
+    await vi.waitFor(() => expect(engine.store.size).toBe(2));
+    const labels = engine.store.listAll().map((r) => r.target.label).sort();
+    expect(labels).toEqual(['src/other.ts', 'src/real.ts']);
+    // All 3 files under src/ share ONE cached listDir('src') call!
+    expect(listDir.mock.calls.filter((args) => args[0] === 'src')).toHaveLength(1);
+    engine.dispose();
+  });
+
+  it('SC-04: resolves git diff a/ b/ fallback and home-relative ~/ paths on workspace-rooted fileOps', async () => {
+    const fileOps = makeFileOps({
+      getCwd: vi.fn(async () => ({ path: '/Users/alice/repo/sub' })),
+      listDir: vi.fn(async (dir: string) => {
+        if (dir === '/Users/alice/repo') {
+          return { entries: [entry('/Users/alice/repo/app.ts')] };
+        }
+        if (dir === '/Users/alice/.claude') {
+          return { entries: [entry('/Users/alice/.claude/settings.json')] };
+        }
+        if (dir === '/Users/alice/repo/sub/src') {
+          return { entries: [entry('/Users/alice/repo/sub/src/diff.ts')] };
+        }
+        return { entries: [] };
+      }),
+    });
+
+    const diffRes = await resolveTerminalFileReference(fileOps, 'sess-1', {
+      path: 'a/src/diff.ts',
+      diffPrefix: 'a',
+    });
+    expect(diffRes).toMatchObject({ ok: true, target: { path: '/Users/alice/repo/sub/src/diff.ts' } });
+
+    const wsFallback = await resolveTerminalFileReference(fileOps, 'sess-1', {
+      path: 'app.ts',
+      workspaceRoot: '/Users/alice/repo',
+    });
+    expect(wsFallback).toMatchObject({ ok: true, target: { path: '/Users/alice/repo/app.ts' } });
+
+    // #3414: cwd at '/' must NEVER fall back to workspaceRoot!
+    const rootOps = makeFileOps({
+      getCwd: vi.fn(async () => ({ path: '/' })),
+      listDir: vi.fn(async (dir: string) => {
+        if (dir === '/Users/alice/repo') {
+          return { entries: [entry('/Users/alice/repo/app.ts')] };
+        }
+        return { entries: [] };
+      }),
+    });
+    const rootRes = await resolveTerminalFileReference(rootOps, 'sess-1', {
+      path: 'app.ts',
+      workspaceRoot: '/Users/alice/repo',
+    });
+    expect(rootRes).toMatchObject({ ok: false, reason: expect.stringContaining('/app.ts') });
+
+    // ~/ resolves against inferred POSIX home root when source is workspace-rooted.
+    const homeRes = await filesReferenceContribution.views[0]!.resolve!(
+      makeMatch({
+        rawPath: '~/.claude/settings.json',
+        normalizedPath: '~/.claude/settings.json',
+        isAbsolute: false,
+        isHomePath: true,
+      }),
+      makeContext(fileOps),
+      new AbortController().signal,
+    );
+    expect(homeRes).toMatchObject({
+      status: 'ready',
+      resolvedPath: '/Users/alice/.claude/settings.json',
     });
   });
 });

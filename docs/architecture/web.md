@@ -219,34 +219,52 @@ a Product Model concept, so the move is not free and is not made here.
 Claude Code's own contribution — its presence state and its Workspace view —
 does live with the capability, at `capabilities/claude-code/contribution.tsx`.
 
-### Terminal Reference discovery (#4877)
+### Terminal Reference discovery (#4877, #5793)
 
 - **`platform/terminal-runtime/`**: React-free, business-neutral
   `TerminalContentObserver` (100ms batching, 4ms cooperative slice budget,
   16KiB logical-line cap, visible-first scanning, stable `logicalLineId` and
-  `revision`, buffer-generation invalidation), passive `hitTestPoint` in
-  `XtermMetrics.ts`/`XtermEmulator.ts`, and passive OSC 8 parser observation
-  with xterm's default `linkHandler.activate` disabled.
-- **`product/terminal/reference/`**: `CommonRecognizers`,
-  `TerminalReferenceRegistry` (namespaced view IDs, zero core Claude/Git
-  special cases), `VerificationScheduler` (dedup, concurrency <= 2, TTLs,
-  cancellation, replay-cache-only guard), `SessionReferenceStore` (scoped,
-  bounded 200/30min, cached Capsule snapshot), `TerminalReferenceEngine`
-  (fault-isolated), `ReferencePresentationController`, built-in `url`
-  contribution (`http`/`https` allowlist), deterministic `#4899` issue fixture
-  factory (no live GitHub provider), and shared host UI (`ReferencePicker`,
-  `ReferenceViewHost`, `ReferenceErrorBoundary`,
-  `TerminalReferenceHoverPopover`, `TerminalReferencesPeek`).
+  `revision`, buffer-generation invalidation, bounded `readLogicalWindow`, and
+  `spanClientRects` projection), passive `hitTestPoint` and per-row
+  `spanClientRects` in `XtermMetrics.ts`/`XtermEmulator.ts` (skipping empty
+  wide-char wrap padding cells without synthetic spaces), and passive OSC 8
+  parser observation accepting both `http(s)://` and `file://` with overlap
+  replacement, text-overwrite eviction, and resize/clear/CSI `2J`/`3J`
+  invalidation while keeping xterm's default `linkHandler.activate` disabled.
+- **`product/terminal/reference/`**: canonical React-free, DOM-free,
+  linear-time `parser/` subsystem (`osc8Detector`, `linkify-it` strict
+  `uriDetector` + plain `file:///` decoder, `linkSuffixParser`, boundary-aware
+  `localPathDetector`, bounded TUI hard-wrap `wrapStitcher` with per-row
+  `ContentSpanSegment[]`, and tier-first `arbitrateCandidates`).
+  `product/terminal/workspaceFileLinks.ts` delegates to `parser/` so no
+  duplicate file-path regex remains. `TerminalReferenceRegistry` (namespaced
+  view IDs, zero core Claude/Git special cases), `VerificationScheduler`
+  (dedup, concurrency <= 2, TTLs, cancellation, replay-cache-only guard),
+  `SessionReferenceStore` (scoped, bounded 200/30min, revision eviction on
+  line overwrites, cached Capsule snapshot, no-op emit suppression),
+  `TerminalReferenceEngine` (fault-isolated, cached `hitTest`),
+  `ReferencePresentationController` (0ms hover highlight + 300ms Picker),
+  built-in `url` contribution (`http`/`https` allowlist), deterministic `#4899`
+  issue fixture factory (no live GitHub provider), and shared host UI
+  (`TerminalReferenceHighlightOverlay`, `ReferencePicker`, `ReferenceViewHost`,
+  `ReferenceErrorBoundary`, `TerminalReferenceHoverPopover`,
+  `TerminalReferencesPeek`).
 - **`capabilities/{files,claude-code}/`**: peer contributions exported via
-  capability `index.ts`. `capabilities/files/model/terminalFileReference.ts`
-  is the canonical owner of `#3187`/`#3414` exact source/CWD resolution
+  capability `index.ts`. `filesReferenceContribution` gates ambiguous bare
+  filenames and unverified relative paths through `VerificationScheduler` with
+  a bounded per-scope parent-directory `listDir` cache (zero network calls on
+  replay). `capabilities/files/model/terminalFileReference.ts` is the canonical
+  owner of `#3187`/`#3414`/`#5793` source/CWD resolution, `git diff` `a/`/`b/`
+  fallback, `~/` home-root resolution, and bounded workspace-root fallback
   (re-exported by `app/workspace/terminalFileReference.ts`). Claude Code
   exposes configuration scope/section previews (env **key names only**) and
   deep-links into `Configuration` + file + focused section on both Web and App.
 - **`app/`**: `useTerminalReferenceRuntime` composes one Session-scoped
-  runtime shared by `TerminalViewport` (passive Web hover) and Capsule
-  `+ -> References` Peek (`referencesProjection.tsx`). Direct click/tap link
-  navigation is removed from `TerminalViewport`.
+  runtime (passing Project `workspaceRoot` when bound) shared by
+  `TerminalViewport` (passive Web hover + `pointer-events-none`
+  `TerminalReferenceHighlightOverlay`) and Capsule `+ -> References` Peek
+  (`referencesProjection.tsx`). Direct click/tap link navigation is removed
+  from `TerminalViewport`.
 
 `shared/markdown/` is `shared` — and that is now structural rather than a table
 entry. Its consumers are `capabilities/files` *and* `languageId`, and a `shared`

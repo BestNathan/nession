@@ -1,10 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { ObservedLogicalLine } from '@/platform/terminal-runtime/emulator';
+import type { TerminalContentObserver } from '@/platform/terminal-runtime/TerminalContentObserver';
 import {
   TerminalReferenceEngine,
   TerminalReferenceRegistry,
   urlReferenceContribution,
 } from '../../index';
+import { parseObservedLines } from '../../parser';
 import { filesReferenceContribution, type FileOps } from '@/capabilities/files';
 import { claudeCodeReferenceContribution } from '@/capabilities/claude-code';
 
@@ -107,5 +109,118 @@ describe('Terminal Reference performance & budget measurement (#4877 SC-09)', ()
     expect(metrics.sliceYields).toBeGreaterThanOrEqual(1);
     // Bounded recent store cap respected.
     expect(recentRefs.length).toBeLessThanOrEqual(200);
+  });
+
+  it('SC-07: scans adversarial 16 KiB lines in linear time without backtracking', () => {
+    const adversarial: ObservedLogicalLine[] = [
+      {
+        buffer: 'normal',
+        generation: 1,
+        logicalLineId: 'adv-1',
+        revision: 1,
+        startBufferLine: 1,
+        endBufferLine: 1,
+        text: 'a.'.repeat(8_000),
+        osc8Spans: [],
+        visible: true,
+      },
+      {
+        buffer: 'normal',
+        generation: 1,
+        logicalLineId: 'adv-2',
+        revision: 1,
+        startBufferLine: 2,
+        endBufferLine: 2,
+        text: '('.repeat(4_000) + 'https://example.com/' + 'a'.repeat(8_000),
+        osc8Spans: [],
+        visible: true,
+      },
+      {
+        buffer: 'normal',
+        generation: 1,
+        logicalLineId: 'adv-3',
+        revision: 1,
+        startBufferLine: 3,
+        endBufferLine: 3,
+        text: './'.repeat(8_000),
+        osc8Spans: [],
+        visible: true,
+      },
+      ...Array.from({ length: 4 }, (_, idx) => ({
+        buffer: 'normal' as const,
+        generation: 1,
+        logicalLineId: `adv-tui-${idx}`,
+        revision: 1,
+        startBufferLine: 10 + idx,
+        endBufferLine: 10 + idx,
+        text: `│ https://example.org/${'x'.repeat(3_900)} │`,
+        osc8Spans: [],
+        visible: true,
+      })),
+    ];
+
+    const start = performance.now();
+    const results = parseObservedLines(adversarial);
+    const elapsedMs = performance.now() - start;
+
+    console.info('[SC-07 ADVERSARIAL]', JSON.stringify({ elapsedMs: Number(elapsedMs.toFixed(3)), count: results.length }));
+    expect(elapsedMs).toBeLessThan(500);
+  });
+
+  it('SC-07: repeated pointermove hitTest calls trigger zero redundant rescans or store emits', () => {
+    const registry = new TerminalReferenceRegistry();
+    registry.register(urlReferenceContribution);
+    const engine = new TerminalReferenceEngine({
+      scope: {
+        sessionId: 'hover-perf',
+        instanceId: 'hover-inst',
+        agentId: 'hover-agent',
+        sourceId: 'hover-source',
+        contextRevision: 1,
+      },
+      registry,
+    });
+
+    const line: ObservedLogicalLine = {
+      buffer: 'normal',
+      generation: 1,
+      logicalLineId: 'L1',
+      revision: 1,
+      startBufferLine: 1,
+      endBufferLine: 1,
+      text: 'open https://docs.example.org/reference',
+      osc8Spans: [],
+      visible: true,
+    };
+    const fakeObserver = {
+      subscribe: () => () => {},
+      snapshotVisibleLines: () => [line],
+      readLogicalWindow: () => [line],
+      hitTestPoint: () => ({
+        line,
+        offset: 10,
+        anchorRect: { left: 10, top: 10, right: 18, bottom: 26, width: 8, height: 16 },
+      }),
+      spanClientRects: () => [{ left: 40, top: 10, right: 200, bottom: 26, width: 160, height: 16 }],
+    } as unknown as TerminalContentObserver;
+
+    engine.attachObserver(fakeObserver);
+    const storeEmits = vi.fn();
+    engine.store.subscribe(storeEmits);
+    const scannedBefore = engine.getPerformanceMetrics().linesScanned;
+
+    // First hover upgrades origin from replay -> live and caches it.
+    expect(engine.hitTest(10, 10)).not.toBeNull();
+    const scannedAfterWarmup = engine.getPerformanceMetrics().linesScanned;
+    const emitsAfterWarmup = storeEmits.mock.calls.length;
+
+    // 100 subsequent pointermove hitTests on same (logicalLineId, revision).
+    for (let i = 0; i < 100; i += 1) {
+      expect(engine.hitTest(10 + (i % 5), 10)).not.toBeNull();
+    }
+
+    expect(scannedAfterWarmup).toBeGreaterThanOrEqual(scannedBefore);
+    expect(engine.getPerformanceMetrics().linesScanned).toBe(scannedAfterWarmup);
+    expect(storeEmits).toHaveBeenCalledTimes(emitsAfterWarmup);
   });
 });

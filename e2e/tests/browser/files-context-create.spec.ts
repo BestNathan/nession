@@ -10,7 +10,9 @@ import {
   expectEditorAt as expectFileEditorAt,
   expectFilesSurface as expectFilesAt,
   openAppShell as openFileLinkApp,
+  openShell as openFileLinkShell,
   printReference as printFileReference,
+  referencePoint as fileReferencePoint,
   returnToTerminal as returnFromFiles,
   runLine as runFileLinkCommand,
   seedTerminalFiles,
@@ -488,4 +490,32 @@ test('App: a relative reference from the filesystem root never falls back into t
   await expect(page.locator('.cm-editor')).toHaveCount(0);
   await page.getByTestId('capsule-capability-dismiss').click();
   await expect(page.getByTestId('terminal-surface')).toBeVisible();
+});
+
+// #5793 SC-01/SC-04/SC-05: lexical noise and non-existent bare tokens never
+// publish as confirmed Files references, while real paths (including git diff
+// a/ prefixes) verify, highlight, and resolve accurately.
+test('Web: verification gates false-positive tokens and resolves git-diff paths (#5793)', async ({ page }) => {
+  test.skip(!process.env.CI, 'real stack available in CI only');
+  const runtime = { server_port: E2E_SERVER_PORT, home: E2E_RUN_DIR };
+  seedTerminalFiles(runtime.home);
+  await openFileLinkShell(page, expect, runtime, 'e2e-5793-verify');
+
+  await runFileLinkCommand(page, expect, "printf 'console.log this.store missing_file_5793.ts\\n'");
+  const noisePt = await fileReferencePoint(page, 'console.log');
+  await page.mouse.move(noisePt.x + 2, noisePt.y);
+  await page.waitForTimeout(450);
+  await expect(page.getByTestId('terminal-reference-highlight-overlay')).toHaveCount(0);
+  await expect(page.getByTestId('terminal-reference-popover')).toHaveCount(0);
+
+  await printFileReference(page, expect, 'a/src/deep/target.py');
+  const diffPt = await fileReferencePoint(page, 'a/src/deep/target.py');
+  await page.mouse.move(diffPt.x + 2, diffPt.y);
+  await expect(page.getByTestId('terminal-reference-highlight-overlay')).toBeVisible({ timeout: 10_000 });
+  const popover = page.getByTestId('terminal-reference-popover');
+  await expect(popover).toBeVisible({ timeout: 10_000 });
+  await popover.getByTestId('terminal-reference-option-files').click();
+  await expect(popover.getByTestId('reference-files-open')).toBeEnabled({ timeout: 10_000 });
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('terminal-reference-highlight-overlay')).toHaveCount(0);
 });

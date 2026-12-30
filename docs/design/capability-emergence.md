@@ -205,10 +205,15 @@ discovery-first, capability-contributed model that keeps Terminal calm and
 preserves PTY mouse reporting:
 
 - **Resting surface:** zero persistent badges, chips, or ambient launchers.
-- **Web entry:** passive pointer hover on a discovered span opens the
+- **Web entry:** passive pointer hover on a discovered span immediately
+  (`0ms`) renders a pure visual, `pointer-events-none` range highlight across
+  every physical row covered by the matched span (including multi-line wrapped
+  URLs/paths and location suffixes, #5793), then after `300ms` opens the
   Nession-owned Picker listing **all** eligible matching capabilities (including
-  a single match — never auto-skipping). Direct click, double-click, or drag on
-  terminal text never navigates.
+  a single match — never auto-skipping). The highlight stays visible while the
+  Picker or pinned Reference View is open and clears immediately on unpinned
+  leave, dismiss, Escape, scroll, resize, or buffer invalidation. Direct click,
+  double-click, or drag on terminal text never navigates.
 - **Unified Web & App entry:** existing Context Capsule `+ → References` Peek
   reads the same Session-scoped `SessionReferenceStore`, listing `Visible` then
   bounded `Recent` deduplicated references (`List → Picker → View`). App never
