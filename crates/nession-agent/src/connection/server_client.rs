@@ -6611,11 +6611,25 @@ core_routes!(agent, msg, responses;
                                 Vec::new(),
                             );
                         };
+                        let origin = match crate::erofs_cache::ServerHttpOrigin::from_server_url(
+                            &agent.server_url,
+                        ) {
+                            Ok(origin) => origin,
+                            Err(e) => {
+                                return (
+                                    false,
+                                    Some(format!("{e:#}")),
+                                    Some("failed"),
+                                    None,
+                                    Vec::new(),
+                                );
+                            }
+                        };
                         match crate::erofs_cache::prepare_grant_image(
                             &cache,
                             &payload.grant,
                             payload.intent,
-                            &agent.server_url,
+                            &origin,
                             &agent.auth_token,
                         )
                         .await
@@ -6819,6 +6833,22 @@ core_routes!(agent, msg, responses;
                                 error_kind: Some(SessionImageMountErrorKind::Unavailable),
                             };
                         };
+                        let server_origin =
+                            match crate::erofs_cache::ServerHttpOrigin::from_server_url(
+                                &agent.server_url,
+                            ) {
+                                Ok(origin) => origin,
+                                Err(e) => {
+                                    return SessionImageMountResponse {
+                                        success: false,
+                                        mount: None,
+                                        pending: None,
+                                        operation_id: None,
+                                        error: Some(format!("{e:#}")),
+                                        error_kind: Some(SessionImageMountErrorKind::Failed),
+                                    };
+                                }
+                            };
                         let mut reply = image_mounts
                             .mount_session_binding(crate::session_image_mounts::SessionMountOptions {
                                 session_name: payload.session_name.clone(),
@@ -6836,7 +6866,7 @@ core_routes!(agent, msg, responses;
                                     .unwrap_or(nession_protocol::contracts::session::v1::MountLifecycle::Temporary),
                                 activate_env: payload.activate_env,
                                 created_via: payload.created_via.clone(),
-                                server_url: agent.server_url.clone(),
+                                server_origin: Some(server_origin),
                                 auth_token: agent.auth_token.clone(),
                             })
                             .await;
@@ -7107,6 +7137,22 @@ core_routes!(agent, msg, responses;
                                 error_kind: Some(SessionImageMountErrorKind::Unavailable),
                             };
                         };
+                        let server_origin =
+                            match crate::erofs_cache::ServerHttpOrigin::from_server_url(
+                                &agent.server_url,
+                            ) {
+                                Ok(origin) => origin,
+                                Err(e) => {
+                                    return nession_protocol::contracts::image::v1::AgentImageMountResponse {
+                                        success: false,
+                                        mount: None,
+                                        pending: None,
+                                        operation_id: None,
+                                        error: Some(format!("{e:#}")),
+                                        error_kind: Some(SessionImageMountErrorKind::Failed),
+                                    };
+                                }
+                            };
                         image_mounts
                             .mount_agent_binding(crate::session_image_mounts::AgentMountOptions {
                                 request_id: payload.client_request_id.clone(),
@@ -7121,7 +7167,7 @@ core_routes!(agent, msg, responses;
                                     .lifecycle
                                     .unwrap_or(nession_protocol::contracts::session::v1::MountLifecycle::Durable),
                                 created_via: payload.created_via.clone(),
-                                server_url: agent.server_url.clone(),
+                                server_origin: Some(server_origin),
                                 auth_token: agent.auth_token.clone(),
                             })
                             .await
