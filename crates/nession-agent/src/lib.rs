@@ -27,6 +27,7 @@ pub mod config;
 pub mod connection;
 pub mod env;
 pub mod erofs_cache;
+pub mod erofs_readiness;
 pub mod execution;
 pub mod extension;
 pub mod fs;

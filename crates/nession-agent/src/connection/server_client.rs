@@ -7293,6 +7293,11 @@ core_routes!(agent, msg, responses;
                             completeness: SessionImageObservationCompleteness::Unavailable,
                             bindings: Vec::new(),
                             physical_mounts: Vec::new(),
+                            mount_runtime_ready: Some(false),
+                            mount_runtime_reason: Some(
+                                "Agent Image Mount manager is unavailable".to_string(),
+                            ),
+                            mount_runtime_missing: None,
                             error: Some("Agent Image Mount manager is unavailable".to_string()),
                             error_kind: Some(SessionImageMountErrorKind::Unavailable),
                         },
@@ -7310,6 +7315,9 @@ core_routes!(agent, msg, responses;
                             "completeness": reply.completeness,
                             "bindings": reply.bindings,
                             "physical_mounts": reply.physical_mounts,
+                            "mount_runtime_ready": reply.mount_runtime_ready,
+                            "mount_runtime_reason": reply.mount_runtime_reason,
+                            "mount_runtime_missing": reply.mount_runtime_missing,
                             "error": reply.error,
                             "error_kind": reply.error_kind,
                         }

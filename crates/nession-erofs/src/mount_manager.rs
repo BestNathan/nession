@@ -597,6 +597,21 @@ impl MountManager {
         &self.inner.state_dir
     }
 
+    /// The host helper settings configured for this manager.
+    pub fn settings(&self) -> &MountSettings {
+        &self.inner.settings
+    }
+
+    /// Probe whether this host can currently execute unprivileged EROFS FUSE mounts.
+    pub fn probe_runtime(&self) -> (bool, Option<String>) {
+        mount::probe(&self.inner.settings)
+    }
+
+    /// Structured host EROFS FUSE readiness probe using the canonical `mount` owner.
+    pub fn probe_runtime_detailed(&self) -> mount::MountProbeReport {
+        mount::probe_detailed(&self.inner.settings)
+    }
+
     /// How many durable consumers this manager adopted since it opened.
     pub fn adopted_consumers(&self) -> u64 {
         self.inner.adoptions.load(Ordering::Relaxed)
