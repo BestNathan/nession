@@ -309,8 +309,8 @@ for mode_args in "--route unit" ""; do
   fi
 done
 
-# #5762 M3: direct scripts/check-coverage.sh defaults CARGO_INCREMENTAL=0,
-# honors explicit caller override=1, and preserves CI RUSTC_WRAPPER="".
+# #5838 SC-04: direct scripts/check-coverage.sh defaults CARGO_INCREMENTAL=0 only
+# when CI=true, honors explicit caller overrides, and preserves CI RUSTC_WRAPPER="".
 COV_DIRECT_DIR="$TMP_DIR/rust-incremental/direct-cov/scripts"
 mkdir -p "$COV_DIRECT_DIR"
 cp "$GATES_DIR/../scripts/check-coverage.sh" "$COV_DIRECT_DIR/check-coverage.sh"
@@ -331,9 +331,11 @@ echo '{"data":[{"files":[]}]}'
 exit 0
 EOF_CARGO_COV
 chmod +x "$RUST_INC_BIN/cargo"
-check_inc_case "check-coverage direct default" '0' '<unset>' env -u CARGO_INCREMENTAL -u RUSTC_WRAPPER bash "$COV_DIRECT_DIR/check-coverage.sh" nession-common
-check_inc_case "check-coverage direct override=1" '1' '<unset>' env -u RUSTC_WRAPPER CARGO_INCREMENTAL=1 bash "$COV_DIRECT_DIR/check-coverage.sh" nession-common
-check_inc_case "check-coverage direct ci empty wrapper" '0' '' env -u CARGO_INCREMENTAL CI=true RUSTC_WRAPPER= bash "$COV_DIRECT_DIR/check-coverage.sh" nession-common
+check_inc_case "check-coverage direct local unset" '<unset>' '<unset>' env -u CI -u CARGO_INCREMENTAL -u RUSTC_WRAPPER bash "$COV_DIRECT_DIR/check-coverage.sh" nession-common
+check_inc_case "check-coverage direct local override=1" '1' '<unset>' env -u CI -u RUSTC_WRAPPER CARGO_INCREMENTAL=1 bash "$COV_DIRECT_DIR/check-coverage.sh" nession-common
+check_inc_case "check-coverage direct local override=0" '0' '<unset>' env -u CI -u RUSTC_WRAPPER CARGO_INCREMENTAL=0 bash "$COV_DIRECT_DIR/check-coverage.sh" nession-common
+check_inc_case "check-coverage direct ci default" '0' '' env -u CARGO_INCREMENTAL CI=true RUSTC_WRAPPER= bash "$COV_DIRECT_DIR/check-coverage.sh" nession-common
+check_inc_case "check-coverage direct ci override=1" '1' '<unset>' env -u RUSTC_WRAPPER CI=true CARGO_INCREMENTAL=1 bash "$COV_DIRECT_DIR/check-coverage.sh" nession-common
 
 # #5836 SC-01/SC-05: scoped Gate adapters invoke scope.mjs once via --format=tsv,
 # web-eslint caches full runs under node_modules/.cache/eslint/, and local
