@@ -2465,7 +2465,7 @@ async fn compatibility_alias_deprecation_metadata_and_retirement_tombstones_dual
         .as_str()
         .expect("description")
         .starts_with(
-            "[DEPRECATED since 1.6.0; use `nession_session_create`; scheduled removal in 1.8.0]"
+            "[DEPRECATED since 1.6.0; use `nession_session_create`; scheduled removal in 1.10.0]"
         ));
     assert_eq!(
         deprecated_tool["_meta"]["nession/deprecation"]["deprecated"],
@@ -2481,7 +2481,7 @@ async fn compatibility_alias_deprecation_metadata_and_retirement_tombstones_dual
     );
     assert_eq!(
         deprecated_tool["_meta"]["nession/deprecation"]["removal_version"],
-        json!("1.8.0")
+        json!("1.10.0")
     );
     assert!(deprecated_tool["outputSchema"]["properties"]
         .get("hints")
@@ -2525,7 +2525,7 @@ async fn compatibility_alias_deprecation_metadata_and_retirement_tombstones_dual
     assert_eq!(ok_hints[0]["code"], json!("tool_deprecated"));
     assert_eq!(ok_hints[0]["replacement"], json!("nession_session_create"));
     assert_eq!(ok_hints[0]["since"], json!("1.6.0"));
-    assert_eq!(ok_hints[0]["removal_version"], json!("1.8.0"));
+    assert_eq!(ok_hints[0]["removal_version"], json!("1.10.0"));
     let content_blocks = alias_ok_json["result"]["content"]
         .as_array()
         .expect("content blocks");

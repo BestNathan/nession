@@ -40,6 +40,11 @@ const READINESS_META: Record<
     variant: 'secondary',
     detail: 'Enable "Allow AI to use this browser remotely" in the local Chrome extension popup to permit background tabs.',
   },
+  upgrade_required: {
+    label: 'Upgrade required',
+    variant: 'destructive',
+    detail: 'The paired Chrome extension and Agent protocol versions are incompatible. Run `nession chrome upgrade` and click Reload in chrome://extensions.',
+  },
   offline: {
     label: 'Offline',
     variant: 'outline',
@@ -57,6 +62,24 @@ const READINESS_META: Record<
   },
 };
 
+function statusIconForReadiness(readiness: ChromeRemoteReadiness) {
+  if (readiness === 'ready') {
+    return ShieldCheck;
+  }
+  if (readiness === 'local_setup_required' || readiness === 'upgrade_required') {
+    return ShieldAlert;
+  }
+  return ShieldOff;
+}
+
+function CompatibilityDiagnostic({ rc }: { rc: NonNullable<ChromeAuthStatusResponseV1['remote_control']> }) {
+  return (
+    <p data-testid="chrome-auth-compatibility" className={cn('text-destructive', CHROME_TEXT_CAPTION)}>
+      Extension: {rc.extension_version ?? 'unknown'} (compatible Nession: {rc.compatible_nession ?? 'missing'}, bridge protocol: {rc.bridge_protocol_version ?? 'missing'}) · Agent: {rc.agent_version ?? 'unknown'} (expected bridge protocol: {rc.expected_bridge_protocol_version ?? 'unknown'})
+    </p>
+  );
+}
+
 export function ChromeAuthPanel({ authStatus, unsupported }: ChromeAuthPanelProps) {
   const readiness: ChromeRemoteReadiness = unsupported
     ? 'unsupported'
@@ -65,7 +88,7 @@ export function ChromeAuthPanel({ authStatus, unsupported }: ChromeAuthPanelProp
   const rc = authStatus?.remote_control ?? null;
   const allowlistEnabled = rc?.domain_allowlist_enabled ?? false;
   const allowedDomains = rc?.allowed_domains ?? [];
-  const StatusIcon = readiness === 'ready' ? ShieldCheck : readiness === 'local_setup_required' ? ShieldAlert : ShieldOff;
+  const StatusIcon = statusIconForReadiness(readiness);
 
   return (
     <section
@@ -83,6 +106,7 @@ export function ChromeAuthPanel({ authStatus, unsupported }: ChromeAuthPanelProp
         </div>
       </div>
       <p className={cn('text-muted-foreground', CHROME_TEXT_METADATA)}>{meta.detail}</p>
+      {readiness === 'upgrade_required' && rc ? <CompatibilityDiagnostic rc={rc} /> : null}
       {rc ? (
         <div data-testid="chrome-auth-allowlist" className={cn('flex flex-col border border-border bg-background', CHROME_GAP_1, CHROME_PAD_COMPACT, CHROME_RADIUS_SURFACE)}>
           <div className={cn('flex flex-wrap items-center', CHROME_GAP_2)}>

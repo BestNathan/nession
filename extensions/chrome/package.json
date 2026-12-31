@@ -1,12 +1,12 @@
 {
   "name": "@nession/chrome-extension",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.9.0",
   "type": "module",
   "scripts": {
     "build": "tsc --noEmit && node build.mjs",
     "build:development": "tsc --noEmit && node build.mjs development",
-    "test:unit": "node --test test/domainAllowlist.test.mjs",
+    "test:unit": "node --test test/domainAllowlist.test.mjs test/version.test.mjs",
     "test:browser": "node --test test/browser.test.mjs"
   },
   "devDependencies": {

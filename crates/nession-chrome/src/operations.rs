@@ -124,6 +124,12 @@ impl ChromeManager {
                             "chrome_remote_opt_in_required",
                         ));
                     }
+                    ChromeRemoteReadiness::UpgradeRequired => {
+                        return Err(Fault::new(
+                            Code::Unsupported,
+                            "chrome_extension_upgrade_required",
+                        ));
+                    }
                 }
                 entry.external_caps.check_url_allowed(&shared.1)?;
             }
@@ -308,6 +314,12 @@ impl ChromeManager {
                             "chrome_remote_opt_in_required",
                         ));
                     }
+                    ChromeRemoteReadiness::UpgradeRequired => {
+                        return Err(Fault::new(
+                            Code::Unsupported,
+                            "chrome_extension_upgrade_required",
+                        ));
+                    }
                 }
                 if target_origin == "about:blank" {
                     return Err(Fault::new(
@@ -353,7 +365,7 @@ impl ChromeManager {
             let (final_url, final_origin, title) = match reply {
                 ExternalTabReply::OwnedTabOpened { url, origin, title } => (url, origin, title),
                 ExternalTabReply::Denied { code, message } => {
-                    return Err(Fault::new(code, map_ext_denied_message(&message)));
+                    return Err(map_ext_denied_fault("tab_open", code, &message));
                 }
                 _ => return Err(Fault::new(Code::Unavailable, "chrome_extension_bad_reply")),
             };
@@ -389,6 +401,10 @@ impl ChromeManager {
                         ChromeRemoteReadiness::ManualOnly => Err(Fault::new(
                             Code::PermissionDenied,
                             "chrome_remote_opt_in_required",
+                        )),
+                        ChromeRemoteReadiness::UpgradeRequired => Err(Fault::new(
+                            Code::Unsupported,
+                            "chrome_extension_upgrade_required",
                         )),
                     }
                 }
@@ -557,8 +573,8 @@ impl ChromeManager {
                     .await?
                 {
                     ExternalTabReply::OwnedTabClosed { closed } => closed,
-                    ExternalTabReply::Denied { code, .. } => {
-                        return Err(Fault::new(code, "chrome_extension_denied"));
+                    ExternalTabReply::Denied { code, message } => {
+                        return Err(map_ext_denied_fault("tab_close", code, &message));
                     }
                     _ => return Err(Fault::new(Code::Unavailable, "chrome_extension_bad_reply")),
                 };
@@ -615,8 +631,8 @@ impl ChromeManager {
                         state.title = title;
                     }
                 }
-                ExternalTabReply::Denied { code, .. } => {
-                    return Err(Fault::new(code, "chrome_extension_denied"));
+                ExternalTabReply::Denied { code, message } => {
+                    return Err(map_ext_denied_fault("tab_activate", code, &message));
                 }
                 _ => return Err(Fault::new(Code::Unavailable, "chrome_extension_bad_reply")),
             },
@@ -1061,8 +1077,8 @@ impl ChromeManager {
                 .await?
             {
                 ExternalTabReply::Snapshot(s) => s,
-                ExternalTabReply::Denied { code, .. } => {
-                    return Err(Fault::new(code, "chrome_extension_denied"));
+                ExternalTabReply::Denied { code, message } => {
+                    return Err(map_ext_denied_fault("snapshot", code, &message));
                 }
                 _ => return Err(Fault::new(Code::Unavailable, "chrome_extension_bad_reply")),
             },
@@ -1167,8 +1183,8 @@ impl ChromeManager {
                 .await?
             {
                 ExternalTabReply::Screenshot(s) => s,
-                ExternalTabReply::Denied { code, .. } => {
-                    return Err(Fault::new(code, "chrome_extension_denied"));
+                ExternalTabReply::Denied { code, message } => {
+                    return Err(map_ext_denied_fault("screenshot", code, &message));
                 }
                 _ => return Err(Fault::new(Code::Unavailable, "chrome_extension_bad_reply")),
             },
@@ -1712,15 +1728,51 @@ fn map_ext_denied_message(message: &str) -> &'static str {
         "chrome_element_bounds_missing" => "chrome_element_bounds_missing",
         "chrome_tab_not_authorized" => "chrome_tab_not_authorized",
         "chrome_invalid_tab_id" => "chrome_invalid_tab_id",
+        "chrome_manual_tab_close_forbidden" => "chrome_manual_tab_close_forbidden",
+        "chrome_generation_changed" => "chrome_generation_changed",
+        "chrome_cross_origin_approval_required" | "chrome_extension_upgrade_required" => {
+            "chrome_extension_upgrade_required"
+        }
         _ => "chrome_extension_denied",
     }
+}
+
+fn sanitize_ext_denial_code(raw: &str) -> String {
+    if (1..=64).contains(&raw.len())
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        raw.to_owned()
+    } else {
+        format!("<non_identifier_redacted len={}>", raw.len())
+    }
+}
+
+fn map_ext_denied_fault(op: &'static str, code: Code, raw_message: &str) -> Fault {
+    let mapped = map_ext_denied_message(raw_message);
+    let effective_code = if mapped == "chrome_extension_upgrade_required" {
+        Code::Unsupported
+    } else {
+        code
+    };
+    let sanitized = sanitize_ext_denial_code(raw_message);
+    tracing::warn!(
+        op,
+        raw_outcome_code = ?code,
+        effective_outcome_code = ?effective_code,
+        ext_denial_code = %sanitized,
+        mapped_error = mapped,
+        "external Chrome extension denied operation"
+    );
+    Fault::new(effective_code, mapped)
 }
 
 fn map_ext_action(reply: ExternalTabReply) -> Result<AdapterActionOutcome> {
     match reply {
         ExternalTabReply::Action(outcome) => Ok(outcome),
         ExternalTabReply::Denied { code, message } => {
-            Err(Fault::new(code, map_ext_denied_message(&message)))
+            Err(map_ext_denied_fault("action", code, &message))
         }
         _ => Err(Fault::new(Code::Unavailable, "chrome_extension_bad_reply")),
     }
@@ -2011,4 +2063,60 @@ async fn publish_stream_frame(
         image_b64,
     });
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn map_ext_denied_maps_deprecated_protocol_error_and_sanitizes_logs_5818() {
+        assert_eq!(
+            map_ext_denied_message("chrome_cross_origin_approval_required"),
+            "chrome_extension_upgrade_required"
+        );
+        assert_eq!(
+            map_ext_denied_message("chrome_extension_upgrade_required"),
+            "chrome_extension_upgrade_required"
+        );
+        assert_eq!(
+            map_ext_denied_message("chrome_manual_tab_close_forbidden"),
+            "chrome_manual_tab_close_forbidden"
+        );
+        assert_eq!(
+            map_ext_denied_message("chrome_generation_changed"),
+            "chrome_generation_changed"
+        );
+        assert_eq!(
+            map_ext_denied_message("unknown_ext_error"),
+            "chrome_extension_denied"
+        );
+
+        let fault = map_ext_denied_fault(
+            "tab_open",
+            Code::PermissionDenied,
+            "chrome_cross_origin_approval_required",
+        );
+        assert_eq!(fault.code, Code::Unsupported);
+        assert_eq!(fault.message, "chrome_extension_upgrade_required");
+
+        let other = map_ext_denied_fault(
+            "snapshot",
+            Code::PermissionDenied,
+            "https://secret.example/token=abc123",
+        );
+        assert_eq!(other.code, Code::PermissionDenied);
+        assert_eq!(other.message, "chrome_extension_denied");
+
+        assert_eq!(
+            sanitize_ext_denial_code("chrome_cross_origin_approval_required"),
+            "chrome_cross_origin_approval_required"
+        );
+        assert!(
+            sanitize_ext_denial_code("https://secret.example/cookie=xyz")
+                .starts_with("<non_identifier_redacted len=")
+        );
+        assert!(sanitize_ext_denial_code("bad\ncode").starts_with("<non_identifier_redacted len="));
+        assert!(sanitize_ext_denial_code("").starts_with("<non_identifier_redacted len="));
+    }
 }

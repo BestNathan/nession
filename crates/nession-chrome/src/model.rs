@@ -178,7 +178,7 @@ pub enum ChromeTabOwnership {
     Owned,
 }
 
-/// Effective remote browser-control readiness for an external Chrome profile (#5767).
+/// Effective remote browser-control readiness for an external Chrome profile (#5767, #5818).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "codegen", derive(TS))]
 #[serde(rename_all = "snake_case")]
@@ -186,13 +186,14 @@ pub enum ChromeRemoteReadiness {
     Ready,
     LocalSetupRequired,
     ManualOnly,
+    UpgradeRequired,
     Offline,
     Unpaired,
     Unsupported,
 }
 
 /// Projected remote-control capability and optional domain allowlist summary for one
-/// external Chrome profile (#5767).
+/// external Chrome profile (#5767, #5818).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "codegen", derive(TS))]
 pub struct ChromeRemoteControlView {
@@ -206,6 +207,16 @@ pub struct ChromeRemoteControlView {
     #[serde(default)]
     pub allowed_domains: Vec<String>,
     pub owned_tab_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extension_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compatible_nession: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bridge_protocol_version: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_bridge_protocol_version: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_version: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

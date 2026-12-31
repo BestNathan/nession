@@ -185,6 +185,31 @@ impl Entry {
             .readiness(self.attachment.is_some(), true)
     }
 
+    pub(crate) fn remote_control_view(&self) -> ChromeRemoteControlView {
+        let owned_tab_count = u32::try_from(
+            self.tabs
+                .values()
+                .filter(|t| t.tab_ownership == ChromeTabOwnership::Owned)
+                .count(),
+        )
+        .unwrap_or(u32::MAX);
+        ChromeRemoteControlView {
+            supported: self.external_caps.supported,
+            opt_in_enabled: self.external_caps.opt_in_enabled,
+            chrome_permissions_ready: self.external_caps.chrome_permissions_ready,
+            default_profile: self.external_caps.default_profile,
+            readiness: self.remote_readiness(),
+            domain_allowlist_enabled: self.external_caps.domain_allowlist_enabled,
+            allowed_domains: self.external_caps.allowed_domains.clone(),
+            owned_tab_count,
+            extension_version: self.external_caps.extension_version.clone(),
+            compatible_nession: self.external_caps.compatible_nession.clone(),
+            bridge_protocol_version: self.external_caps.bridge_protocol_version,
+            expected_bridge_protocol_version: Some(crate::auth::BRIDGE_PROTOCOL_VERSION),
+            agent_version: Some(self.external_caps.expected_agent_version().to_owned()),
+        }
+    }
+
     pub(crate) fn generation(&self) -> Option<Uuid> {
         self.attachment
             .as_ref()
@@ -267,25 +292,8 @@ impl Entry {
             ),
             shared_tabs,
             diagnostics,
-            remote_control: (ownership == ChromeOwnership::External).then(|| {
-                let owned_tab_count = u32::try_from(
-                    self.tabs
-                        .values()
-                        .filter(|t| t.tab_ownership == ChromeTabOwnership::Owned)
-                        .count(),
-                )
-                .unwrap_or(u32::MAX);
-                ChromeRemoteControlView {
-                    supported: self.external_caps.supported,
-                    opt_in_enabled: self.external_caps.opt_in_enabled,
-                    chrome_permissions_ready: self.external_caps.chrome_permissions_ready,
-                    default_profile: self.external_caps.default_profile,
-                    readiness: self.remote_readiness(),
-                    domain_allowlist_enabled: self.external_caps.domain_allowlist_enabled,
-                    allowed_domains: self.external_caps.allowed_domains.clone(),
-                    owned_tab_count,
-                }
-            }),
+            remote_control: (ownership == ChromeOwnership::External)
+                .then(|| self.remote_control_view()),
         }
     }
 }
@@ -958,6 +966,19 @@ impl ChromeManager {
                 "chrome_instance_generation_changed",
             ));
         }
+        if (caps.supported && !caps.is_protocol_compatible())
+            || caps.has_explicit_version_mismatch()
+        {
+            tracing::warn!(
+                chrome_id = %attachment.chrome_id,
+                extension_version = ?caps.extension_version,
+                compatible_nession = ?caps.compatible_nession,
+                bridge_protocol_version = ?caps.bridge_protocol_version,
+                expected_bridge_protocol_version = crate::auth::BRIDGE_PROTOCOL_VERSION,
+                agent_version = %caps.expected_agent_version(),
+                "external Chrome extension protocol or version mismatch; failing closed as upgrade_required"
+            );
+        }
         entry.external_caps = caps;
         Self::prune_disallowed_owned_tabs(&mut entry, attachment);
         Ok(())
@@ -972,7 +993,10 @@ impl ChromeManager {
         default_profile: Option<bool>,
         domain_allowlist_enabled: Option<bool>,
         allowed_domains: Option<Vec<String>>,
-    ) -> Result<()> {
+        bridge_protocol_version: Option<u32>,
+        compatible_nession: Option<String>,
+        extension_version: Option<String>,
+    ) -> Result<bool> {
         self.check_agent(Some(&attachment.agent_id))?;
         let normalized_domains = match allowed_domains {
             Some(domains) => Some(normalize_allowed_domains(&domains)?),
@@ -989,6 +1013,9 @@ impl ChromeManager {
                 "chrome_instance_generation_changed",
             ));
         }
+        let version_updated = bridge_protocol_version.is_some()
+            || compatible_nession.is_some()
+            || extension_version.is_some();
         if let Some(v) = opt_in_enabled {
             entry.external_caps.opt_in_enabled = v;
         }
@@ -1004,13 +1031,36 @@ impl ChromeManager {
         if let Some(domains) = normalized_domains {
             entry.external_caps.allowed_domains = domains;
         }
+        if let Some(v) = bridge_protocol_version {
+            entry.external_caps.bridge_protocol_version = Some(v);
+        }
+        if let Some(v) = compatible_nession {
+            entry.external_caps.compatible_nession = Some(v);
+        }
+        if let Some(v) = extension_version {
+            entry.external_caps.extension_version = Some(v);
+        }
+        let compatible = entry.external_caps.is_protocol_compatible();
+        if version_updated && !compatible {
+            tracing::warn!(
+                chrome_id = %attachment.chrome_id,
+                extension_version = ?entry.external_caps.extension_version,
+                compatible_nession = ?entry.external_caps.compatible_nession,
+                bridge_protocol_version = ?entry.external_caps.bridge_protocol_version,
+                expected_bridge_protocol_version = crate::auth::BRIDGE_PROTOCOL_VERSION,
+                agent_version = %entry.external_caps.expected_agent_version(),
+                "external Chrome extension reported incompatible protocol or version on inventory sync"
+            );
+        }
         Self::prune_disallowed_owned_tabs(&mut entry, attachment);
-        Ok(())
+        Ok(compatible)
     }
 
     fn prune_disallowed_owned_tabs(entry: &mut Entry, attachment: &Attachment) {
-        let remote_ok =
-            entry.external_caps.opt_in_enabled && entry.external_caps.chrome_permissions_ready;
+        let remote_ok = entry.external_caps.supported
+            && entry.external_caps.is_protocol_compatible()
+            && entry.external_caps.opt_in_enabled
+            && entry.external_caps.chrome_permissions_ready;
         let to_remove: Vec<(Uuid, &'static str)> = entry
             .tabs
             .iter()
@@ -1084,8 +1134,10 @@ impl ChromeManager {
         }
         let chrome_id_str = attachment.chrome_id.to_string();
         let instance_id_str = attachment.instance_id.to_string();
-        let remote_ok =
-            entry.external_caps.opt_in_enabled && entry.external_caps.chrome_permissions_ready;
+        let remote_ok = entry.external_caps.supported
+            && entry.external_caps.is_protocol_compatible()
+            && entry.external_caps.opt_in_enabled
+            && entry.external_caps.chrome_permissions_ready;
         let mut next = HashMap::with_capacity(tabs.len());
         let mut surviving_opaque = HashSet::new();
         for tab in tabs {
@@ -1227,26 +1279,7 @@ impl ChromeManager {
         if let Some(expected) = expected_instance_id {
             entry.check(Some(expected))?;
         }
-        let owned_count = u32::try_from(
-            entry
-                .tabs
-                .values()
-                .filter(|t| t.tab_ownership == ChromeTabOwnership::Owned)
-                .count(),
-        )
-        .unwrap_or(u32::MAX);
-        let view = ChromeRemoteControlView {
-            supported: entry.external_caps.supported,
-            opt_in_enabled: entry.external_caps.opt_in_enabled,
-            chrome_permissions_ready: entry.external_caps.chrome_permissions_ready,
-            default_profile: entry.external_caps.default_profile,
-            readiness: entry
-                .external_caps
-                .readiness(entry.attachment.is_some(), true),
-            domain_allowlist_enabled: entry.external_caps.domain_allowlist_enabled,
-            allowed_domains: entry.external_caps.allowed_domains.clone(),
-            owned_tab_count: owned_count,
-        };
+        let view = entry.remote_control_view();
         Ok((view, entry.generation().map(|id| id.to_string())))
     }
 

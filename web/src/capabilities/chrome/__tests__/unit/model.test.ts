@@ -6,6 +6,8 @@ import {
   classifyChromeOutcome,
   evaluateInputGuard,
   formatLeaseHolder,
+  formatViewportLabel,
+  isExternalInstance,
   mapPointerToRemoteViewport,
   normalizeNavigateUrl,
   resolveChromeState,
@@ -167,8 +169,32 @@ describe('chrome capability model', () => {
     expect(allowedLifecycleOperations(ext)).toEqual(['disconnect']);
     expect(classifyChromeOutcome('permission_denied').clearFrame).toBe(true);
     expect(classifyChromeOutcome('stale').clearFrame).toBe(false);
+    const upgradeRequired = classifyChromeOutcome('unsupported', 'chrome_extension_upgrade_required');
+    expect(upgradeRequired.category).toBe('unsupported');
+    expect(upgradeRequired.title).toContain('upgrade required');
+    expect(upgradeRequired.detail).toContain('nession chrome upgrade');
+    expect(upgradeRequired.detail).toContain('chrome://extensions');
     expect(formatLeaseHolder(humanLease({ holder_kind: 'agent', holder_id: 'claude' }), 'human-1')).toContain('AI agent');
+    expect(formatLeaseHolder(null, 'human-1')).toBe('No active controller');
+    expect(formatLeaseHolder(humanLease({ holder_kind: 'human', holder_id: 'human-1' }), 'human-1')).toBe('You hold control');
+    expect(formatLeaseHolder(humanLease({ holder_kind: 'human', holder_id: 'other' }), 'human-1')).toContain('Another user');
+    expect(formatLeaseHolder(humanLease({ holder_kind: 'cli', holder_id: 'cli-1' }), 'human-1')).toContain('CLI (cli-1)');
+    expect(isExternalInstance(ext)).toBe(true);
+    expect(isExternalInstance(sampleInstance())).toBe(false);
+    expect(allowedLifecycleOperations(sampleInstance({ supported_operations: ['stop', 'delete'] }))).toEqual(['stop', 'delete']);
+    expect(formatViewportLabel(null)).toBe('Viewport unknown');
+    expect(formatViewportLabel({ width: 1280.4, height: 720.2, scroll_x: 0, scroll_y: 0, device_scale_factor: 2 })).toBe('1280×720 @2x');
+    expect(classifyChromeOutcome('ok').category).toBe('none');
+    expect(classifyChromeOutcome('offline').category).toBe('offline');
+    expect(classifyChromeOutcome('unavailable', 'down').detail).toBe('down');
+    expect(classifyChromeOutcome('conflict').category).toBe('conflict');
+    expect(classifyChromeOutcome('unsupported').title).toBe('Unsupported operation');
+    expect(classifyChromeOutcome('not_found').category).toBe('not_found');
+    expect(classifyChromeOutcome('confirmation_required').category).toBe('confirmation_required');
+    expect(classifyChromeOutcome('quota_exceeded').category).toBe('invalid');
+    expect(classifyChromeOutcome('invalid_request', 'bad').detail).toBe('bad');
     expect(normalizeNavigateUrl('example.com')).toBe('https://example.com');
+    expect(normalizeNavigateUrl('https://already.example/path')).toBe('https://already.example/path');
     expect(normalizeNavigateUrl('   ')).toBeNull();
   });
 });

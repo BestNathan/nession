@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 23,
-    "entries": 2449,
+    "entries": 2455,
     "references": 1550,
     "unresolved": 0
   },
@@ -1076,7 +1076,7 @@
       "file": "crates/nession-chrome-bridge/src/endpoint.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 565
+      "line": 599
     },
     {
       "file": "crates/nession-chrome-bridge/src/installation.rs",
@@ -1088,7 +1088,7 @@
       "file": "crates/nession-chrome-bridge/src/local.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 535
+      "line": 577
     },
     {
       "file": "crates/nession-chrome-bridge/src/pairing.rs",
@@ -1100,13 +1100,19 @@
       "file": "crates/nession-chrome/src/auth.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 285
+      "line": 319
     },
     {
       "file": "crates/nession-chrome/src/manager.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1373
+      "line": 1406
+    },
+    {
+      "file": "crates/nession-chrome/src/operations.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 2068
     },
     {
       "file": "crates/nession-chrome/src/process.rs",
@@ -1472,7 +1478,7 @@
       "file": "crates/nession-cli/src/commands/agent/doctor.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 485
+      "line": 524
     },
     {
       "file": "crates/nession-cli/src/commands/agent/start.rs",
@@ -1497,6 +1503,12 @@
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 77
+    },
+    {
+      "file": "crates/nession-cli/src/commands/update.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 111
     },
     {
       "file": "crates/nession-cli/src/commands/version/mod.rs",
@@ -1970,7 +1982,7 @@
       "file": "crates/nession-codex/src/history.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1429
+      "line": 1422
     },
     {
       "file": "crates/nession-codex/src/native.rs",
@@ -2966,7 +2978,7 @@
       "file": "crates/nession-mcp/src/tools/nession_server_project_session_create.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 181
+      "line": 182
     },
     {
       "file": "crates/nession-mcp/src/tools/nession_server_project_session_list.rs",
@@ -11246,7 +11258,27 @@
       "disposition": "web-unit"
     },
     {
+      "file": "web/src/capabilities/chrome/__tests__/integration/ChromeComponents.test.tsx",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
+      "file": "web/src/capabilities/chrome/__tests__/integration/ChromeHooks.test.tsx",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
+      "file": "web/src/capabilities/chrome/__tests__/integration/ChromeRemoteViewport.test.tsx",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
       "file": "web/src/capabilities/chrome/__tests__/integration/ChromeWorkspace.test.tsx",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
+      "file": "web/src/capabilities/chrome/__tests__/integration/ChromeWorkspaces.test.tsx",
       "owner": "web vitest",
       "disposition": "web-unit"
     },
@@ -15186,7 +15218,7 @@
     },
     {
       "file": "crates/nession-chrome-bridge/src/endpoint.rs",
-      "line": 875,
+      "line": 933,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -15195,7 +15227,7 @@
     },
     {
       "file": "crates/nession-chrome-bridge/src/local.rs",
-      "line": 610,
+      "line": 652,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -15204,7 +15236,7 @@
     },
     {
       "file": "crates/nession-chrome/src/auth.rs",
-      "line": 478,
+      "line": 516,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -15213,7 +15245,7 @@
     },
     {
       "file": "crates/nession-chrome/src/manager.rs",
-      "line": 1565,
+      "line": 1598,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -15222,7 +15254,7 @@
     },
     {
       "file": "crates/nession-chrome/src/manager.rs",
-      "line": 1567,
+      "line": 1600,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",

@@ -1,7 +1,8 @@
 //! Deprecated compatibility alias for `nession_server_project_session_create`
 //! (`#5677`).
 //!
-//! Retained for the default 2-release compatibility window (`1.6.0` -> `1.8.0`).
+//! Retained past the default 2-release compatibility window (`1.6.0` -> `1.10.0`)
+//! while older clients complete migration.
 //! Translates its explicit `project_id` into `scope: { kind: "project", project_id }`
 //! and delegates **directly** to [`crate::tools::nession_session_create::NessionSessionCreate`]
 //! so Project validation, declared locations, ENV resolution, sandbox, metadata/parent
@@ -265,7 +266,7 @@ mod tests {
         assert!(
             def.description
                 .as_deref()
-                .is_some_and(|d| d.starts_with("[DEPRECATED since 1.6.0; use `nession_session_create`; scheduled removal in 1.8.0]")),
+                .is_some_and(|d| d.starts_with("[DEPRECATED since 1.6.0; use `nession_session_create`; scheduled removal in 1.10.0]")),
             "description must carry standard deprecation prefix: {:?}",
             def.description
         );
@@ -277,7 +278,7 @@ mod tests {
         assert_eq!(meta["deprecated"], true);
         assert_eq!(meta["replacement"], "nession_session_create");
         assert_eq!(meta["since"], "1.6.0");
-        assert_eq!(meta["removal_version"], "1.8.0");
+        assert_eq!(meta["removal_version"], "1.10.0");
         let output = def.output_schema.expect("outputSchema");
         assert!(output["properties"].get("hints").is_none());
     }

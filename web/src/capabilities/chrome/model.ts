@@ -332,6 +332,23 @@ export interface ChromeFailureDescriptor {
   clearFrame: boolean;
 }
 
+function classifyUnsupportedOutcome(error?: string | null): ChromeFailureDescriptor {
+  if (error === 'chrome_extension_upgrade_required') {
+    return {
+      category: 'unsupported',
+      title: 'Chrome extension upgrade required',
+      detail: 'The paired Chrome extension is incompatible with this Agent version. Run `nession chrome upgrade` and click Reload in chrome://extensions.',
+      clearFrame: false,
+    };
+  }
+  return {
+    category: 'unsupported',
+    title: 'Unsupported operation',
+    detail: error || 'This operation is not supported by the current Agent or Chrome instance.',
+    clearFrame: false,
+  };
+}
+
 export function classifyChromeOutcome(
   outcome: ChromeOutcomeCode,
   error?: string | null,
@@ -369,12 +386,7 @@ export function classifyChromeOutcome(
         clearFrame: false,
       };
     case 'unsupported':
-      return {
-        category: 'unsupported',
-        title: 'Unsupported operation',
-        detail: error || 'This operation is not supported by the current Agent or Chrome instance.',
-        clearFrame: false,
-      };
+      return classifyUnsupportedOutcome(error);
     case 'not_found':
       return {
         category: 'not_found',
