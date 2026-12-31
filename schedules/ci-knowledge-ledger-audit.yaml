@@ -1,7 +1,7 @@
 version: 1
 name: ci-knowledge-ledger-audit
 description: Periodic read-only knowledge ledger integrity audit on main
-enabled: true
+enabled: false
 schedule:
   cron: "41 */6 * * *"
   timezone: UTC

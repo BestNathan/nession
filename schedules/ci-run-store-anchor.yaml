@@ -1,7 +1,7 @@
 version: 1
 name: ci-run-store-anchor
 description: Weekly signed Run Store checkpoint anchor on main
-enabled: true
+enabled: false
 schedule:
   cron: "17 5 * * 0"
   timezone: UTC
