@@ -65,6 +65,34 @@ function sameRects(a: readonly TerminalClientRect[], b: readonly TerminalClientR
   return true;
 }
 
+function unionRects(
+  rects: readonly TerminalClientRect[],
+  fallback: TerminalClientRect,
+): TerminalClientRect {
+  if (rects.length === 0) {
+    return fallback;
+  }
+  let left = rects[0]!.left;
+  let top = rects[0]!.top;
+  let right = rects[0]!.right;
+  let bottom = rects[0]!.bottom;
+  for (let i = 1; i < rects.length; i += 1) {
+    const r = rects[i]!;
+    if (r.left < left) { left = r.left; }
+    if (r.top < top) { top = r.top; }
+    if (r.right > right) { right = r.right; }
+    if (r.bottom > bottom) { bottom = r.bottom; }
+  }
+  return {
+    left,
+    top,
+    right,
+    bottom,
+    width: Math.max(0, right - left),
+    height: Math.max(0, bottom - top),
+  };
+}
+
 function rectsForHit(hit: ReferenceHitResult): readonly TerminalClientRect[] {
   return hit.highlightRects && hit.highlightRects.length > 0
     ? hit.highlightRects
@@ -171,12 +199,14 @@ export class ReferencePresentationController {
         hoveredReferenceId: null,
         hoveredOccurrenceId: null,
         highlightRects: [],
+        anchorRect: null,
       });
       return;
     }
     this.setState({
       ...this.state,
       highlightRects: rects,
+      anchorRect: unionRects(rects, rects[0]!),
     });
   }
 
@@ -245,6 +275,8 @@ export class ReferencePresentationController {
 
   openPickerFromHit(hit: ReferenceHitResult, surface: ReferenceSurface, pinned = true): void {
     this.clearTimers();
+    const rects = surface === 'hover' ? rectsForHit(hit) : [];
+    const anchorRect = rects.length > 0 ? unionRects(rects, hit.anchorRect) : hit.anchorRect;
     this.setState({
       surface,
       phase: 'picker',
@@ -252,11 +284,11 @@ export class ReferencePresentationController {
       occurrenceId: hit.occurrence.id,
       selectedMatchId: null,
       allowedMatchIds: hit.matches.map((m) => m.id),
-      anchorRect: hit.anchorRect,
+      anchorRect,
       pinned,
       hoveredReferenceId: surface === 'hover' ? hit.reference.id : null,
       hoveredOccurrenceId: surface === 'hover' ? hit.occurrence.id : null,
-      highlightRects: surface === 'hover' ? rectsForHit(hit) : [],
+      highlightRects: rects,
     });
   }
 

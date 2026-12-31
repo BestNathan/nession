@@ -1,4 +1,4 @@
-import { useEffect, useRef, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { chromeSansRole } from '@/shared/typography/chromeRoles';
@@ -7,6 +7,7 @@ import type { TerminalClientRect } from '@/platform/terminal-runtime/emulator';
 import type { TerminalReferenceEngine } from '../engine';
 import type { ReferencePresentationController } from '../presentation';
 import type { ReferenceOccurrence, ReferenceWorkspaceTarget } from '../types';
+import { computeMeasuredPopoverPosition, type MeasuredPopoverPlacement } from '../popoverPosition';
 import { ReferencePicker } from './ReferencePicker';
 import { ReferenceViewHost } from './ReferenceViewHost';
 
@@ -21,26 +22,13 @@ export interface TerminalReferenceHoverPopoverProps {
   onPluginError?: (capabilityId: string, error: Error) => void;
 }
 
-const POPOVER_MARGIN = 8;
-const POPOVER_EST_WIDTH = 340;
-const POPOVER_EST_HEIGHT = 280;
-
-function computePopoverPosition(
-  containerRect: DOMRect | undefined,
-  anchor: TerminalClientRect | null,
-): { left: number; top: number } {
-  if (!containerRect || !anchor) {
-    return { left: POPOVER_MARGIN, top: POPOVER_MARGIN };
+function readBottomInsetPx(container: HTMLDivElement | null): number {
+  if (!container || typeof getComputedStyle !== 'function') {
+    return 0;
   }
-  const rawLeft = anchor.left - containerRect.left;
-  const rawTop = anchor.bottom - containerRect.top + 4;
-  const maxLeft = Math.max(POPOVER_MARGIN, containerRect.width - POPOVER_EST_WIDTH - POPOVER_MARGIN);
-  const maxTop = Math.max(POPOVER_MARGIN, containerRect.height - POPOVER_EST_HEIGHT - POPOVER_MARGIN);
-  const left = Math.min(Math.max(POPOVER_MARGIN, rawLeft), maxLeft);
-  const top = rawTop <= maxTop
-    ? Math.max(POPOVER_MARGIN, rawTop)
-    : Math.max(POPOVER_MARGIN, anchor.top - containerRect.top - POPOVER_EST_HEIGHT - 4);
-  return { left, top };
+  const raw = getComputedStyle(container).paddingBottom;
+  const parsed = Number.parseFloat(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
 }
 
 function usePopoverDismiss(
@@ -71,15 +59,86 @@ function usePopoverDismiss(
   }, [open, popoverRef, presentation]);
 }
 
+function samePlacement(a: MeasuredPopoverPlacement, b: MeasuredPopoverPlacement): boolean {
+  return (
+    a.left === b.left &&
+    a.top === b.top &&
+    a.placement === b.placement &&
+    a.maxHeight === b.maxHeight
+  );
+}
+
+function useMeasuredPlacement(params: {
+  open: boolean;
+  containerRef: React.RefObject<HTMLDivElement | null>;
+  popoverRef: React.RefObject<HTMLDivElement | null>;
+  anchorRect: TerminalClientRect | null;
+  phaseKey: string;
+}): MeasuredPopoverPlacement {
+  const { open, containerRef, popoverRef, anchorRect, phaseKey } = params;
+  const [placement, setPlacement] = useState<MeasuredPopoverPlacement>(() =>
+    computeMeasuredPopoverPosition({
+      containerRect: undefined,
+      anchorRect: null,
+      popoverSize: { width: 0, height: 0 },
+      bottomInsetPx: 0,
+    }),
+  );
+
+  const measure = useCallback(() => {
+    const container = containerRef.current;
+    const popover = popoverRef.current;
+    if (!container || !popover) {
+      return;
+    }
+    const containerRect = container.getBoundingClientRect();
+    const popRect = popover.getBoundingClientRect();
+    const width = popRect.width > 0 ? popRect.width : popover.offsetWidth;
+    const height = popRect.height > 0 ? popRect.height : popover.offsetHeight;
+    const next = computeMeasuredPopoverPosition({
+      containerRect,
+      anchorRect,
+      popoverSize: { width, height },
+      bottomInsetPx: readBottomInsetPx(container),
+    });
+    setPlacement((prev) => (samePlacement(prev, next) ? prev : next));
+  }, [anchorRect, containerRef, popoverRef]);
+
+  useLayoutEffect(() => {
+    if (!open) {
+      return;
+    }
+    measure();
+  }, [open, phaseKey, measure]);
+
+  useEffect(() => {
+    if (!open || typeof ResizeObserver === 'undefined') {
+      return;
+    }
+    const ro = new ResizeObserver(() => measure());
+    if (popoverRef.current) {
+      ro.observe(popoverRef.current);
+    }
+    if (containerRef.current) {
+      ro.observe(containerRef.current);
+    }
+    return () => ro.disconnect();
+  }, [open, containerRef, popoverRef, measure]);
+
+  return placement;
+}
+
 function stopLeak(event: React.SyntheticEvent): void {
   event.stopPropagation();
 }
 
 /**
- * Web-only anchored Hover Picker / Reference View host (#4877 SC-04/SC-07).
+ * Web-only anchored Hover Picker / Reference View host (#4877 SC-04/SC-07, #5828 SC-05).
  *
- * Rendered outside `.xterm` and isolates pointer/mouse/wheel events so zero
- * popover interactions leak into PTY mouse reporting.
+ * Rendered outside `.xterm`, measures actual DOM size via `useLayoutEffect` +
+ * `ResizeObserver`, anchors to the matched span's union bounding box, respects
+ * the bottom Context Capsule safe-area inset, and isolates all pointer/mouse/wheel
+ * events so zero popover interactions leak into PTY mouse reporting.
  */
 export function TerminalReferenceHoverPopover(props: TerminalReferenceHoverPopoverProps) {
   const { engine, presentation, containerRef, onLocateOccurrence, onOpenWorkspace, onOpenExternalUrl, onCopy, onPluginError } = props;
@@ -88,11 +147,18 @@ export function TerminalReferenceHoverPopover(props: TerminalReferenceHoverPopov
   const open = snapshot.surface === 'hover' && (snapshot.phase === 'picker' || snapshot.phase === 'view');
 
   usePopoverDismiss(open, popoverRef, presentation);
+  const phaseKey = `${snapshot.phase ?? ''}:${snapshot.referenceId ?? ''}:${snapshot.selectedMatchId ?? ''}`;
+  const pos = useMeasuredPlacement({
+    open,
+    containerRef,
+    popoverRef,
+    anchorRect: snapshot.anchorRect,
+    phaseKey,
+  });
+
   if (!open) { return null; }
   const resolved = presentation.resolveCurrent();
   if (!resolved) { return null; }
-
-  const pos = computePopoverPosition(containerRef.current?.getBoundingClientRect(), snapshot.anchorRect);
 
   return (
     <div
@@ -100,11 +166,17 @@ export function TerminalReferenceHoverPopover(props: TerminalReferenceHoverPopov
       role="dialog"
       aria-label={snapshot.phase === 'picker' ? 'Open reference with' : 'Reference details'}
       data-testid="terminal-reference-popover"
+      data-placement={pos.placement}
       className={cn(
         'pointer-events-auto absolute z-30 flex flex-col overflow-auto border border-border bg-popover p-[var(--nession-shell-space-3)] text-popover-foreground',
         'rounded-[var(--nession-radius-surface)] shadow-[var(--nession-elevation-floating)]',
       )}
-      style={{ left: `${pos.left}px`, top: `${pos.top}px`, width: 'min(22rem, calc(100% - 1rem))', maxHeight: '22rem' }}
+      style={{
+        left: `${pos.left}px`,
+        top: `${pos.top}px`,
+        width: 'min(22rem, calc(100% - 1rem))',
+        maxHeight: `${pos.maxHeight}px`,
+      }}
       onPointerEnter={() => presentation.setPointerInPanel(true)}
       onPointerLeave={() => presentation.setPointerInPanel(false)}
       onPointerDown={stopLeak}

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ObservedLogicalLine } from '@/platform/terminal-runtime/emulator';
+import type { TerminalContentObserver } from '@/platform/terminal-runtime/TerminalContentObserver';
 import {
   createIssueFixtureContribution,
   isAllowedExternalUrl,
@@ -45,9 +46,23 @@ function makeLine(
   };
 }
 
-function makeMockFileOps(): FileOps {
+function makeMockFileOps(overrides: Partial<FileOps> = {}): FileOps {
   return {
-    listDir: vi.fn(async () => ({ entries: [] })),
+    listDir: vi.fn(async (dir: string) => {
+      if (dir === '.claude' || dir === '/Users/alice/.claude') {
+        return {
+          entries: [{
+            name: 'settings.json',
+            path: '.claude/settings.json',
+            full_path: '/Users/alice/.claude/settings.json',
+            is_dir: false,
+            size: 12,
+            modified: 0,
+          }],
+        };
+      }
+      return { entries: [] };
+    }),
     readFile: vi.fn(async () => ({ path: '', content: '', mime_type: 'text/plain' })),
     writeFile: vi.fn(async () => ({ path: '', written: 0 })),
     deleteFile: vi.fn(async () => ({ path: '', success: true })),
@@ -57,13 +72,14 @@ function makeMockFileOps(): FileOps {
     uploadFile: vi.fn(async () => ({ path: '', written: 0 })),
     base64Decode: (s) => atob(s),
     base64Encode: (s) => btoa(s),
+    ...overrides,
   };
 }
 
 const DummyView = () => null;
 
 describe('Terminal Reference Engine (SC-01/02/03/08/10)', () => {
-  it('SC-01: common path/URL/OSC 8 and autonomous #4899 produce peer Discoveries; Files and Claude coexist', () => {
+  it('SC-01: common path/URL/OSC 8 and autonomous #4899 produce peer Discoveries; Files and Claude coexist', async () => {
     const registry = new TerminalReferenceRegistry();
     registry.register(filesReferenceContribution);
     registry.register(claudeCodeReferenceContribution);
@@ -87,9 +103,11 @@ describe('Terminal Reference Engine (SC-01/02/03/08/10)', () => {
     engine.scanLines([line], 'live', 'visible');
 
     const settingsStart = line.text.indexOf('~/.claude/settings.json');
-    const hit = engine.store.findHit(line, settingsStart + 5);
-    expect(hit).not.toBeNull();
-    expect(hit!.matches.map((m) => m.capabilityId).sort()).toEqual(['claude-code', 'files']);
+    await vi.waitFor(() => {
+      const hit = engine.store.findHit(line, settingsStart + 5);
+      expect(hit).not.toBeNull();
+      expect(hit!.matches.map((m) => m.capabilityId).sort()).toEqual(['claude-code', 'files']);
+    });
     // Peer capabilities on ~/.claude/settings.json merge into ONE deduplicated Reference!
     expect(engine.store.listForCapsule().visible.filter((r) => r.target.label === '~/.claude/settings.json')).toHaveLength(1);
   });
@@ -256,7 +274,7 @@ describe('Terminal Reference Engine (SC-01/02/03/08/10)', () => {
     expect(engine.store.size).toBe(0);
   });
 
-  it('SC-08: plugin disable revokes matches and throwing plugins never break peers', () => {
+  it('SC-08: plugin disable revokes matches and throwing plugins never break peers', async () => {
     const registry = new TerminalReferenceRegistry();
     registry.register(filesReferenceContribution);
     registry.register(claudeCodeReferenceContribution);
@@ -278,12 +296,89 @@ describe('Terminal Reference Engine (SC-01/02/03/08/10)', () => {
     engine.scanLines([line], 'live', 'visible');
 
     expect(engine.getDiagnostics().length).toBeGreaterThanOrEqual(1);
-    const hitBefore = engine.store.findHit(line, 10);
-    expect(hitBefore!.matches.map((m) => m.capabilityId).sort()).toEqual(['claude-code', 'files']);
+    await vi.waitFor(() => {
+      const hitBefore = engine.store.findHit(line, 10);
+      expect(hitBefore!.matches.map((m) => m.capabilityId).sort()).toEqual(['claude-code', 'files']);
+    });
 
     engine.disableCapability('claude-code');
     const hitAfter = engine.store.findHit(line, 10);
     expect(hitAfter!.matches.map((m) => m.capabilityId)).toEqual(['files']);
+  });
+
+  it('#5828 SC-04/SC-05: stitches split-batch streaming rows via neighbor window and computes union anchorRect', () => {
+    const registry = new TerminalReferenceRegistry();
+    registry.register(urlReferenceContribution);
+    const engine = new TerminalReferenceEngine({
+      scope: makeScope({ sessionId: 'sess-stream', instanceId: 'inst-stream' }),
+      registry,
+    });
+
+    const row1 = makeLine('│ https://docs.example.org/architecture/terminal-reference/ │', {
+      logicalLineId: 'L1',
+      startBufferLine: 1,
+      endBufferLine: 1,
+    });
+    const row2 = makeLine('│ wrap-stitching/details-section-5828                       │', {
+      logicalLineId: 'L2',
+      startBufferLine: 2,
+      endBufferLine: 2,
+    });
+
+    let rows: ObservedLogicalLine[] = [row1];
+    const observer = {
+      subscribe: () => () => {},
+      snapshotVisibleLines: () => rows,
+      readLogicalRange: (start: number, end: number) =>
+        rows.filter((r) => r.startBufferLine >= start && r.startBufferLine <= end),
+      readLogicalWindow: (center: number, radius = 7) =>
+        rows.filter((r) => r.startBufferLine >= center - radius && r.startBufferLine <= center + radius),
+      hitTestPoint: () => ({
+        line: row1,
+        offset: 10,
+        anchorRect: { left: 10, top: 20, right: 18, bottom: 36, width: 8, height: 16 },
+      }),
+      spanClientRects: (span: { segments?: readonly { startBufferLine: number }[] }) =>
+        span.segments && span.segments.length >= 2
+          ? [
+              { left: 10, top: 20, right: 200, bottom: 36, width: 190, height: 16 },
+              { left: 10, top: 36, right: 140, bottom: 52, width: 130, height: 16 },
+            ]
+          : [{ left: 10, top: 20, right: 200, bottom: 36, width: 190, height: 16 }],
+    } as unknown as TerminalContentObserver;
+
+    engine.attachObserver(observer);
+    // Batch 1 only has row1 -> truncated URL.
+    expect(engine.store.get('id:url:https://docs.example.org/architecture/terminal-reference/wrap-stitching/details-section-5828')).toBeUndefined();
+
+    // Batch 2 arrives with row2 -> streaming neighbor window stitches row1+row2 and supersedes truncated row1.
+    rows = [row1, row2];
+    engine.handleContentChange({
+      kind: 'lines',
+      buffer: 'normal',
+      generation: 1,
+      origin: 'live',
+      visibleStartLine: 1,
+      visibleEndLine: 10,
+      changedLines: [row2],
+    });
+
+    const stitchedRef = engine.store.get('id:url:https://docs.example.org/architecture/terminal-reference/wrap-stitching/details-section-5828');
+    expect(stitchedRef).toBeDefined();
+    expect(engine.store.get('id:url:https://docs.example.org/architecture/terminal-reference/')).toBeUndefined();
+
+    // hitTest uses union bounding box of both highlightRects, not single cell.
+    const hit = engine.hitTest(12, 24);
+    expect(hit).not.toBeNull();
+    expect(hit!.highlightRects).toHaveLength(2);
+    expect(hit!.anchorRect).toEqual({
+      left: 10,
+      top: 20,
+      right: 200,
+      bottom: 52,
+      width: 190,
+      height: 32,
+    });
   });
 
   it('SC-10: rejects unsafe URL schemes and never calls verify() during replay', async () => {

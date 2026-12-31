@@ -31,6 +31,7 @@ export const WEB_GLOBAL_FULL_PATTERNS = Object.freeze([
   'web/postcss.config.*',
   'web/tailwind.config.*',
   'web/src/test/**',
+  'web/packages/**',
   'web/public/**',
   'design/generated/**',
   'scripts/filtered-web-test.sh',

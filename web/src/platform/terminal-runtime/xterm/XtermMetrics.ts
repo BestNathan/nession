@@ -115,6 +115,8 @@ export interface LogicalTerminalLine {
    * units on the cell xterm stores them in.
    */
   readonly cells: readonly LogicalLineCell[];
+  /** Terminal display-column width for single-row lines (handles CJK/emoji). */
+  readonly displayWidth?: number;
 }
 
 /** The logical line and UTF-16 offset under one pointer position. */
@@ -338,10 +340,15 @@ export function readLogicalLine(terminal: Terminal, bufferLineNumber: number): L
     cells.pop();
   }
 
+  const lastCell = cells.length > 0 ? cells[cells.length - 1] : undefined;
+  const displayWidth =
+    startIndex === index && lastCell ? lastCell.cell + Math.max(1, lastCell.width) : undefined;
+
   return {
     startBufferLine: startIndex + 1,
     endBufferLine: index + 1,
     text,
     cells,
+    ...(displayWidth !== undefined ? { displayWidth } : {}),
   };
 }

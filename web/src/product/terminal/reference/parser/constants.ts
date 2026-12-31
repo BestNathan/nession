@@ -1,8 +1,10 @@
 import type { ObservedLogicalLine } from '@/platform/terminal-runtime/emulator';
 import type { ContentSpan } from '../types';
 
+export { displayWidthOf } from '@nession/file-linkify';
+
 export const MAX_COMMON_SCAN_CHARS = 16 * 1024;
-export const MAX_STITCH_ROWS = 4;
+export const MAX_STITCH_ROWS = 8;
 export const MAX_STITCH_CHARS = 16 * 1024;
 
 export function spanOf(line: ObservedLogicalLine, start: number, end: number): ContentSpan {

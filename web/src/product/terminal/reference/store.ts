@@ -132,6 +132,17 @@ function matchKeyFor(discovery: ReferenceDiscovery): string {
   return `${discovery.capabilityId}|${discovery.viewId}|${referenceKeyFor(discovery)}`;
 }
 
+function totalSpanLength(span: ContentSpan): number {
+  if (span.segments && span.segments.length > 0) {
+    let total = 0;
+    for (const seg of span.segments) {
+      total += Math.max(0, seg.end - seg.start);
+    }
+    return total;
+  }
+  return Math.max(0, span.end - span.start);
+}
+
 function sameLineRange(a: ContentSpan, b: ContentSpan): boolean {
   if (
     a.buffer !== b.buffer ||
@@ -276,9 +287,34 @@ export class SessionReferenceStore {
         };
 
     this.references.set(refKey, updated);
+    if (discovery.span.segments && discovery.span.segments.length >= 2) {
+      this.pruneSupersededSingleRowOccurrences(refKey, discovery.span);
+    }
     this.pruneRecent(ts);
     this.emit();
     return updated;
+  }
+
+  private pruneSupersededSingleRowOccurrences(
+    winningRefKey: string,
+    stitchedSpan: ContentSpan,
+  ): void {
+    for (const [key, ref] of this.references.entries()) {
+      if (key === winningRefKey) {
+        continue;
+      }
+      const keptOccs = ref.occurrences.filter(
+        (occ) => (occ.span.segments && occ.span.segments.length >= 2) || !spanOverlaps(occ.span, stitchedSpan),
+      );
+      if (keptOccs.length === ref.occurrences.length) {
+        continue;
+      }
+      if (keptOccs.length === 0) {
+        this.references.delete(key);
+      } else {
+        this.references.set(key, { ...ref, occurrences: keptOccs });
+      }
+    }
   }
 
   /**
@@ -486,9 +522,7 @@ export class SessionReferenceStore {
     line: { buffer: string; generation: number; logicalLineId: string; revision: number },
     offset: number,
   ): StoreHitResult | null {
-    let primary: { reference: TerminalReference; occurrence: ReferenceOccurrence } | null = null;
-    const aggregated: ReferenceMatch[] = [];
-    const seenMatchIds = new Set<string>();
+    const hits: { reference: TerminalReference; occurrence: ReferenceOccurrence; matches: ReferenceMatch[]; spanLen: number }[] = [];
 
     for (const ref of this.references.values()) {
       const occ = ref.occurrences.find((item) =>
@@ -500,18 +534,25 @@ export class SessionReferenceStore {
         (m) => matchSet.has(m.id) || m.evidence.some((e) => spanOverlaps(e, occ.span)),
       );
       if (matches.length === 0) { continue; }
-      if (!primary) {
-        primary = { reference: ref, occurrence: occ };
+      hits.push({ reference: ref, occurrence: occ, matches, spanLen: totalSpanLength(occ.span) });
+    }
+    if (hits.length === 0) {
+      return null;
+    }
+    hits.sort((a, b) => b.spanLen - a.spanLen);
+    const primary = hits[0]!;
+    const aggregated: ReferenceMatch[] = [];
+    const seenMatchIds = new Set<string>();
+    for (const item of hits) {
+      if (item.reference.id !== primary.reference.id && !spanOverlaps(item.occurrence.span, primary.occurrence.span)) {
+        continue;
       }
-      for (const match of matches) {
+      for (const match of item.matches) {
         if (!seenMatchIds.has(match.id)) {
           seenMatchIds.add(match.id);
           aggregated.push(match);
         }
       }
-    }
-    if (!primary || aggregated.length === 0) {
-      return null;
     }
     return {
       reference: primary.reference,

@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest';
 import type { ObservedLogicalLine } from '@/platform/terminal-runtime/emulator';
 import {
+  computeMeasuredPopoverPosition,
   ReferencePresentationController,
   TerminalReferenceEngine,
   TerminalReferenceHighlightOverlay,
@@ -47,18 +48,52 @@ function makeLine(text: string): ObservedLogicalLine {
 
 function makeFileOps(overrides: Partial<FileOps> = {}): FileOps {
   return {
-    listDir: vi.fn(async () => ({
-      entries: [
-        {
-          name: 'main.rs',
-          path: 'src/main.rs',
-          full_path: '/repo/src/main.rs',
-          is_dir: false,
-          size: 120,
-          modified: 0,
-        },
-      ],
-    })),
+    listDir: vi.fn(async (dir: string) => {
+      if (dir === '.claude') {
+        return {
+          entries: [{
+            name: 'settings.json',
+            path: '.claude/settings.json',
+            full_path: '/repo/.claude/settings.json',
+            is_dir: false,
+            size: 120,
+            modified: 0,
+          }],
+        };
+      }
+      if (dir === 'src/deep') {
+        return {
+          entries: [{
+            name: 'target.py',
+            path: 'src/deep/target.py',
+            full_path: '/repo/src/deep/target.py',
+            is_dir: false,
+            size: 64,
+            modified: 0,
+          }],
+        };
+      }
+      return {
+        entries: [
+          {
+            name: 'main.rs',
+            path: 'src/main.rs',
+            full_path: '/repo/src/main.rs',
+            is_dir: false,
+            size: 120,
+            modified: 0,
+          },
+          {
+            name: 'deep',
+            path: 'src/deep',
+            full_path: '/repo/src/deep',
+            is_dir: true,
+            size: 0,
+            modified: 0,
+          },
+        ],
+      };
+    }),
     readFile: vi.fn(async () => ({
       path: 'src/main.rs',
       content: btoa('fn main() {\n  println!("hi");\n}\n'),
@@ -142,6 +177,11 @@ describe('Terminal Reference UI & multi-capability views (SC-04/05/06/08/10)', (
     const line = makeLine('Config at ~/.claude/settings.json');
     engine.scanLines([line], 'live', 'visible');
 
+    await waitFor(() => {
+      const hitNow = engine.store.findHit(line, 14);
+      expect(hitNow).not.toBeNull();
+      expect(hitNow!.matches.map((m) => m.capabilityId).sort()).toEqual(['claude-code', 'files']);
+    });
     const hit = engine.store.findHit(line, 14)!;
     presentation.openPickerFromHit(
       { ...hit, anchorRect: { left: 10, top: 20, right: 120, bottom: 36, width: 110, height: 16 } },
@@ -198,7 +238,7 @@ describe('Terminal Reference UI & multi-capability views (SC-04/05/06/08/10)', (
     readFileSpy.mockRestore();
   });
 
-  it('SC-04: single-match still opens Picker (never auto-skips); Escape closes; Back retains reference', () => {
+  it('SC-04: single-match still opens Picker (never auto-skips); Escape closes; Back retains reference', async () => {
     const fileOps = makeFileOps();
     const registry = new TerminalReferenceRegistry();
     registry.register(filesReferenceContribution);
@@ -211,6 +251,7 @@ describe('Terminal Reference UI & multi-capability views (SC-04/05/06/08/10)', (
     const presentation = new ReferencePresentationController(engine.store);
     const line = makeLine('error at src/main.rs:42:8');
     engine.scanLines([line], 'live', 'visible');
+    await waitFor(() => expect(engine.store.findHit(line, 12)).not.toBeNull());
     const hit = engine.store.findHit(line, 12)!;
     presentation.openPickerFromHit(
       { ...hit, anchorRect: { left: 10, top: 20, right: 120, bottom: 36, width: 110, height: 16 } },
@@ -345,6 +386,7 @@ describe('Terminal Reference UI & multi-capability views (SC-04/05/06/08/10)', (
 
     const fileLine = makeLine('Edit src/main.rs:12:4');
     engine.scanLines([fileLine], 'live', 'visible');
+    await waitFor(() => expect(engine.store.findHit(fileLine, 8)).not.toBeNull());
     const fileHit = engine.store.findHit(fileLine, 8)!;
     presentation.openPickerFromHit(
       { ...fileHit, anchorRect: { left: 10, top: 20, right: 120, bottom: 36, width: 110, height: 16 } },
@@ -371,6 +413,7 @@ describe('Terminal Reference UI & multi-capability views (SC-04/05/06/08/10)', (
     expect(onOpenWorkspace).toHaveBeenCalledWith({
       capabilityId: 'files',
       resourceId: 'src/main.rs',
+      entryKind: 'file',
       resolved: true,
       line: 12,
       column: 4,
@@ -467,5 +510,82 @@ describe('Terminal Reference UI & multi-capability views (SC-04/05/06/08/10)', (
 
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByTestId('terminal-reference-highlight-overlay')).toBeNull();
+  });
+
+  it('#5828 SC-05: anchors tightly above/below using real measured dimensions, union wrapped bounds, and Capsule bottom inset', () => {
+    const containerRect = { left: 0, top: 0, width: 800, height: 600 };
+    // Link in lower half: 110px tall Picker flips above with exact 5px gap (no 170px floating gap!).
+    const bottomAnchor = { left: 20, top: 470, right: 200, bottom: 486, width: 180, height: 16 };
+    const abovePos = computeMeasuredPopoverPosition({
+      containerRect,
+      anchorRect: bottomAnchor,
+      popoverSize: { width: 320, height: 110 },
+      bottomInsetPx: 64,
+    });
+    expect(abovePos.placement).toBe('above');
+    expect(abovePos.top).toBe(470 - 5 - 110);
+
+    // Multi-line wrapped link near top: sits 5px below the union bottom (line 2), never covering line 2.
+    const wrappedUnion = { left: 20, top: 40, right: 400, bottom: 72, width: 380, height: 32 };
+    const belowPos = computeMeasuredPopoverPosition({
+      containerRect,
+      anchorRect: wrappedUnion,
+      popoverSize: { width: 320, height: 140 },
+      bottomInsetPx: 64,
+    });
+    expect(belowPos.placement).toBe('below');
+    expect(belowPos.top).toBe(72 + 5);
+
+    // Respects Capsule bottom inset safe area (600 - 80 - 8 = 512).
+    const nearCapsule = { left: 20, top: 420, right: 180, bottom: 436, width: 160, height: 16 };
+    const safePos = computeMeasuredPopoverPosition({
+      containerRect,
+      anchorRect: nearCapsule,
+      popoverSize: { width: 320, height: 100 },
+      bottomInsetPx: 80,
+    });
+    expect(safePos.placement).toBe('above');
+    expect(safePos.top + 100).toBeLessThanOrEqual(600 - 80 - 8);
+  });
+
+  it('#5828 SC-06: renders distinct Directory badge, cached preview, and Open folder action', async () => {
+    const fileOps = makeFileOps();
+    const registry = new TerminalReferenceRegistry();
+    registry.register(filesReferenceContribution);
+    const engine = new TerminalReferenceEngine({
+      scope: makeScope(),
+      registry,
+      services: { fileOps },
+    });
+    const presentation = new ReferencePresentationController(engine.store);
+    const onOpenWorkspace = vi.fn();
+
+    const dirLine = makeLine('Inspect src/deep/');
+    engine.scanLines([dirLine], 'live', 'visible');
+    await waitFor(() => expect(engine.store.findHit(dirLine, 10)).not.toBeNull());
+    const hit = engine.store.findHit(dirLine, 10)!;
+    presentation.openPickerFromHit(
+      { ...hit, anchorRect: { left: 10, top: 20, right: 120, bottom: 36, width: 110, height: 16 } },
+      'hover',
+      true,
+    );
+
+    render(<HoverHarness engine={engine} presentation={presentation} onOpenWorkspace={onOpenWorkspace} />);
+    expect(screen.getByTestId('terminal-reference-picker')).toHaveAttribute('data-entry-kind', 'directory');
+    expect(screen.getByTestId('terminal-reference-entry-badge')).toHaveTextContent('Directory');
+
+    fireEvent.click(screen.getByTestId('terminal-reference-option-files'));
+    await waitFor(() => expect(screen.getByTestId('reference-files-dir-preview')).toBeInTheDocument());
+    expect(screen.getByTestId('reference-view-files')).toHaveAttribute('data-entry-kind', 'directory');
+    expect(screen.getByTestId('reference-files-dir-preview')).toHaveTextContent('target.py');
+    expect(screen.getByTestId('reference-files-open')).toHaveTextContent('Open folder');
+
+    fireEvent.click(screen.getByTestId('reference-files-open'));
+    expect(onOpenWorkspace).toHaveBeenCalledWith({
+      capabilityId: 'files',
+      resourceId: 'src/deep',
+      entryKind: 'directory',
+      resolved: true,
+    });
   });
 });

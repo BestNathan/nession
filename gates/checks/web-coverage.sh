@@ -17,6 +17,7 @@ GATE_INPUTS=(
   'scripts/repository-health-gate.sh'
   'scripts/collect-repo-health.mjs'
   'web/src/**'
+  'web/packages/**'
   'web/public/**'
   'web/package.json'
   'web/package-lock.json' 'web/pnpm-lock.yaml'

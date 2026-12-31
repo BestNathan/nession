@@ -48,6 +48,11 @@ function seedTerminalFiles(home) {
     Array.from({ length: 20 }, (_, index) => `plain-line-${index + 1}`));
   fs.mkdirSync(path.join(home, 'folder.py'), { recursive: true });
   fs.writeFileSync(path.join(home, 'folder.py', 'inside.txt'), 'inside\n');
+  fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
+  fs.writeFileSync(
+    path.join(home, '.claude', 'settings.json'),
+    JSON.stringify({ permissions: { allow: ['Read'] } }, null, 2) + '\n',
+  );
 }
 
 async function terminalNotices(page) {

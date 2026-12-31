@@ -27,9 +27,11 @@
       "@app/*": ["src/app/*"],
       "@features/*": ["src/features/*"],
       "@core/*": ["src/core/*"],
-      "@shared/*": ["src/shared/*"]
+      "@shared/*": ["src/shared/*"],
+      "@nession/file-linkify": ["packages/file-linkify/src/index.ts"],
+      "@nession/file-linkify/*": ["packages/file-linkify/src/*"]
     }
   },
-  "include": ["src"],
+  "include": ["src", "packages"],
   "references": [{ "path": "./tsconfig.node.json" }]
 }

@@ -1,12 +1,28 @@
-import type { FileEntry, FileOps } from '../types';
+import {
+  joinPosixPath,
+  normalizePosixPath,
+  parentPosixDir,
+  resolveFileLink,
+  type DirectoryPreviewEntry,
+  type EntryKind,
+  type FileSystemProbe,
+  type ResolutionSource,
+  type ResolveFileLinkResult,
+} from '@nession/file-linkify';
+import type { FileOps } from '../types';
 
 export interface TerminalFileTarget {
+  readonly entryKind: EntryKind;
   /** Source-canonical path: workspace-relative inside the source root, absolute outside it. */
   path: string;
+  fullPath?: string;
   name: string;
   size: number;
   line?: number;
   column?: number;
+  childCount?: number;
+  previewEntries?: readonly DirectoryPreviewEntry[];
+  resolutionSource?: ResolutionSource;
 }
 
 export type TerminalFileResolution =
@@ -15,172 +31,68 @@ export type TerminalFileResolution =
 
 /**
  * Normalize `.` and `..` segments without changing absolute vs relative meaning.
- * Leading `/` stays absolute on the active FileOps source; unresolvable leading
- * `..` segments stay intact so the join against Session CWD resolves them (#3187/#3414).
+ * Delegates to `@nession/file-linkify` (#5828).
  */
 export function normalizeTerminalSourcePath(raw: string): string {
-  const trimmed = raw.trim();
-  if (trimmed === '') {
-    return '';
-  }
-  const absolute = trimmed.startsWith('/');
-  const segments = trimmed.split('/');
-  const normalized: string[] = [];
-  for (const segment of segments) {
-    if (segment === '' || segment === '.') {
-      continue;
-    }
-    if (segment === '..') {
-      if (normalized.length > 0 && normalized[normalized.length - 1] !== '..') {
-        normalized.pop();
-      } else if (!absolute) {
-        normalized.push('..');
-      }
-      continue;
-    }
-    normalized.push(segment);
-  }
-  if (absolute) {
-    return '/' + normalized.join('/');
-  }
-  return normalized.join('/');
+  return normalizePosixPath(raw);
 }
 
 /**
  * Join a terminal-relative reference onto the Session's current source CWD.
- *
- * `''` is the source-relative root and `'/'` is the host filesystem's root;
- * they are different sources, not two spellings of one (#3414).
+ * Preserves `''` vs `'/'` distinction (#3414) via `@nession/file-linkify`.
  */
 export function joinTerminalFileReference(cwd: string, path: string): string {
-  const reference = normalizeTerminalSourcePath(path);
-  if (reference.startsWith('/')) {
-    return reference;
-  }
-  const base = normalizeTerminalSourcePath(cwd);
-  if (base === '') {
-    return reference;
-  }
-  return normalizeTerminalSourcePath(`${base}/${reference}`);
+  return joinPosixPath(cwd, path);
 }
 
-/** Source directory containing `path` (`''` at a relative source root, `/` at filesystem root). */
+/** Source directory containing `path` (`''` at relative root, `/` at filesystem root). */
 export function sourceParentDirectory(path: string): string {
-  const slash = path.lastIndexOf('/');
-  if (slash < 0) {
-    return '';
-  }
-  if (slash === 0) {
-    return '/';
-  }
-  return path.slice(0, slash);
+  return parentPosixDir(path);
 }
 
-function missingReason(path: string): string {
-  return `Could not open ${path} — the file may have been moved or deleted.`;
-}
-
-function isNotFound(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return /not_found|no such file|does not exist/i.test(message);
-}
-
-const POSIX_HOME_ROOT_RE = /^(\/(?:Users|home)\/[^/]+|\/root)(?:\/|$)/;
-
-function inferPosixHomeRoot(absolutePath: string | undefined): string | null {
-  if (!absolutePath || !absolutePath.startsWith('/')) {
-    return null;
-  }
-  const match = POSIX_HOME_ROOT_RE.exec(absolutePath);
-  return match ? match[1]! : null;
-}
-
-function isStrictlyInsideWorkspace(cwd: string, workspaceRoot: string): boolean {
-  const c = normalizeTerminalSourcePath(cwd);
-  const ws = normalizeTerminalSourcePath(workspaceRoot);
-  if (!c || !ws || c === '/' || ws === '/' || c === ws) {
-    return false;
-  }
-  if (c.startsWith('/') && ws.startsWith('/')) {
-    return c.startsWith(`${ws}/`);
-  }
-  return false;
-}
-
-async function lookupCandidate(
+function toProbe(
   fileOps: FileOps,
-  candidate: string,
-  line?: number,
-  column?: number,
-): Promise<{ result: TerminalFileResolution; retryableMissing: boolean }> {
-  const parent = sourceParentDirectory(candidate);
-  let entries: FileEntry[];
-  try {
-    ({ entries } = await fileOps.listDir(parent));
-  } catch (error) {
-    if (isNotFound(error)) {
-      return { result: { ok: false, reason: missingReason(candidate) }, retryableMissing: true };
-    }
-    return {
-      result: {
-        ok: false,
-        reason: 'Could not read the file’s directory — the Files source may be unavailable.',
-      },
-      retryableMissing: false,
-    };
-  }
-
-  const exact = entries.filter(
-    (entry) => entry.path === candidate || entry.full_path === candidate,
-  );
-  let matches = exact;
-  if (matches.length === 0 && candidate.startsWith('/')) {
-    const name = candidate.slice(candidate.lastIndexOf('/') + 1);
-    matches = entries.filter((entry) => entry.name === name);
-  }
-  if (matches.length === 0) {
-    return { result: { ok: false, reason: missingReason(candidate) }, retryableMissing: true };
-  }
-  if (matches.length > 1) {
-    return {
-      result: {
-        ok: false,
-        reason: `Could not open ${candidate} — the reference is ambiguous in this source.`,
-      },
-      retryableMissing: false,
-    };
-  }
-  const entry = matches[0]!;
-  if (entry.is_dir) {
-    return {
-      result: {
-        ok: false,
-        reason: `Could not open ${candidate} — it is a directory, not a file.`,
-      },
-      retryableMissing: false,
-    };
-  }
+  options: {
+    fsRoot?: string;
+    homeDir?: string;
+    workspaceRoot?: string;
+    worktreeRoot?: string;
+  } = {},
+): FileSystemProbe {
   return {
-    result: {
-      ok: true,
-      target: {
-        path: entry.path,
-        name: entry.name,
-        size: entry.size,
-        line,
-        column,
-      },
+    listDir: (dir: string) => fileOps.listDir(dir),
+    getCwd: (sessionId: string) => fileOps.getCwd(sessionId),
+    ...(options.fsRoot ? { fsRoot: options.fsRoot } : {}),
+    ...(options.homeDir ? { homeDir: options.homeDir } : {}),
+    ...(options.workspaceRoot ? { workspaceRoot: options.workspaceRoot } : {}),
+    ...(options.worktreeRoot ? { worktreeRoot: options.worktreeRoot } : {}),
+  };
+}
+
+function mapResult(res: ResolveFileLinkResult): TerminalFileResolution {
+  if (!res.ok) {
+    return { ok: false, reason: res.reason };
+  }
+  const t = res.target;
+  return {
+    ok: true,
+    target: {
+      entryKind: t.entryKind,
+      path: t.path,
+      fullPath: t.fullPath,
+      name: t.name,
+      size: t.size,
+      ...(t.line !== undefined ? { line: t.line } : {}),
+      ...(t.column !== undefined ? { column: t.column } : {}),
+      ...(t.childCount !== undefined ? { childCount: t.childCount } : {}),
+      ...(t.previewEntries !== undefined ? { previewEntries: t.previewEntries } : {}),
+      resolutionSource: t.resolutionSource,
     },
-    retryableMissing: false,
   };
 }
 
 /**
- * Resolve a `~/...` path against the Session's bound FileOps source (#5793).
- *
- * Uses an explicit `homeDir` when supplied; otherwise tries the source-relative
- * path first (home-rooted Agent default) and falls back once to an inferred
- * POSIX home root when the bound source is workspace- or filesystem-rooted.
+ * Resolve a `~/...` path against the Session's bound FileOps source (#5793/#5828).
  */
 export async function resolveHomeRelativeReference(
   fileOps: FileOps,
@@ -190,105 +102,29 @@ export async function resolveHomeRelativeReference(
     line?: number;
     column?: number;
     homeDir?: string;
+    fsRoot?: string;
+    isDirectoryHint?: boolean;
+    allowDirectory?: boolean;
   } = {},
 ): Promise<TerminalFileResolution> {
   const clean = homeRelative.replace(/^\/+/, '');
-  if (!clean || clean.endsWith('/')) {
-    return { ok: false, reason: `Could not open ~/${clean} — the file may have been moved or deleted.` };
-  }
-  const { sessionId, line, column, homeDir } = options;
-  if (homeDir && homeDir.startsWith('/')) {
-    const absTarget = normalizeTerminalSourcePath(`${homeDir.replace(/\/+$/, '')}/${clean}`);
-    const resolved = await lookupCandidate(fileOps, absTarget, line, column);
-    return resolved.result;
-  }
-
-  const direct = await lookupCandidate(fileOps, clean, line, column);
-  if (direct.result.ok) {
-    const foundParent = await fileOps.listDir(sourceParentDirectory(clean)).catch(() => null);
-    const matched = foundParent?.entries.find(
-      (entry) => entry.path === clean || entry.full_path === clean,
-    );
-    const inferred = inferPosixHomeRoot(matched?.full_path);
-    const expectedAbs = inferred ? `${inferred}/${clean}` : null;
-    if (!inferred || !expectedAbs || matched?.full_path === expectedAbs) {
-      return direct.result;
-    }
-    const homeAttempt = await lookupCandidate(fileOps, expectedAbs, line, column);
-    return homeAttempt.result.ok ? homeAttempt.result : direct.result;
-  }
-
-  if (!direct.retryableMissing) {
-    return direct.result;
-  }
-
-  // Infer POSIX home directory from Session CWD or source root listing.
-  let inferredHome: string | null = null;
-  if (sessionId) {
-    const cwd = await fileOps.getCwd(sessionId).then((r) => r.path).catch(() => '');
-    inferredHome = inferPosixHomeRoot(cwd);
-  }
-  if (!inferredHome) {
-    const rootListing = await fileOps.listDir('').catch(() => null);
-    inferredHome = inferPosixHomeRoot(rootListing?.entries[0]?.full_path);
-  }
-  if (inferredHome) {
-    const absTarget = normalizeTerminalSourcePath(`${inferredHome}/${clean}`);
-    const retry = await lookupCandidate(fileOps, absTarget, line, column);
-    if (retry.result.ok) {
-      return retry.result;
-    }
-  }
-  return { ok: false, reason: `Could not open ~/${clean} — the file may have been moved or deleted.` };
-}
-
-async function tryFallbackResolution(
-  fileOps: FileOps,
-  cwd: string,
-  normalized: string,
-  reference: {
-    line?: number;
-    column?: number;
-    diffPrefix?: 'a' | 'b';
-    workspaceRoot?: string;
-  },
-): Promise<TerminalFileResolution | null> {
-  const hasDiffPrefix =
-    reference.diffPrefix !== undefined ||
-    normalized.startsWith('a/') ||
-    normalized.startsWith('b/');
-  const stripped = hasDiffPrefix ? normalizeTerminalSourcePath(normalized.slice(2)) : '';
-  const validStripped = Boolean(stripped && stripped !== '/' && !stripped.endsWith('/'));
-
-  if (validStripped) {
-    const diffCandidate = joinTerminalFileReference(cwd, stripped);
-    const diffRetry = await lookupCandidate(fileOps, diffCandidate, reference.line, reference.column);
-    if (diffRetry.result.ok || !diffRetry.retryableMissing) {
-      return diffRetry.result;
-    }
-  }
-
-  if (!reference.workspaceRoot || !isStrictlyInsideWorkspace(cwd, reference.workspaceRoot)) {
-    return null;
-  }
-  const wsCandidate = joinTerminalFileReference(reference.workspaceRoot, normalized);
-  const wsRetry = await lookupCandidate(fileOps, wsCandidate, reference.line, reference.column);
-  if (wsRetry.result.ok || !wsRetry.retryableMissing) {
-    return wsRetry.result;
-  }
-  if (!validStripped) {
-    return null;
-  }
-  const wsDiffCandidate = joinTerminalFileReference(reference.workspaceRoot, stripped);
-  const wsDiffRetry = await lookupCandidate(fileOps, wsDiffCandidate, reference.line, reference.column);
-  return wsDiffRetry.result.ok ? wsDiffRetry.result : null;
+  const res = await resolveFileLink(toProbe(fileOps, { homeDir: options.homeDir, fsRoot: options.fsRoot }), {
+    path: clean ? `~/${clean}` : '~/',
+    sessionId: options.sessionId,
+    line: options.line,
+    column: options.column,
+    homeDir: options.homeDir,
+    fsRoot: options.fsRoot,
+    isHomePath: true,
+    isDirectoryHint: options.isDirectoryHint,
+    allowDirectory: options.allowDirectory ?? true,
+  });
+  return mapResult(res);
 }
 
 /**
- * Resolve one Terminal file reference against the active Session's bound FileOps source.
- *
- * Canonical owner shared by Files Reference View (#4877/#5793) and Files
- * Workspace handoff (#3187/#3414).
+ * Resolve one Terminal file or directory reference against the active Session's
+ * bound FileOps source via `@nession/file-linkify` (#3187/#3414/#5793/#5828).
  */
 export async function resolveTerminalFileReference(
   fileOps: FileOps,
@@ -300,35 +136,32 @@ export async function resolveTerminalFileReference(
     resolved?: boolean;
     diffPrefix?: 'a' | 'b';
     workspaceRoot?: string;
+    worktreeRoot?: string;
+    homeDir?: string;
+    fsRoot?: string;
+    isDirectoryHint?: boolean;
+    allowDirectory?: boolean;
   },
 ): Promise<TerminalFileResolution> {
-  const normalized = normalizeTerminalSourcePath(reference.path);
-  if (normalized === '' || normalized === '/' || normalized.endsWith('/')) {
-    return { ok: false, reason: missingReason(reference.path) };
-  }
-
-  let cwd = '';
-  let candidate: string;
-  const isAbsoluteOrResolved = normalized.startsWith('/') || reference.resolved === true;
-  try {
-    if (isAbsoluteOrResolved) {
-      candidate = normalized;
-    } else {
-      ({ path: cwd } = await fileOps.getCwd(sessionId));
-      candidate = joinTerminalFileReference(cwd, normalized);
-    }
-  } catch {
-    return {
-      ok: false,
-      reason: 'Could not determine the Session’s working directory — Files may be unavailable.',
-    };
-  }
-
-  const primary = await lookupCandidate(fileOps, candidate, reference.line, reference.column);
-  if (primary.result.ok || !primary.retryableMissing || isAbsoluteOrResolved) {
-    return primary.result;
-  }
-
-  const fallback = await tryFallbackResolution(fileOps, cwd, normalized, reference);
-  return fallback ?? primary.result;
+  const probe = toProbe(fileOps, {
+    fsRoot: reference.fsRoot,
+    homeDir: reference.homeDir,
+    workspaceRoot: reference.workspaceRoot,
+    worktreeRoot: reference.worktreeRoot,
+  });
+  const res = await resolveFileLink(probe, {
+    path: reference.path,
+    sessionId,
+    line: reference.line,
+    column: reference.column,
+    resolved: reference.resolved,
+    diffPrefix: reference.diffPrefix,
+    workspaceRoot: reference.workspaceRoot,
+    worktreeRoot: reference.worktreeRoot,
+    homeDir: reference.homeDir,
+    fsRoot: reference.fsRoot,
+    isDirectoryHint: reference.isDirectoryHint,
+    allowDirectory: reference.allowDirectory ?? true,
+  });
+  return mapResult(res);
 }
