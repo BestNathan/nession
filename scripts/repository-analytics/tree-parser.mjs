@@ -120,7 +120,7 @@ function javascriptTestRanges(root, text) {
 // matching is restricted to verified gossip-free spans.
 export function syntaxRanges(root, text, language) {
   if (root.hasError) return { error: true };
-  const comments = [], tests = [], heredocs = [];
+  const comments = [], tests = [], heredocs = [], rustLiterals = [];
   let purposeSupported = language === 'Rust';
   if (['TypeScript', 'TSX', 'JavaScript', 'JSX'].includes(language)) {
     const js = javascriptTestRanges(root, text);
@@ -131,6 +131,18 @@ export function syntaxRanges(root, text, language) {
     const node = stack.pop();
     if (COMMENT_TYPES.has(node.type)) { comments.push(spanOf(node, text)); continue; }
     if (language === 'Shell' && node.type === 'heredoc_body') heredocs.push(spanOf(node, text));
+    if (language === 'Rust') {
+      if (node.type === 'raw_string_literal') {
+        rustLiterals.push(spanOf(node, text));
+      } else if (node.type === 'char_literal') {
+        const span = spanOf(node, text);
+        if (/(?:^|[^\\])"/.test(text.slice(span.start, span.end))) rustLiterals.push(span);
+      } else if (node.type === 'string_literal') {
+        const span = spanOf(node, text);
+        const nl = text.indexOf('\n', span.start);
+        if (nl !== -1 && nl < span.end) rustLiterals.push(span);
+      }
+    }
     const children = directChildren(node);
     // Gaps between direct children are trivia by construction: recover
     // comments the pinned grammar failed to expose (interface JSDoc).
@@ -162,7 +174,7 @@ export function syntaxRanges(root, text, language) {
       if (native(child) ? child.isNamed : true) stack.push(child);
     }
   }
-  return { comments: mergeRanges(comments), tests: mergeRanges(tests), heredocs: mergeRanges(heredocs), purposeSupported };
+  return { comments: mergeRanges(comments), tests: mergeRanges(tests), heredocs: mergeRanges(heredocs), rustLiterals: mergeRanges(rustLiterals), purposeSupported };
 }
 
 export function loadParsers(directory) {
