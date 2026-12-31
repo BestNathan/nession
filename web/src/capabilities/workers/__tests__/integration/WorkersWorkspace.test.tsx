@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { ProtocolDirectory } from '@/platform/protocol';
 import { RefreshProvider } from '@/platform/refresh';
 import type { PluginSurface } from '@/platform/socket/types';
 import type { WorkspaceContext, WorkspaceDepthControl } from '@/app/workspace/workspaceContext';
+import type { Project } from '@/product/project/types';
 import { WIRE as CREATE_WIRE } from '@/generated/protocol/core/server-worker-create/v1';
 import { WIRE as DELETE_WIRE } from '@/generated/protocol/core/server-worker-delete/v1';
 import { WIRE as LIST_WIRE } from '@/generated/protocol/core/server-worker-list/v1';
@@ -15,6 +17,25 @@ import { WorkersWebLayout } from '../../components/WorkersWebLayout';
 import { WorkersAppLayout } from '../../components/WorkersAppLayout';
 import { WorkerDispatchTrigger } from '../../components/WorkerDispatchTrigger';
 
+const PROJECT_ID = 'project-123e4567-e89b-42d3-a456-426614174000';
+
+const PROJECTS: Project[] = [
+  {
+    project_id: PROJECT_ID,
+    name: 'Nession',
+    locations: [],
+    created_at: 1,
+    updated_at: 1,
+  },
+  {
+    project_id: 'project-ops',
+    name: 'Ops notes',
+    locations: [],
+    created_at: 2,
+    updated_at: 2,
+  },
+];
+
 function sampleWorker(): WorkerDefinition {
   return {
     worker_id: 'worker-pr-review',
@@ -23,7 +44,7 @@ function sampleWorker(): WorkerDefinition {
     revision: 2,
     target: {
       kind: 'project',
-      project_id: 'project-123e4567-e89b-42d3-a456-426614174000',
+      project_id: PROJECT_ID,
     },
     env_selection: { kind: 'inherit_project' },
     permission_scope: 'read_only',
@@ -74,6 +95,8 @@ function makeCtx(experience: 'web' | 'app' = 'web'): WorkspaceContext {
     domain: null,
     fileOps: null,
     experience,
+    projects: PROJECTS,
+    projectsLoading: false,
     onToolChange: vi.fn(),
   };
 }
@@ -82,10 +105,12 @@ describe('WorkersWorkspace', () => {
   let release: (() => void) | null = null;
   let workerState: WorkerDefinition[];
   let lastRequest: { type: string; payload: unknown } | null = null;
+  let lastCreatePayload: unknown = null;
 
   beforeEach(() => {
     workerState = [sampleWorker()];
     lastRequest = null;
+    lastCreatePayload = null;
     const surface: PluginSurface = {
       protocols: new ProtocolDirectory(),
       send: () => undefined,
@@ -95,6 +120,7 @@ describe('WorkersWorkspace', () => {
           return { workers: [...workerState] } as never;
         }
         if (type === CREATE_WIRE) {
+          lastCreatePayload = payload;
           const p = payload as Record<string, unknown>;
           const created: WorkerDefinition = {
             ...sampleWorker(),
@@ -263,12 +289,15 @@ describe('WorkersWorkspace', () => {
   });
 
   it('covers WorkersWebLayout, WorkersAppLayout, list search/filter, and WorkerForm fields', async () => {
+    const user = userEvent.setup();
     const { unmount } = render(
       <RefreshProvider>
         <WorkersWebLayout ctx={makeCtx('web')} />
       </RefreshProvider>,
     );
     await screen.findByText('PR Reviewer');
+    expect(screen.getByTestId('worker-row-worker-pr-review')).toHaveTextContent('Project · Nession');
+    expect(screen.getByTestId('worker-row-worker-pr-review')).not.toHaveTextContent(PROJECT_ID);
 
     const search = screen.getByTestId('worker-search-input');
     fireEvent.change(search, { target: { value: 'no-match' } });
@@ -280,14 +309,15 @@ describe('WorkersWorkspace', () => {
     fireEvent.click(screen.getByTestId('worker-target-project'));
     fireEvent.click(screen.getByTestId('worker-env-replace'));
     fireEvent.change(screen.getByTestId('worker-draft-name'), { target: { value: 'Proj Bot' } });
-    fireEvent.change(screen.getByTestId('worker-draft-project-id'), {
-      target: { value: 'project-123e4567-e89b-42d3-a456-426614174000' },
-    });
+    await user.click(screen.getByTestId('worker-draft-project-id'));
+    await user.click(await screen.findByRole('option', { name: 'Nession' }));
     fireEvent.change(screen.getByTestId('worker-draft-env-files'), {
       target: { value: 'claude.env' },
     });
     fireEvent.click(screen.getByTestId('worker-form-submit'));
     await waitFor(() => expect(screen.getByTestId('worker-detail-title')).toHaveTextContent('Proj Bot'));
+    expect((lastCreatePayload as { target: { project_id: string } }).target.project_id).toBe(PROJECT_ID);
+    expect(screen.getByTestId('worker-detail-view')).toHaveTextContent('Project · Nession');
     unmount();
 
     render(
@@ -296,5 +326,25 @@ describe('WorkersWorkspace', () => {
       </RefreshProvider>,
     );
     await screen.findByText('PR Reviewer');
+  });
+
+  it('preserves an orphan project_id when editing a Worker', async () => {
+    workerState = [
+      {
+        ...sampleWorker(),
+        target: { kind: 'project', project_id: 'project-deleted-legacy' },
+      },
+    ];
+    render(
+      <RefreshProvider>
+        <WorkersWorkspace ctx={makeCtx('web')} />
+      </RefreshProvider>,
+    );
+    await screen.findByText('PR Reviewer');
+    fireEvent.click(screen.getByText('PR Reviewer'));
+    fireEvent.click(screen.getByTestId('worker-edit-button'));
+    expect(screen.getByTestId('worker-draft-project-id')).toHaveTextContent(
+      'project-deleted-legacy (unavailable)',
+    );
   });
 });

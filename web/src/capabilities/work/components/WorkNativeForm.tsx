@@ -10,6 +10,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { ProjectSelect } from '@/capabilities/project';
+import type { Project } from '@/product/project/types';
 import { cn } from '@/shared/lib/utils';
 import { chromeSansRole } from '@/shared/typography/chromeRoles';
 import type { NativeWorkStatus } from '../WorkPlugin';
@@ -19,6 +21,8 @@ import { WORK_CARD_CLASS } from './workStyles';
 export interface WorkNativeFormProps {
   mode: 'create' | 'edit';
   initial?: WorkNativeDraft;
+  projects?: readonly Project[];
+  projectsLoading?: boolean;
   submitting: boolean;
   error: string | null;
   onSubmit: (draft: WorkNativeDraft) => Promise<void>;
@@ -35,12 +39,16 @@ const STATUS_OPTIONS: readonly { value: NativeWorkStatus; label: string }[] = [
 function NativeWorkStatusProjectFields({
   status,
   projectId,
+  projects,
+  projectsLoading,
   submitting,
   onStatusChange,
   onProjectIdChange,
 }: {
   status: NativeWorkStatus;
   projectId: string;
+  projects?: readonly Project[];
+  projectsLoading?: boolean;
   submitting: boolean;
   onStatusChange: (value: NativeWorkStatus) => void;
   onProjectIdChange: (value: string) => void;
@@ -71,14 +79,17 @@ function NativeWorkStatusProjectFields({
         </Select>
       </div>
       <div className="flex flex-col gap-[var(--nession-shell-space-1)]">
-        <Label htmlFor="work-form-project">Project ID (optional)</Label>
-        <Input
+        <Label htmlFor="work-form-project">Project (optional)</Label>
+        <ProjectSelect
           id="work-form-project"
-          data-testid="work-form-project"
+          testId="work-form-project"
+          size="field"
+          allowNone
+          noneLabel="No Project"
           value={projectId}
-          onChange={(event) => onProjectIdChange(event.target.value)}
-          placeholder="project-..."
-          maxLength={128}
+          onChange={onProjectIdChange}
+          projects={projects}
+          loading={projectsLoading}
           disabled={submitting}
         />
       </div>
@@ -89,6 +100,8 @@ function NativeWorkStatusProjectFields({
 export function WorkNativeForm({
   mode,
   initial,
+  projects,
+  projectsLoading,
   submitting,
   error,
   onSubmit,
@@ -163,6 +176,8 @@ export function WorkNativeForm({
       <NativeWorkStatusProjectFields
         status={status}
         projectId={projectId}
+        projects={projects}
+        projectsLoading={projectsLoading}
         submitting={submitting}
         onStatusChange={setStatus}
         onProjectIdChange={setProjectId}

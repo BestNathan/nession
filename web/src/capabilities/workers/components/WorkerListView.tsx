@@ -2,6 +2,7 @@ import { Bot, Play, Plus, Search } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import type { Project } from '@/product/project/types';
 import { cn } from '@/shared/lib/utils';
 import { chromeLabelRole, chromeMonoRole, chromeSansRole } from '@/shared/typography/chromeRoles';
 import type { WorkerDefinition } from '../WorkerPlugin';
@@ -15,6 +16,7 @@ import {
 
 export interface WorkerListViewProps {
   workers: readonly WorkerDefinition[];
+  projects?: readonly Project[];
   loading: boolean;
   error: string | null;
   search: string;
@@ -34,10 +36,12 @@ const FILTERS: readonly { id: WorkerFilterMode; label: string }[] = [
 
 function WorkerRow({
   worker,
+  projects,
   onSelect,
   onQuickRun,
 }: {
   worker: WorkerDefinition;
+  projects?: readonly Project[];
   onSelect: (workerId: string) => void;
   onQuickRun: (workerId: string) => void;
 }) {
@@ -66,7 +70,7 @@ function WorkerRow({
           <span>·</span>
           <span>{formatLaunchModeLabel(worker.launch_mode)}</span>
           <span>·</span>
-          <span className="truncate">{formatWorkerTargetLabel(worker.target)}</span>
+          <span className="truncate">{formatWorkerTargetLabel(worker.target, projects)}</span>
           <span>·</span>
           <span className="truncate">{formatWorkerEnvLabel(worker.env_selection)}</span>
         </div>
@@ -81,6 +85,7 @@ function WorkerRow({
 
 export function WorkerListView({
   workers,
+  projects,
   loading,
   error,
   search,
@@ -137,7 +142,7 @@ export function WorkerListView({
       ) : (
         <ul data-testid="worker-list" className="flex min-w-0 flex-col gap-[var(--nession-shell-space-2)]">
           {workers.map((worker) => (
-            <WorkerRow key={worker.worker_id} worker={worker} onSelect={onSelect} onQuickRun={onQuickRun} />
+            <WorkerRow key={worker.worker_id} worker={worker} projects={projects} onSelect={onSelect} onQuickRun={onQuickRun} />
           ))}
         </ul>
       )}

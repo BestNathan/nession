@@ -9,12 +9,7 @@ import {
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-} from '@/components/ui/select';
+import { ProjectSelect } from './ProjectSelect';
 import { cn } from '@/shared/lib/utils';
 import { chromeSansRole } from '@/shared/typography/chromeRoles';
 import type { Session } from '@/types';
@@ -32,6 +27,7 @@ const NONE = '__none__';
 export function SessionProjectDialog({
   session,
   projects,
+  loading = false,
   busy,
   error,
   conflict,
@@ -40,6 +36,7 @@ export function SessionProjectDialog({
 }: {
   session: Session | null;
   projects: Project[];
+  loading?: boolean;
   busy: boolean;
   error: string | null;
   /** The last save lost a race; the selection below is deliberately kept. */
@@ -65,7 +62,6 @@ export function SessionProjectDialog({
 
   const projectId = selection === NONE ? null : selection;
   const current = projects.find((project) => project.project_id === session?.project_id);
-  const selected = projects.find((project) => project.project_id === projectId);
 
   return (
     <Dialog open={session !== null} onOpenChange={(next) => !next && onClose()}>
@@ -83,35 +79,20 @@ export function SessionProjectDialog({
           </p>
           <div className="flex flex-col gap-[var(--nession-shell-space-2)]">
             <Label htmlFor="session-project-select">Project</Label>
-            <Select
-              value={selection}
-              onValueChange={(value) => {
-                if (value) {
-                  setSelection(value);
-                }
-              }}
+            <ProjectSelect
+              id="session-project-select"
+              testId="session-project-trigger"
+              valueTestId="session-project-selected"
+              size="default"
+              allowNone
+              noneLabel="No Project"
+              unavailableLabel="Project unavailable"
+              value={projectId}
+              onChange={(next) => setSelection(next || NONE)}
+              projects={projects}
+              loading={loading}
               disabled={busy}
-            >
-              <SelectTrigger
-                id="session-project-select"
-                data-testid="session-project-trigger"
-                className="w-full"
-              >
-                <span className="truncate" data-testid="session-project-selected">
-                  {projectId === null
-                    ? 'No Project'
-                    : (selected?.name ?? 'Project unavailable')}
-                </span>
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={NONE}>No Project</SelectItem>
-                {projects.map((project) => (
-                  <SelectItem key={project.project_id} value={project.project_id}>
-                    {project.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            />
           </div>
           <p className={cn('text-muted-foreground', chromeSansRole('caption'))}>
             Changing membership does not alter the Session&apos;s cwd, ENV, mounts or running

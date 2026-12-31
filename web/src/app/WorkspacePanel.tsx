@@ -7,7 +7,7 @@ import { resolveConversationIdentity } from '@/app/conversationIdentities';
 import type { CapabilityFacts, CapabilityId } from '@/product/capability';
 import type { DomainState } from '@/product/session/model/domainState';
 import type { Agent, Session } from '@/types';
-import type { FocusedProject, SessionProjectContext } from '@/product/project/types';
+import type { FocusedProject, Project, SessionProjectContext } from '@/product/project/types';
 import type { WorkRuntimeBridge } from '@/capabilities/work';
 import { AppPageHeader } from '@/app/patterns/AppPageHeader';
 import type { Surface } from '@/app/patterns/SessionHeader';
@@ -64,6 +64,10 @@ export interface WorkspacePanelProps {
   /** Focused Session's Project resolution and actions (#3082). */
   focusedProject?: FocusedProject;
   sessionProject?: SessionProjectContext;
+  /** All authorized Projects available in the workspace (#5850). */
+  projects?: readonly Project[];
+  /** Whether the workspace Project list is currently loading (#5850). */
+  projectsLoading?: boolean;
   /** Layer-safe runtime bridge for Work V1 (#2541). */
   workRuntime?: WorkRuntimeBridge;
 }
@@ -122,6 +126,8 @@ export function WorkspacePanel({
   openWorktreeSession,
   focusedProject,
   sessionProject,
+  projects,
+  projectsLoading,
   workRuntime,
 }: WorkspacePanelProps) {
   // The pushed depth, the contextual header actions and the recorded forward
@@ -157,10 +163,12 @@ export function WorkspacePanel({
       focusedProject,
       activeCapabilityId: tool,
       sessionProject,
+      projects,
+      projectsLoading,
       onReturnToTerminal: selectedSession !== null ? () => onSurfaceChange('terminal') : undefined,
       workRuntime,
     }),
-    [selectedSession, selectedAgent, agents, domain, fileOps, experience, onToolChange, onSurfaceChange, facts, focus, onFocusConsumed, openWorktreeSession, focusedProject, tool, sessionProject, workRuntime],
+    [selectedSession, selectedAgent, agents, domain, fileOps, experience, onToolChange, onSurfaceChange, facts, focus, onFocusConsumed, openWorktreeSession, focusedProject, tool, sessionProject, projects, projectsLoading, workRuntime],
   );
 
   // The header names the capability the user opened. Names live in the

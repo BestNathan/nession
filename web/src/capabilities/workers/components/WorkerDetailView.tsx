@@ -9,6 +9,7 @@ import {
   DetailSection,
   DetailSurface,
 } from '@/components/ui/resource-detail';
+import type { Project } from '@/product/project/types';
 import { cn } from '@/shared/lib/utils';
 import { chromeMonoRole, chromeSansRole } from '@/shared/typography/chromeRoles';
 import type { WorkerDefinition } from '../WorkerPlugin';
@@ -21,6 +22,7 @@ import {
 
 export interface WorkerDetailViewProps {
   worker: WorkerDefinition;
+  projects?: readonly Project[];
   isApp: boolean;
   mutating: boolean;
   actionError: string | null;
@@ -32,6 +34,7 @@ export interface WorkerDetailViewProps {
 
 export function WorkerDetailView({
   worker,
+  projects,
   isApp,
   mutating,
   actionError,
@@ -100,7 +103,7 @@ export function WorkerDetailView({
       <DetailSection title="Execution configuration">
         <DetailFacts className="grid grid-cols-1 gap-[var(--nession-shell-space-3)] sm:grid-cols-2">
           <DetailFact label="Target" mono>
-            {formatWorkerTargetLabel(worker.target)}
+            {formatWorkerTargetLabel(worker.target, projects)}
           </DetailFact>
           <DetailFact label="ENV selection (#170)">
             {formatWorkerEnvLabel(worker.env_selection)}

@@ -1,6 +1,9 @@
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { ProjectSelect, resolveProjectLabel } from '@/capabilities/project';
+import type { Project } from '@/product/project/types';
 import { cn } from '@/shared/lib/utils';
 import { chromeLabelRole, chromeSansRole } from '@/shared/typography/chromeRoles';
 import type { Agent } from '@/types';
@@ -17,6 +20,8 @@ export interface TimerFormProps {
   initialDraft: TimerDraft;
   agents: readonly Agent[];
   workers: readonly WorkerDefinition[];
+  projects?: readonly Project[];
+  projectsLoading?: boolean;
   isEdit: boolean;
   isApp: boolean;
   submitting: boolean;
@@ -48,7 +53,79 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-function TimerFormBasicsAndSchedule({ draft, update }: { draft: TimerDraft; update: UpdateFn }) {
+function TimerOwnerFields({
+  draft,
+  projects,
+  projectsLoading,
+  submitting,
+  update,
+  onOwnerKindChange,
+}: {
+  draft: TimerDraft;
+  projects?: readonly Project[];
+  projectsLoading?: boolean;
+  submitting: boolean;
+  update: UpdateFn;
+  onOwnerKindChange: (kind: 'project' | 'user') => void;
+}) {
+  return (
+    <div className="grid gap-[var(--nession-shell-space-2)] sm:grid-cols-2">
+      <Field label="Owner kind">
+        <select
+          data-testid="timer-draft-owner-kind"
+          className={SELECT_CLS}
+          value={draft.ownerKind}
+          onChange={(e) => onOwnerKindChange(e.target.value === 'project' ? 'project' : 'user')}
+        >
+          <option value="project">Project</option>
+          <option value="user">User</option>
+        </select>
+      </Field>
+      {draft.ownerKind === 'project' ? (
+        <div className="flex min-w-0 flex-col gap-[var(--nession-shell-space-1)]">
+          <Label htmlFor="timer-draft-owner-id" className={cn('text-muted-foreground', chromeLabelRole('metadata'))}>
+            Project
+          </Label>
+          <ProjectSelect
+            id="timer-draft-owner-id"
+            testId="timer-draft-owner-id"
+            size="field"
+            value={draft.ownerId}
+            onChange={(projectId) => update('ownerId', projectId)}
+            projects={projects}
+            loading={projectsLoading}
+            disabled={submitting}
+            placeholder="Select a Project…"
+          />
+        </div>
+      ) : (
+        <Field label="Owner ID">
+          <Input
+            data-testid="timer-draft-owner-id"
+            value={draft.ownerId}
+            onChange={(e) => update('ownerId', e.target.value)}
+          />
+        </Field>
+      )}
+    </div>
+  );
+}
+
+function TimerFormBasicsAndSchedule({
+  draft,
+  projects,
+  projectsLoading,
+  submitting,
+  update,
+  onOwnerKindChange,
+}: {
+  draft: TimerDraft;
+  projects?: readonly Project[];
+  projectsLoading?: boolean;
+  submitting: boolean;
+  update: UpdateFn;
+  onOwnerKindChange: (kind: 'project' | 'user') => void;
+}) {
   return (
     <>
       <section className="flex flex-col gap-[var(--nession-shell-space-2)]">
@@ -61,26 +138,14 @@ function TimerFormBasicsAndSchedule({ draft, update }: { draft: TimerDraft; upda
             placeholder="Daily repository audit"
           />
         </Field>
-        <div className="grid gap-[var(--nession-shell-space-2)] sm:grid-cols-2">
-          <Field label="Owner kind">
-            <select
-              data-testid="timer-draft-owner-kind"
-              className={SELECT_CLS}
-              value={draft.ownerKind}
-              onChange={(e) => update('ownerKind', e.target.value === 'project' ? 'project' : 'user')}
-            >
-              <option value="project">Project</option>
-              <option value="user">User</option>
-            </select>
-          </Field>
-          <Field label={draft.ownerKind === 'project' ? 'Project ID' : 'Owner ID'}>
-            <Input
-              data-testid="timer-draft-owner-id"
-              value={draft.ownerId}
-              onChange={(e) => update('ownerId', e.target.value)}
-            />
-          </Field>
-        </div>
+        <TimerOwnerFields
+          draft={draft}
+          projects={projects}
+          projectsLoading={projectsLoading}
+          submitting={submitting}
+          update={update}
+          onOwnerKindChange={onOwnerKindChange}
+        />
       </section>
 
       <section className="flex flex-col gap-[var(--nession-shell-space-2)]">
@@ -172,11 +237,13 @@ function WorkerExecutionFields({
   draft,
   workers,
   agents,
+  projects,
   update,
 }: {
   draft: TimerDraft;
   workers: readonly WorkerDefinition[];
   agents: readonly Agent[];
+  projects?: readonly Project[];
   update: UpdateFn;
 }) {
   const chosen = workers.find((w) => w.worker_id === draft.workerId);
@@ -184,7 +251,7 @@ function WorkerExecutionFields({
   const derivedAgent = agents.find((a) => a.agent_id === derivedAgentId);
   const targetSummary = chosen
     ? chosen.target.kind === 'project'
-      ? `Project ${chosen.target.project_id}${chosen.target.path ? ` (${chosen.target.path})` : ''}`
+      ? `Project ${resolveProjectLabel(chosen.target.project_id, projects)}${chosen.target.path ? ` (${chosen.target.path})` : ''}`
       : `Direct ${chosen.target.agent_id}:${chosen.target.working_dir}`
     : 'No Worker selected';
 
@@ -433,10 +500,76 @@ function TimerPolicySection({ draft, update }: { draft: TimerDraft; update: Upda
   );
 }
 
+function nextDraftForOwnerKind(
+  prev: TimerDraft,
+  nextKind: 'project' | 'user',
+  ownerRefs: { project: string; user: string },
+): TimerDraft {
+  if (prev.ownerKind === nextKind) {
+    return prev;
+  }
+  ownerRefs[prev.ownerKind] = prev.ownerId;
+  return {
+    ...prev,
+    ownerKind: nextKind,
+    ownerId: nextKind === 'project' ? ownerRefs.project : (ownerRefs.user || 'owner'),
+  };
+}
+
+function TimerFormBody({
+  draft,
+  agents,
+  workers,
+  projects,
+  projectsLoading,
+  submitting,
+  errorMessage,
+  update,
+  onOwnerKindChange,
+}: {
+  draft: TimerDraft;
+  agents: readonly Agent[];
+  workers: readonly WorkerDefinition[];
+  projects?: readonly Project[];
+  projectsLoading?: boolean;
+  submitting: boolean;
+  errorMessage: string | null;
+  update: UpdateFn;
+  onOwnerKindChange: (kind: 'project' | 'user') => void;
+}) {
+  return (
+    <>
+      <TimerFormBasicsAndSchedule draft={draft} projects={projects} projectsLoading={projectsLoading} submitting={submitting} update={update} onOwnerKindChange={onOwnerKindChange} />
+      <section className="flex flex-col gap-[var(--nession-shell-space-2)]">
+        <h3 className={cn('text-foreground', chromeSansRole('secondary'))}>Execution</h3>
+        <Field label="Execution type">
+          <select data-testid="timer-draft-executor-type" className={SELECT_CLS} value={draft.executionType} onChange={(e) => update('executionType', e.target.value as TimerExecutionType)}>
+            <option value="worker_execution">Worker Execution (worker_execution v1)</option>
+            <option value="session_submit_execution">Session Submit Execution (session_submit_execution v1)</option>
+          </select>
+        </Field>
+        {draft.executionType === 'worker_execution' ? (
+          <WorkerExecutionFields draft={draft} workers={workers} agents={agents} projects={projects} update={update} />
+        ) : (
+          <SessionSubmitExecutionFields draft={draft} agents={agents} update={update} />
+        )}
+      </section>
+      <TimerPolicySection draft={draft} update={update} />
+      {errorMessage ? (
+        <p role="alert" data-testid="timer-form-error" className={cn('text-destructive', chromeSansRole('caption'))}>
+          {errorMessage}
+        </p>
+      ) : null}
+    </>
+  );
+}
+
 export function TimerForm({
   initialDraft,
   agents,
   workers,
+  projects,
+  projectsLoading,
   isEdit,
   isApp,
   submitting,
@@ -448,13 +581,21 @@ export function TimerForm({
 }: TimerFormProps) {
   const [draft, setDraft] = useState<TimerDraft>(initialDraft);
   const [localError, setLocalError] = useState<string | null>(null);
-  const errorMessage = localError ?? serverError;
-
+  const ownerRefs = useRef({
+    project: initialDraft.ownerKind === 'project' ? initialDraft.ownerId : '',
+    user: initialDraft.ownerKind === 'user' ? initialDraft.ownerId : 'owner',
+  });
   const update: UpdateFn = (key, value) => {
     setLocalError(null);
+    if (key === 'ownerId') {
+      ownerRefs.current[draft.ownerKind] = String(value);
+    }
     setDraft((prev) => ({ ...prev, [key]: value }));
   };
-
+  const onOwnerKindChange = (nextKind: 'project' | 'user') => {
+    setLocalError(null);
+    setDraft((prev) => nextDraftForOwnerKind(prev, nextKind, ownerRefs.current));
+  };
   const handleFormSubmit = async (event: FormEvent) => {
     event.preventDefault();
     const err = validateTimerDraft(draft, workers);
@@ -465,85 +606,27 @@ export function TimerForm({
     setLocalError(null);
     await onSubmit(draft);
   };
-
   const fields = (
-    <>
-      <TimerFormBasicsAndSchedule draft={draft} update={update} />
-
-      <section className="flex flex-col gap-[var(--nession-shell-space-2)]">
-        <h3 className={cn('text-foreground', chromeSansRole('secondary'))}>Execution</h3>
-        <Field label="Execution type">
-          <select
-            data-testid="timer-draft-executor-type"
-            className={SELECT_CLS}
-            value={draft.executionType}
-            onChange={(e) => update('executionType', e.target.value as TimerExecutionType)}
-          >
-            <option value="worker_execution">Worker Execution (worker_execution v1)</option>
-            <option value="session_submit_execution">Session Submit Execution (session_submit_execution v1)</option>
-          </select>
-        </Field>
-
-        {draft.executionType === 'worker_execution' ? (
-          <WorkerExecutionFields draft={draft} workers={workers} agents={agents} update={update} />
-        ) : (
-          <SessionSubmitExecutionFields draft={draft} agents={agents} update={update} />
-        )}
-      </section>
-
-      <TimerPolicySection draft={draft} update={update} />
-
-      {errorMessage ? (
-        <p role="alert" data-testid="timer-form-error" className={cn('text-destructive', chromeSansRole('caption'))}>
-          {errorMessage}
-        </p>
-      ) : null}
-    </>
+    <TimerFormBody
+      draft={draft} agents={agents} workers={workers} projects={projects} projectsLoading={projectsLoading}
+      submitting={submitting} errorMessage={localError ?? serverError} update={update} onOwnerKindChange={onOwnerKindChange}
+    />
   );
 
   if (hideFooter) {
     return (
-      <form
-        id={formId}
-        data-testid="timer-form"
-        noValidate
-        onSubmit={(event) => {
-          void handleFormSubmit(event);
-        }}
-        className="flex flex-col gap-[var(--nession-shell-space-4)]"
-      >
+      <form id={formId} data-testid="timer-form" noValidate onSubmit={(event) => { void handleFormSubmit(event); }} className="flex flex-col gap-[var(--nession-shell-space-4)]">
         {fields}
       </form>
     );
   }
-
   return (
-    <form
-      id={formId}
-      data-testid="timer-form"
-      noValidate
-      onSubmit={(event) => {
-        void handleFormSubmit(event);
-      }}
-      className="flex min-h-0 flex-1 flex-col"
-    >
-      <div
-        data-testid="timer-form-scroll-body"
-        className="flex min-h-0 flex-1 flex-col gap-[var(--nession-shell-space-4)] overflow-y-auto p-[var(--nession-shell-space-1)]"
-      >
+    <form id={formId} data-testid="timer-form" noValidate onSubmit={(event) => { void handleFormSubmit(event); }} className="flex min-h-0 flex-1 flex-col">
+      <div data-testid="timer-form-scroll-body" className="flex min-h-0 flex-1 flex-col gap-[var(--nession-shell-space-4)] overflow-y-auto p-[var(--nession-shell-space-1)]">
         {fields}
       </div>
-
-      <div
-        data-testid="timer-form-footer"
-        data-workspace-fixed-role="context"
-        className="flex shrink-0 items-center justify-end gap-[var(--nession-shell-space-2)] border-t border-border pt-[var(--nession-shell-space-3)]"
-      >
-        {!isApp ? (
-          <Button type="button" variant="outline" size="sm" onClick={() => onCancel()}>
-            Cancel
-          </Button>
-        ) : null}
+      <div data-testid="timer-form-footer" data-workspace-fixed-role="context" className="flex shrink-0 items-center justify-end gap-[var(--nession-shell-space-2)] border-t border-border pt-[var(--nession-shell-space-3)]">
+        {!isApp ? <Button type="button" variant="outline" size="sm" onClick={() => onCancel()}>Cancel</Button> : null}
         <Button type="submit" size="sm" disabled={submitting} data-testid="timer-form-submit">
           {submitting ? 'Saving…' : isEdit ? 'Save changes' : 'Create Timer'}
         </Button>

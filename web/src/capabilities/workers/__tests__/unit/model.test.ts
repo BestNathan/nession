@@ -207,6 +207,18 @@ describe('worker model', () => {
     expect(formatWorkerTargetLabel(def.target)).toContain('agent-2');
     expect(formatWorkerTargetLabel({ kind: 'project', project_id: 'p1' })).toBe('Project · p1');
     expect(
+      formatWorkerTargetLabel({ kind: 'project', project_id: 'p1' }, [{ project_id: 'p1', name: 'Nession' }]),
+    ).toBe('Project · Nession');
+    expect(
+      formatWorkerTargetLabel({ kind: 'project', project_id: 'missing' }, [{ project_id: 'p1', name: 'Nession' }]),
+    ).toBe('Project · missing');
+    expect(
+      formatWorkerTargetLabel(
+        { kind: 'project', project_id: 'p1', agent_id: 'agent-2' },
+        [{ project_id: 'p1', name: 'Nession' }],
+      ),
+    ).toBe('Project · Nession (agent-2)');
+    expect(
       formatWorkerTargetLabel({ kind: 'direct', agent_id: 'a1', working_dir: '/srv' }),
     ).toBe('Direct · a1 (/srv)');
     expect(formatWorkerEnvLabel({ kind: 'inherit_project' })).toContain('Inherit Project');

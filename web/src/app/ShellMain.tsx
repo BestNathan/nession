@@ -33,7 +33,7 @@ import { Button } from '@/components/ui/button';
 import { PROJECT_CAPABILITY_ID } from '@/capabilities/project';
 import { SessionAttentionBanner } from '@/app/patterns/SessionAttentionBanner';
 import { agentSupportsUnifiedCodingAgent } from '@/capabilities/coding-agent';
-import type { SessionProjectContext } from '@/product/project/types';
+import type { Project, SessionProjectContext } from '@/product/project/types';
 import type { WorkRuntimeBridge } from '@/capabilities/work';
 import type { Agent, Session } from '@/types';
 
@@ -105,6 +105,10 @@ export interface ShellMainProps {
   onOpenWorkspaceFile?: (path: string, line?: number, column?: number) => void;
   /** Focused Session's Project context and actions (#3082). */
   sessionProject?: SessionProjectContext;
+  /** All authorized Projects available in the workspace (#5850). */
+  projects?: readonly Project[];
+  /** Whether the workspace Project list is currently loading (#5850). */
+  projectsLoading?: boolean;
   /** Layer-safe runtime bridge for Work V1 (#2541). */
   workRuntime?: WorkRuntimeBridge;
   /**
@@ -222,6 +226,8 @@ function NoSessionWorkArea({
   onFocusConsumed,
   openWorktreeSession,
   sessionProject,
+  projects,
+  projectsLoading,
   workRuntime,
   onCreate,
   onOpenDrawer,
@@ -240,6 +246,8 @@ function NoSessionWorkArea({
   onFocusConsumed: (() => void) | undefined;
   openWorktreeSession: ShellMainProps['onOpenWorktreeSession'];
   sessionProject: SessionProjectContext | undefined;
+  projects: readonly Project[] | undefined;
+  projectsLoading: boolean | undefined;
   workRuntime: WorkRuntimeBridge | undefined;
   onCreate: () => void;
   onOpenDrawer?: () => void;
@@ -264,6 +272,8 @@ function NoSessionWorkArea({
         openWorktreeSession={openWorktreeSession}
         focusedProject={sessionProject?.focusedProject}
         sessionProject={sessionProject}
+        projects={projects}
+        projectsLoading={projectsLoading}
         workRuntime={workRuntime}
       />
     );
@@ -547,6 +557,8 @@ export function ShellMain(props: ShellMainProps) {
     onWorkspaceFocus,
     onOpenWorkspaceFile,
     sessionProject,
+    projects,
+    projectsLoading,
     workRuntime,
     keyboardAvoidanceActive = true,
   } = props;
@@ -582,6 +594,7 @@ export function ShellMain(props: ShellMainProps) {
             experience={experience} facts={facts} onSurfaceChange={onSurfaceChange} onToolChange={openTool}
             onWorkspaceDepthChange={onWorkspaceDepthChange} focus={focus} onFocusConsumed={consumeFocus}
             openWorktreeSession={onOpenWorktreeSession} sessionProject={sessionProject}
+            projects={projects} projectsLoading={projectsLoading}
             workRuntime={workRuntime}
             onCreate={() => onCreate?.()} onOpenDrawer={onOpenDrawer}
           />
@@ -624,7 +637,7 @@ export function ShellMain(props: ShellMainProps) {
                 onSurfaceChange={onSurfaceChange} onToolChange={openTool} onDepthChange={onWorkspaceDepthChange}
                 onStackChange={onWorkspaceStackChange} focus={focus} onFocusConsumed={consumeFocus}
                 openWorktreeSession={onOpenWorktreeSession} focusedProject={sessionProject?.focusedProject}
-                sessionProject={sessionProject}
+                sessionProject={sessionProject} projects={projects} projectsLoading={projectsLoading}
                 workRuntime={workRuntime}
               />
             ) : null}

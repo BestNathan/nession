@@ -1,5 +1,5 @@
 import type { CapabilityId, CapabilityState } from '@/product/capability';
-import type { FocusedProject } from '@/product/project/types';
+import type { FocusedProject, Project } from '@/product/project/types';
 
 /** The contextual Project capability's stable id and identity. */
 export const PROJECT_CAPABILITY_ID = 'project';
@@ -26,4 +26,20 @@ export function resolveProjectCapabilityState(
     return 'unavailable';
   }
   return activeCapabilityId === PROJECT_CAPABILITY_ID ? 'active' : 'relevant';
+}
+
+/**
+ * Resolve a `project_id` to its human-readable Project name (#5850).
+ * Falls back safely to the raw `projectId` when the Project list is missing or
+ * does not contain a matching entry (e.g. deleted or legacy reference).
+ */
+export function resolveProjectLabel(
+  projectId: string | null | undefined,
+  projects: readonly Pick<Project, 'project_id' | 'name'>[] | undefined,
+): string {
+  if (!projectId) {
+    return '';
+  }
+  const match = projects?.find((project) => project.project_id === projectId);
+  return match?.name || projectId;
 }

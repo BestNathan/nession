@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 23,
-    "entries": 2463,
+    "entries": 2465,
     "references": 1559,
     "unresolved": 0
   },
@@ -12405,6 +12405,11 @@
       "disposition": "web-unit"
     },
     {
+      "file": "web/src/product/project/components/__tests__/integration/ProjectSelect.test.tsx",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
       "file": "web/src/product/project/components/__tests__/integration/SessionProjectDialog.test.tsx",
       "owner": "web vitest",
       "disposition": "web-unit"
@@ -12446,6 +12451,11 @@
     },
     {
       "file": "web/src/product/project/model/__tests__/unit/projectDraft.test.ts",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
+      "file": "web/src/product/project/model/__tests__/unit/projectLabel.test.ts",
       "owner": "web vitest",
       "disposition": "web-unit"
     },

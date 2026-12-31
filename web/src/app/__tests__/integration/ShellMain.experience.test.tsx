@@ -58,4 +58,26 @@ describe('ShellMain experience threading', () => {
     expect(screen.getByTestId('mock-workspace-shell')).toBeInTheDocument();
     expect(lastCtx?.experience).toBe('web');
   });
+
+  it('threads projects and projectsLoading into WorkspaceContext (#5850)', () => {
+    const projects = [
+      {
+        project_id: 'project-1',
+        name: 'Nession',
+        locations: [],
+        created_at: 1,
+        updated_at: 1,
+      },
+    ];
+    render(
+      <ShellMain
+        {...base}
+        domain={domain}
+        projects={projects}
+        projectsLoading
+      />,
+    );
+    expect(lastCtx?.projects).toEqual(projects);
+    expect(lastCtx?.projectsLoading).toBe(true);
+  });
 });
