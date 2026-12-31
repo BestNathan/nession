@@ -104,6 +104,46 @@ server {
         proxy_redirect off;
     }
 
+    # OCI Distribution /v2 Registry (#5813): forward exact `/v2` and prefix
+    # `/v2/` verbatim to the TLS Server backend so external Agents never
+    # receive the Web SPA fallback HTML. Keep buffering/caching off for
+    # streaming layers and preserve Authorization and Docker-Content-Digest.
+    location = /v2 {
+        proxy_pass https://${SERVER_BACKEND};
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host \$host;
+        proxy_set_header Authorization \$http_authorization;
+        proxy_set_header Docker-Content-Digest \$http_docker_content_digest;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_cache off;
+        proxy_redirect off;
+        proxy_read_timeout 1800s;
+        proxy_send_timeout 1800s;
+    }
+
+    location ^~ /v2/ {
+        proxy_pass https://${SERVER_BACKEND};
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host \$host;
+        proxy_set_header Authorization \$http_authorization;
+        proxy_set_header Docker-Content-Digest \$http_docker_content_digest;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_cache off;
+        proxy_redirect off;
+        proxy_read_timeout 1800s;
+        proxy_send_timeout 1800s;
+    }
+
     location / { root /usr/share/nginx/html; index index.html; try_files \$uri \$uri/ /index.html; }
 }
 NGINX

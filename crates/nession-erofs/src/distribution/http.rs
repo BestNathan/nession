@@ -48,6 +48,36 @@ pub enum OpenOutcome {
     RangeRefused,
 }
 
+/// Fail-closed diagnostic error returned when a `/v2/` fetch receives an HTML
+/// document instead of an OCI manifest or blob (#5813).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UnexpectedHtmlResponse {
+    pub(crate) status: u16,
+    pub(crate) content_type: String,
+    pub(crate) content_length: Option<u64>,
+    pub(crate) digest: String,
+}
+
+impl std::fmt::Display for UnexpectedHtmlResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "image server returned unexpected HTML Content-Type `{}` (HTTP {}",
+            self.content_type, self.status
+        )?;
+        if let Some(len) = self.content_length {
+            write!(f, ", {len} bytes")?;
+        }
+        write!(
+            f,
+            ") for {}; reverse-proxy or ingress routing for /v2/ may have fallen back to the Web SPA",
+            self.digest
+        )
+    }
+}
+
+impl std::error::Error for UnexpectedHtmlResponse {}
+
 /// The one HTTP client for object transfers.
 #[derive(Debug, Clone)]
 pub struct TransferClient {
@@ -125,7 +155,17 @@ impl TransferClient {
         let status = response.status();
         let headers = response.headers();
         let content_length = header_u64(headers, reqwest::header::CONTENT_LENGTH);
+        let unexpected_html =
+            html_content_type(headers).map(|content_type| UnexpectedHtmlResponse {
+                status: status.as_u16(),
+                content_type: content_type.to_string(),
+                content_length,
+                digest: digest.to_string(),
+            });
         if status == reqwest::StatusCode::PARTIAL_CONTENT {
+            if let Some(err) = unexpected_html {
+                return Err(anyhow::Error::new(err));
+            }
             let content_range = headers
                 .get(reqwest::header::CONTENT_RANGE)
                 .and_then(|value| value.to_str().ok())
@@ -171,6 +211,9 @@ impl TransferClient {
             });
         }
         if status.is_success() {
+            if let Some(err) = unexpected_html {
+                return Err(anyhow::Error::new(err));
+            }
             // A 200 restarts from byte zero even if the request asked for a
             // Range; the transfer engine truncates the stale partial.
             if let Some(total) = content_length {
@@ -201,6 +244,20 @@ fn header_u64(headers: &HeaderMap, name: HeaderName) -> Option<u64> {
         .get(name)
         .and_then(|value: &HeaderValue| value.to_str().ok())
         .and_then(|value| value.trim().parse().ok())
+}
+
+fn html_content_type(headers: &HeaderMap) -> Option<&str> {
+    let raw = headers
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())?;
+    let media_type = raw.split(';').next()?.trim();
+    if media_type.eq_ignore_ascii_case("text/html")
+        || media_type.eq_ignore_ascii_case("application/xhtml+xml")
+    {
+        Some(raw.trim())
+    } else {
+        None
+    }
 }
 
 /// Parse one `Content-Range: bytes <start>-<end>/<total|*>` value.
@@ -433,5 +490,157 @@ mod tests {
             err.contains("not a valid PEM") || err.contains("contains no certificates"),
             "{err}"
         );
+    }
+
+    #[tokio::test]
+    async fn an_html_response_fails_closed_with_spa_fallback_diagnostic() {
+        let html_body = vec![b'a'; 536];
+        let digest = "sha256:13da3bb4803fae0a9219a50945bbbc9bbdd68332e7ceb6643d8ffad60bb02cfe";
+        let server = Server::run();
+        server.expect(
+            Expectation::matching(request::method_path("GET", "/v2/html"))
+                .times(1)
+                .respond_with(
+                    httptest::http::Response::builder()
+                        .status(200)
+                        .header("content-type", "text/html; charset=utf-8")
+                        .header("content-length", html_body.len())
+                        .body(html_body)
+                        .unwrap(),
+                ),
+        );
+        server.expect(
+            Expectation::matching(request::method_path("GET", "/v2/xhtml"))
+                .times(1)
+                .respond_with(
+                    httptest::http::Response::builder()
+                        .status(200)
+                        .header("content-type", "APPLICATION/XHTML+XML")
+                        .body(b"<html/>".to_vec())
+                        .unwrap(),
+                ),
+        );
+        server.expect(
+            Expectation::matching(all_of![
+                request::method_path("GET", "/v2/partial-html"),
+                request::headers(contains(("range", "bytes=16-"))),
+            ])
+            .times(1)
+            .respond_with(
+                httptest::http::Response::builder()
+                    .status(206)
+                    .header("content-type", "text/html")
+                    .header("content-range", "bytes 16-31/536")
+                    .body(vec![b'h'; 16])
+                    .unwrap(),
+            ),
+        );
+
+        let client = TransferClient::new().unwrap();
+
+        let err = client
+            .open(
+                digest,
+                &grant(&server, "/v2/html"),
+                0,
+                DEFAULT_MAX_OBJECT_BYTES,
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("text/html"), "{err}");
+        assert!(err.contains("536 bytes"), "{err}");
+        assert!(err.contains("/v2/"), "{err}");
+        assert!(err.contains("SPA"), "{err}");
+        assert!(err.contains("reverse-proxy"), "{err}");
+
+        let xhtml_err = client
+            .open(
+                digest,
+                &grant(&server, "/v2/xhtml"),
+                0,
+                DEFAULT_MAX_OBJECT_BYTES,
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(xhtml_err.contains("APPLICATION/XHTML+XML"), "{xhtml_err}");
+        assert!(xhtml_err.contains("/v2/"), "{xhtml_err}");
+
+        let partial_err = client
+            .open(
+                digest,
+                &grant(&server, "/v2/partial-html"),
+                16,
+                DEFAULT_MAX_OBJECT_BYTES,
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(partial_err.contains("text/html"), "{partial_err}");
+        assert!(partial_err.contains("HTTP 206"), "{partial_err}");
+        assert!(partial_err.contains("/v2/"), "{partial_err}");
+    }
+
+    #[tokio::test]
+    async fn valid_oci_content_types_are_accepted() {
+        let server = Server::run();
+        server.expect(
+            Expectation::matching(request::method_path("GET", "/v2/manifest"))
+                .times(1)
+                .respond_with(
+                    httptest::http::Response::builder()
+                        .status(200)
+                        .header("content-type", "application/vnd.oci.image.manifest.v1+json")
+                        .header("content-length", 2)
+                        .body(b"{}".to_vec())
+                        .unwrap(),
+                ),
+        );
+        server.expect(
+            Expectation::matching(request::method_path("GET", "/v2/blob"))
+                .times(1)
+                .respond_with(
+                    httptest::http::Response::builder()
+                        .status(200)
+                        .header("content-type", "application/octet-stream")
+                        .header("content-length", 4)
+                        .body(b"blob".to_vec())
+                        .unwrap(),
+                ),
+        );
+
+        let client = TransferClient::new().unwrap();
+        let digest = "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+        assert!(matches!(
+            client
+                .open(
+                    digest,
+                    &grant(&server, "/v2/manifest"),
+                    0,
+                    DEFAULT_MAX_OBJECT_BYTES
+                )
+                .await
+                .unwrap(),
+            OpenOutcome::Stream {
+                total_bytes: Some(2),
+                ..
+            }
+        ));
+        assert!(matches!(
+            client
+                .open(
+                    digest,
+                    &grant(&server, "/v2/blob"),
+                    0,
+                    DEFAULT_MAX_OBJECT_BYTES
+                )
+                .await
+                .unwrap(),
+            OpenOutcome::Stream {
+                total_bytes: Some(4),
+                ..
+            }
+        ));
     }
 }
