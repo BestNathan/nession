@@ -33,15 +33,14 @@ provider-neutral `nession_coding_agent_*` MCP Tools with `provider_id = "agy"`:
 ## Explicitly excluded / out of scope
 
 - **No custom OAuth client or exposed tokens**: native OAuth and token refresh
-  remain exclusively AGY-owned. `#5835` supersedes `#5239`'s Agent-local-only
-  limitation by orchestrating official `agy login --no-browser` inside a
-  disposable `0700` temp `HOME` and storing AES-256-GCM encrypted opaque native
-  token bundles in the Server library (`m027_agy_accounts`). Raw token bytes,
-  hashes, nonces, ciphertexts, and OAuth codes never leave Server↔Agent internal
-  paths or appear in Web/App/MCP outputs. Host `$HOME` is never rewritten, so
-  `~/.gemini/config/` and `~/.agents/skills/` stay shared across accounts;
-  switching while another account has live AGY processes fails closed with
-  `agy_account_host_conflict`.
+  remain exclusively AGY-owned. Nession orchestrates official
+  `agy login --no-browser` inside a disposable `0700` temp `HOME` and stores
+  AES-256-GCM encrypted opaque native token bundles in the Server library
+  (`m027_agy_accounts`). Raw token bytes, hashes, nonces, ciphertexts, and OAuth
+  codes never leave Server↔Agent internal paths or appear in Web/App/MCP
+  outputs. Host `$HOME` is never rewritten, so `~/.gemini/config/` and host user
+  skills stay shared across accounts; switching while another account has live
+  AGY processes fails closed with `agy_account_host_conflict`.
 - **No daemon environment fallback**: if a Session's `PATH` or `HOME` cannot be
   observed, queries report `unobservable` instead of reading the Agent daemon's
   environment.

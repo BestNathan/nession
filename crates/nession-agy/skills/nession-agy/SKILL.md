@@ -30,14 +30,14 @@ owning Agent          the Nession Agent node that executes every call
 - **Session execution context**: probes and read-only queries run in the
   Session's own observed `PATH`, `HOME`, `cwd`, OS user, and Sandbox context —
   never falling back to the Agent daemon's `PATH` or `HOME`.
-- **Server-managed & discovery-first OAuth accounts (`#5624`, `#5835`)**: native OAuth and
+- **Server-managed & discovery-first OAuth accounts**: native OAuth and
   token refresh remain exclusively AGY-owned. The Server library (`m027_agy_accounts`)
   stores AES-256-GCM encrypted opaque native token bundles produced either by
   managed native `agy login --no-browser` in a disposable `0700` temp `HOME`
   (zero host `~/.gemini/` pollution) or explicit-consent `sync_from_agent` from a
   signed-in host. Delivery for UI **Activate** or pre-start
   `NESSION_AGY_ACCOUNT=<alias>` preserves real host `$HOME` (keeping
-  `~/.gemini/config/` MCP and `~/.agents/skills/` shared), restarts any idle
+  `~/.gemini/config/` MCP and host user skills shared), restarts any idle
   shared `agy server`, and fails closed with `agy_account_host_conflict` when
   another account has active AGY processes/sessions. Local Agent discovery
   (`$NESSION_HOME/agent/plugins/agy/accounts/<alias>/`) continues to separate
