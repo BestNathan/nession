@@ -26,3 +26,32 @@ test('ordinary TypeScript product source is classified; no implicit parser insta
   assert.equal(line.kind, 'code'); assert.equal(line.purpose, 'product');
   assert.throws(() => loadParsers('/definitely-not-installed-repository-parser-fixture'), /ENOENT/);
 });
+
+test('syntaxRanges collects only Rust literals that can confuse line-based scanners', () => {
+  const quoteChar = `'"'`;
+  const byteQuoteChar = `b'"'`;
+  const escapedChar = `'\\"'`;
+  const plainChar = `'a'`;
+  const rawLit = 'r#"\na\n\nb\n"#';
+  const multiStr = '"x\n\ny"';
+  const singleStr = '"ok"';
+  const text = [quoteChar, byteQuoteChar, escapedChar, plainChar, rawLit, multiStr, singleStr].join(';');
+  const make = (type, piece) => {
+    const start = text.indexOf(piece);
+    return node(type, text, start, start + piece.length);
+  };
+  const root = node('source_file', text, 0, text.length, [
+    make('char_literal', quoteChar),
+    make('char_literal', byteQuoteChar),
+    make('char_literal', escapedChar),
+    make('char_literal', plainChar),
+    make('raw_string_literal', rawLit),
+    make('string_literal', multiStr),
+    make('string_literal', singleStr),
+  ]);
+  const spans = syntaxRanges(root, text, 'Rust');
+  assert.deepEqual(
+    spans.rustLiterals.map(r => text.slice(r.start, r.end)),
+    [quoteChar, byteQuoteChar, rawLit, multiStr],
+  );
+});

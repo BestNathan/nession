@@ -55,3 +55,15 @@ test('native parser reads source beyond the default 32K input buffer',()=>{
   const lines=analyze('web/src/large.ts',text);
   assert.equal(lines.length,5001);assert.equal(summarizeLines(lines).code,5000);
 });
+
+test('native Rust parser collects scc-sensitive literal spans without altering canonical line counts',()=>{
+  const text='fn f() {\n    let q = \'"\';\n    let b = b\'"\';\n    let e = \'\\"\';\n    let a = \'a\';\n    let r = r#"\nx\n\ny\n"#;\n    let m = "p\n\nq";\n    let s = "ok";\n    let _ = (q, b, e, a, r, m, s);\n}\n';
+  const parsed=parse('Rust',text);
+  assert.ok(parsed&&!parsed.error,'native grammar must parse Rust literal fixture');
+  assert.deepEqual(
+    parsed.rustLiterals.map(span=>text.slice(span.start,span.end)),
+    ['\'"\'','b\'"\'','r#"\nx\n\ny\n"#','"p\n\nq"'],
+  );
+  const lines=partitionLines(text,classifyPath('crates/a/src/lib.rs',text),parsed);
+  assert.deepEqual(summarizeLines(lines),{physical:16,code:14,comment_only:0,blank:2,unknown:0,inline_comment:0});
+});
