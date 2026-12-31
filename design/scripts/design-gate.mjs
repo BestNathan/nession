@@ -1,8 +1,8 @@
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
-import { tmpdir } from 'node:os';
+import { availableParallelism, tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 // One definition of "this token value is px-measurable" for the whole design
 // pipeline. A second parser here would drift from the resolver's, and the two
 // would disagree about exactly the values this check exists to catch.
@@ -18,7 +18,7 @@ import {
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(SCRIPT_DIR, '..', '..');
 
-const FAST_COMMANDS = [
+export const FAST_COMMANDS = [
   {
     id: 'token-generated-integrity',
     command: 'node design/scripts/generate-tokens.mjs --check',
@@ -77,14 +77,18 @@ const FAST_COMMANDS = [
   },
 ];
 
-const FULL_COMMANDS = [
-  {
-    id: 'web-design-eslint',
-    command: 'cd web && pnpm exec eslint src --report-unused-disable-directives --max-warnings 0',
-    owner: 'web/eslint.config.js + web/eslint-plugin-nession/',
-    expected: 'shipping Web source satisfies visual-vocabulary, cross-experience, product-grammar and architecture rules',
-    repair: 'fix the canonical owner or consumer; do not use eslint-disable as a design escape hatch',
-  },
+// `web-eslint` already owns full-repo `eslint . --report-unused-disable-directives --max-warnings 0`
+// in `quality-web-ci`, `quality-web`, and `quality`. Keep this definition available
+// solely for explicit standalone ad-hoc runs via `--include-eslint`.
+export const STANDALONE_WEB_ESLINT_COMMAND = {
+  id: 'web-design-eslint',
+  command: 'cd web && pnpm exec eslint src --report-unused-disable-directives --max-warnings 0',
+  owner: 'web/eslint.config.js + web/eslint-plugin-nession/',
+  expected: 'shipping Web source satisfies visual-vocabulary, cross-experience, product-grammar and architecture rules',
+  repair: 'fix the canonical owner or consumer; do not use eslint-disable as a design escape hatch',
+};
+
+export const FULL_COMMANDS = [
   {
     id: 'codemirror-renderer-boundary',
     command: 'cd web && pnpm exec vitest run src/platform/editor/components/__tests__/integration/CodeMirrorDesignBoundary.test.tsx --project integration',
@@ -403,6 +407,111 @@ function runCommand(spec, env = {}) {
   }];
 }
 
+function commandFailureViolation(spec, actual) {
+  return {
+    rule: spec.id,
+    actual,
+    expected: spec.expected,
+    owner: spec.owner,
+    repair: spec.repair,
+  };
+}
+
+function runCommandAsync(spec, env = {}) {
+  const command = typeof spec.command === 'function' ? spec.command() : spec.command;
+  return new Promise((resolvePromise) => {
+    const chunks = [];
+    let settled = false;
+    const finish = (status, error = null) => {
+      if (settled) return;
+      settled = true;
+      if (!error && status === 0) {
+        resolvePromise({ spec, command, status: 0, chunks, violations: [] });
+        return;
+      }
+      const actual = error
+        ? `command failed to start: ${error.message}`
+        : `command failed with exit ${status ?? 'unknown'}`;
+      resolvePromise({
+        spec,
+        command,
+        status: status ?? null,
+        chunks,
+        violations: [commandFailureViolation(spec, actual)],
+      });
+    };
+
+    let child;
+    try {
+      child = spawn('bash', ['-lc', command], {
+        cwd: ROOT,
+        env: { ...process.env, ...env },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (error) {
+      finish(null, error);
+      return;
+    }
+
+    child.stdout?.setEncoding('utf8');
+    child.stderr?.setEncoding('utf8');
+    child.stdout?.on('data', (text) => chunks.push({ stream: 'stdout', text }));
+    child.stderr?.on('data', (text) => chunks.push({ stream: 'stderr', text }));
+    child.on('error', (error) => finish(null, error));
+    child.on('close', (code) => finish(code));
+  });
+}
+
+export async function runCommandsParallel(
+  specs,
+  {
+    concurrency = parseJobs([]),
+    runner = runCommandAsync,
+    writeStdout = (s) => process.stdout.write(s),
+    writeStderr = (s) => process.stderr.write(s),
+  } = {},
+) {
+  if (!Number.isInteger(concurrency) || concurrency < 1) {
+    throw new Error(`Invalid concurrency: ${concurrency}. Expected a positive integer.`);
+  }
+  if (specs.length === 0) return [];
+
+  const results = new Array(specs.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(concurrency, specs.length);
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (true) {
+      const current = nextIndex;
+      if (current >= specs.length) return;
+      nextIndex += 1;
+      results[current] = await runner(specs[current]);
+    }
+  });
+  await Promise.all(workers);
+
+  const allViolations = [];
+  for (const res of results) {
+    const command = res.command ?? (typeof res.spec.command === 'function' ? res.spec.command() : res.spec.command);
+    writeStdout(`\n→ [design:${res.spec.id}] ${command}\n`);
+    if (Array.isArray(res.chunks)) {
+      for (const chunk of res.chunks) {
+        if (chunk.stream === 'stderr') writeStderr(chunk.text);
+        else writeStdout(chunk.text);
+      }
+    } else {
+      if (res.stdout) writeStdout(res.stdout);
+      if (res.stderr) writeStderr(res.stderr);
+    }
+    const violations = res.violations ?? [];
+    if (violations.length === 0) {
+      writeStdout(`✓ [design:${res.spec.id}]\n`);
+    } else {
+      allViolations.push(...violations);
+    }
+  }
+  return allViolations;
+}
+
 function browserVerdictViolation(error) {
   return {
     rule: 'browser-design-verdict',
@@ -501,10 +610,16 @@ function verifyReportMode(argv) {
   return 0;
 }
 
-function profileCommands(profile) {
-  if (profile === 'fast') return FAST_COMMANDS;
-  if (profile === 'full') return [...FAST_COMMANDS, ...FULL_COMMANDS];
-  if (profile === 'browser') return BROWSER_COMMANDS;
+export function fullCommands({ includeEslint = false } = {}) {
+  return includeEslint
+    ? [STANDALONE_WEB_ESLINT_COMMAND, ...FULL_COMMANDS]
+    : [...FULL_COMMANDS];
+}
+
+export function profileCommands(profile, { includeEslint = false } = {}) {
+  if (profile === 'fast') return [...FAST_COMMANDS];
+  if (profile === 'full') return [...FAST_COMMANDS, ...fullCommands({ includeEslint })];
+  if (profile === 'browser') return [...BROWSER_COMMANDS];
   throw new Error(`Unknown design gate profile: ${profile}. Expected fast, full, or browser.`);
 }
 
@@ -513,9 +628,46 @@ export function parseProfile(argv) {
   return index === -1 ? 'full' : argv[index + 1] ?? 'full';
 }
 
-function main() {
+export function parseIncludeEslint(argv) {
+  return argv.includes('--include-eslint');
+}
+
+function parsePositiveInt(raw, source) {
+  if (!/^\d+$/.test(String(raw))) {
+    throw new Error(`Invalid ${source}: ${JSON.stringify(raw)}. Expected a positive integer.`);
+  }
+  const value = Number.parseInt(String(raw), 10);
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new Error(`Invalid ${source}: ${JSON.stringify(raw)}. Expected a positive integer.`);
+  }
+  return value;
+}
+
+export function parseJobs(argv, env = process.env, cpuCount = availableParallelism()) {
+  const eqFlag = argv.find((arg) => arg.startsWith('--jobs='));
+  if (eqFlag !== undefined) {
+    return parsePositiveInt(eqFlag.slice('--jobs='.length), '--jobs');
+  }
+  const index = argv.indexOf('--jobs');
+  if (index !== -1) {
+    const raw = argv[index + 1];
+    if (raw === undefined) {
+      throw new Error('Invalid --jobs: missing value. Expected a positive integer.');
+    }
+    return parsePositiveInt(raw, '--jobs');
+  }
+  if (env.DESIGN_GATE_JOBS !== undefined && env.DESIGN_GATE_JOBS !== '') {
+    return parsePositiveInt(env.DESIGN_GATE_JOBS, 'DESIGN_GATE_JOBS');
+  }
+  const cpus = Number.isFinite(cpuCount) && cpuCount > 0 ? Math.floor(cpuCount) : 4;
+  return Math.max(1, Math.min(cpus, 6));
+}
+
+async function main() {
   const argv = process.argv.slice(2);
   const profile = parseProfile(argv);
+  const includeEslint = parseIncludeEslint(argv);
+  const jobs = parseJobs(argv);
   const violations = [];
 
   if (profile === 'browser' && argv.includes('--verify-report')) {
@@ -531,11 +683,16 @@ function main() {
   if (violations.length === 0) {
     if (profile === 'browser') {
       violations.push(...runBrowserProfile());
-    } else {
-      for (const spec of profileCommands(profile)) {
-        violations.push(...runCommand(spec));
-        if (violations.length > 0) break;
+    } else if (profile === 'fast' || profile === 'full') {
+      violations.push(...await runCommandsParallel(FAST_COMMANDS, { concurrency: jobs }));
+      if (profile === 'full' && violations.length === 0) {
+        for (const spec of fullCommands({ includeEslint })) {
+          violations.push(...runCommand(spec));
+          if (violations.length > 0) break;
+        }
       }
+    } else {
+      profileCommands(profile, { includeEslint });
     }
   }
 
@@ -552,5 +709,8 @@ function main() {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main();
+  main().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  });
 }

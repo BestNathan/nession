@@ -157,7 +157,9 @@ export default defineConfig(({ mode }) => {
     ],
     coverage: {
       provider: 'v8',
-      reporter: ['text', 'html', 'json-summary'],
+      reporter: process.env.CI === 'true'
+        ? ['text', 'json-summary']
+        : ['text', 'html', 'json-summary'],
       thresholds: {
         lines: 80,
         functions: 72,
