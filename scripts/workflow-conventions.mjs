@@ -126,7 +126,7 @@ export const TELEMETRY_SOURCE_POLICY = Object.freeze({
   'agent-review': {group_id:'agent-review',events:['workflow_dispatch'],main_only:true},
   'acceptance-verified-stage': {group_id:'requirement-acceptance',events:['issue_comment']},
   'agent-sc-acceptance': {group_id:'requirement-acceptance',events:['workflow_dispatch'],main_only:true},
-  'acceptance-orchestrator': {group_id:'requirement-acceptance',events:['pull_request_target','issues','push'],push_branches:['staging','main'],branches:['main','staging']},
+  'acceptance-orchestrator': {group_id:'requirement-acceptance',events:['pull_request_target','push'],push_branches:['staging','main'],branches:['main','staging']},
   'agent-issue-audit': {group_id:'issue-audit',events:['issues','workflow_dispatch'],main_only:true},
   'agent-e2e-failure-analysis': {group_id:'agent-e2e-failure-analysis',events:['workflow_dispatch'],main_only:true},
   'agent-staging-convergence-review': {group_id:'agent-staging-convergence-review',events:['workflow_dispatch','push'],push_branches:['main'],main_only:true},
@@ -598,6 +598,28 @@ function selfTest() {
   stale.set('acceptance-case-smoke.yml', 'run with pre-merge');
   assert.match(auditCanonicalPrWorkflowTiming(stale).join('\\n'), /deprecated PR timing/);
   assert.match(auditCanonicalPrWorkflowTiming(new Map()).join('\\n'), /workflow missing/);
+  const fanoutGood = new Map([
+    ['store-receipt-readback.yml',
+      "on:\n  workflow_run:\n    workflows: [\"X\"]\n    branches: [main]\n    types: [completed]\njobs:\n  readback:\n    if: >-\n      github.event.workflow_run.event == 'workflow_run' ||\n      github.event.workflow_run.event == 'schedule'\n      github.event.workflow_run.head_repository.full_name == github.repository\n      source-${source_id}.json\n"],
+    ['metrics-agent-telemetry.yml',
+      "jobs:\n  ingest:\n    concurrency:\n      group: metrics-writer\n      cancel-in-progress: false\n    if: >-\n      github.event.workflow_run.head_repository.full_name == github.repository &&\n      github.event.workflow_run.path == '.github/workflows/agent-sc-acceptance.yml' &&\n      github.event.workflow_run.head_branch == 'main'\n      github.event.workflow_run.path == '.github/workflows/agent-issue-audit.yml' &&\n      github.event.workflow_run.head_branch == 'main'\n      github.event.workflow_run.path == '.github/workflows/agent-provider-smoke.yml' &&\n      github.event.workflow_run.head_branch == 'main'\n      github.event.workflow_run.path == '.github/workflows/acceptance-orchestrator.yml' &&\n      github.event.workflow_run.event == 'pull_request_target'\n      - name: Wake bounded history scan after new real Agent telemetry\n        if: >-\n          success() &&\n          vars.METRICS_HISTORY_BOT_WAKE == 'enabled' &&\n          github.event_name == 'workflow_run'\n"],
+    ['acceptance-postrun-waker.yml',
+      "on:\n  workflow_run:\n    branches: [main]\nconcurrency:\n  group: acceptance-postrun-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}\n  cancel-in-progress: false\njobs:\n  select:\n    if: >-\n      github.event.workflow_run.head_repository.full_name == github.repository &&\n      github.event.workflow_run.path != '.github/workflows/e2e-test-ingest.yml'\n  select-staging:\n    if: >-\n      github.event.workflow_run.path == '.github/workflows/deploy-identity-ingest.yml' &&\n      github.event.workflow_run.event == 'workflow_run' ||\n      github.event.workflow_run.event == 'schedule' ||\n      github.event.workflow_run.event == 'push'\n      github.event.workflow_run.head_repository.full_name == github.repository\n  reconcile-selected-e2e:\n    if: >-\n      github.event.workflow_run.head_repository.full_name == github.repository\n"],
+    ['acceptance-pr-quality-waker.yml',
+      "concurrency:\n  group: acceptance-pr-quality-${{ github.event.workflow_run.head_sha || github.event.workflow_run.id }}\n  cancel-in-progress: true\njobs:\n  select:\n    if: >-\n      github.event.workflow_run.path == '.github/workflows/ci-quality.yml' &&\n      github.event.workflow_run.head_repository.full_name == github.repository\n"],
+    ['e2e-test-ingest.yml',
+      "jobs:\n  ingest-test:\n    if: >-\n      github.event.workflow_run.head_repository.full_name == github.repository &&\n      github.event.workflow_run.path == '.github/workflows/e2e-tests.yml'\n  ingest-pr:\n    if: >-\n      github.event.workflow_run.head_repository.full_name == github.repository &&\n      github.event.workflow_run.path == '.github/workflows/e2e-tests.yml'\n"],
+  ]);
+  assert.deepEqual(auditWorkflowFanoutGuards(fanoutGood), []);
+  const fanoutBadReadback = new Map(fanoutGood);
+  fanoutBadReadback.set('store-receipt-readback.yml', fanoutGood.get('store-receipt-readback.yml').replace('    branches: [main]\n', ''));
+  assert.match(auditWorkflowFanoutGuards(fanoutBadReadback).join('\n'), /branches: \[main\]/);
+  const fanoutBadPrWaker = new Map(fanoutGood);
+  fanoutBadPrWaker.set('acceptance-pr-quality-waker.yml', fanoutGood.get('acceptance-pr-quality-waker.yml').replace('cancel-in-progress: true', 'cancel-in-progress: false'));
+  assert.match(auditWorkflowFanoutGuards(fanoutBadPrWaker).join('\n'), /coalesce superseded Quality runs/);
+  const fanoutBadMetrics = new Map(fanoutGood);
+  fanoutBadMetrics.set('metrics-agent-telemetry.yml', 'concurrency:\n  group: metrics-writer\n' + fanoutGood.get('metrics-agent-telemetry.yml'));
+  assert.match(auditWorkflowFanoutGuards(fanoutBadMetrics).join('\n'), /must not declare run-level concurrency/);
   console.log('workflow-conventions: standard and dual-orphan positive/negative scenarios passed');
 }
 
@@ -628,6 +650,84 @@ export function auditCanonicalPrWorkflowTiming(files) {
   return errors;
 }
 
+// #5846: enforce bounded fan-out, source-event filtering and coalescing guards
+// on the secondary workflow_run listeners to prevent GITHUB_TOKEN exhaustion.
+export function auditWorkflowFanoutGuards(files) {
+  const errors = [];
+  const readback = files.get('store-receipt-readback.yml');
+  if (readback == null) errors.push('store-receipt-readback.yml: missing fan-out guarded workflow');
+  else {
+    if (!/^    branches: \[main\]\s*$/m.test(readback))
+      errors.push('store-receipt-readback.yml: workflow_run must pin branches: [main]');
+    if (!readback.includes("github.event.workflow_run.event == 'workflow_run'") ||
+        !readback.includes("github.event.workflow_run.event == 'schedule'"))
+      errors.push('store-receipt-readback.yml: jobs.readback.if must restrict upstream events to workflow_run/schedule');
+    if (!readback.includes('github.event.workflow_run.head_repository.full_name == github.repository'))
+      errors.push('store-receipt-readback.yml: missing head_repository guard');
+    if (!readback.includes('source-${source_id}.json'))
+      errors.push('store-receipt-readback.yml: must cache upstream source run REST lookups by source_id');
+  }
+  const metrics = files.get('metrics-agent-telemetry.yml');
+  if (metrics == null) errors.push('metrics-agent-telemetry.yml: missing fan-out guarded workflow');
+  else {
+    if (/^concurrency:\s*$/m.test(metrics))
+      errors.push('metrics-agent-telemetry.yml: must not declare run-level concurrency');
+    if (!metrics.includes('github.event.workflow_run.head_repository.full_name == github.repository'))
+      errors.push('metrics-agent-telemetry.yml: missing head_repository guard on workflow_run');
+    if (!metrics.includes("vars.METRICS_HISTORY_BOT_WAKE == 'enabled'"))
+      errors.push('metrics-agent-telemetry.yml: bot self-dispatch history scan must stay opt-in');
+    for (const file of ['agent-sc-acceptance.yml', 'agent-issue-audit.yml', 'agent-provider-smoke.yml']) {
+      if (!new RegExp(file.replaceAll('.', '\\.') + "'\\s*&&[\\s\\S]{0,120}head_branch == 'main'").test(metrics))
+        errors.push('metrics-agent-telemetry.yml: main-only source ' + file + ' must pin head_branch == main');
+    }
+    if (/acceptance-orchestrator\.yml'[\s\S]{0,220}event == 'issues'/.test(metrics))
+      errors.push('metrics-agent-telemetry.yml: acceptance-orchestrator issues events must not enter telemetry ingest');
+  }
+  const postrun = files.get('acceptance-postrun-waker.yml');
+  if (postrun == null) errors.push('acceptance-postrun-waker.yml: missing fan-out guarded workflow');
+  else {
+    if (!/^    branches: \[main\]\s*$/m.test(postrun))
+      errors.push('acceptance-postrun-waker.yml: workflow_run must pin branches: [main]');
+    if (!postrun.includes('group: acceptance-postrun-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}') ||
+        !/cancel-in-progress:\s*false/.test(postrun))
+      errors.push('acceptance-postrun-waker.yml: must preserve non-cancelling per-run concurrency');
+    const [selectPart = '', rest = ''] = postrun.split(/^  select-staging:\s*$/m);
+    const [stagingPart = '', reconcilePart = ''] = rest.split(/^  reconcile-selected-e2e:\s*$/m);
+    if (!selectPart.includes('github.event.workflow_run.head_repository.full_name == github.repository') ||
+        !selectPart.includes("github.event.workflow_run.path != '.github/workflows/e2e-test-ingest.yml'"))
+      errors.push('acceptance-postrun-waker.yml: select job missing head_repository or e2e-test-ingest exclusion');
+    if (!stagingPart.includes("github.event.workflow_run.path == '.github/workflows/deploy-identity-ingest.yml'") ||
+        !stagingPart.includes("github.event.workflow_run.event == 'workflow_run'") ||
+        !stagingPart.includes("github.event.workflow_run.event == 'schedule'") ||
+        !stagingPart.includes("github.event.workflow_run.event == 'push'") ||
+        !stagingPart.includes('github.event.workflow_run.head_repository.full_name == github.repository'))
+      errors.push('acceptance-postrun-waker.yml: select-staging must filter exact path, allowed events and head_repository');
+    if (!reconcilePart.includes('github.event.workflow_run.head_repository.full_name == github.repository'))
+      errors.push('acceptance-postrun-waker.yml: reconcile-selected-e2e missing head_repository guard');
+  }
+  const prWaker = files.get('acceptance-pr-quality-waker.yml');
+  if (prWaker == null) errors.push('acceptance-pr-quality-waker.yml: missing fan-out guarded workflow');
+  else {
+    if (!prWaker.includes('group: acceptance-pr-quality-${{ github.event.workflow_run.head_sha || github.event.workflow_run.id }}') ||
+        !/cancel-in-progress:\s*true/.test(prWaker))
+      errors.push('acceptance-pr-quality-waker.yml: must coalesce superseded Quality runs by head_sha');
+    if (!prWaker.includes("github.event.workflow_run.path == '.github/workflows/ci-quality.yml'") ||
+        !prWaker.includes('github.event.workflow_run.head_repository.full_name == github.repository'))
+      errors.push('acceptance-pr-quality-waker.yml: must guard ci-quality.yml path and head_repository');
+  }
+  const e2eIngest = files.get('e2e-test-ingest.yml');
+  if (e2eIngest == null) errors.push('e2e-test-ingest.yml: missing fan-out guarded workflow');
+  else {
+    const [, testJob = '', prJob = ''] = e2eIngest.split(/^  ingest-(?:test|pr):\s*$/m);
+    for (const [label, section] of [['ingest-test', testJob], ['ingest-pr', prJob]]) {
+      if (!section.includes('github.event.workflow_run.head_repository.full_name == github.repository') ||
+          !section.includes("github.event.workflow_run.path == '.github/workflows/e2e-tests.yml'"))
+        errors.push('e2e-test-ingest.yml: ' + label + ' must guard head_repository and e2e-tests.yml path');
+    }
+  }
+  return errors;
+}
+
 function check() {
   const files = new Map(fs.readdirSync(WORKFLOW_DIR)
     .filter((f) => /\.ya?ml$/.test(f))
@@ -639,7 +739,7 @@ function check() {
   const audit = auditWorkflows(files, CATALOG, {
     telemetryPolicy: TELEMETRY_SOURCE_POLICY, ownerDocs, requireTargetNames: true, documents,
   });
-  const errors = [...audit.errors, ...auditCanonicalPrWorkflowTiming(files)];
+  const errors = [...audit.errors, ...auditCanonicalPrWorkflowTiming(files), ...auditWorkflowFanoutGuards(files)];
   if (errors.length) {
     for (const error of errors) console.error('✗ ' + error);
     process.exitCode = 1;
