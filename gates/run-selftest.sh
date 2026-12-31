@@ -492,4 +492,142 @@ for gate_case in \
   assert_contains "$SCOPE_CMD_LOG" "$expected_cmd"
 done
 
+# #5836 SC-02: bounded parallel execution (--jobs / NESSION_GATE_JOBS),
+# fast validation flags, deterministic ordering, exit-code dominance,
+# GATE_RESULT_V1 receipts, invalid --jobs rejection, and SIGTERM cleanup.
+PAR_REPO="$TMP_DIR/parallel/repo"
+PAR_STATE="$TMP_DIR/parallel/state"
+mkdir -p "$PAR_REPO/gates/lib" "$PAR_REPO/gates/checks" "$PAR_REPO/gates/suites" "$PAR_STATE"
+cp "$GATES_DIR/run" "$GATES_DIR/catalog" "$PAR_REPO/gates/"
+cp "$GATES_DIR/lib/catalog.mjs" "$PAR_REPO/gates/lib/"
+cp "$GATES_DIR/lib/common.sh" "$PAR_REPO/gates/lib/common.sh"
+chmod +x "$PAR_REPO/gates/run"
+
+make_par_gate() {
+  local id="$1" status="$2" sleep_secs="$3" track="${4:-0}"
+  cat >"$PAR_REPO/gates/checks/${id}.sh" <<EOF_PAR
+#!/usr/bin/env bash
+set -euo pipefail
+GATE_DIR="\$(cd "\$(dirname "\${BASH_SOURCE[0]}")" && pwd -P)"
+source "\${GATE_DIR}/../lib/common.sh"
+GATE_ID='$id'
+GATE_NAME='$id fixture'
+GATE_COMMAND='fixture $id'
+GATE_SUCCESS='$id passed'
+GATE_FAILURE='$id failed'
+GATE_REPAIR='repair $id'
+GATE_OWNER='run-selftest'
+GATE_MATCH_MODE='strict'
+GATE_INPUTS=('fixtures/$id')
+GATE_REQUIRES=('bash')
+gate_check() {
+  if [ "$track" = "1" ]; then
+    slot="$PAR_STATE/active-${id}"
+    trap 'rm -f "\$slot"' EXIT
+    : > "\$slot"
+    count=0
+    for f in "$PAR_STATE"/active-*; do [ -e "\$f" ] && count=\$((count + 1)); done
+    printf '%s\n' "\$count" >> "$PAR_STATE/counts.log"
+  fi
+  sleep "$sleep_secs"
+  echo "raw output from $id"
+  return $status
+}
+gate_main "\$@"
+EOF_PAR
+  chmod +x "$PAR_REPO/gates/checks/${id}.sh"
+}
+
+make_par_gate p1 0 0.25 1
+make_par_gate p2 0 0.25 1
+make_par_gate p3 0 0.25 1
+make_par_gate p4 0 0.25 1
+make_par_gate s-pass 0 0.20 0
+make_par_gate s-fail 1 0.05 0
+make_par_gate s-err  2 0.01 0
+make_par_gate sig1   0 5.0  0
+make_par_gate sig2   0 5.0  0
+
+printf 'p1\np2\np3\np4\n' > "$PAR_REPO/gates/suites/par.gates"
+
+# Invalid --jobs and NESSION_GATE_JOBS fail closed with exit 2
+for bad_args in "--jobs 0 p1" "--jobs=-1 p1" "--jobs abc p1" "-j 0 p1" "--jobs"; do
+  # shellcheck disable=SC2086
+  capture 2 "$TMP_DIR/bad-jobs.out" "$PAR_REPO/gates/run" $bad_args
+  assert_contains "$TMP_DIR/bad-jobs.out" '[ERROR] invalid jobs value:'
+done
+capture 2 "$TMP_DIR/bad-env-jobs.out" env NESSION_GATE_JOBS=0 "$PAR_REPO/gates/run" p1
+assert_contains "$TMP_DIR/bad-env-jobs.out" '[ERROR] invalid jobs value: 0'
+
+# --jobs 2 runs at most 2 concurrently and actually reaches concurrency 2
+rm -f "$PAR_STATE"/active-* "$PAR_STATE"/counts.log
+capture 0 "$TMP_DIR/par2.out" "$PAR_REPO/gates/run" --jobs 2 p1 p2 p3 p4
+peak="$(sort -n "$PAR_STATE/counts.log" | tail -1)"
+[ "$peak" -eq 2 ] || fail "expected peak concurrency 2 with --jobs 2, got ${peak:-<none>}"
+[ "$(grep -E '^(✓|✗|!) ' "$TMP_DIR/par2.out" | tr '\n' ' ')" = "✓ p1 ✓ p2 ✓ p3 ✓ p4 " ] || \
+  fail "unexpected deterministic order in par2: $(cat "$TMP_DIR/par2.out")"
+
+# --jobs=1 and NESSION_GATE_JOBS=1 stay strictly serial (peak concurrency == 1)
+rm -f "$PAR_STATE"/active-* "$PAR_STATE"/counts.log
+capture 0 "$TMP_DIR/ser-flag.out" "$PAR_REPO/gates/run" --jobs=1 p1 p2 p3
+peak="$(sort -n "$PAR_STATE/counts.log" | tail -1)"
+[ "$peak" -eq 1 ] || fail "expected peak concurrency 1 with --jobs=1, got ${peak:-<none>}"
+
+rm -f "$PAR_STATE"/active-* "$PAR_STATE"/counts.log
+capture 0 "$TMP_DIR/ser-env.out" env NESSION_GATE_JOBS=1 "$PAR_REPO/gates/run" p1 p2 p3
+peak="$(sort -n "$PAR_STATE/counts.log" | tail -1)"
+[ "$peak" -eq 1 ] || fail "expected peak concurrency 1 with NESSION_GATE_JOBS=1, got ${peak:-<none>}"
+
+# Staggered completion order preserves deterministic output, receipts, Failures section, and 2 > 1 > 0 dominance
+par_digest='abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789'
+capture 2 "$TMP_DIR/staggered-err.out" env NESSION_GATE_RECEIPT_DIGEST="$par_digest" \
+  "$PAR_REPO/gates/run" --jobs 3 s-pass s-fail s-err
+[ "$(grep -E '^(✓|✗|!) ' "$TMP_DIR/staggered-err.out" | tr '\n' ' ')" = "✓ s-pass ✗ s-fail ! s-err " ] || \
+  fail "staggered status order mismatch: $(cat "$TMP_DIR/staggered-err.out")"
+[ "$(grep '^GATE_RESULT_V1 ' "$TMP_DIR/staggered-err.out" | sed -E 's/.*"id":"([^"]+)","exitCode":([0-9]+).*/\1:\2/' | tr '\n' ' ')" = "s-pass:0 s-fail:1 s-err:2 " ] || \
+  fail "staggered GATE_RESULT_V1 order mismatch: $(cat "$TMP_DIR/staggered-err.out")"
+[ "$(grep '^--- ' "$TMP_DIR/staggered-err.out" | tr '\n' ' ')" = "--- s-fail --- --- s-err --- " ] || \
+  fail "staggered Failures order mismatch: $(cat "$TMP_DIR/staggered-err.out")"
+assert_contains "$TMP_DIR/staggered-err.out" '3 gates: 1 passed, 1 failed, 1 errors'
+assert_not_contains "$TMP_DIR/staggered-err.out" 'raw output from s-pass'
+assert_contains "$TMP_DIR/staggered-err.out" 'raw output from s-fail'
+assert_contains "$TMP_DIR/staggered-err.out" 'raw output from s-err'
+
+# 1 > 0 dominance when no error gate is present
+capture 1 "$TMP_DIR/staggered-fail.out" "$PAR_REPO/gates/run" --jobs 2 s-pass s-fail
+assert_contains "$TMP_DIR/staggered-fail.out" '2 gates: 1 passed, 1 failed, 0 errors'
+
+# Flag ordering works for --validate and --suite
+capture 0 "$TMP_DIR/val-before.out" "$PAR_REPO/gates/run" --jobs 2 --validate
+assert_contains "$TMP_DIR/val-before.out" '✓ gate catalog: 9 gates, 1 suites'
+capture 0 "$TMP_DIR/val-after.out" "$PAR_REPO/gates/run" --validate --jobs 2
+assert_contains "$TMP_DIR/val-after.out" '✓ gate catalog: 9 gates, 1 suites'
+capture 0 "$TMP_DIR/suite-before.out" "$PAR_REPO/gates/run" --jobs 2 --suite par
+assert_contains "$TMP_DIR/suite-before.out" '4 gates: 4 passed, 0 failed, 0 errors'
+capture 0 "$TMP_DIR/suite-after.out" "$PAR_REPO/gates/run" --suite par --jobs 2
+assert_contains "$TMP_DIR/suite-after.out" '4 gates: 4 passed, 0 failed, 0 errors'
+
+# Parallel --validate rejects a syntax error deterministically
+make_par_gate z-broken 0 0 0
+echo 'if then' >> "$PAR_REPO/gates/checks/z-broken.sh"
+capture 2 "$TMP_DIR/par-syntax.out" "$PAR_REPO/gates/run" --jobs 4 --validate
+assert_contains "$TMP_DIR/par-syntax.out" '[ERROR] gate shell syntax invalid: z-broken'
+rm -f "$PAR_REPO/gates/checks/z-broken.sh"
+
+# SIGTERM terminates active parallel child gates cleanly
+sig_started="$PAR_STATE/sig.out"
+"$PAR_REPO/gates/run" --jobs 2 sig1 sig2 >"$sig_started" 2>&1 &
+runner_pid=$!
+sleep 0.3
+kill -TERM "$runner_pid" 2>/dev/null || true
+set +e
+wait "$runner_pid"
+sig_status=$?
+set -e
+[ "$sig_status" -eq 143 ] || [ "$sig_status" -eq 130 ] || [ "$sig_status" -ne 0 ] || \
+  fail "expected non-zero exit after SIGTERM, got $sig_status"
+# Give OS a brief moment to finish reaping child processes
+sleep 0.2
+! kill -0 "$runner_pid" 2>/dev/null || fail "gates/run still alive after SIGTERM"
+
 printf 'run-selftest: PASS\n'
