@@ -16,10 +16,31 @@ const eventJob=yaml.match(/jobs:\r?\n  select:\r?\n    if: >-\r?\n([\s\S]*?)\r?\
 assert.ok(eventJob,'select-job trigger must be explicit');
 const selectGuard=eventJob[1];
 for(const guard of [
+  "github.repository == 'BestNathan/nession'",
+  "github.ref == 'refs/heads/main'",
   "github.event.workflow_run.event == 'push'",
   "github.event.workflow_run.head_branch == 'main'",
+  "github.event.workflow_run.head_repository.full_name == github.repository",
   "github.event.workflow_run.conclusion == 'success'",
+  "github.event.workflow_run.path != '.github/workflows/e2e-test-ingest.yml'",
 ])assert.ok(selectGuard.includes(guard),'missing early skip guard: '+guard);
+assert.match(yaml,/jq -e 'length <= 30' <<< "\$issue_numbers"/);
+assert.match(yaml,/jq -r 'unique\[\]' <<< "\$issue_numbers"/);
+const stagingJob=yaml.match(/  select-staging:\r?\n    if: >-\r?\n([\s\S]*?)\r?\n    runs-on: /);
+assert.ok(stagingJob,'select-staging trigger must be explicit');
+for(const guard of [
+  "github.repository == 'BestNathan/nession'",
+  "github.ref == 'refs/heads/main'",
+  "github.event.workflow_run.name == 'Deploy / Identity Ingest'",
+  "github.event.workflow_run.path == '.github/workflows/deploy-identity-ingest.yml'",
+  "github.event.workflow_run.event == 'workflow_run'",
+  "github.event.workflow_run.event == 'schedule'",
+  "github.event.workflow_run.event == 'push'",
+  "github.event.workflow_run.head_repository.full_name == github.repository",
+])assert.ok(stagingJob[1].includes(guard),'missing select-staging guard: '+guard);
+const reconcileJob=yaml.match(/  reconcile-selected-e2e:\r?\n    if: >-\r?\n([\s\S]*?)\r?\n    runs-on: /);
+assert.ok(reconcileJob&&reconcileJob[1].includes('github.event.workflow_run.head_repository.full_name == github.repository'),
+  'reconcile-selected-e2e must guard head_repository');
 assert.match(yaml,/git cat-file -e "\$SOURCE_SHA\^\{commit\}"/);
 assert.match(yaml,/git merge-base --is-ancestor "\$SOURCE_SHA" HEAD/);
 assert.match(yaml,/node scripts\/select-merged-agents\.mjs select/);
