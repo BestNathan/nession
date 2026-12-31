@@ -56,6 +56,29 @@ pub enum LocalSessionEventPoll {
     CursorExpired,
 }
 
+/// Normalize equivalent provider spellings so blocker matching works across
+/// `claude` / `claude-code` / `claude.exe` and `agy` / `antigravity` / `agy-cli` (#5830).
+pub(crate) fn canonical_provider_id(provider_id: &str) -> &str {
+    match provider_id.trim() {
+        "claude" | "claude-code" | "claude.exe" => "claude-code",
+        "agy" | "antigravity" | "agy-cli" => "agy",
+        other => other,
+    }
+}
+
+fn attention_ref_matches_provider(
+    attention_ref: &str,
+    provider_id: &str,
+    include_generic_osc7501: bool,
+) -> bool {
+    let Some((prefix, _)) = attention_ref.split_once(':') else {
+        return false;
+    };
+    let canonical_prefix = canonical_provider_id(prefix);
+    canonical_prefix == canonical_provider_id(provider_id)
+        || (include_generic_osc7501 && canonical_prefix == "osc7501")
+}
+
 /// Authoritative input to [`SessionEventOutbox::enqueue`], prior to
 /// `event_id` / `(source_epoch, source_sequence)` assignment.
 #[derive(Debug, Clone)]
@@ -1397,9 +1420,11 @@ impl SessionEventProducer {
                                 (*k == "permission_required"
                                     || *k == "input_required"
                                     || k.starts_with(&provider_raw_perm_prefix))
-                                    && b.attention_ref
-                                        .strip_prefix(&provider_id)
-                                        .is_some_and(|rest| rest.starts_with(':'))
+                                    && attention_ref_matches_provider(
+                                        &b.attention_ref,
+                                        &provider_id,
+                                        false,
+                                    )
                             })
                             .map(|(k, _)| k.clone())
                             .collect();
@@ -1430,9 +1455,11 @@ impl SessionEventProducer {
                     let suppressed_by_canonical = is_generic_wait
                         && tracked.open_blockers.iter().any(|(k, b)| {
                             (k.starts_with("perm:") || k.starts_with("osc7501:"))
-                                && b.attention_ref
-                                    .strip_prefix(&provider_id)
-                                    .is_some_and(|rest| rest.starts_with(':'))
+                                && attention_ref_matches_provider(
+                                    &b.attention_ref,
+                                    &provider_id,
+                                    k.starts_with("osc7501:"),
+                                )
                         });
                     if !suppressed_by_canonical {
                         let next_blocker = TrackedBlocker {
@@ -1608,10 +1635,14 @@ impl SessionEventProducer {
                                     | SessionExecutionState::Waiting
                                     | SessionExecutionState::Unknown
                             )
-                        ) {
+                        ) || (prev_execution.is_none()
+                            && source_kind == SessionEventSourceKind::Provider
+                            && source.provider_id.is_some())
+                        {
                             // Publish the non-terminal transition back to `Idle`
                             // so Server projections stop displaying `running` /
-                            // `waiting` without fabricating `ExecutionCompleted` (#5807).
+                            // `waiting` and converge orphaned blockers without
+                            // fabricating `ExecutionCompleted` (#5807, #5830).
                             drafts.push(SessionEventDraft {
                                 session_name: session_name.to_string(),
                                 instance_id: instance_id.to_string(),
@@ -1784,9 +1815,11 @@ impl SessionEventProducer {
                         map.get(&snap.session_instance_id).is_some_and(|tracked| {
                             tracked.open_blockers.iter().any(|(k, b)| {
                                 (k.starts_with("perm:") || k.starts_with("osc7501:"))
-                                    && b.attention_ref
-                                        .strip_prefix(&prov)
-                                        .is_some_and(|rest| rest.starts_with(':'))
+                                    && attention_ref_matches_provider(
+                                        &b.attention_ref,
+                                        &prov,
+                                        k.starts_with("osc7501:"),
+                                    )
                             })
                         })
                     };
@@ -1857,6 +1890,97 @@ impl SessionEventProducer {
         }
     }
 
+    /// Reconcile activity snapshots on Agent reconnect so orphaned Server
+    /// SQLite blockers converge even if a Coding Agent exited back to shell
+    /// while the Agent was restarting or disconnected (#5830).
+    pub fn reconcile_activity_snapshots_on_reconnect(
+        &self,
+        snapshots: &[SessionActivitySnapshot],
+        now_ms: i64,
+    ) {
+        self.reconcile_activity_snapshots(snapshots, now_ms);
+        for snap in snapshots {
+            let is_shell_or_unowned = matches!(snap.capability_id.as_deref(), None | Some("shell"));
+            if is_shell_or_unowned
+                && snap.state == ActivityState::Idle
+                && snap.attention.is_none()
+                && !snap.session_name.trim().is_empty()
+                && !snap.session_instance_id.trim().is_empty()
+            {
+                let _ = self.outbox.enqueue(SessionEventDraft {
+                    session_name: snap.session_name.clone(),
+                    instance_id: snap.session_instance_id.clone(),
+                    server_instance_id: None,
+                    native_session_id: None,
+                    event_type: SessionEventType::SessionStarted,
+                    source: SessionEventSource {
+                        kind: SessionEventSourceKind::Runtime,
+                        provider_id: None,
+                        provenance: SessionEventProvenance::Observed,
+                    },
+                    execution_ref: None,
+                    correlation_id: None,
+                    causation_id: None,
+                    occurred_at_ms: now_ms,
+                    detail: SessionEventDetail::Execution {
+                        status: SessionExecutionState::Idle,
+                        reason: Some("reconnect_reconcile".to_string()),
+                        recoverable: false,
+                    },
+                });
+            }
+        }
+    }
+
+    /// Emit an authoritative empty-permission reconciliation marker so Server
+    /// closes orphaned `perm:*` rows left behind after Agent restart or missed
+    /// `AttentionResolved` when the provider reports `Busy`/`Idle` with zero
+    /// pending permissions (#5830).
+    pub fn emit_permissions_reconciled_empty(
+        &self,
+        session_name: &str,
+        instance_id: &str,
+        provider_id: &str,
+        is_busy: bool,
+        now_ms: i64,
+    ) {
+        if session_name.trim().is_empty() || instance_id.trim().is_empty() {
+            return;
+        }
+        let (event_type, status) = if is_busy {
+            (
+                SessionEventType::ExecutionStarted,
+                SessionExecutionState::Running,
+            )
+        } else {
+            (
+                SessionEventType::SessionStarted,
+                SessionExecutionState::Idle,
+            )
+        };
+        let _ = self.outbox.enqueue(SessionEventDraft {
+            session_name: session_name.to_string(),
+            instance_id: instance_id.to_string(),
+            server_instance_id: None,
+            native_session_id: None,
+            event_type,
+            source: SessionEventSource {
+                kind: SessionEventSourceKind::Provider,
+                provider_id: Some(provider_id.to_string()),
+                provenance: SessionEventProvenance::Native,
+            },
+            execution_ref: None,
+            correlation_id: None,
+            causation_id: None,
+            occurred_at_ms: now_ms,
+            detail: SessionEventDetail::Execution {
+                status,
+                reason: Some("permissions_reconciled_empty".to_string()),
+                recoverable: false,
+            },
+        });
+    }
+
     /// Resolve any open `osc7501:*` attention blockers on `(session_name,
     /// instance_id)` when `state=clear`, a foreground command exit, or Session
     /// removal retires OSC 7501 status (#5807).
@@ -1884,10 +2008,9 @@ impl SessionEventProducer {
                 .filter(|(k, b)| {
                     k.starts_with("osc7501:")
                         && match provider_id {
-                            Some(prov) => b
-                                .attention_ref
-                                .strip_prefix(prov)
-                                .is_some_and(|rest| rest.starts_with(':')),
+                            Some(prov) => {
+                                attention_ref_matches_provider(&b.attention_ref, prov, true)
+                            }
                             None => true,
                         }
                 })
@@ -1958,9 +2081,7 @@ impl SessionEventProducer {
                 return;
             };
             let matches_provider = tracked.open_blockers.get(blocker_key).is_some_and(|b| {
-                b.attention_ref
-                    .strip_prefix(provider_id)
-                    .is_some_and(|rest| rest.starts_with(':'))
+                attention_ref_matches_provider(&b.attention_ref, provider_id, false)
             });
             if !matches_provider {
                 return;
@@ -2009,10 +2130,7 @@ impl SessionEventProducer {
             .open_blockers
             .iter()
             .filter(|(_, blocker)| match source.provider_id.as_deref() {
-                Some(prov) => blocker
-                    .attention_ref
-                    .strip_prefix(prov)
-                    .is_some_and(|rest| rest.starts_with(':')),
+                Some(prov) => attention_ref_matches_provider(&blocker.attention_ref, prov, true),
                 None => source.kind == SessionEventSourceKind::Runtime,
             })
             .map(|(k, _)| k.clone())
@@ -2851,5 +2969,145 @@ mod tests {
             207,
         );
         assert!(outbox.next_ready_batch(100).is_empty());
+    }
+
+    #[test]
+    fn resolves_blockers_across_claude_aliases_generic_osc7501_and_reconnect_shell_idle() {
+        let outbox = SessionEventOutbox::in_memory("agent-1");
+        let producer = SessionEventProducer::new(Arc::clone(&outbox));
+
+        // 1. Open alias `claude:input_required` alone, then resume `claude-code` Running
+        //    -> alias matching closes `claude:input_required`.
+        producer.observe_native_workload(
+            "work",
+            INST_1,
+            NativeWorkloadObservation::HumanBlocker {
+                source_kind: SessionEventSourceKind::Provider,
+                provider_id: "claude".into(),
+                blocker_key: "input_required".into(),
+                reason: SessionAttentionReason::Input,
+                severity: SessionAttentionSeverity::Normal,
+                title: "claude waiting".into(),
+                summary: "input".into(),
+                reference: None,
+                execution_ref: None,
+            },
+            300,
+        );
+        let _ = outbox.next_ready_batch(100);
+        producer.observe_native_workload(
+            "work",
+            INST_1,
+            NativeWorkloadObservation::Running {
+                source_kind: SessionEventSourceKind::Provider,
+                provider_id: Some("claude-code".into()),
+                execution_ref: None,
+                summary: None,
+                recoverable: false,
+            },
+            301,
+        );
+        let resolved_alias = outbox.next_ready_batch(100);
+        assert!(resolved_alias.iter().any(|e| matches!(
+            &e.detail,
+            SessionEventDetail::AttentionResolved { attention_ref, .. }
+                if attention_ref == "claude:input_required"
+        )));
+
+        // 2. Open generic `osc7501:osc7501:permission`: subsequent generic `claude:input_required`
+        //    is suppressed, and `claude-code` resuming Running closes `osc7501:osc7501:permission`.
+        producer.observe_native_workload(
+            "work",
+            INST_1,
+            NativeWorkloadObservation::HumanBlocker {
+                source_kind: SessionEventSourceKind::Provider,
+                provider_id: "osc7501".into(),
+                blocker_key: "osc7501:permission".into(),
+                reason: SessionAttentionReason::Approval,
+                severity: SessionAttentionSeverity::Urgent,
+                title: "generic osc blocker".into(),
+                summary: "permission".into(),
+                reference: None,
+                execution_ref: None,
+            },
+            302,
+        );
+        let _ = outbox.next_ready_batch(100);
+        producer.observe_native_workload(
+            "work",
+            INST_1,
+            NativeWorkloadObservation::HumanBlocker {
+                source_kind: SessionEventSourceKind::Provider,
+                provider_id: "claude".into(),
+                blocker_key: "input_required".into(),
+                reason: SessionAttentionReason::Input,
+                severity: SessionAttentionSeverity::Normal,
+                title: "claude waiting".into(),
+                summary: "suppressed by generic osc7501".into(),
+                reference: None,
+                execution_ref: None,
+            },
+            303,
+        );
+        let suppressed_events = outbox.next_ready_batch(100);
+        assert!(
+            !suppressed_events
+                .iter()
+                .any(|e| e.event_type == SessionEventType::AttentionRequired),
+            "generic wait must not emit duplicate AttentionRequired while osc7501 blocker is open"
+        );
+        producer.observe_native_workload(
+            "work",
+            INST_1,
+            NativeWorkloadObservation::Running {
+                source_kind: SessionEventSourceKind::Provider,
+                provider_id: Some("claude-code".into()),
+                execution_ref: None,
+                summary: None,
+                recoverable: false,
+            },
+            304,
+        );
+        let resolved_osc = outbox.next_ready_batch(100);
+        assert!(resolved_osc.iter().any(|e| matches!(
+            &e.detail,
+            SessionEventDetail::AttentionResolved { attention_ref, .. }
+                if attention_ref == "osc7501:osc7501:permission"
+        )));
+
+        // Reconnect shell-idle emits `reconnect_reconcile` so Server closes orphaned blockers.
+        producer.reconcile_activity_snapshots_on_reconnect(
+            &[SessionActivitySnapshot {
+                session_name: "work".into(),
+                session_instance_id: "44444444-4444-4444-8444-444444444444".into(),
+                state: ActivityState::Idle,
+                attention: None,
+                capability_id: Some("shell".into()),
+                panes: Vec::new(),
+                observed_at: None,
+            }],
+            303,
+        );
+        let recon = outbox.next_ready_batch(100);
+        assert!(recon.iter().any(|e| matches!(
+            &e.detail,
+            SessionEventDetail::Execution {
+                status: SessionExecutionState::Idle,
+                reason: Some(r),
+                ..
+            } if r == "reconnect_reconcile"
+        )));
+
+        // Empty-permission reconciliation marker carries explicit reason for Server.
+        producer.emit_permissions_reconciled_empty("work", INST_1, "agy", true, 304);
+        let empty = outbox.next_ready_batch(100);
+        assert!(empty.iter().any(|e| matches!(
+            &e.detail,
+            SessionEventDetail::Execution {
+                status: SessionExecutionState::Running,
+                reason: Some(r),
+                ..
+            } if r == "permissions_reconciled_empty"
+        )));
     }
 }

@@ -433,6 +433,51 @@ function useInstallFixtureAttentionController(
   }, [activeScenario, setSnapshot, setStreamStale]);
 }
 
+function applyFixtureDismissRequest(
+  prev: SessionAttentionSnapshotState,
+  request: SessionAttentionRequest,
+): SessionAttentionSnapshotState {
+  const nextOffset = String((BigInt(prev.watermarkOffset ?? '0') || 0n) + 1n);
+  const storeEpoch = prev.storeEpoch ?? 'fixture-epoch';
+  const now = Date.now();
+  return reduceSessionEventFrame(prev, {
+    frame: 'event',
+    store_epoch: storeEpoch,
+    scanned_through_offset: nextOffset,
+    event: {
+      offset: nextOffset,
+      event_id: `fixture-dismiss-${nextOffset}`,
+      agent_id: request.agent_id,
+      session_id: request.session_id,
+      instance_id: request.instance_id,
+      project_id: request.project_id ?? null,
+      event_type: 'attention.resolved',
+      source: {
+        kind: 'server',
+        provider_id: request.source.provider_id ?? null,
+        provenance: 'observed',
+      },
+      occurred_at_ms: now,
+      recorded_at_ms: now,
+      source_gap_before: false,
+      detail: {
+        kind: 'attention_resolved',
+        attention_ref: request.attention_ref,
+        status: 'resolved',
+        reason: 'user_dismissed',
+      },
+    },
+    attention: {
+      ...request,
+      status: 'resolved',
+      resolution_reason: 'user_dismissed',
+      revision: request.revision + 1,
+      updated_at_ms: now,
+    },
+    execution: null,
+  });
+}
+
 export function FixtureSessionAttentionProvider({
   search,
   children,
@@ -483,6 +528,23 @@ export function FixtureSessionAttentionProvider({
     [],
   );
 
+  const dismissRequest = useCallback(
+    async (request: SessionAttentionRequest) => {
+      const refKey = `${request.instance_id}:${request.attention_ref}`;
+      setSnapshot((prev) => applyFixtureDismissRequest(prev, request));
+      setAcknowledgedRefs((prev) => {
+        if (!prev.has(refKey)) {
+          return prev;
+        }
+        const next = new Set(prev);
+        next.delete(refKey);
+        savePersistedAcknowledgedRefs('fixture', next);
+        return next;
+      });
+    },
+    [],
+  );
+
   const value = useMemo<SessionAttentionContextValue>(
     () => ({
       openAttentionBySession: snapshot.openAttentionBySession,
@@ -495,8 +557,16 @@ export function FixtureSessionAttentionProvider({
         snapshot.openAttentionBySession.size > 0,
       streamStale,
       acknowledgeRequest,
+      dismissRequest,
     }),
-    [snapshot, acknowledgedRefs, activeScenario, streamStale, acknowledgeRequest],
+    [
+      snapshot,
+      acknowledgedRefs,
+      activeScenario,
+      streamStale,
+      acknowledgeRequest,
+      dismissRequest,
+    ],
   );
 
   return (

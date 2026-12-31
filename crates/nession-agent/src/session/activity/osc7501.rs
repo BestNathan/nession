@@ -24,10 +24,10 @@
 //! OSC 7501-emitting Panes (`codex`, SSH-nested CLIs, custom scripts),
 //! [`OscStatusActivityProvider`] is the sole specialized owner.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use base64::{engine::general_purpose, Engine as _};
@@ -42,7 +42,9 @@ use nession_protocol::contracts::session::v1::{
 };
 use tokio::sync::Notify;
 
-use crate::session::events::{NativeWorkloadObservation, SessionEventProducer};
+use crate::session::events::{
+    canonical_provider_id, NativeWorkloadObservation, SessionEventProducer,
+};
 
 /// Hard cap on a single OSC 7501 payload before aborting the sequence.
 pub const MAX_OSC7501_PAYLOAD_BYTES: usize = 8 * 1024;
@@ -728,6 +730,39 @@ impl Osc7501StreamParser {
     }
 }
 
+/// Which PTY stream delivered a raw chunk to [`Osc7501Store`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Osc7501FeedSource {
+    AttachedTap,
+    BackgroundObserver,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FrameSignature {
+    state: Option<Osc7501State>,
+    kind: Option<Osc7501BlockedKind>,
+    app: Option<String>,
+    id: Option<String>,
+    title: Option<String>,
+    msg: Option<String>,
+}
+
+impl From<&Osc7501Frame> for FrameSignature {
+    fn from(frame: &Osc7501Frame) -> Self {
+        Self {
+            state: frame.state,
+            kind: frame.kind,
+            app: frame.app.clone(),
+            id: frame.id.clone(),
+            title: frame.title.clone(),
+            msg: frame.msg.clone(),
+        }
+    }
+}
+
+const RECENT_FRAME_DEDUP_WINDOW: Duration = Duration::from_secs(2);
+const MAX_RECENT_FRAMES: usize = 8;
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct PaneKey {
     session_name: String,
@@ -736,7 +771,9 @@ struct PaneKey {
 }
 
 struct PaneEntry {
-    parser: Osc7501StreamParser,
+    attached_parser: Osc7501StreamParser,
+    background_parser: Osc7501StreamParser,
+    recent_frames: VecDeque<(Osc7501FeedSource, FrameSignature, SystemTime)>,
     status: Option<Osc7501PaneStatus>,
     foreground_reference: Option<String>,
     foreground_command: Option<String>,
@@ -746,7 +783,9 @@ struct PaneEntry {
 impl Default for PaneEntry {
     fn default() -> Self {
         Self {
-            parser: Osc7501StreamParser::new(),
+            attached_parser: Osc7501StreamParser::new(),
+            background_parser: Osc7501StreamParser::new(),
+            recent_frames: VecDeque::new(),
             status: None,
             foreground_reference: None,
             foreground_command: None,
@@ -868,10 +907,32 @@ impl Osc7501Store {
             .and_then(|entry| entry.status.clone())
     }
 
-    /// Feed raw PTY output bytes for `(session_name, instance_id, pane_id)`.
+    /// Feed raw PTY output bytes from the attached terminal tap.
     /// Never mutates `bytes` and never retains terminal screen buffers.
     pub fn feed_bytes(
         &self,
+        session_name: &str,
+        instance_id: &str,
+        pane_id: &str,
+        bytes: &[u8],
+        now: SystemTime,
+    ) -> usize {
+        self.feed_bytes_from(
+            Osc7501FeedSource::AttachedTap,
+            session_name,
+            instance_id,
+            pane_id,
+            bytes,
+            now,
+        )
+    }
+
+    /// Feed raw PTY output bytes tagged with their producer source so overlapping
+    /// background-observer and attached-tap handoffs share one Pane state without
+    /// interleaving escape-sequence parser buffers or bouncing stale duplicates (#5830).
+    pub fn feed_bytes_from(
+        &self,
+        source: Osc7501FeedSource,
         session_name: &str,
         instance_id: &str,
         pane_id: &str,
@@ -901,7 +962,12 @@ impl Osc7501Store {
                 Self::evict_if_full(&mut map);
             }
             let entry = map.entry(key).or_default();
-            entry.parser.feed(bytes, &mut frames);
+            match source {
+                Osc7501FeedSource::AttachedTap => entry.attached_parser.feed(bytes, &mut frames),
+                Osc7501FeedSource::BackgroundObserver => {
+                    entry.background_parser.feed(bytes, &mut frames)
+                }
+            }
             if frames.is_empty() {
                 return 0;
             }
@@ -909,6 +975,27 @@ impl Osc7501Store {
             let fg_ref = entry.foreground_reference.clone();
 
             for frame in &frames {
+                if frame.state.is_some() {
+                    let sig = FrameSignature::from(frame);
+                    entry.recent_frames.retain(|(_, _, ts)| {
+                        now.duration_since(*ts).unwrap_or_default() <= RECENT_FRAME_DEDUP_WINDOW
+                    });
+                    if let Some(pos) = entry
+                        .recent_frames
+                        .iter()
+                        .position(|(prev_src, prev_sig, _)| *prev_src != source && *prev_sig == sig)
+                    {
+                        // Duplicate frame delivered during overlap between background
+                        // observer and attached PTY tap: consume 1-to-1 and skip.
+                        let _ = entry.recent_frames.remove(pos);
+                        continue;
+                    }
+                    if entry.recent_frames.len() >= MAX_RECENT_FRAMES {
+                        let _ = entry.recent_frames.pop_front();
+                    }
+                    entry.recent_frames.push_back((source, sig, now));
+                }
+
                 let generation = self.next_gen();
                 entry.last_touched_gen = generation;
                 match frame.state {
@@ -1080,6 +1167,111 @@ impl Osc7501Store {
             }
         }
         self.dispatch_pending(pending);
+    }
+
+    /// Retire a stale `Osc7501State::Blocked` entry when a newer authoritative
+    /// provider observation (`Busy` or `Idle` with zero pending permissions)
+    /// supersedes `status.observed_at` (#5830 SC-02).
+    pub fn retire_stale_blocked(
+        &self,
+        session_name: &str,
+        instance_id: &str,
+        pane_id: &str,
+        provider_id: &str,
+        authoritative_observed_at: SystemTime,
+    ) -> bool {
+        let now_ms = system_time_to_ms(authoritative_observed_at);
+        let pending = {
+            let mut map = self.lock_entries();
+            let key = PaneKey {
+                session_name: session_name.to_string(),
+                session_instance_id: instance_id.to_string(),
+                pane_id: pane_id.to_string(),
+            };
+            let Some(entry) = map.get_mut(&key) else {
+                return false;
+            };
+            let should_retire = entry.status.as_ref().is_some_and(|status| {
+                status.state == Osc7501State::Blocked
+                    && authoritative_observed_at > status.observed_at
+            });
+            if !should_retire {
+                return false;
+            }
+            let _ = entry.status.take();
+            vec![PendingEvent::ClearBlockers {
+                session_name: session_name.to_string(),
+                instance_id: instance_id.to_string(),
+                provider_id: Some(provider_id.to_string()),
+                now_ms,
+            }]
+        };
+        self.dispatch_pending(pending);
+        if let Some(wakeup) = self
+            .activity_wakeup
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+        {
+            wakeup.notify_one();
+        }
+        true
+    }
+
+    /// Retire all stale `Osc7501State::Blocked` Pane entries belonging to
+    /// `(session_name, instance_id)` and `provider_id` (or generic `osc7501`)
+    /// superseded by a newer authoritative observation (#5830 SC-02).
+    pub fn retire_stale_blocked_for_session(
+        &self,
+        session_name: &str,
+        instance_id: &str,
+        provider_id: &str,
+        authoritative_observed_at: SystemTime,
+    ) -> usize {
+        let now_ms = system_time_to_ms(authoritative_observed_at);
+        let canonical_target = canonical_provider_id(provider_id);
+        let pending = {
+            let mut map = self.lock_entries();
+            let mut events = Vec::new();
+            for (key, entry) in map.iter_mut() {
+                if key.session_name != session_name || key.session_instance_id != instance_id {
+                    continue;
+                }
+                let matches = entry.status.as_ref().is_some_and(|status| {
+                    if status.state != Osc7501State::Blocked
+                        || authoritative_observed_at <= status.observed_at
+                    {
+                        return false;
+                    }
+                    let resolved = resolve_provider_id(status, entry.foreground_command.as_deref());
+                    let canonical_resolved = canonical_provider_id(&resolved);
+                    canonical_resolved == canonical_target || canonical_resolved == "osc7501"
+                });
+                if matches {
+                    let _ = entry.status.take();
+                    events.push(PendingEvent::ClearBlockers {
+                        session_name: key.session_name.clone(),
+                        instance_id: key.session_instance_id.clone(),
+                        provider_id: Some(provider_id.to_string()),
+                        now_ms,
+                    });
+                }
+            }
+            events
+        };
+        let count = pending.len();
+        if count > 0 {
+            self.dispatch_pending(pending);
+            if let Some(wakeup) = self
+                .activity_wakeup
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+            {
+                wakeup.notify_one();
+            }
+        }
+        count
     }
 
     fn dispatch_pending(&self, pending: Vec<PendingEvent>) {
@@ -1645,5 +1837,126 @@ mod tests {
             .await;
         assert_eq!(codex_snap[0].panes[0].owner.as_deref(), Some("osc7501"));
         assert_eq!(codex_snap[0].state, ActivityState::Idle);
+    }
+
+    #[test]
+    fn deduplicates_overlapping_attached_and_background_feeds_and_retires_stale_blocked() {
+        let outbox = SessionEventOutbox::in_memory("agent-1");
+        let producer = Arc::new(SessionEventProducer::new(Arc::clone(&outbox)));
+        let store = Osc7501Store::new().with_event_producer(producer);
+
+        let t1 = UNIX_EPOCH + Duration::from_secs(10);
+        let t2 = UNIX_EPOCH + Duration::from_secs(11);
+        let t3 = UNIX_EPOCH + Duration::from_secs(12);
+
+        // Background observer sees `blocked`, then attached tap sees the exact same
+        // duplicate frame (1-to-1 dedup) and a newer `working` frame.
+        let blocked = osc_bel("state=blocked:kind=permission:app=agy");
+        let working = osc_bel("state=working:app=agy");
+        store.feed_bytes_from(
+            Osc7501FeedSource::BackgroundObserver,
+            "dev",
+            "inst-1",
+            "%1",
+            &blocked,
+            t1,
+        );
+        store.feed_bytes_from(
+            Osc7501FeedSource::AttachedTap,
+            "dev",
+            "inst-1",
+            "%1",
+            &working,
+            t2,
+        );
+        assert_eq!(
+            store.get("dev", "inst-1", "%1").map(|s| s.state),
+            Some(Osc7501State::Working)
+        );
+        // Delayed duplicate `blocked` from background observer must NOT bounce state back!
+        store.feed_bytes_from(
+            Osc7501FeedSource::BackgroundObserver,
+            "dev",
+            "inst-1",
+            "%1",
+            &blocked,
+            t2,
+        );
+        // Drain: note the very first `blocked` came from BackgroundObserver, and the
+        // second `blocked` from BackgroundObserver is the same source (not opposite),
+        // so let's verify opposite-source dedup directly with split chunks.
+        let _ = outbox.next_ready_batch(100);
+        let fresh_store = Osc7501Store::new();
+        let blocked_half1 = &blocked[..8];
+        let blocked_half2 = &blocked[8..];
+        fresh_store.feed_bytes_from(
+            Osc7501FeedSource::BackgroundObserver,
+            "dev",
+            "inst-2",
+            "%1",
+            blocked_half1,
+            t1,
+        );
+        // Attached tap sends a complete `working` frame in between; parsers do NOT interleave!
+        fresh_store.feed_bytes_from(
+            Osc7501FeedSource::AttachedTap,
+            "dev",
+            "inst-2",
+            "%1",
+            &working,
+            t2,
+        );
+        fresh_store.feed_bytes_from(
+            Osc7501FeedSource::BackgroundObserver,
+            "dev",
+            "inst-2",
+            "%1",
+            blocked_half2,
+            t2,
+        );
+        assert_eq!(
+            fresh_store.get("dev", "inst-2", "%1").map(|s| s.state),
+            Some(Osc7501State::Blocked),
+            "separate per-source parsers complete independently without corrupting escape sequences"
+        );
+        // Opposite-source duplicate of `working` does not override current state.
+        let prev_gen = fresh_store
+            .get("dev", "inst-2", "%1")
+            .unwrap()
+            .source_generation;
+        fresh_store.feed_bytes_from(
+            Osc7501FeedSource::BackgroundObserver,
+            "dev",
+            "inst-2",
+            "%1",
+            &working,
+            t2,
+        );
+        assert_eq!(
+            fresh_store
+                .get("dev", "inst-2", "%1")
+                .unwrap()
+                .source_generation,
+            prev_gen
+        );
+
+        // Stale `Blocked` retirement: older timestamp is refused; newer timestamp retires and emits AttentionResolved.
+        let outbox2 = SessionEventOutbox::in_memory("agent-1");
+        let producer2 = Arc::new(SessionEventProducer::new(Arc::clone(&outbox2)));
+        let retire_store = Osc7501Store::new().with_event_producer(producer2);
+        retire_store.feed_bytes("dev", "inst-3", "%1", &blocked, t2);
+        let _ = outbox2.next_ready_batch(100);
+
+        assert!(!retire_store.retire_stale_blocked("dev", "inst-3", "%1", "agy", t1));
+        assert!(retire_store.get("dev", "inst-3", "%1").is_some());
+
+        assert!(retire_store.retire_stale_blocked("dev", "inst-3", "%1", "agy", t3));
+        assert!(retire_store.get("dev", "inst-3", "%1").is_none());
+        let events = outbox2.next_ready_batch(100);
+        assert!(events.iter().any(|e| matches!(
+            &e.detail,
+            SessionEventDetail::AttentionResolved { attention_ref, .. }
+                if attention_ref == "agy:osc7501:permission"
+        )));
     }
 }

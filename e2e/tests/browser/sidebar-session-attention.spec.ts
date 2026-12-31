@@ -187,7 +187,7 @@ for (const viewport of [
     });
     await expect(page.getByTestId('needs-attention-stale')).toHaveCount(0);
 
-    // Resolving 1 of 2 requests leaves Session in Needs attention; resolving 2nd removes it.
+    // Resolving 1 of 2 requests leaves Session in Needs attention; Dismiss clears the 2nd cleanly (#5830 SC-05).
     await page.evaluate(() => {
       window.nessionFixtureSessionAttention?.resolveRequest(
         'devbox-01:fix-terminal-reconnect',
@@ -195,12 +195,7 @@ for (const viewport of [
       );
     });
     await expect(page.getByTestId('needs-attention-count')).toHaveText('3');
-    await page.evaluate(() => {
-      window.nessionFixtureSessionAttention?.resolveRequest(
-        'devbox-01:fix-terminal-reconnect',
-        'input-2',
-      );
-    });
+    await page.getByTestId('attention-dismiss-input-2').click();
     await expect(page.getByTestId('needs-attention-count')).toHaveText('2');
     expect(
       await terminal.evaluate(

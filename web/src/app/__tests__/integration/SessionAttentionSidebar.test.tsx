@@ -5,6 +5,8 @@ import { Sidebar } from '@/app/Sidebar';
 import { AppSessionsSurface } from '@/app/experiences/app/AppSessionsSurface';
 import { SessionAttentionBanner } from '@/app/patterns/SessionAttentionBanner';
 import { FixtureSessionAttentionProvider } from '@/app/fixture/fixtureSessionAttention';
+import { LiveSessionAttentionProvider } from '@/product/session/hooks/useSessionAttention';
+import { sessionsApi } from '@/product/session';
 import { FIXTURE_AGENTS, FIXTURE_CLIENT_SESSION_ID, FIXTURE_SELECTED_ID, FIXTURE_SESSIONS } from '@/app/fixture/fixtureData';
 import { PROJECT_ONE, PROJECT_TWO } from '@/app/fixture/fixtureProjects';
 import {
@@ -272,5 +274,113 @@ describe('Sidebar & AppSessionsSurface attention queue and non-modal multi-selec
     await user.click(ackBtn);
     expect(screen.getByTestId('attention-ack-perm-1')).toBeDisabled();
     expect(screen.getByTestId('session-attention-context')).toBeInTheDocument();
+
+    // Clicking Dismiss removes the request cleanly without affecting sibling requests (#5830 SC-05).
+    await user.click(screen.getByTestId('attention-dismiss-perm-1'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('attention-dismiss-perm-1')).not.toBeInTheDocument();
+    });
+    expect(screen.getByTestId('attention-dismiss-input-2')).toBeInTheDocument();
+  });
+
+  it('invokes server.session.attention.act with dismiss (no authority), removes only on ok, and refreshes on failure (#5830 SC-05)', async () => {
+    const user = userEvent.setup();
+    const sessions = canonicalSessions();
+    const targetSession = sessions.find((s) => s.session_id === 'devbox-01:fix-terminal-reconnect')!;
+    const req = {
+      attention_ref: 'agy:osc7501:permission',
+      agent_id: targetSession.agent_id,
+      session_id: targetSession.session_id,
+      instance_id: targetSession.instance_id!,
+      project_id: targetSession.project_id ?? null,
+      execution_ref: null,
+      source: { kind: 'provider' as const, provider_id: 'agy', provenance: 'native' as const },
+      reason: 'approval' as const,
+      severity: 'urgent' as const,
+      title: 'Stuck prompt',
+      summary: 'Already handled in terminal',
+      reference: null,
+      revision: 3,
+      created_at_ms: 1_000,
+      updated_at_ms: 1_000,
+      status: 'pending' as const,
+      resolution_reason: null,
+    };
+
+    const listSpy = vi
+      .spyOn(sessionsApi, 'listSessionEvents')
+      .mockResolvedValue({
+        ok: true,
+        store_epoch: 'ep-1',
+        retention_floor_offset: '0',
+        high_watermark_offset: '1',
+        scanned_through_offset: '1',
+        events: [],
+        open_attention: [req],
+        execution_states: [],
+        project_attention_counts: [],
+      });
+    const actSpy = vi
+      .spyOn(sessionsApi, 'actOnSessionAttention')
+      .mockResolvedValueOnce({
+        ok: false,
+        error_code: 'stale_revision',
+        error: 'revision mismatch',
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        current_revision: 4,
+        request: {
+          ...req,
+          status: 'resolved',
+          resolution_reason: 'user_dismissed',
+          revision: 4,
+        },
+      });
+
+    try {
+      render(
+        <LiveSessionAttentionProvider
+          serverScope="test-live"
+          connectionStatus="connected"
+          enableSse={false}
+        >
+          <SessionAttentionBanner
+            session={targetSession}
+            agent={FIXTURE_AGENTS[0]}
+            experience="web"
+          />
+        </LiveSessionAttentionProvider>,
+      );
+
+      const dismissBtn = await screen.findByTestId('attention-dismiss-agy:osc7501:permission');
+      await user.click(dismissBtn);
+
+      await waitFor(() => {
+        expect(actSpy).toHaveBeenCalledTimes(1);
+        expect(listSpy).toHaveBeenCalledTimes(2);
+      });
+      expect(actSpy).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+          session_id: targetSession.session_id,
+          expected_instance_id: targetSession.instance_id,
+          attention_ref: 'agy:osc7501:permission',
+          expected_revision: 3,
+          action: { kind: 'dismiss' },
+        }),
+      );
+      expect(actSpy.mock.calls[0]?.[0]).not.toHaveProperty('authority');
+      // Failure leaves request visible until Server confirms.
+      expect(screen.getByTestId('attention-dismiss-agy:osc7501:permission')).toBeInTheDocument();
+
+      await user.click(screen.getByTestId('attention-dismiss-agy:osc7501:permission'));
+      await waitFor(() => {
+        expect(screen.queryByTestId('session-attention-context')).not.toBeInTheDocument();
+      });
+    } finally {
+      listSpy.mockRestore();
+      actSpy.mockRestore();
+    }
   });
 });

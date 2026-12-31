@@ -710,6 +710,7 @@ pub async fn run(
         Arc::clone(coding_agent.service()),
         Arc::clone(&shared_event_producer),
     );
+    coding_agent_observer.attach_osc7501(Arc::clone(&osc7501_store));
     let session_executor_adapter = Arc::new(
         crate::timer::session_executor::LiveSessionRuntimeAdapter::new(
             Arc::clone(&tmux_for_client),
@@ -1031,6 +1032,10 @@ pub async fn run(
         Arc::clone(&tmux_for_client),
         Arc::clone(&osc7501_store),
     ));
+    session_service.set_background_osc_handoff(
+        Arc::clone(&background_osc_observer),
+        Arc::clone(&osc7501_store),
+    );
     // Wire the first-class opt-in `ClaudePtyDriver` onto the exact same
     // `ClaudeProvider` and canonical `ClaudeCodeAgentExtension` reader (#5695 SC-06).
     // Attaching it never enables silent RPC-to-PTY fallback on `Provider::submit`.
