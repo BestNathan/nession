@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_run",
+  "target_sha": "c1a401e1629f8e530e8da8adc82c0ec96fbe6ed8",
+  "run_id": 52986224754,
+  "run_attempt": 1,
+  "plan_digest": "1c1bc5ec2d69a8159ab4345b45cab6bf3128e1e592d160a7e1f8de9462f0b23a",
+  "artifact_digest": "sha256:26f41f4cbfa316442631b48c461682f526bcc61f631c5eb19a0a6e2fc2e063b3",
+  "results": [
+    {
+      "id": "project-session-binding",
+      "result": "Pass",
+      "discovered": 5,
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 44
+    },
+    {
+      "id": "timer-workspace",
+      "result": "Pass",
+      "discovered": 6,
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 76
+    }
+  ]
+}
