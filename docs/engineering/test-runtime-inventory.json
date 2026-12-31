@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 23,
-    "entries": 2447,
+    "entries": 2451,
     "references": 1550,
     "unresolved": 0
   },
@@ -11234,7 +11234,27 @@
       "disposition": "web-unit"
     },
     {
+      "file": "web/src/capabilities/chrome/__tests__/integration/ChromeComponents.test.tsx",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
+      "file": "web/src/capabilities/chrome/__tests__/integration/ChromeHooks.test.tsx",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
+      "file": "web/src/capabilities/chrome/__tests__/integration/ChromeRemoteViewport.test.tsx",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
       "file": "web/src/capabilities/chrome/__tests__/integration/ChromeWorkspace.test.tsx",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
+      "file": "web/src/capabilities/chrome/__tests__/integration/ChromeWorkspaces.test.tsx",
       "owner": "web vitest",
       "disposition": "web-unit"
     },
