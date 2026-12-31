@@ -68,21 +68,34 @@ impl AgyPtyLaunchSpec {
     }
 }
 
-/// Fail-closed screen/composer classifier for `agy 1.6.4` interactive TUIs.
+/// Fail-closed screen/composer classifier for `agy 1.6.4+` / `1.6.6` interactive TUIs.
+///
+/// Tracks ANSI SGR styling on the prompt line so muted/dim/bright-black placeholder
+/// hints (for example `Auto mode: ...` rendered with SGR `90`, `2`, or `38;5;8`)
+/// are distinguished from genuinely typed user text in default foreground styling.
 pub struct AgyScreenClassifier;
 
 impl PtyScreenClassifier for AgyScreenClassifier {
     fn classify(&self, captured_pane: &[u8]) -> PtyScreenState {
         let raw = String::from_utf8_lossy(captured_pane);
-        let plain = strip_ansi(&raw);
-        let lines: Vec<&str> = plain
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
+        let annotated_lines: Vec<AnnotatedLine> = raw
+            .split('\n')
+            .map(|line| {
+                let cells = annotate_ansi_line(line.trim_end_matches('\r'));
+                let plain = cells
+                    .iter()
+                    .map(|c| c.ch)
+                    .collect::<String>()
+                    .trim()
+                    .to_string();
+                AnnotatedLine { plain, cells }
+            })
+            .filter(|l| !l.plain.is_empty())
             .collect();
-        if lines.is_empty() {
+        if annotated_lines.is_empty() {
             return PtyScreenState::NotRecognized;
         }
+        let lines: Vec<&str> = annotated_lines.iter().map(|l| l.plain.as_str()).collect();
         let joined = lines.join("\n");
 
         // 1. Unauthenticated welcome / sign-in menu (verified in agy 1.6.4 Exp B1).
@@ -151,10 +164,15 @@ impl PtyScreenClassifier for AgyScreenClassifier {
         }
 
         // 6. Inspect bottom lines for a clean vs dirty prompt line (`>` or `❯`).
-        for line in lines.iter().rev().take(6) {
-            if let Some(after) = line.strip_prefix('❯').or_else(|| line.strip_prefix('>')) {
-                let rest = after.trim();
-                if rest.is_empty() || is_agy_placeholder(rest) {
+        for line in annotated_lines.iter().rev().take(6) {
+            if let Some(rest) = prompt_rest_cells(&line.cells) {
+                if rest.is_empty() {
+                    return PtyScreenState::Ready;
+                }
+                let rest_plain: String = rest.iter().map(|c| c.ch).collect();
+                if !is_unsent_paste_placeholder(&rest_plain)
+                    && (is_hint_styled_run(rest) || is_agy_placeholder(&rest_plain))
+                {
                     return PtyScreenState::Ready;
                 }
                 return PtyScreenState::Dirty {
@@ -372,11 +390,189 @@ impl AgyScreenClassifier {
     }
 }
 
+/// Plain-text legacy placeholder prefixes matched regardless of SGR attributes.
+///
+/// NOTE: Do NOT add `"Auto mode:"` here — user text starting with `"Auto mode:"`
+/// in default foreground styling must remain `Dirty` (fail-closed safety invariant).
 fn is_agy_placeholder(text: &str) -> bool {
     text.starts_with("Ask ")
         || text.starts_with("Type a message")
         || text.starts_with("Type / for commands")
         || text.starts_with("Send a message")
+}
+
+/// Unsent paste placeholders are dirty regardless of styling.
+fn is_unsent_paste_placeholder(text: &str) -> bool {
+    text.contains("[Pasted text")
+        || text.contains("[Image #")
+        || text.contains("[...Truncated text")
+}
+
+struct AnnotatedLine {
+    plain: String,
+    cells: Vec<StyledCell>,
+}
+
+/// One printable character of a captured line with the SGR styling it was drawn under.
+#[derive(Debug, Clone, Copy)]
+struct StyledCell {
+    ch: char,
+    dim: bool,
+    bright_black: bool,
+    reverse: bool,
+}
+
+impl StyledCell {
+    /// Whether this cell uses hint styling (dim or bright-black foreground).
+    fn hint_styled(self) -> bool {
+        self.dim || self.bright_black
+    }
+}
+
+/// Subset of ANSI SGR state needed to distinguish placeholder hints from user input.
+#[derive(Debug, Clone, Copy, Default)]
+struct SgrState {
+    dim: bool,
+    bright_black: bool,
+    reverse: bool,
+}
+
+impl SgrState {
+    fn apply(&mut self, params: &[u16]) {
+        // An empty parameter list is a reset (`ESC[m`).
+        let params = if params.is_empty() { &[0] } else { params };
+        let mut i = 0;
+        while let Some(&param) = params.get(i) {
+            match param {
+                0 => *self = Self::default(),
+                2 => self.dim = true,
+                22 => self.dim = false,
+                7 => self.reverse = true,
+                27 => self.reverse = false,
+                39 => self.bright_black = false,
+                90 => self.bright_black = true,
+                91..=97 | 30..=37 => self.bright_black = false,
+                38 if params.get(i + 1) == Some(&5) => {
+                    self.bright_black = params.get(i + 2) == Some(&8);
+                    i += 2;
+                }
+                38 if params.get(i + 1) == Some(&2) => {
+                    self.bright_black = false;
+                    i += 4;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+    }
+}
+
+/// Parse one line into printable cells with per-line SGR state tracking.
+/// SGR resets at the start of every line so hint styling cannot leak across lines.
+fn annotate_ansi_line(line: &str) -> Vec<StyledCell> {
+    let mut cells = Vec::new();
+    let mut sgr = SgrState::default();
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '\x1b' {
+            if ch != '\r' {
+                cells.push(StyledCell {
+                    ch,
+                    dim: sgr.dim,
+                    bright_black: sgr.bright_black,
+                    reverse: sgr.reverse,
+                });
+            }
+            continue;
+        }
+        match chars.peek().copied() {
+            Some('[') => {
+                chars.next();
+                let mut params = Vec::new();
+                let mut current: Option<u16> = None;
+                let mut final_byte = None;
+                for next in chars.by_ref() {
+                    if next.is_ascii_digit() {
+                        current = Some(
+                            current
+                                .unwrap_or(0)
+                                .saturating_mul(10)
+                                .saturating_add(next as u16 - '0' as u16),
+                        );
+                    } else if next == ';' {
+                        params.push(current.unwrap_or(0));
+                        current = None;
+                    } else if ('@'..='~').contains(&next) {
+                        final_byte = Some(next);
+                        break;
+                    }
+                }
+                if final_byte == Some('m') {
+                    params.push(current.unwrap_or(0));
+                    sgr.apply(&params);
+                }
+            }
+            Some(']') => {
+                chars.next();
+                let mut prev = '\0';
+                for next in chars.by_ref() {
+                    if next == '\x07' || (prev == '\x1b' && next == '\\') {
+                        break;
+                    }
+                    prev = next;
+                }
+            }
+            Some(_) => {
+                chars.next();
+            }
+            None => {}
+        }
+    }
+    cells
+}
+
+/// Extract trimmed cells after a leading `❯` or `>` prompt glyph on a line.
+fn prompt_rest_cells(cells: &[StyledCell]) -> Option<&[StyledCell]> {
+    let mut start = 0;
+    while cells.get(start).is_some_and(|c| c.ch.is_whitespace()) {
+        start += 1;
+    }
+    if !cells.get(start).is_some_and(|c| c.ch == '❯' || c.ch == '>') {
+        return None;
+    }
+    start += 1;
+    while cells.get(start).is_some_and(|c| c.ch.is_whitespace()) {
+        start += 1;
+    }
+    let mut end = cells.len();
+    while end > start && cells.get(end - 1).is_some_and(|c| c.ch.is_whitespace()) {
+        end -= 1;
+    }
+    cells.get(start..end)
+}
+
+/// Return `true` only when every non-whitespace cell in `cells` is hint-styled
+/// (dim / bright-black), OR a single reverse-video cursor cell is followed by at
+/// least one remaining non-whitespace cell that are all hint-styled.
+fn is_hint_styled_run(cells: &[StyledCell]) -> bool {
+    let mut iter = cells.iter().copied().filter(|c| !c.ch.is_whitespace());
+    let Some(first) = iter.next() else {
+        return false;
+    };
+    if first.hint_styled() {
+        return iter.all(StyledCell::hint_styled);
+    }
+    if first.reverse {
+        let mut saw_hint = false;
+        for cell in iter {
+            if !cell.hint_styled() {
+                return false;
+            }
+            saw_hint = true;
+        }
+        return saw_hint;
+    }
+    false
 }
 
 /// Strip basic ANSI CSI/OSC escape sequences for deterministic screen matching.
@@ -963,6 +1159,86 @@ mod tests {
             }
         );
         assert_eq!(c.classify(b"loading..."), PtyScreenState::NotRecognized);
+    }
+
+    #[test]
+    fn classifies_agy_1_6_6_ansi_hint_placeholders_ready_and_real_drafts_dirty() {
+        let c = AgyScreenClassifier;
+        let dirty = PtyScreenState::Dirty {
+            evidence: "unsubmitted_prompt_text".into(),
+        };
+
+        // Clean AGY 1.6.6 ANSI line (standalone and with banner above it).
+        assert_eq!(
+            c.classify(b"\x1b[94m>\x1b[39m \x1b[90mAuto mode: edits & safe commands auto-approved (shift+tab to cycle)\x1b[39m"),
+            PtyScreenState::Ready
+        );
+        assert_eq!(
+            c.classify(b"Introducing Gemini Helium\n\x1b[94m>\x1b[39m \x1b[90mAuto mode: edits & safe commands auto-approved (shift+tab to cycle)\x1b[39m\n"),
+            PtyScreenState::Ready
+        );
+
+        // Alternative muted hint SGR forms: dim (2), 256-color bright-black (38;5;8),
+        // and focused cursor (reverse first cell + hint-styled remainder).
+        assert_eq!(
+            c.classify(
+                b"\x1b[94m>\x1b[39m \x1b[2mAuto mode: edits & safe commands auto-approved\x1b[22m"
+            ),
+            PtyScreenState::Ready
+        );
+        assert_eq!(
+            c.classify(b"\x1b[94m>\x1b[39m \x1b[38;5;8mAuto mode: edits & safe commands auto-approved\x1b[39m"),
+            PtyScreenState::Ready
+        );
+        assert_eq!(
+            c.classify(b"\x1b[94m>\x1b[39m \x1b[7mA\x1b[27m\x1b[90muto mode: edits & safe commands auto-approved\x1b[39m"),
+            PtyScreenState::Ready
+        );
+
+        // Existing plain-text placeholders stay Ready.
+        for placeholder in [
+            b"> Ask anything".as_slice(),
+            b"> Type a message".as_slice(),
+            b"> Type / for commands".as_slice(),
+            b"> Send a message".as_slice(),
+        ] {
+            assert_eq!(c.classify(placeholder), PtyScreenState::Ready);
+        }
+
+        // Real draft text and user text starting with "Auto mode:" MUST stay Dirty (SC-02).
+        assert_eq!(c.classify(b"\x1b[94m>\x1b[39m draft_text"), dirty);
+        assert_eq!(
+            c.classify(b"\x1b[94m>\x1b[39m Auto mode: my question"),
+            dirty
+        );
+        assert_eq!(c.classify(b"> Auto mode: my question"), dirty);
+
+        // Mixed user text + hint MUST stay Dirty.
+        assert_eq!(
+            c.classify(b"\x1b[94m>\x1b[39m draft \x1b[90mAuto mode: hint\x1b[39m"),
+            dirty
+        );
+        assert_eq!(
+            c.classify(b"\x1b[94m>\x1b[39m \x1b[90mAuto mode:\x1b[39m extra"),
+            dirty
+        );
+
+        // Reverse-video user text (full selection, single char, or multi-char + hint) stays Dirty.
+        assert_eq!(c.classify(b"\x1b[94m>\x1b[39m \x1b[7mdraft\x1b[27m"), dirty);
+        assert_eq!(c.classify(b"\x1b[94m>\x1b[39m \x1b[7mx\x1b[27m"), dirty);
+        assert_eq!(
+            c.classify(b"\x1b[94m>\x1b[39m \x1b[7mmy\x1b[27m \x1b[90mhint\x1b[39m"),
+            dirty
+        );
+
+        // Dimmed paste placeholder stays Dirty regardless of styling.
+        assert_eq!(
+            c.classify(b"\x1b[94m>\x1b[39m \x1b[90m[Pasted text #1 +5 lines]\x1b[39m"),
+            dirty
+        );
+
+        // SGR state must not leak across lines.
+        assert_eq!(c.classify(b"\x1b[90mbanner hint\n> real user draft"), dirty);
     }
 
     #[tokio::test]
