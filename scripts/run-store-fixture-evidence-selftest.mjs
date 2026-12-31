@@ -12,13 +12,13 @@ assert.ok(pushArea,'missing main push event');
 assert.doesNotMatch(pushArea,/^    paths(?:-ignore)?:/m,
   'path-filtered fixture evidence strands unrelated new main SHAs as Pending');
 const waker=fs.readFileSync('.github/workflows/acceptance-postrun-waker.yml','utf8');
-assert.match(waker,/workflows: \["Acceptance \/ Orchestrator", "CI \/ Run Store Fixture Evidence", "CI \/ Run Store Signed Checkpoint", "CI \/ Run Store Integrity Audit", "E2E \/ Tests", "E2E \/ Test Ingest", "E2E \/ Full Regression", "Deploy \/ Public Pages", "Deploy \/ Identity Ingest", "Release \/ Production"\]/,
+assert.match(waker,/workflows: \["Acceptance \/ Orchestrator", "CI \/ Run Store Fixture Evidence", "Store \/ Run Store Signed Checkpoint", "Store \/ Run Store Integrity Audit", "E2E \/ Tests", "E2E \/ Test Ingest", "E2E \/ Full Regression", "Deploy \/ Public Pages", "Deploy \/ Identity Ingest", "Release \/ Production"\]/,
   'postmerge acceptance must be awakened after exact-main-SHA fixture success');
 for(const [name,source] of [
   ['Acceptance / Orchestrator','.github/workflows/acceptance-orchestrator.yml'],
   ['CI / Run Store Fixture Evidence','.github/workflows/ci-run-store-fixture-evidence.yml'],
-  ['CI / Run Store Signed Checkpoint','.github/workflows/ci-run-store-anchor.yml'],
-  ['CI / Run Store Integrity Audit','.github/workflows/ci-run-store-integrity-audit.yml'],
+  ['Store / Run Store Signed Checkpoint','.github/workflows/store-run-store-anchor.yml'],
+  ['Store / Run Store Integrity Audit','.github/workflows/store-run-store-integrity-audit.yml'],
   ['E2E / Tests','.github/workflows/e2e-tests.yml'],
   ['E2E / Full Regression','.github/workflows/e2e-full-regression.yml'],
   ['Deploy / Public Pages','.github/workflows/deploy-pages.yml'],
@@ -69,7 +69,8 @@ assert.match(collector,/collectRunStoreFixtureEvidence/);
 assert.match(collector,/production_agent_store_provisioned:false/);
 assert.match(workflow,/store-fixture-evidence\/cas-matrix\.json/);
 assert.match(workflow,/path: \$\{\{ runner\.temp \}\}\/store-fixture-evidence\/\s*$/m);
-assert.match(workflow,/scripts\/run-store-fixture-evidence-selftest\.mjs/);
+assert.doesNotMatch(workflow,/scripts\/run-store-fixture-evidence-selftest\.mjs/,
+  '#5451 duplicate standalone selftest step must stay retired; run-store-integrity Gate owns it');
 assert.match(workflow,/status:"fixture_pass"/);
 assert.match(workflow,/real_agent_store:"not_provisioned"/);
 assert.match(workflow,/external_anchor:"not_provisioned"/);

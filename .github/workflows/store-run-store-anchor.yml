@@ -1,4 +1,4 @@
-name: CI / Run Store Signed Checkpoint
+name: Store / Run Store Signed Checkpoint
 
 # #1690 SC-08. This main-only public-repository workflow has NO Store writer
 # credentials. Its signed checkpoint is witnessed by Sigstore Public Good's
@@ -8,7 +8,7 @@ on:
   push:
     branches: [main]
     paths:
-      - .github/workflows/ci-run-store-anchor.yml
+      - .github/workflows/store-run-store-anchor.yml
       - scripts/run-store-sigstore-checkpoint.mjs
       - scripts/acceptance-run-store-checkpoint-evidence.mjs
       - scripts/acceptance-ci-evidence.mjs
@@ -26,7 +26,7 @@ permissions:
   id-token: write
 
 concurrency:
-  group: ci-run-store-anchor-${{ github.sha }}
+  group: store-run-store-anchor-${{ github.sha }}
   cancel-in-progress: false
 
 jobs:
@@ -53,10 +53,7 @@ jobs:
         with:
           node-version: '24'
       - name: Verify canonical checkpoint contract and path-policy Gate
-        run: |
-          set -euo pipefail
-          node scripts/run-store-sigstore-checkpoint.mjs self-test
-          ./gates/run run-store-integrity
+        run: ./gates/run run-store-integrity
       - name: Collect four API/Git-matched immutable Store root commitments
         run: |
           set -euo pipefail

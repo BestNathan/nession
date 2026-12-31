@@ -21,19 +21,9 @@ const analyticsProducer = {
   command: 'node --test scripts/repository-analytics/native-parser-check.mjs',
 };
 
-// Existing duplicate prerequisites of authenticated Store workflows. Their
-// canonical Gate already includes these tests; retire the extra calls through
-// the separately reviewed workflow owner.
-const legacyDuplicates = [
-  {file: '.github/workflows/ci-run-store-anchor.yml', job: 'anchor',
-    step: 'Verify canonical checkpoint contract and path-policy Gate',
-    command: 'node scripts/run-store-sigstore-checkpoint.mjs self-test',
-    owner: 'CI / Run Store Signed Checkpoint', issue: '#5451', expires: '2027-02-01'},
-  {file: '.github/workflows/ci-run-store-fixture-evidence.yml', job: 'verify',
-    step: 'Verify main-owned read-only fixture Workflow contract',
-    command: 'node scripts/run-store-fixture-evidence-selftest.mjs',
-    owner: 'CI / Run Store Fixture Evidence', issue: '#5451', expires: '2027-02-01'},
-];
+// All #5451 legacy duplicate standalone selftests in Store/fixture workflows
+// have been retired (#5858); their canonical Gates own execution.
+const legacyDuplicates = [];
 
 function normalized(file) {
   return path.posix.normalize(file.replace(/^(?:trusted|control|source|target)\//, '').replace(/^\.\//, ''));

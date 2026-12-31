@@ -50,7 +50,7 @@ assert.match(yaml,/target_ref: \$\{\{ needs\.select\.outputs\.target_sha \}\}/);
 assert.match(yaml,/types: \[completed\]/);
 assert.match(yaml,/workflow_run:\s*\n(?:[^\n]*\n)*?\s+branches: \[main\]/,
   'subscribe only to main upstream runs, not PR completion events');
-assert.match(yaml,/workflows: \["Acceptance \/ Orchestrator", "CI \/ Run Store Fixture Evidence", "CI \/ Run Store Signed Checkpoint", "CI \/ Run Store Integrity Audit", "E2E \/ Tests", "E2E \/ Test Ingest", "E2E \/ Full Regression", "Deploy \/ Public Pages", "Deploy \/ Identity Ingest", "Release \/ Production"\]/);
+assert.match(yaml,/workflows: \["Acceptance \/ Orchestrator", "CI \/ Run Store Fixture Evidence", "Store \/ Run Store Signed Checkpoint", "Store \/ Run Store Integrity Audit", "E2E \/ Tests", "E2E \/ Test Ingest", "E2E \/ Full Regression", "Deploy \/ Public Pages", "Deploy \/ Identity Ingest", "Release \/ Production"\]/);
 assert.ok(selectGuard.includes("github.event.workflow_run.name != 'Deploy / Identity Ingest'"),
   "an ingester event must not be allowed through the existing merged-Main source path");
 assert.match(yaml,/select-staging:\s*\n\s*if: >-[\s\S]*?github\.event\.workflow_run\.name == 'Deploy \/ Identity Ingest'/);
@@ -75,8 +75,8 @@ assert.match(yaml,/persist-credentials: false/);
 const sources=[
   ['Acceptance / Orchestrator','.github/workflows/acceptance-orchestrator.yml'],
   ['CI / Run Store Fixture Evidence','.github/workflows/ci-run-store-fixture-evidence.yml'],
-  ['CI / Run Store Signed Checkpoint','.github/workflows/ci-run-store-anchor.yml'],
-  ['CI / Run Store Integrity Audit','.github/workflows/ci-run-store-integrity-audit.yml'],
+  ['Store / Run Store Signed Checkpoint','.github/workflows/store-run-store-anchor.yml'],
+  ['Store / Run Store Integrity Audit','.github/workflows/store-run-store-integrity-audit.yml'],
   ['E2E / Tests','.github/workflows/e2e-tests.yml'],
   ['E2E / Full Regression','.github/workflows/e2e-full-regression.yml'],
   ['Deploy / Public Pages','.github/workflows/deploy-pages.yml'],
@@ -127,6 +127,19 @@ for(const [name,route] of sources) {
       'must reject untrusted source '+name+': '+JSON.stringify(bad));
     rejections++;
   }
+}
+// Reject retired legacy CI-prefixed Store workflow identities (#5858).
+for(const [legacyName,legacyPath] of [
+  ['CI / Run Store Signed Checkpoint','.github/workflows/ci-run-store-anchor.yml'],
+  ['CI / Run Store Integrity Audit','.github/workflows/ci-run-store-integrity-audit.yml'],
+  ['Store / Run Store Signed Checkpoint','.github/workflows/ci-run-store-anchor.yml'],
+  ['CI / Run Store Signed Checkpoint','.github/workflows/store-run-store-anchor.yml'],
+  ['Store / Run Store Integrity Audit','.github/workflows/ci-run-store-integrity-audit.yml'],
+  ['CI / Run Store Integrity Audit','.github/workflows/store-run-store-integrity-audit.yml'],
+]) {
+  assert.equal(evaluate(source(legacyName,legacyPath)),false,
+    'must reject legacy/mismatched Store workflow identity: '+legacyName+' '+legacyPath);
+  rejections++;
 }
 // Live GitHub REST behavior for a completed Main Full run uses dynamic
 // `run-name` in both name/display_title, even when workflow YAML name is static.

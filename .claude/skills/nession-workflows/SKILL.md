@@ -52,7 +52,8 @@ Filename and GitHub Actions display name identify the owner, not the upstream tr
 | AI Agent | `agent-` | `Agent /` | Actually invokes a model-backed Agent for issue audit, SC assessment, provider smoke, etc. |
 | Acceptance | `acceptance-` | `Acceptance /` | SC selection, orchestration, trusted evaluation, Gate and Issue projection |
 | E2E | `e2e-` | `E2E /` | Test suite, Scenario, Case-independent E2E execution and observations |
-| CI | `ci-` | `CI /` | Deterministic code quality and repository checks |
+| CI | `ci-` | `CI /` | Deterministic code quality, repository/contract Gates, and disposable local fixtures (no live orphan Store refs, Rulesets, Knowledge ledger audits, or Sigstore Store-root signing) |
+| Store | `store-` | `Store /` | Orphan Store data writes/readback, live governance/Ruleset observation, live cryptographic checkpointing/Rekor integrity audits, and live Knowledge ledger audits (no PR triggers or PR code-quality Gate runners) |
 | Metrics | `metrics-` | `Metrics /` | Telemetry ingestion, metrics aggregation and repository health |
 | Delivery | `deploy-` or `release-` | `Deploy /` or `Release /` | Build/release/promotion or deployment; distinguish artifact creation from rollout |
 | Task (independent execution domain) | `task-` | `Task /` | Generic ephemeral Task execution and trusted Task record ingestion |

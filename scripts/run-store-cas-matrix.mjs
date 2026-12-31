@@ -217,10 +217,13 @@ async function main(){
       assert.throws(()=>writeMatrixEvidence({...report,coverage:2},
         path.join(outputDir,'wrong.json'),env));
     }finally{fs.rmSync(evidenceHome,{recursive:true,force:true});}
-    const wf=fs.readFileSync('.github/workflows/store-governance-audit.yml','utf8');
-    assert.match(wf,/run-store-cas-matrix\.mjs collect/);
-    assert.match(wf,/permissions:\s*\n  contents: read\s*\n  actions: read/);
+    const wf=fs.readFileSync('.github/workflows/ci-run-store-fixture-evidence.yml','utf8');
+    assert.match(wf,/RUN_STORE_CAS_EVIDENCE_OUTPUT:/);
+    assert.match(wf,/store-fixture-evidence\/cas-matrix\.json/);
+    assert.match(wf,/permissions:\s*\n  contents: read\s*$/m);
     assert.doesNotMatch(wf,/contents: write|RUN_STORE_WRITER_APP_PRIVATE_KEY/);
+    assert.doesNotMatch(fs.readFileSync('.github/workflows/store-governance-audit.yml','utf8'),
+      /run-store-cas-matrix\.mjs/);
     console.log('run store isolated concurrent CAS 3/3; replay/collision/history negatives passed');
   }else if(mode==='collect'){
     if(process.env.GITHUB_REPOSITORY!==REPO||process.env.GITHUB_REF!=='refs/heads/main'||

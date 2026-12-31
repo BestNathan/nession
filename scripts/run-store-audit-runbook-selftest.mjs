@@ -2,7 +2,7 @@
 // Blocking activation runbook safety contract, not a substitute for live Rulesets.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-const wf=fs.readFileSync('.github/workflows/ci-run-store-integrity-audit.yml','utf8');
+const wf=fs.readFileSync('.github/workflows/store-run-store-integrity-audit.yml','utf8');
 const doc=fs.readFileSync('docs/architecture/run-store-integrity-audit-runbook.md','utf8');
 assert.match(wf,/permissions:\s*\n\s*contents: read\b/);
 assert.doesNotMatch(wf,/contents: write\b/);

@@ -11,8 +11,8 @@ import {isDeepStrictEqual} from 'node:util';
 import {verifyReadOnly} from './run-store-sigstore-audit.mjs';
 
 const REPO='BestNathan/nession';
-const WORKFLOW='.github/workflows/ci-run-store-integrity-audit.yml';
-const NAME='CI / Run Store Integrity Audit';
+const WORKFLOW='.github/workflows/store-run-store-integrity-audit.yml';
+const NAME='Store / Run Store Integrity Audit';
 const JOB='Read-only original Rekor checkpoint + forensic drill';
 const SIGNER=REPO+'/'+WORKFLOW;
 const PREDICATE='https://github.com/BestNathan/nession/attestation/run-store-audit/v1';
@@ -277,7 +277,7 @@ export async function collectAuthenticatedAudit(scope,directRuns,get,{
   let candidates=exact;
   if(candidates.length===0){
     const historical=await get('/repos/'+REPO+
-      '/actions/workflows/ci-run-store-integrity-audit.yml/runs?branch=main&status=success&per_page=30');
+      '/actions/workflows/store-run-store-integrity-audit.yml/runs?branch=main&status=success&per_page=30');
     if(!Array.isArray(historical?.workflow_runs)||
        historical.workflow_runs.length>30)
       fail('untrusted bounded historical signed audit discovery');

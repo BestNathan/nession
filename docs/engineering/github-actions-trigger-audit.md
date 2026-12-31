@@ -33,9 +33,8 @@
 | Agent | `agent-sc-acceptance.yml` | manual + reusable call | explicit source/SC/stage | None configured for main/staging | per-SC Acceptance Agent |
 | CI | `ci-pages.yml` | PR | pages + Pages browser inputs | None configured for main/staging | Pages quality |
 | CI | `ci-quality.yml` | PR + push | PR: relevant code/workflow paths + scope jobs; main: full exact SHA | staging: `rust-check`, `web-check` (enforced); main: none | Rust/Web checks; postmerge Quality consumers |
-| CI | `ci-run-store-fixture-evidence.yml` | push + repository_dispatch | all main pushes or explicit request | None configured for main/staging | postmerge Run Store fixture evidence |
-| CI | `ci-run-store-integrity-audit.yml` | repository_dispatch + schedule | daily / explicit trusted request | None configured for main/staging | Store integrity audit |
-| CI | `ci-web-dist-reuse-proof.yml` | workflow_run | Quality completed | None configured for main/staging | Web dist evidence consumer; may create skipped runs (#2031) |
+| CI | `ci-run-store-fixture-evidence.yml` | push + repository_dispatch | all main pushes or explicit request | None configured for main/staging | postmerge Run Store fixture evidence (SC-10) |
+| CI | `ci-web-dist-reuse-proof.yml` | workflow_run | Quality completed on `branches: [main]` (#5858) | None configured for main/staging | Web dist evidence consumer; PR completions filtered out |
 | Deploy | `deploy-manual.yml` | manual | environment and SHA inputs | None configured for main/staging | explicit deployment |
 | Deploy | `deploy-pages.yml` | push + schedule + manual | main Pages and registry path filter; 4-hour cron | None configured for main/staging | public Pages publication |
 | E2E | `e2e-scenario-ingest.yml` | workflow_run | Scenario Smoke completed | None configured for main/staging | authenticated terminal Scenario ingestion |
@@ -53,7 +52,10 @@
 | Store | `store-agent-dispatch-reconcile.yml` | workflow_run | Agent Development completed on main | None configured for main/staging | dispatch reconciliation |
 | Store | `store-app-writer-smoke.yml` | push | main: selected ingest/workflow/inventory inputs | None configured for main/staging | writer credential/contract smoke |
 | Store | `store-five-mode-readback.yml` | push + repository_dispatch | all main pushes or trusted request | None configured for main/staging | Run Store readback evidence |
-| Store | `store-governance-audit.yml` | push + manual + schedule | selected Store files; daily audit | None configured for main/staging | Store governance |
+| Store | `store-governance-audit.yml` | push + manual | governance/inventory/policy files (duplicate drills retired, #5858) | None configured for main/staging | live Store governance & Ruleset observation |
+| Store | `store-knowledge-ledger-audit.yml` | push + manual (`workflow_dispatch`, EventBridge) | ledger contract changes; 6-hourly audit | None configured for main/staging | live Knowledge ledger audit (migrated from CI, #5858) |
+| Store | `store-run-store-anchor.yml` | push + `repository_dispatch` (EventBridge) | checkpoint source changes; weekly anchor | None configured for main/staging | live Sigstore Store checkpoint & restore (migrated from CI, #5858) |
+| Store | `store-run-store-integrity-audit.yml` | push + `repository_dispatch` (EventBridge) | audit source changes; daily audit (no `workflow_dispatch`) | None configured for main/staging | live Rekor Store integrity audit & tamper drill (migrated from CI, #5858) |
 | Store | `store-receipt-readback.yml` | workflow_run + repository_dispatch | six Ingest/Metrics producers or trusted request | None configured for main/staging | authenticated receipt readback; broad event fan-out (#2031) |
 | Task | `task-result-ingest.yml` | workflow_run | Task Runner completed | None configured for main/staging | Task result ingestion |
 | Task | `task-runner.yml` | push + manual | task/** push changing .task/** | None configured for main/staging | ephemeral task execution |

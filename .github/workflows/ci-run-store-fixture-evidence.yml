@@ -35,8 +35,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Verify main-owned read-only fixture Workflow contract
-        run: node scripts/run-store-fixture-evidence-selftest.mjs
       - name: Run both canonical checkpoint and Run Store integrity Gates
         # The existing matrix selftest already runs inside run-store-integrity;
         # preserve its verified report instead of executing the matrix twice.

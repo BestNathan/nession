@@ -49,7 +49,7 @@ Normal editor workflow is `edit current Markdown -> append one log record -> reg
 
 Use `node scripts/knowledge-ledger-publish.mjs publish <knowledge-worktree> <expected-remote-sha>` from a trusted operator environment. It fails on stale `knowledge` head and never force-pushes. If concurrent edits happen, reconcile both the affected current articles and the global log, regenerate the index, and revalidate. Failed readback is **Pending**, not a Pass. Do not execute PR-head writer code with GitHub credentials.
 
-The trusted `CI / Knowledge Ledger Audit` workflow runs every six hours and on source changes. It anchors old history outside the orphan ref, detects unexpected ancestors/changed paths, validates the current tree and captures a bounded receipt. A normal Git branch and scheduled audit do **not** establish server-side immutability: protected Rulesets and a trusted writer identity require separate operational setup and live tests (#1690 is about other orphan stores).
+The trusted `Store / Knowledge Ledger Audit` workflow runs every six hours and on source changes. It anchors old history outside the orphan ref, detects unexpected ancestors/changed paths, validates the current tree and captures a bounded receipt. A normal Git branch and scheduled audit do **not** establish server-side immutability: protected Rulesets and a trusted writer identity require separate operational setup and live tests (#1690 is about other orphan stores).
 
 ## Migration: existing v1 knowledge
 

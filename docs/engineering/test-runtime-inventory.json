@@ -23987,7 +23987,7 @@
     },
     {
       "file": "scripts/acceptance-postrun-waker-selftest.mjs",
-      "line": 152,
+      "line": 165,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
@@ -23996,7 +23996,7 @@
     },
     {
       "file": "scripts/acceptance-postrun-waker-selftest.mjs",
-      "line": 154,
+      "line": 167,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -24005,7 +24005,7 @@
     },
     {
       "file": "scripts/acceptance-postrun-waker-selftest.mjs",
-      "line": 167,
+      "line": 180,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -26669,7 +26669,7 @@
     },
     {
       "file": "scripts/run-store-fixture-evidence-selftest.mjs",
-      "line": 78,
+      "line": 79,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",

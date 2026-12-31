@@ -10,7 +10,7 @@ import path from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {
-  REPO,REFS,PREDICATE,SIGNER,validateManifest,verifySignedBundle,
+  REPO,REFS,PREDICATE,SIGNER,LEGACY_SIGNER,validateManifest,verifySignedBundle,
   verifyRestore,temporaryGit,
 } from './run-store-sigstore-checkpoint.mjs';
 
@@ -20,6 +20,8 @@ export const FIRST_GOOD=Object.freeze({
   run_id:41613325000,run_attempt:1,
   rekoring_index:3665505739,
   attestation_id:63042719,
+  // Immutable historical signer SAN from pre-#5858 Run 41613325000.
+  signer_workflow:LEGACY_SIGNER,
 });
 const SHA=/^[0-9a-f]{40}$/;
 const HASH=/^[0-9a-f]{64}$/;
@@ -171,7 +173,7 @@ export function verifyReadOnly(reportFile){
       const subject=path.join(root,'checkpoint.json');
       fs.writeFileSync(subject,bytes,{flag:'wx',mode:0o600});
       const verified=JSON.parse(gh(['attestation','verify',subject,
-        '--repo',REPO,'--signer-workflow',SIGNER,
+        '--repo',REPO,'--signer-workflow',FIRST_GOOD.signer_workflow,
         '--predicate-type',PREDICATE,'--format','json']));
       const witness=verifySignedBundle(manifest,verified,bytes);
       const pinnedLog=verified.some(item=>{
@@ -234,6 +236,9 @@ function selfTest(){
     Buffer.from([8,4,97,98,9]),                // truncated copy
   ])assert.throws(()=>decodeSnappyBundle(bad));
   assert.equal(REFS.length,4);
+  assert.equal(SIGNER,'BestNathan/nession/.github/workflows/store-run-store-anchor.yml');
+  assert.equal(FIRST_GOOD.signer_workflow,'BestNathan/nession/.github/workflows/ci-run-store-anchor.yml');
+  assert.notEqual(FIRST_GOOD.signer_workflow,SIGNER);
   const sample={schema_version:1,kind:'public_sigstore_run_store_checkpoint',
     repository:REPO,main_sha:FIRST_GOOD.main_sha,
     source_run_id:FIRST_GOOD.run_id,source_run_attempt:1,

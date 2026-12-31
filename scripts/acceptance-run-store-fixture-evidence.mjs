@@ -11,7 +11,6 @@ function isTrustedFixturePath(value) {
 const JOB_NAME = 'Immutable encrypted checkpoint and CAS fixture';
 const REQUIRED_STEPS = [
   'Checkout exact trusted main SHA (no persisted credentials)',
-  'Verify main-owned read-only fixture Workflow contract',
   'Run both canonical checkpoint and Run Store integrity Gates',
   'Preserve source-bound successful fixture evidence (not live Store proof)',
   'Upload finite-retention main SHA Gate evidence',
