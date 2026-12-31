@@ -309,7 +309,11 @@ target?: string | null,
  * Reachable OCI objects of a resolved Manifest; empty for a legacy
  * digest-addressed EROFS grant.
  */
-objects?: Array<ManagedImageObjectGrant>, };
+objects?: Array<ManagedImageObjectGrant>, 
+/**
+ * Ordered, credential-free distribution sources for this pinned digest (#5845).
+ */
+sources?: Array<ImageDistributionSource>, };
 export type ManagedImageObjectGrant = { 
 /**
  * `sha256:<64 lowercase hex>` of the exact object bytes.
@@ -332,6 +336,23 @@ size_bytes: number,
  */
 path: string, };
 export type ManagedImageRole = "base" | "workspace" | "toolchain";
+export type ImageDistributionSource = { kind: ImageDistributionSourceKind, 
+/**
+ * Registry base URL (scheme + authority, no path/credentials).
+ * Absent for `server_registry` because the Agent derives its own Server origin.
+ */
+origin?: string | null, 
+/**
+ * OCI repository path (lowercase `[a-z0-9._/-]+`).
+ */
+repository: string, auth_mode: ImageDistributionAuthMode, 
+/**
+ * Advisory CDN redirect hosts associated with this source (still bounded
+ * by the Agent's own redirect allowlist).
+ */
+redirect_hosts?: Array<string>, };
+export type ImageDistributionSourceKind = "server_registry" | "oci_registry" | "peer_registry";
+export type ImageDistributionAuthMode = "server_token" | "anonymous";
 
 // ── Operations ──
 

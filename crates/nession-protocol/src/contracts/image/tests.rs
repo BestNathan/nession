@@ -679,6 +679,8 @@ fn image_library_get_payload_and_response_round_trip_and_deny_unknown_fields() {
         impact: None,
         origin_ref: Some("ghcr.io/bestnathan/nession-toolchain:jq-1.8.1".to_string()),
         source_digest: Some(digest),
+        storage_mode: Some(ImagePullStorageMode::CacheOnServer),
+        remote_sources: None,
     };
     let ok = ImageLibraryGetResponsePayload {
         success: true,

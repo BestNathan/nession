@@ -51,7 +51,7 @@ pub mod cache;
 #[cfg(feature = "distribution")]
 pub mod distribution;
 
-#[cfg(any(feature = "registry", feature = "registry-service"))]
+#[cfg(any(feature = "registry-client", feature = "registry-service"))]
 pub mod registry;
 
 #[cfg(all(feature = "mount", target_os = "linux"))]

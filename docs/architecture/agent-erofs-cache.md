@@ -368,3 +368,31 @@ operations stay fail-closed with no kernel loop-mount or extraction fallback.
   directories, writes probe files, or spawns `tmux`. When `erofsfuse` is
   missing on Linux, it prints remediation pointing to
   `deploy/build-erofs-utils.sh`.
+
+## Configurable OCI Registry Pull (`[erofs.registry]`, #5845)
+
+Agents share the single canonical `RegistryClient` (compiled via
+`nession-erofs`'s lightweight `registry-client` feature without `sea-orm`)
+alongside `SourceFetcher` and `ErofsCache` across all runtime consumers
+(`session_image_mounts`, `managed_session`, `sandbox_images`, and
+`prepare_grant_image`):
+
+- `default_registry` (default `"server"`): resolves unqualified references
+  against either the connected `nession-server` LAN `/v2/` or an explicit OCI
+  registry host[:port] with optional repository prefix (e.g.
+  `"ghcr.io/bestnathan"`).
+- `insecure_registries` (default `[]`): explicit opt-in list for non-loopback
+  plaintext HTTP registries (HTTPS is enforced by default).
+- `redirect_hosts` (default `["pkg-containers.githubusercontent.com"]`):
+  authoritative cross-authority Blob CDN redirect allowlist; grant-advisory
+  hosts are intersected against this list and can never widen it.
+- `allowed_registries` (default `[]`): optional lockdown allowlist of
+  `"server"` and/or `host[:port][/prefix]` rules.
+- **Immutability & provenance**: tags resolve via multi-platform OCI Index
+  selection to exact `sha256` + size verification; `ErofsCache` and physical
+  mounts are always keyed by immutable `sha256` digest. Winning
+  `SourceProvenance` (`kind`, `origin`, `repository` — never tokens) is logged
+  and attached to `ResolvedGrantImage`.
+- **Token isolation**: `server_auth_token` is sent strictly to
+  `server_registry` derived from `server_url` and never to external registries,
+  auth-token realms, or CDN redirect targets.

@@ -11,7 +11,9 @@ use anyhow::{Context, Result};
 use sea_orm::{ConnectionTrait, DbBackend, QueryResult, Statement, TransactionTrait, Value};
 
 /// The catalog schema version this implementation owns.
-pub const CATALOG_SCHEMA_VERSION: i64 = 1;
+/// v2 (#5845): adds `catalog_remote_sources` for durable Reference-Only and
+/// dual-located external OCI registry source tracking.
+pub const CATALOG_SCHEMA_VERSION: i64 = 2;
 
 const SCHEMA_DDL: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS catalog_schema (version INTEGER NOT NULL)",
@@ -73,6 +75,20 @@ const SCHEMA_DDL: &[&str] = &[
         alias TEXT NOT NULL PRIMARY KEY,
         manifest_digest TEXT NOT NULL
     )",
+    "CREATE TABLE IF NOT EXISTS catalog_remote_sources (
+        manifest_digest TEXT NOT NULL,
+        origin TEXT NOT NULL,
+        repository TEXT NOT NULL,
+        source_digest TEXT NOT NULL,
+        origin_ref TEXT NOT NULL,
+        auth_mode TEXT NOT NULL,
+        redirect_hosts_json TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (manifest_digest, origin, repository)
+    )",
+    "CREATE INDEX IF NOT EXISTS idx_catalog_remote_sources_manifest
+        ON catalog_remote_sources (manifest_digest)",
 ];
 
 /// Create or verify the catalog schema inside the caller's connection.
@@ -101,7 +117,14 @@ pub async fn migrate(conn: &impl ConnectionTrait) -> Result<()> {
             let version: i64 = row
                 .try_get("", "version")
                 .context("catalog_schema.version is not an integer")?;
-            if version != CATALOG_SCHEMA_VERSION {
+            if version == 1 {
+                execute(
+                    conn,
+                    "UPDATE catalog_schema SET version = ?",
+                    vec![CATALOG_SCHEMA_VERSION.into()],
+                )
+                .await?;
+            } else if version != CATALOG_SCHEMA_VERSION {
                 anyhow::bail!(
                     "catalog schema version {version} is not supported (expected {CATALOG_SCHEMA_VERSION})"
                 );

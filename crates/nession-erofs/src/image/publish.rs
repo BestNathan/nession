@@ -94,6 +94,47 @@ pub async fn publish_manifest(
             config: &publication.config,
             manifest_document: &publication.manifest,
             layer: &publication.layer,
+            remote_source: None,
+            now,
+        },
+    )
+    .await
+}
+
+pub async fn publish_manifest_reference_only(
+    conn: &DatabaseConnection,
+    store: &FsBlobStore,
+    publication: &ManifestPublication,
+    remote_source: &crate::catalog::remote_source::RemoteSourceRecord,
+    now: i64,
+) -> Result<PublishOutcome> {
+    let manifest = validate_publication_metadata(
+        &publication.layer,
+        &publication.config,
+        &publication.manifest,
+    )?;
+    if remote_source.manifest_digest != publication.manifest.digest() {
+        anyhow::bail!(
+            "remote source manifest_digest {} disagrees with published Manifest {}",
+            remote_source.manifest_digest,
+            publication.manifest.digest()
+        );
+    }
+    remote_source.validate()?;
+    publish_verified(
+        conn,
+        store,
+        VerifiedPublication {
+            tag: Some((
+                publication.repository.as_str(),
+                publication.tag.as_str(),
+                &publication.expectation,
+            )),
+            manifest: &manifest,
+            config: &publication.config,
+            manifest_document: &publication.manifest,
+            layer: &publication.layer,
+            remote_source: Some(remote_source),
             now,
         },
     )
@@ -124,14 +165,14 @@ pub async fn publish_manifest_untagged(
             config: &config,
             manifest_document: &manifest_document,
             layer: &layer,
+            remote_source: None,
             now,
         },
     )
     .await
 }
 
-fn validate_publication(
-    store: &FsBlobStore,
+fn validate_publication_metadata(
     layer: &Descriptor,
     config_document: &RawDocument,
     manifest_document: &RawDocument,
@@ -154,6 +195,16 @@ fn validate_publication(
     if manifest_layer.media_type != MEDIA_TYPE_EROFS {
         anyhow::bail!("layer media type must be {MEDIA_TYPE_EROFS}");
     }
+    Ok(manifest)
+}
+
+fn validate_publication(
+    store: &FsBlobStore,
+    layer: &Descriptor,
+    config_document: &RawDocument,
+    manifest_document: &RawDocument,
+) -> Result<Manifest> {
+    let manifest = validate_publication_metadata(layer, config_document, manifest_document)?;
     store
         .verify_named_size(&layer.digest, layer.size)
         .context("EROFS layer is not a verified CAS object")?;
@@ -166,6 +217,7 @@ struct VerifiedPublication<'a> {
     config: &'a RawDocument,
     manifest_document: &'a RawDocument,
     layer: &'a Descriptor,
+    remote_source: Option<&'a crate::catalog::remote_source::RemoteSourceRecord>,
     now: i64,
 }
 
@@ -244,6 +296,9 @@ async fn publish_verified(
             )
             .await?;
         }
+    }
+    if let Some(remote_source) = publication.remote_source {
+        crate::catalog::remote_source::upsert_remote_source(&transaction, remote_source).await?;
     }
     let previous = match publication.tag {
         Some((repository, tag, expectation)) => Some(

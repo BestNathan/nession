@@ -409,6 +409,14 @@ pub async fn run(
             erofs_cache.clone(),
             true,
         );
+        image_mounts.configure_erofs_registry(
+            config.erofs.registry.clone(),
+            config
+                .server_ca_path
+                .as_deref()
+                .map(std::path::PathBuf::from),
+            sandbox.source_fetcher(),
+        );
         mgr = mgr
             .with_sandbox(Arc::clone(&sandbox))
             .with_image_mounts(Arc::clone(&image_mounts));

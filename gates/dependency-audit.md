@@ -96,6 +96,7 @@ Quality jobs below are expanded from the literal invocations in `.github/workflo
 | [mcp-standalone-image](checks/mcp-standalone-image.sh) | Standalone MCP OCI image release and deployment contract | strict · node | quality-tooling | tooling-check | — |
 | [mcp-standalone-image-selftest](checks/mcp-standalone-image-selftest.sh) | Standalone MCP image detector negative fixtures | strict · node | quality-tooling | tooling-check | — |
 | [merge-conflict-resolution-probe](checks/merge-conflict-resolution-probe.sh) | Source-pinned source repair and two-parent integration Git fixtures | loose · git, node | quality-tooling | tooling-check | — |
+| [oci-v2-proxy-contract](checks/oci-v2-proxy-contract.sh) | Packaged Nginx forwards OCI Distribution /v2 and /v2/ routes | strict · node | quality-tooling | tooling-check | — |
 | [parallel-gateway-contract](checks/parallel-gateway-contract.sh) | Parallel public/private gateway policy and cross-repository cutover receipt | loose · node | quality-tooling | tooling-check | — |
 | [pre-push-diff-base-selftest](checks/pre-push-diff-base-selftest.sh) | Pre-push diff-base selection regression fixtures | strict · git | pre-push | web-tests | — |
 | [probe-proxy-contract](checks/probe-proxy-contract.sh) | Packaged Nginx forwards the reserved browser probe path | strict · node | quality-tooling | tooling-check | — |

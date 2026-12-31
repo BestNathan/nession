@@ -12,6 +12,7 @@ pub mod pin;
 #[cfg(feature = "registry-service")]
 pub mod publisher;
 pub mod reference;
+pub mod remote_source;
 pub mod repository;
 pub mod repository_store;
 pub mod sqlite;
@@ -26,6 +27,10 @@ pub use pin::{CatalogPin, ConsumerKind};
 #[cfg(feature = "registry-service")]
 pub use publisher::CatalogRepositoryPublisher;
 pub use reference::{ObjectKind, StoredObject};
+pub use remote_source::{
+    delete_remote_sources_for_manifest, list_remote_sources, upsert_remote_source,
+    RemoteSourceRecord,
+};
 pub use repository::{ensure_repository, validate_repository_name};
 pub use repository_store::CatalogRepositoryStore;
 pub use sqlite::CATALOG_SCHEMA_VERSION;

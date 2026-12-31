@@ -59,6 +59,18 @@ impl From<ImageLibraryLayer> for ImageCatalogLayer {
     }
 }
 
+/// Credential-free remote OCI registry location for a catalog image (#5845).
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub struct ImageRemoteSourceSummary {
+    /// Registry origin URL (scheme + authority, no credentials).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    /// Remote OCI repository path.
+    pub repository: String,
+    /// Authentication mode (`"anonymous"` in Phase 1).
+    pub auth_mode: String,
+}
+
 /// Typed canonical summary of one catalog image returned by `nession_server_image_list` (#4930, #5791).
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct ImageCatalogEntry {
@@ -92,6 +104,12 @@ pub struct ImageCatalogEntry {
     /// Original external OCI reference when imported via `server.image.pull.*`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin_ref: Option<String>,
+    /// Server storage mode (`"cache_on_server"` or `"reference_only"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_mode: Option<String>,
+    /// Durable remote OCI distribution sources registered for this image (no credentials).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remote_sources: Vec<ImageRemoteSourceSummary>,
     /// Total image byte size in the Server blob store.
     pub size_bytes: u64,
     /// Unix timestamp (seconds) when the image was created.
@@ -129,6 +147,31 @@ impl From<ImageLibraryEntry> for ImageCatalogEntry {
                 .map(ImageCatalogLayer::from)
                 .collect(),
             origin_ref: entry.origin_ref,
+            storage_mode: entry.storage_mode.map(|m| match m {
+                nession_protocol::contracts::image::v1::ImagePullStorageMode::CacheOnServer => {
+                    "cache_on_server".to_string()
+                }
+                nession_protocol::contracts::image::v1::ImagePullStorageMode::ReferenceOnly => {
+                    "reference_only".to_string()
+                }
+            }),
+            remote_sources: entry
+                .remote_sources
+                .unwrap_or_default()
+                .into_iter()
+                .map(|s| ImageRemoteSourceSummary {
+                    origin: s.origin,
+                    repository: s.repository,
+                    auth_mode: match s.auth_mode {
+                        nession_protocol::contracts::session::v1::ImageDistributionAuthMode::ServerToken => {
+                            "server_token".to_string()
+                        }
+                        nession_protocol::contracts::session::v1::ImageDistributionAuthMode::Anonymous => {
+                            "anonymous".to_string()
+                        }
+                    },
+                })
+                .collect(),
             size_bytes: entry.image.size_bytes,
             created_at: entry.image.created_at,
         }

@@ -5252,12 +5252,15 @@ core_routes!(agent, msg, responses;
                                 responses.send(WsMessage::Text(response.to_string())).await?;
                                 return Ok(());
                             };
-                            match crate::managed_session::prepare(
+                            match crate::managed_session::prepare_with_registry(
                                 &cache,
                                 &images.images,
                                 agent.tmux.server_url(),
                                 agent.tmux.server_auth_token(),
                                 runtime.settings().state_dir.as_path(),
+                                &runtime.erofs_registry(),
+                                runtime.erofs_server_ca_path().as_deref(),
+                                &runtime.source_fetcher(),
                             )
                             .await
                             {
@@ -6683,26 +6686,39 @@ core_routes!(agent, msg, responses;
                                 Vec::new(),
                             );
                         };
-                        let origin = match crate::erofs_cache::ServerHttpOrigin::from_server_url(
-                            &agent.server_url,
-                        ) {
-                            Ok(origin) => origin,
-                            Err(e) => {
-                                return (
-                                    false,
-                                    Some(format!("{e:#}")),
-                                    Some("failed"),
-                                    None,
-                                    Vec::new(),
-                                );
-                            }
+                        let server_origin =
+                            crate::erofs_cache::ServerHttpOrigin::from_server_url(&agent.server_url)
+                                .ok();
+                        let registry = agent
+                            .tmux
+                            .sandbox_runtime()
+                            .map(|r| r.erofs_registry())
+                            .unwrap_or_default();
+                        let ca_path = agent
+                            .tmux
+                            .sandbox_runtime()
+                            .and_then(|r| r.erofs_server_ca_path());
+                        let fetcher = agent
+                            .tmux
+                            .sandbox_runtime()
+                            .map(|r| r.source_fetcher())
+                            .unwrap_or_else(|| {
+                                std::sync::Arc::new(
+                                    nession_erofs::cache::discovery::SourceFetcher::new(),
+                                )
+                            });
+                        let policy = crate::erofs_cache::ErofsFetchPolicy {
+                            registry: &registry,
+                            server_origin: server_origin.as_ref(),
+                            server_auth_token: &agent.auth_token,
+                            server_ca_path: ca_path.as_deref(),
+                            fetcher: &fetcher,
                         };
-                        match crate::erofs_cache::prepare_grant_image(
+                        match crate::erofs_cache::prepare_grant_image_with_policy(
                             &cache,
                             &payload.grant,
                             payload.intent,
-                            &origin,
-                            &agent.auth_token,
+                            &policy,
                         )
                         .await
                         {
@@ -6929,7 +6945,7 @@ core_routes!(agent, msg, responses;
                                 image_digest: payload.image_digest.clone(),
                                 image_ref: payload.image_ref.clone(),
                                 resolved_manifest_digest: payload.resolved_manifest_digest.clone(),
-                                grant: Some(payload.grant.clone()),
+                                grant: payload.grant.clone(),
                                 alias: payload.alias.clone(),
                                 replace: payload.replace,
                                 expected_revision: payload.expected_revision,

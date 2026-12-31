@@ -802,6 +802,44 @@ The architecture document itself is checked against the implementing PR
 SHA when a child changes a decision recorded here; a decision change updates
 this document instead of spawning a competing explanation.
 
+## Standard OCI Registry Model (#5845)
+
+Nession aligns image distribution with standard Docker / OCI Distribution v2
+conventions so the connected `nession-server` is one compliant `/v2/` registry
+rather than a forced proxy for external immutable artifacts:
+
+1. **Docker/OCI first-segment reference parsing** (`nession-erofs`
+   `registry::reference`):
+   - Explicit registry if the first path segment contains `.` or `:`, or equals
+     `localhost` (for example `ghcr.io/bestnathan/nession-toolchain:jq-1.8.1`,
+     `192.168.2.123:2233/aaa/jq:1.5.1`).
+   - Unqualified references (for example `bestnathan/nession-toolchain:jq-1.8.1`,
+     `nession-toolchain:jq-1.8.1`, or bare `sha256:<hex>`) resolve against the
+     Agent's `[erofs.registry] default_registry` (defaults to `"server"`, may
+     include an optional repository prefix such as `"ghcr.io/bestnathan"`).
+   - Repository paths strictly enforce lowercase `[a-z0-9._/-]+`; uppercase
+     paths are rejected with an explicit diagnostic.
+2. **Lightweight `registry-client` feature split**:
+   - `crates/nession-erofs/Cargo.toml` exposes `registry-client` with zero
+     `sea-orm`/`catalog` dependencies so `nession-agent` reuses the single
+     canonical `RegistryClient` alongside `SourceFetcher` and `ErofsCache`.
+   - `registry` composes `["registry-client", "catalog"]` for Server pull/push
+     and catalog publication.
+3. **Additive multi-source grant contract (`ManagedImageGrant.sources`)**:
+   - `ImageDistributionSource` carries `kind` (`server_registry`, `oci_registry`,
+     `peer_registry`), optional `origin`, `repository`, `auth_mode`
+     (`server_token` or `anonymous`), and advisory `redirect_hosts`, with zero
+     credential fields (`deny_unknown_fields`).
+   - `path` / `objects` remain populated for rolling-upgrade compatibility.
+4. **Phase 1 scope**:
+   - External OCI registry pulls on Agents support public/anonymous OCI
+     Distribution v2 registries (including standard `401 WWW-Authenticate`
+     anonymous Bearer exchange). Private external OCI credentials on Agents are
+     out of scope for Phase 1.
+   - `server_auth_token` is sent **only** to `server_registry` sources derived
+     from the Agent's `server_url` and never to external registries or CDN
+     redirect targets.
+
 ## References
 
 - OCI Image Spec — <https://github.com/opencontainers/image-spec>

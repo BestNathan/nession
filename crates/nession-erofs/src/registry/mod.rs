@@ -18,23 +18,25 @@
 //! independent so an Agent can mount the service without compiling the
 //! external client's credential machinery.
 
-#[cfg(feature = "registry")]
+#[cfg(feature = "registry-client")]
 use std::fmt;
-#[cfg(feature = "registry")]
+#[cfg(feature = "registry-client")]
 use std::time::Duration;
 
-#[cfg(feature = "registry")]
+#[cfg(feature = "registry-client")]
 use reqwest::Url;
 
-#[cfg(feature = "registry")]
+#[cfg(feature = "registry-client")]
 pub mod auth;
-#[cfg(feature = "registry")]
+#[cfg(feature = "registry-client")]
 pub mod client;
 #[cfg(feature = "registry")]
 pub mod pull;
 #[cfg(feature = "registry")]
 pub mod push;
-#[cfg(feature = "registry")]
+#[cfg(feature = "registry-client")]
+pub mod reference;
+#[cfg(feature = "registry-client")]
 pub mod sdk;
 #[cfg(feature = "registry-service")]
 pub mod service;
@@ -45,20 +47,27 @@ pub mod service;
 #[cfg(test)]
 mod test_registry;
 
-#[cfg(feature = "registry")]
+#[cfg(feature = "registry-client")]
 pub use auth::{
     AllowAllImports, DenyAllImports, ImportScope, NoCredentials, RegistryCredential,
     RegistryCredentialProvider, RegistryImportAuthorizer,
 };
-#[cfg(feature = "registry")]
+#[cfg(feature = "registry-client")]
 pub use client::{FetchedManifest, RegistryClient, RegistryConfig};
 #[cfg(feature = "registry")]
 pub use pull::{
-    publish_verified_image, pull_image, ImportOutcome, ImportRequest, RegistryDigestGrant,
+    publish_reference_only_image, publish_verified_image, pull_image, ImportOutcome, ImportRequest,
+    RegistryDigestGrant,
 };
 #[cfg(feature = "registry")]
 pub use push::{export_layout, push_image, push_tag, LayoutExport, PushOutcome};
-#[cfg(feature = "registry")]
+#[cfg(feature = "registry-client")]
+pub use reference::{
+    authority_matches_entries, is_explicit_registry_segment, is_loopback_authority,
+    normalize_authority, parse_oci_reference, registry_rule_matches, resolve_oci_reference,
+    validate_authority_token, DefaultRegistry, ParsedOciReference, ResolvedOciTarget,
+};
+#[cfg(feature = "registry-client")]
 pub use sdk::{
     ingest_image, ingest_pinned, ingest_resolved, resolve_image_metadata, ImageReference,
     ResolvedRegistryImage, VerifiedImage,
@@ -70,13 +79,13 @@ pub use service::{
 };
 
 /// Default bound for Manifest/Index/Config JSON responses.
-#[cfg(feature = "registry")]
+#[cfg(feature = "registry-client")]
 pub const DEFAULT_MAX_JSON_BYTES: u64 = 4 * 1024 * 1024;
 /// Default bound for authentication token responses.
-#[cfg(feature = "registry")]
+#[cfg(feature = "registry-client")]
 pub const DEFAULT_MAX_TOKEN_BYTES: u64 = 1024 * 1024;
 /// Default redirect bound for one logical request.
-#[cfg(feature = "registry")]
+#[cfg(feature = "registry-client")]
 pub const DEFAULT_MAX_REDIRECTS: usize = 5;
 /// The OCI Distribution version prefix.
 pub const DISTRIBUTION_PREFIX: &str = "v2";
@@ -90,7 +99,7 @@ pub const OCTET_STREAM: &str = "application/octet-stream";
 ///
 /// Variants carry only resource names, digests, hosts and numeric status. No
 /// variant carries an authorization header, token, password or credential.
-#[cfg(feature = "registry")]
+#[cfg(feature = "registry-client")]
 #[derive(Debug, thiserror::Error)]
 pub enum RegistryError {
     #[error("invalid OCI registry endpoint: {0}")]
@@ -158,7 +167,7 @@ pub enum RegistryError {
     Local(String),
 }
 
-#[cfg(feature = "registry")]
+#[cfg(feature = "registry-client")]
 impl From<anyhow::Error> for RegistryError {
     fn from(error: anyhow::Error) -> RegistryError {
         RegistryError::Local(format!("{error:#}"))
@@ -166,14 +175,14 @@ impl From<anyhow::Error> for RegistryError {
 }
 
 /// The result type used by registry client operations.
-#[cfg(feature = "registry")]
+#[cfg(feature = "registry-client")]
 pub type RegistryResult<T> = std::result::Result<T, RegistryError>;
 
 /// The normalized authority of one registry endpoint.
 ///
 /// This is the scope passed to a credential provider. It contains no
 /// credential and cannot name a second registry by accident.
-#[cfg(feature = "registry")]
+#[cfg(feature = "registry-client")]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RegistryAuthority {
     pub scheme: String,
@@ -181,9 +190,13 @@ pub struct RegistryAuthority {
     pub port: u16,
 }
 
-#[cfg(feature = "registry")]
+#[cfg(feature = "registry-client")]
 impl RegistryAuthority {
-    fn from_url(url: &Url) -> RegistryResult<Self> {
+    pub fn from_url(url: &Url) -> RegistryResult<Self> {
+        Self::from_url_with_policy(url, false)
+    }
+
+    pub fn from_url_with_policy(url: &Url, allow_insecure_http: bool) -> RegistryResult<Self> {
         let scheme = url.scheme().to_string();
         if scheme != "https" && scheme != "http" {
             return Err(RegistryError::InvalidEndpoint(
@@ -210,9 +223,10 @@ impl RegistryAuthority {
                 "registry URL must name a resolvable port".to_string(),
             ));
         };
-        if scheme == "http" && !is_loopback_host(host) {
+        if scheme == "http" && !is_loopback_host(host) && !allow_insecure_http {
             return Err(RegistryError::InvalidEndpoint(
-                "plaintext http registries are allowed only on loopback; use https".to_string(),
+                "plaintext http registries require explicit insecure_registries opt-in; use https"
+                    .to_string(),
             ));
         }
         Ok(Self {
@@ -228,14 +242,14 @@ impl RegistryAuthority {
     }
 }
 
-#[cfg(feature = "registry")]
+#[cfg(feature = "registry-client")]
 impl fmt::Display for RegistryAuthority {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{}://{}:{}", self.scheme, self.host, self.port)
     }
 }
 
-#[cfg(feature = "registry")]
+#[cfg(feature = "registry-client")]
 pub(crate) fn is_loopback_host(host: &str) -> bool {
     host.eq_ignore_ascii_case("localhost")
         || host == "127.0.0.1"
@@ -312,14 +326,14 @@ pub fn validate_remote_tag(tag: &str) -> Result<(), String> {
 /// The remote name is deliberately held to the same lowercase segment grammar
 /// as the local repository, so a remote name can never be used to build a
 /// surprising URL or a second catalog identity.
-#[cfg(feature = "registry")]
+#[cfg(feature = "registry-client")]
 pub fn validate_remote_repository(repository: &str) -> RegistryResult<()> {
-    crate::catalog::validate_repository_name(repository)
+    crate::contracts::validate_repository_name(repository)
         .map_err(|error| RegistryError::InvalidReference(format!("{error:#}")))
 }
 
 /// Whether an authority is exactly the configured registry authority.
-#[cfg(feature = "registry")]
+#[cfg(feature = "registry-client")]
 pub(crate) fn same_authority(left: &RegistryAuthority, right: &RegistryAuthority) -> bool {
     left.scheme.eq_ignore_ascii_case(&right.scheme)
         && left.host.eq_ignore_ascii_case(&right.host)
@@ -327,7 +341,7 @@ pub(crate) fn same_authority(left: &RegistryAuthority, right: &RegistryAuthority
 }
 
 /// Whether `url` matches an explicitly allowed `host` or `host:port` entry.
-#[cfg(feature = "registry")]
+#[cfg(feature = "registry-client")]
 pub(crate) fn host_entry_matches(url: &Url, entries: &[String]) -> bool {
     let Some(host) = url.host_str() else {
         return false;
@@ -344,8 +358,8 @@ pub(crate) fn host_entry_matches(url: &Url, entries: &[String]) -> bool {
     })
 }
 
-#[cfg(feature = "registry")]
-fn split_host_entry(entry: &str) -> (&str, Option<u16>) {
+#[cfg(feature = "registry-client")]
+pub(crate) fn split_host_entry(entry: &str) -> (&str, Option<u16>) {
     if entry.starts_with('[') {
         if let Some(end) = entry.find(']') {
             let host = entry.get(..=end).unwrap_or(entry);
@@ -367,13 +381,13 @@ fn split_host_entry(entry: &str) -> (&str, Option<u16>) {
 }
 
 /// The default timeout for a complete registry request.
-#[cfg(feature = "registry")]
+#[cfg(feature = "registry-client")]
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// The default connection timeout for a registry request.
-#[cfg(feature = "registry")]
+#[cfg(feature = "registry-client")]
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
-#[cfg(all(test, feature = "registry"))]
+#[cfg(all(test, feature = "registry-client"))]
 mod tests {
     use super::*;
 

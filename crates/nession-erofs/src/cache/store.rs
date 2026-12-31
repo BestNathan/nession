@@ -31,6 +31,18 @@ pub struct CacheBlobStore {
     cache: Arc<ErofsCache>,
 }
 
+/// Borrowed [`BlobStore`] view over an [`ErofsCache`] sharing the exact same
+/// verify-before-Ready publication logic as [`CacheBlobStore`] (#5845).
+pub(crate) struct CacheRefStore<'a> {
+    cache: &'a ErofsCache,
+}
+
+impl<'a> CacheRefStore<'a> {
+    pub(crate) fn new(cache: &'a ErofsCache) -> Self {
+        Self { cache }
+    }
+}
+
 impl CacheBlobStore {
     /// Wrap an opened cache. The adapter never crosses the cache's identity
     /// namespace: every path is derived from the cache's own validated root.
@@ -42,99 +54,131 @@ impl CacheBlobStore {
     pub fn cache(&self) -> &Arc<ErofsCache> {
         &self.cache
     }
+}
 
-    fn verified_path(&self, digest: &str) -> Result<PathBuf> {
-        let path = self.cache.blob_path(digest)?;
-        let actual = regular_file_digest(&path)
-            .with_context(|| format!("cached blob for {digest} is not readable"))?;
-        if actual.as_deref() != Some(digest) {
-            anyhow::bail!("cached blob for {digest} failed digest verification");
-        }
-        Ok(path)
+fn verified_path_on_cache(cache: &ErofsCache, digest: &str) -> Result<PathBuf> {
+    let path = cache.blob_path(digest)?;
+    let actual = regular_file_digest(&path)
+        .with_context(|| format!("cached blob for {digest} is not readable"))?;
+    if actual.as_deref() != Some(digest) {
+        anyhow::bail!("cached blob for {digest} failed digest verification");
     }
+    Ok(path)
+}
 
-    /// Whether a single-flight transfer currently owns this digest.
-    fn transfer_active(&self, digest: &str) -> bool {
-        self.cache
-            .transfers
-            .lock()
-            .map(|transfers| {
-                transfers.get(digest).is_some_and(|state| {
-                    matches!(
-                        state.phase,
-                        super::CachePhase::Downloading | super::CachePhase::Verifying
-                    )
-                })
-            })
-            .unwrap_or(false)
-    }
-
-    fn publish_reader(&self, reader: &mut dyn Read) -> Result<BlobDigest> {
-        let mut hasher = Sha256::new();
-        let temp = self
-            .cache
-            .root
-            .join("tmp")
-            .join(format!("local-{}.part", uuid::Uuid::new_v4()));
-        let mut writer = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&temp)
-            .with_context(|| format!("failed to create cache temp file {}", temp.display()))?;
-        let mut size = 0_u64;
-        let mut buffer = vec![0_u8; super::TRANSFER_CHUNK_BYTES];
-        let copy = (|| -> Result<()> {
-            loop {
-                let read = reader
-                    .read(&mut buffer)
-                    .context("failed to read blob input")?;
-                if read == 0 {
-                    break;
-                }
-                hasher.update(buffer.get(..read).unwrap_or_default());
-                writer
-                    .write_all(buffer.get(..read).unwrap_or_default())
-                    .context("failed to write cached blob")?;
-                size += read as u64;
-            }
-            writer.sync_all().context("failed to fsync cached blob")?;
-            Ok(())
-        })();
-        drop(writer);
-        if let Err(error) = copy {
-            let _ = fs::remove_file(&temp);
-            return Err(error);
-        }
-
-        let hex = format!("{:x}", hasher.finalize());
-        let digest = format!("{DIGEST_PREFIX}{hex}");
-        let destination = self.cache.blob_path(&digest)?;
-        // Single-flight ownership: an active transfer of this digest owns the
-        // partial/ready transition; a local publication must not race it.
-        if self.transfer_active(&digest) {
-            let _ = fs::remove_file(&temp);
-            anyhow::bail!("a transfer is already active for {digest}");
-        }
-        if destination.exists() {
-            let verification = self.verify_named_size(&digest, size);
-            let _ = fs::remove_file(&temp);
-            verification?;
-        } else {
-            fs::rename(&temp, &destination).with_context(|| {
-                format!(
-                    "failed to publish cached blob {} as {}",
-                    temp.display(),
-                    destination.display()
+fn transfer_active_on_cache(cache: &ErofsCache, digest: &str) -> bool {
+    cache
+        .transfers
+        .lock()
+        .map(|transfers| {
+            transfers.get(digest).is_some_and(|state| {
+                matches!(
+                    state.phase,
+                    super::CachePhase::Downloading | super::CachePhase::Verifying
                 )
-            })?;
-            sync_directory(&self.cache.root.join("sha256"))?;
-        }
-        Ok(BlobDigest {
-            digest,
-            size_bytes: size,
-            path: destination,
+            })
         })
+        .unwrap_or(false)
+}
+
+fn publish_reader_on_cache(cache: &ErofsCache, reader: &mut dyn Read) -> Result<BlobDigest> {
+    let mut hasher = Sha256::new();
+    let temp = cache
+        .root
+        .join("tmp")
+        .join(format!("local-{}.part", uuid::Uuid::new_v4()));
+    let mut writer = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&temp)
+        .with_context(|| format!("failed to create cache temp file {}", temp.display()))?;
+    let mut size = 0_u64;
+    let mut buffer = vec![0_u8; super::TRANSFER_CHUNK_BYTES];
+    let copy = (|| -> Result<()> {
+        loop {
+            let read = reader
+                .read(&mut buffer)
+                .context("failed to read blob input")?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(buffer.get(..read).unwrap_or_default());
+            writer
+                .write_all(buffer.get(..read).unwrap_or_default())
+                .context("failed to write cached blob")?;
+            size += read as u64;
+        }
+        writer.sync_all().context("failed to fsync cached blob")?;
+        Ok(())
+    })();
+    drop(writer);
+    if let Err(error) = copy {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
     }
+
+    let hex = format!("{:x}", hasher.finalize());
+    let digest = format!("{DIGEST_PREFIX}{hex}");
+    let destination = cache.blob_path(&digest)?;
+    if transfer_active_on_cache(cache, &digest) {
+        let _ = fs::remove_file(&temp);
+        anyhow::bail!("a transfer is already active for {digest}");
+    }
+    if destination.exists() {
+        let verification = verify_named_size_on_cache(cache, &digest, size);
+        let _ = fs::remove_file(&temp);
+        verification?;
+    } else {
+        fs::rename(&temp, &destination).with_context(|| {
+            format!(
+                "failed to publish cached blob {} as {}",
+                temp.display(),
+                destination.display()
+            )
+        })?;
+        sync_directory(&cache.root.join("sha256"))?;
+    }
+    Ok(BlobDigest {
+        digest,
+        size_bytes: size,
+        path: destination,
+    })
+}
+
+fn verify_named_size_on_cache(cache: &ErofsCache, digest: &str, expected_size: u64) -> Result<()> {
+    let path = cache.blob_path(digest)?;
+    let metadata =
+        fs::metadata(&path).with_context(|| format!("cached blob for {digest} is not readable"))?;
+    if metadata.len() != expected_size {
+        anyhow::bail!(
+            "cached blob for {digest} has size {}, expected {expected_size}",
+            metadata.len()
+        );
+    }
+    verified_path_on_cache(cache, digest).map(|_| ())
+}
+
+fn put_bytes_on_cache(cache: &ErofsCache, bytes: &[u8]) -> Result<BlobDigest> {
+    let digest = crate::digest::digest_of_bytes(bytes);
+    let size_bytes = u64::try_from(bytes.len()).context("blob size does not fit in u64")?;
+    let destination = cache.blob_path(&digest)?;
+    if destination.exists() {
+        verify_named_size_on_cache(cache, &digest, size_bytes)?;
+        return Ok(BlobDigest {
+            digest,
+            size_bytes,
+            path: destination,
+        });
+    }
+    publish_reader_on_cache(cache, &mut &bytes[..])
+}
+
+fn put_file_on_cache(cache: &ErofsCache, source: &Path) -> Result<BlobDigest> {
+    let mut reader = std::io::BufReader::new(
+        File::open(source)
+            .with_context(|| format!("failed to open local source {}", source.display()))?,
+    );
+    publish_reader_on_cache(cache, &mut reader)
 }
 
 impl BlobStore for CacheBlobStore {
@@ -154,60 +198,86 @@ impl BlobStore for CacheBlobStore {
     }
 
     fn open(&self, digest: &str) -> Result<File> {
-        let path = self.verified_path(digest)?;
+        let path = verified_path_on_cache(&self.cache, digest)?;
         File::open(&path).with_context(|| format!("cached blob for {digest} is not readable"))
     }
 
     fn read(&self, digest: &str) -> Result<Vec<u8>> {
-        let path = self.verified_path(digest)?;
+        let path = verified_path_on_cache(&self.cache, digest)?;
         fs::read(&path).with_context(|| format!("cached blob for {digest} is not readable"))
     }
 
     fn put_bytes(&self, bytes: &[u8]) -> Result<BlobDigest> {
-        let digest = crate::digest::digest_of_bytes(bytes);
-        let size_bytes = u64::try_from(bytes.len()).context("blob size does not fit in u64")?;
-        let destination = self.cache.blob_path(&digest)?;
-        if destination.exists() {
-            self.verify_named_size(&digest, size_bytes)?;
-            return Ok(BlobDigest {
-                digest,
-                size_bytes,
-                path: destination,
-            });
-        }
-        self.publish_reader(&mut &bytes[..])
+        put_bytes_on_cache(&self.cache, bytes)
     }
 
     fn put_file(&self, source: &Path) -> Result<BlobDigest> {
-        let mut reader = std::io::BufReader::new(
-            File::open(source)
-                .with_context(|| format!("failed to open local source {}", source.display()))?,
-        );
-        self.publish_reader(&mut reader)
+        put_file_on_cache(&self.cache, source)
     }
 
     fn put_reader(&self, reader: &mut dyn Read) -> Result<BlobDigest> {
-        self.publish_reader(reader)
+        publish_reader_on_cache(&self.cache, reader)
     }
 
     fn verify(&self, digest: &str) -> Result<()> {
         if !is_valid_digest(digest) {
             anyhow::bail!("invalid image digest");
         }
-        self.verified_path(digest).map(|_| ())
+        verified_path_on_cache(&self.cache, digest).map(|_| ())
     }
 
     fn verify_named_size(&self, digest: &str, expected_size: u64) -> Result<()> {
+        verify_named_size_on_cache(&self.cache, digest, expected_size)
+    }
+}
+
+impl BlobStore for CacheRefStore<'_> {
+    fn contains(&self, digest: &str) -> Result<bool> {
+        Ok(self.cache.blob_path(digest)?.is_file())
+    }
+
+    fn size(&self, digest: &str) -> Result<u64> {
         let path = self.cache.blob_path(digest)?;
         let metadata = fs::metadata(&path)
             .with_context(|| format!("cached blob for {digest} is not readable"))?;
-        if metadata.len() != expected_size {
-            anyhow::bail!(
-                "cached blob for {digest} has size {}, expected {expected_size}",
-                metadata.len()
-            );
+        Ok(metadata.len())
+    }
+
+    fn path_for(&self, digest: &str) -> Result<PathBuf> {
+        self.cache.blob_path(digest)
+    }
+
+    fn open(&self, digest: &str) -> Result<File> {
+        let path = verified_path_on_cache(self.cache, digest)?;
+        File::open(&path).with_context(|| format!("cached blob for {digest} is not readable"))
+    }
+
+    fn read(&self, digest: &str) -> Result<Vec<u8>> {
+        let path = verified_path_on_cache(self.cache, digest)?;
+        fs::read(&path).with_context(|| format!("cached blob for {digest} is not readable"))
+    }
+
+    fn put_bytes(&self, bytes: &[u8]) -> Result<BlobDigest> {
+        put_bytes_on_cache(self.cache, bytes)
+    }
+
+    fn put_file(&self, source: &Path) -> Result<BlobDigest> {
+        put_file_on_cache(self.cache, source)
+    }
+
+    fn put_reader(&self, reader: &mut dyn Read) -> Result<BlobDigest> {
+        publish_reader_on_cache(self.cache, reader)
+    }
+
+    fn verify(&self, digest: &str) -> Result<()> {
+        if !is_valid_digest(digest) {
+            anyhow::bail!("invalid image digest");
         }
-        self.verified_path(digest).map(|_| ())
+        verified_path_on_cache(self.cache, digest).map(|_| ())
+    }
+
+    fn verify_named_size(&self, digest: &str, expected_size: u64) -> Result<()> {
+        verify_named_size_on_cache(self.cache, digest, expected_size)
     }
 }
 

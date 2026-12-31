@@ -21,16 +21,25 @@ export const VERSION = 1;
 
 // ── Shapes ──
 
-export type ImagePullSubmitPayload = { request_id: string, resolution_id: string, local_repository: string, local_tag: string, expected_tag_digest?: string | null, };
+export type ImagePullSubmitPayload = { request_id: string, resolution_id: string, local_repository: string, local_tag: string, expected_tag_digest?: string | null, 
+/**
+ * Storage mode (`cache_on_server` default, or `reference_only`, #5845).
+ */
+storage_mode?: ImagePullStorageMode | null, };
 export type ImagePullSubmitResponsePayload = { success: boolean, operation_id?: string | null, operation?: ImagePullOperation | null, current_tag_digest?: string | null, error?: string | null, error_kind?: ImagePullErrorKind | null, };
-export type ImagePullOperation = { operation_id: string, request_id: string, resolution_id: string, reference: string, local_repository: string, local_tag: string, phase: ImagePullPhase, bytes_downloaded: number, total_bytes?: number | null, source_digest: string, manifest_digest?: string | null, config_digest?: string | null, layer_digest?: string | null, platform: string, already_present: boolean, updated_at: number, error?: string | null, error_kind?: ImagePullErrorKind | null, };
+export type ImagePullOperation = { operation_id: string, request_id: string, resolution_id: string, reference: string, local_repository: string, local_tag: string, phase: ImagePullPhase, bytes_downloaded: number, total_bytes?: number | null, source_digest: string, manifest_digest?: string | null, config_digest?: string | null, layer_digest?: string | null, platform: string, already_present: boolean, storage_mode?: ImagePullStorageMode | null, updated_at: number, error?: string | null, error_kind?: ImagePullErrorKind | null, };
+export type ImagePullStorageMode = "cache_on_server" | "reference_only";
 export type ImagePullPhase = "resolving" | "downloading" | "verifying" | "publishing" | "ready" | "failed" | "cancelled" | "unknown";
 export type ImagePullErrorKind = "invalid_reference" | "unsupported_platform" | "unsupported_format" | "unauthorized" | "origin_denied" | "not_found" | "conflict" | "digest_mismatch" | "cancelled" | "unavailable" | "failed";
 
 // ── Operations ──
 
 /** The payload a caller sends. */
-export type ImagePullSubmitCall = { request_id: string, resolution_id: string, local_repository: string, local_tag: string, expected_tag_digest?: string | null, };
+export type ImagePullSubmitCall = { request_id: string, resolution_id: string, local_repository: string, local_tag: string, expected_tag_digest?: string | null, 
+/**
+ * Storage mode (`cache_on_server` default, or `reference_only`, #5845).
+ */
+storage_mode?: ImagePullStorageMode | null, };
 
 /** The payload the provider answers with. */
 export type ImagePullSubmitReply = { success: boolean, operation_id?: string | null, operation?: ImagePullOperation | null, current_tag_digest?: string | null, error?: string | null, error_kind?: ImagePullErrorKind | null, };

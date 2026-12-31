@@ -122,6 +122,7 @@ server {
         proxy_request_buffering off;
         proxy_cache off;
         proxy_redirect off;
+        client_max_body_size 0;
         proxy_read_timeout 1800s;
         proxy_send_timeout 1800s;
     }
@@ -140,6 +141,7 @@ server {
         proxy_request_buffering off;
         proxy_cache off;
         proxy_redirect off;
+        client_max_body_size 0;
         proxy_read_timeout 1800s;
         proxy_send_timeout 1800s;
     }

@@ -345,4 +345,57 @@ mod tests {
         let third = sweep(&conn, &store, 111, &policy, &[]).await.unwrap();
         assert!(third.deleted_objects >= 1, "{third:?}");
     }
+
+    #[tokio::test]
+    async fn gc_handles_reference_only_images_without_local_layer_blob() {
+        let dir = tempdir().unwrap();
+        let store = FsBlobStore::new(dir.path().join("store")).unwrap();
+        let conn = memory_connection().await;
+        sqlite::migrate(&conn).await.unwrap();
+
+        let (kept_manifest, kept_layer) =
+            published_manifest(&conn, &store, Some("v1"), 'e', 100).await;
+        let (gone_manifest, gone_layer) = published_manifest(&conn, &store, None, 'f', 100).await;
+        // Simulate reference_only storage: delete local layer blobs while keeping catalog metadata.
+        store.remove(&kept_layer).unwrap();
+        store.remove(&gone_layer).unwrap();
+        let remote = crate::catalog::remote_source::RemoteSourceRecord {
+            manifest_digest: gone_manifest.clone(),
+            origin: "https://ghcr.io".to_string(),
+            repository: "bestnathan/nession-toolchain".to_string(),
+            source_digest: gone_manifest.clone(),
+            origin_ref: "ghcr.io/bestnathan/nession-toolchain:jq-1.8.1".to_string(),
+            auth_mode: "anonymous".to_string(),
+            redirect_hosts: vec!["pkg-containers.githubusercontent.com".to_string()],
+            created_at: 100,
+            updated_at: 100,
+        };
+        crate::catalog::remote_source::upsert_remote_source(&conn, &remote)
+            .await
+            .unwrap();
+
+        let policy = GcPolicy {
+            grace_seconds: 10,
+            max_deletions: 10,
+            max_bytes: u64::MAX,
+        };
+        let first = sweep(&conn, &store, 200, &policy, &[]).await.unwrap();
+        assert!(first.newly_marked >= 3, "{first:?}");
+        let second = sweep(&conn, &store, 211, &policy, &[]).await.unwrap();
+        assert!(second.deleted_objects >= 3, "{second:?}");
+        assert!(reference::get_object(&conn, &kept_manifest)
+            .await
+            .unwrap()
+            .is_some());
+        assert!(reference::get_object(&conn, &gone_manifest)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(
+            crate::catalog::remote_source::list_remote_sources(&conn, &gone_manifest)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
 }

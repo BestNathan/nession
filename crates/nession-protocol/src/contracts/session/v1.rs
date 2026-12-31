@@ -52,6 +52,58 @@ pub struct ManagedImageObjectGrant {
     pub path: String,
 }
 
+/// The distribution source class for an authorized image grant (#5845).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageDistributionSourceKind {
+    /// The connected `nession-server` LAN `/v2/` Registry.
+    ServerRegistry,
+    /// An external standard OCI Distribution v2 Registry (e.g. GHCR).
+    OciRegistry,
+    /// Another authorized Agent's read-only `/v2/` Registry.
+    PeerRegistry,
+}
+
+/// Authentication mode for one image distribution source (#5845).
+/// Phase 1 supports only `server_token` (for `server_registry`) and
+/// `anonymous` (for public/unauthenticated OCI registries).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageDistributionAuthMode {
+    /// Authenticate with the Agent's own Server Token (`server_registry` only).
+    ServerToken,
+    /// Public / anonymous OCI Distribution v2 access (including 401 anonymous Bearer exchange).
+    Anonymous,
+}
+
+/// One ordered, credential-free image distribution location (#5845).
+///
+/// This type deliberately carries NO token, password, credential reference, or
+/// authorization header. `server_auth_token` may only ever be sent to a
+/// `server_registry` source derived from the Agent's own `server_url`.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImageDistributionSource {
+    pub kind: ImageDistributionSourceKind,
+    /// Registry base URL (scheme + authority, no path/credentials).
+    /// Absent for `server_registry` because the Agent derives its own Server origin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    /// OCI repository path (lowercase `[a-z0-9._/-]+`).
+    pub repository: String,
+    pub auth_mode: ImageDistributionAuthMode,
+    /// Advisory CDN redirect hosts associated with this source (still bounded
+    /// by the Agent's own redirect allowlist).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub redirect_hosts: Vec<String>,
+}
+
 /// One image the Agent must make ready in its authorized EROFS cache.
 ///
 /// `path` is the Server's authorized route for this digest. The Agent derives
@@ -65,6 +117,11 @@ pub struct ManagedImageObjectGrant {
 /// through `/v2/<repo>/blobs/<digest>`; an untagged build or digest-only legacy
 /// row keeps the bounded compatibility route `/images/blobs/<digest>`. A legacy
 /// grant leaves `objects` empty and its `digest` is the raw EROFS blob identity.
+///
+/// `sources` (#5845) is an additive ordered list of verified distribution
+/// locations for this pinned digest (`server_registry`, `oci_registry`,
+/// `peer_registry`). When absent/empty, older Agents and legacy grants continue
+/// to use `path` / `objects` against the connected Server.
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,6 +142,9 @@ pub struct ManagedImageGrant {
     /// digest-addressed EROFS grant.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub objects: Vec<ManagedImageObjectGrant>,
+    /// Ordered, credential-free distribution sources for this pinned digest (#5845).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<ImageDistributionSource>,
 }
 
 /// The Server→Agent Managed creation input.
@@ -3744,6 +3804,7 @@ pub struct ClientSessionImageMountPayload {
     pub session_id: String,
     pub expected_instance_id: String,
     pub request_id: String,
+    #[serde(default)]
     pub image_digest: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alias: Option<String>,
@@ -3772,10 +3833,12 @@ pub struct ServerSessionImageMountPayload {
     pub session_name: String,
     pub expected_instance_id: String,
     pub client_request_id: String,
+    #[serde(default)]
     pub image_digest: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_manifest_digest: Option<String>,
-    pub grant: ManagedImageGrant,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant: Option<ManagedImageGrant>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alias: Option<String>,
     #[serde(default)]

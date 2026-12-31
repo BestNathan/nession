@@ -189,7 +189,7 @@ test('strict Gates retain audited positive targets and exclude unrelated reposit
     ['pre-push-diff-base-selftest', 'scripts/lib/git-diff-base.sh'],
     ['websocket-route-inventory', 'docs/architecture/websocket-runtime.md'],
     ['runtime-image-tools runtime-image-tools-selftest', 'deploy/build-erofs-utils.sh'],
-    ['mcp-image-default probe-proxy-contract', 'deploy/nginx.conf.template'],
+    ['mcp-image-default probe-proxy-contract oci-v2-proxy-contract', 'deploy/nginx.conf.template'],
     ['compose-storage-contract compose-storage-contract-selftest', 'deploy/docker-compose.yml'],
     ['mcp-standalone-image mcp-standalone-image-selftest', 'scripts/gitops-commit.sh'],
   ];

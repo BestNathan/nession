@@ -28,6 +28,7 @@ pub(super) fn managed_grant(
         path: grant.path,
         target,
         objects: Vec::new(),
+        sources: Vec::new(),
     }
 }
 
@@ -64,6 +65,7 @@ pub(super) fn managed_manifest_grant(
                 },
             )
             .collect(),
+        sources: access.sources,
     }
 }
 

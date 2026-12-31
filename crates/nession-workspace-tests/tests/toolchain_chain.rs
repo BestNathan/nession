@@ -290,6 +290,7 @@ mod helpers {
                 object(&docs.config, MEDIA_TYPE_CONFIG, "blobs"),
                 object(&docs.layer, MEDIA_TYPE_EROFS, "blobs"),
             ],
+            sources: Vec::new(),
         }
     }
 
@@ -1169,6 +1170,7 @@ async fn sc01_referenced_composite_fails_closed_before_any_workspace() {
                 ),
             })
             .collect(),
+        sources: Vec::new(),
     };
     let cache = open_cache(&dir.path().join("agent-cache"), "agent-4249").await;
     let state_dir = dir.path().join("agent-state");

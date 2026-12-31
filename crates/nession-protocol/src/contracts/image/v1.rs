@@ -540,6 +540,12 @@ pub struct ImageLibraryEntry {
     /// Immutable remote Index or Manifest digest resolved at import time (#4887).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_digest: Option<String>,
+    /// Server storage mode for this catalog image (`cache_on_server` or `reference_only`, #5845).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_mode: Option<ImagePullStorageMode>,
+    /// Durable remote OCI distribution sources recorded for this image (#5845).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_sources: Option<Vec<crate::contracts::session::v1::ImageDistributionSource>>,
 }
 
 /// `server.image.library.list`'s request.
@@ -1892,8 +1898,23 @@ pub struct ImagePullResolveResponsePayload {
     pub error_kind: Option<ImagePullErrorKind>,
 }
 
+/// Server storage mode when registering an external OCI image (#5845).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImagePullStorageMode {
+    /// Download and store the full EROFS layer blob in Server CAS (default).
+    #[default]
+    CacheOnServer,
+    /// Validate remote OCI metadata and persist Manifest/Config + durable
+    /// remote source location(s) in SQLite without downloading the EROFS blob.
+    /// Phase 1 supports public/anonymous external OCI registries only.
+    ReferenceOnly,
+}
+
 /// `server.image.pull.submit` — submit an idempotent OCI Pull for a pinned
-/// `resolution_id` with CAS tag expectation (#4887).
+/// `resolution_id` with CAS tag expectation (#4887, #5845).
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1905,6 +1926,9 @@ pub struct ImagePullSubmitPayload {
     pub local_tag: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_tag_digest: Option<String>,
+    /// Storage mode (`cache_on_server` default, or `reference_only`, #5845).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_mode: Option<ImagePullStorageMode>,
 }
 
 /// Observed state of an OCI Registry Pull operation.
@@ -1931,6 +1955,8 @@ pub struct ImagePullOperation {
     pub layer_digest: Option<String>,
     pub platform: String,
     pub already_present: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_mode: Option<ImagePullStorageMode>,
     pub updated_at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -2040,6 +2066,7 @@ pub struct ImagePullPolicyGetResponsePayload {
 pub struct ClientAgentImageMountPayload {
     pub agent_id: String,
     pub request_id: String,
+    #[serde(default)]
     pub image_digest: String,
     pub alias: String,
     #[serde(default)]
@@ -2062,6 +2089,7 @@ pub struct ClientAgentImageMountPayload {
 pub struct ServerAgentImageMountPayload {
     pub request_id: String,
     pub client_request_id: String,
+    #[serde(default)]
     pub image_digest: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_ref: Option<String>,

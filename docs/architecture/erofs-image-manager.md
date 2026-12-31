@@ -551,6 +551,39 @@ is required.
   operation. The retired Compose value `SERVER_DB_PATH` was never consumed
   by the entrypoint or the Server; do not reintroduce it (#3179).
 
+## Reference-Only Registration & Multi-Registry Grants (#5845)
+
+`server.image.pull.submit` (and MCP `nession_server_image_pull`) accepts
+`storage_mode: "cache_on_server" | "reference_only"` (default
+`"cache_on_server"`):
+
+- **`reference_only`**: resolves and validates remote OCI metadata, persists
+  Manifest/Config bytes and durable remote source records in SQLite
+  (`catalog_remote_sources`, schema v2), and does **not** download or write the
+  EROFS layer blob to Server CAS. Phase 1 supports public/anonymous external
+  OCI registries only; requests with configured credentials fail closed.
+  - Survives Server restarts (replaces volatile in-memory pull provenance).
+  - `catalog::gc` sweeps unreachable `reference_only` rows and remote sources
+    error-free even when no layer blob exists on disk.
+  - Server `/v2/` returns HTTP `404` when queried for an uncached layer.
+  - Grant issuance emits **only** verified `oci_registry` source(s) (never
+    `server_registry`).
+  - An existing `reference_only` image may later be promoted via
+    `cache_on_server` under the same pinned Manifest digest, preserving its
+    remote source record so it becomes dual-located.
+- **Dual-located images**: images both cached in Server CAS and backed by a
+  verified anonymous remote OCI source emit ordered locations
+  `[server_registry, oci_registry]` so Agents can fall back to another
+  verified source for the same pinned digest.
+- **Server-owned / locally built / Compose images**: emit `server_registry`
+  grants while preserving legacy `path`/`objects` compatibility.
+- **Uncached with no verified allowed remote source**: fails closed with an
+  actionable error.
+- **Packaged Nginx `/v2/` hardening**: `deploy/nginx.conf.template` and the
+  TLS block of `deploy/entrypoint-server.sh` set `client_max_body_size 0;` on
+  both `location = /v2` and `location ^~ /v2/`, enforced by the
+  `oci-v2-proxy-contract` Gate (`scripts/oci-v2-proxy-contract.mjs`).
+
 ## Non-goals
 
 No OCI registry or layer snapshotter, no P2P distribution, no automatic refresh

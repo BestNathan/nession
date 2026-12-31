@@ -56,8 +56,8 @@ The baseline catalog has twenty-nine Tools (28 active + 1 deprecated alias):
 | Server | `nession_server_session_env_binding_get` | `server.session.env.binding.get` (desired + observed state) |
 | Server | `nession_server_session_env_binding_set` | `server.session.env.binding.set` (whole ordered replacement, revision CAS) |
 | Server | `nession_server_session_env_binding_reapply` | `server.session.env.binding.reapply` (re-resolve at a new revision) |
-| Server | `nession_server_image_list` | `server.image.library.list` / `server.image.library.get` (canonical catalog read model across Web, CLI, and MCP; legacy `server.image.list`/`get` are superseded, #5791) |
-| Server | `nession_server_image_pull` | `server.image.pull.{resolve,submit,get}` (reports `local_repository`, `local_tag`, `layer_digest`, and `manifest_digest`, #4930, #5791) |
+| Server | `nession_server_image_list` | `server.image.library.list` / `server.image.library.get` (canonical catalog read model across Web, CLI, and MCP, including `storage_mode` and `remote_sources`; legacy `server.image.list`/`get` are superseded, #5791, #5845) |
+| Server | `nession_server_image_pull` | `server.image.pull.{resolve,submit,get}` (accepts optional `storage_mode`: `cache_on_server` or `reference_only`; reports `local_repository`, `local_tag`, `layer_digest`, and `manifest_digest`, #4930, #5791, #5845) |
 | Server | `nession_server_image_pull_policy_get` | `server.image.pull.policy.get` (read-only redacted OCI pull policy, #5790) |
 | Agent | `nession_agent_list_sessions` | the named Agent's live Session state |
 | Agent | `nession_agent_kill_session` | `agent.session.kill` on the named Agent, bound to the caller-observed instance |
@@ -65,7 +65,7 @@ The baseline catalog has twenty-nine Tools (28 active + 1 deprecated alias):
 | Agent | `nession_agent_session_input` | ordered literal text and allowlisted key actions through the Session's ControlLease lane |
 | Agent | `nession_agent_get_session_metadata` | Agent-owned Session work context (title/description/tags/revision + instance identity) |
 | Agent | `nession_agent_update_session_metadata` | Agent-owned partial metadata update with incarnation + revision preconditions |
-| Agent | `nession_agent_mount` | mount an approved OCI image onto the named Agent or Session |
+| Agent | `nession_agent_mount` | mount an approved OCI image by catalog `image_digest` or direct public OCI `image_ref` onto the named Agent or Session (#4930, #5845) |
 | Agent | `nession_agent_mounts` | inspect mounted image bindings and physical mount status on the named Agent |
 | Agent | `nession_agent_unmount` | unmount an existing image binding from the named Agent or Session |
 

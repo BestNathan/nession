@@ -1259,6 +1259,7 @@ async fn server_image_and_mount_pool_units_round_trip() {
                 local_repository: "tools/demo".to_string(),
                 local_tag: "latest".to_string(),
                 expected_tag_digest: None,
+                storage_mode: None,
             })
             .await
             .unwrap();
@@ -1518,13 +1519,14 @@ async fn agent_connection_image_mount_units_round_trip() {
                 activate_env: true,
                 created_via: None,
                 image_ref: None,
-                grant: ManagedImageGrant {
+                grant: Some(ManagedImageGrant {
                     role: ManagedImageRole::Base,
                     digest: digest.to_string(),
                     path: format!("/images/blobs/{digest}"),
                     target: None,
                     objects: Vec::new(),
-                },
+                    sources: Vec::new(),
+                }),
             })
             .await
             .unwrap();
