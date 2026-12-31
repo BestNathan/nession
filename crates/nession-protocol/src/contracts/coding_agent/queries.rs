@@ -252,9 +252,13 @@ pub struct PermissionsRequestV1 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PermissionsResponseV1 {
+    /// Protocol contract version (`1`).
     pub contract_version: u32,
+    /// Matching canonical permission requests.
     pub items: Vec<PermissionRequest>,
+    /// Monotonic permission ledger revision for this scope.
     pub revision: u64,
+    /// Unix timestamp in milliseconds when this snapshot was observed.
     pub observed_at_ms: i64,
 }
 

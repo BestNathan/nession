@@ -2,6 +2,7 @@
 name = "nession-protocol-codegen"
 version.workspace = true
 edition.workspace = true
+default-run = "nession-protocol-codegen"
 description = "Generates the Web's TypeScript bindings from the Rust contracts (#678 Phase 5)"
 
 # A build-time catalog, which the design permits explicitly:
@@ -22,6 +23,7 @@ nession-github = { path = "../nession-github", features = ["codegen"] }
 nession-claude-code = { path = "../nession-claude-code", features = ["codegen"] }
 nession-agy = { path = "../nession-agy", features = ["codegen"] }
 nession-coding-agent = { path = "../nession-coding-agent", features = ["codegen"] }
+nession-mcp = { path = "../nession-mcp", default-features = false }
 ts-rs.workspace = true
 schemars = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

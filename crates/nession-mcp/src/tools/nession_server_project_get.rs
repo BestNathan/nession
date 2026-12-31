@@ -42,32 +42,7 @@ impl ToolHandler for NessionServerProjectGet {
     }
 
     fn output_schema(&self) -> Map<String, Value> {
-        let mut schema = schema_for::<Project>();
-        // Document the serde-synthesized `LocationKind` tag property (`type`).
-        if let Some(one_of) = schema
-            .get_mut("$defs")
-            .and_then(|d| d.get_mut("LocationKind"))
-            .and_then(|lk| lk.get_mut("oneOf"))
-            .and_then(Value::as_array_mut)
-        {
-            for branch in one_of {
-                if let Some(type_prop) = branch
-                    .get_mut("properties")
-                    .and_then(|p| p.get_mut("type"))
-                    .and_then(Value::as_object_mut)
-                {
-                    type_prop
-                        .entry("description".to_string())
-                        .or_insert_with(|| {
-                            Value::String(
-                                "Location kind discriminator (`existing` or `managed`)."
-                                    .to_string(),
-                            )
-                        });
-                }
-            }
-        }
-        schema
+        schema_for::<Project>()
     }
 
     async fn call(

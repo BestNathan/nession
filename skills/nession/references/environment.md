@@ -79,6 +79,8 @@ Workflow:
 
 ## EROFS images
 
+- Use `nession_server_image_pull_policy_get` (`{}`) to inspect the Server's
+  non-secret OCI pull allowlist, redirect hosts, and proxy configuration status.
 - Use `nession_server_image_list` and `nession_server_image_pull` (per their
   advertised schemas) to inspect and pull authorized immutable images.
 - Images are global, digest-addressed, and **read-only**. Updating an

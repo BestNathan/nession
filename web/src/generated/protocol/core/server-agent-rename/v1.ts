@@ -223,7 +223,11 @@ software_version?: string | null,
  */
 p2p_preparation_safe?: boolean | null, };
 export type ProtocolId = string;
-export type ContractSupport = { versions: Array<ContractVersion>, 
+export type ContractSupport = { 
+/**
+ * Supported contract versions advertised for this Protocol Unit.
+ */
+versions: Array<ContractVersion>, 
 /**
  * The wire message types this contract travels as.
  *

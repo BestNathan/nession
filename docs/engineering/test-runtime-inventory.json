@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 23,
-    "entries": 2451,
-    "references": 1550,
+    "entries": 2452,
+    "references": 1552,
     "unresolved": 0
   },
   "crates": [
@@ -1322,7 +1322,7 @@
       "file": "crates/nession-claude-code/src/protocol/messages/v1.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 377
+      "line": 387
     },
     {
       "file": "crates/nession-claude-code/src/protocol/mod.rs",
@@ -1418,31 +1418,31 @@
       "file": "crates/nession-claude-code/src/tools/nession_claude_enter.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 206
+      "line": 208
     },
     {
       "file": "crates/nession-claude-code/src/tools/nession_claude_get_conversation.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 602
+      "line": 604
     },
     {
       "file": "crates/nession-claude-code/src/tools/nession_claude_list_conversations.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 334
+      "line": 336
     },
     {
       "file": "crates/nession-claude-code/src/tools/nession_claude_status.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 147
+      "line": 149
     },
     {
       "file": "crates/nession-claude-code/src/tools/nession_claude_submit.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 164
+      "line": 166
     },
     {
       "file": "crates/nession-claude-code/src/transcript.rs",
@@ -2030,7 +2030,7 @@
       "file": "crates/nession-coding-agent/src/model.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 506
+      "line": 597
     },
     {
       "file": "crates/nession-coding-agent/src/pty.rs",
@@ -2774,13 +2774,13 @@
       "file": "crates/nession-mcp/src/canonical.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 610
+      "line": 709
     },
     {
       "file": "crates/nession-mcp/src/catalog.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 657
+      "line": 679
     },
     {
       "file": "crates/nession-mcp/src/distributed.rs",
@@ -2792,7 +2792,7 @@
       "file": "crates/nession-mcp/src/error.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 161
+      "line": 172
     },
     {
       "file": "crates/nession-mcp/src/lifecycle.rs",
@@ -2822,7 +2822,7 @@
       "file": "crates/nession-mcp/src/provider.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 421
+      "line": 427
     },
     {
       "file": "crates/nession-mcp/src/registry.rs",
@@ -2831,10 +2831,16 @@
       "line": 260
     },
     {
+      "file": "crates/nession-mcp/src/schema_normalize.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 724
+    },
+    {
       "file": "crates/nession-mcp/src/service.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1185
+      "line": 1183
     },
     {
       "file": "crates/nession-mcp/src/skill_assets.rs",
@@ -2858,13 +2864,13 @@
       "file": "crates/nession-mcp/src/tool.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 311
+      "line": 326
     },
     {
       "file": "crates/nession-mcp/src/tools/env_target.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 82
+      "line": 85
     },
     {
       "file": "crates/nession-mcp/src/tools/mod.rs",
@@ -2912,13 +2918,13 @@
       "file": "crates/nession-mcp/src/tools/nession_server_env_delete.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 68
+      "line": 72
     },
     {
       "file": "crates/nession-mcp/src/tools/nession_server_env_get.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 63
+      "line": 66
     },
     {
       "file": "crates/nession-mcp/src/tools/nession_server_env_list.rs",
@@ -2930,7 +2936,7 @@
       "file": "crates/nession-mcp/src/tools/nession_server_env_write.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 71
+      "line": 77
     },
     {
       "file": "crates/nession-mcp/src/tools/nession_server_image_pull_policy_get.rs",
@@ -2948,7 +2954,7 @@
       "file": "crates/nession-mcp/src/tools/nession_server_project_get.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 108
+      "line": 83
     },
     {
       "file": "crates/nession-mcp/src/tools/nession_server_project_list.rs",
@@ -2960,7 +2966,7 @@
       "file": "crates/nession-mcp/src/tools/nession_server_project_session_create.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 182
+      "line": 169
     },
     {
       "file": "crates/nession-mcp/src/tools/nession_server_project_session_list.rs",
@@ -2972,25 +2978,25 @@
       "file": "crates/nession-mcp/src/tools/nession_server_session_env_binding_get.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 62
+      "line": 63
     },
     {
       "file": "crates/nession-mcp/src/tools/nession_server_session_env_binding_reapply.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 65
+      "line": 67
     },
     {
       "file": "crates/nession-mcp/src/tools/nession_server_session_env_binding_set.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 83
+      "line": 89
     },
     {
       "file": "crates/nession-mcp/src/tools/nession_session_create.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 425
+      "line": 453
     },
     {
       "file": "crates/nession-mcp/tests/integration/main.rs",
@@ -3182,7 +3188,7 @@
       "file": "crates/nession-protocol/src/kernel/manifest.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 277
+      "line": 278
     },
     {
       "file": "crates/nession-protocol/src/kernel/resolver.rs",
@@ -18721,6 +18727,24 @@
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {
+      "file": "crates/nession-mcp/tests/integration/protocol.rs",
+      "line": 2835,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let server_task = tokio::spawn(async move {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-mcp/tests/integration/protocol.rs",
+      "line": 2838,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "tokio::spawn(async move {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
       "file": "crates/nession-mcp/tests/integration/skills.rs",
       "line": 161,
       "kind": "process-spawn",
@@ -26354,7 +26378,7 @@
     },
     {
       "file": "scripts/mcp-compat-gate-selftest.mjs",
-      "line": 74,
+      "line": 179,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
@@ -26363,7 +26387,7 @@
     },
     {
       "file": "scripts/mcp-compat-gate-selftest.mjs",
-      "line": 125,
+      "line": 254,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",

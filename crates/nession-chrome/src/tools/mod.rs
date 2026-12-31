@@ -41,7 +41,7 @@ macro_rules! chrome_tool {
             }
 
             fn input_schema(&self) -> serde_json::Map<String, serde_json::Value> {
-                super::mcp_input_schema::<$request>()
+                super::mcp_input_schema::<$request>($name)
             }
 
             fn output_schema(&self) -> serde_json::Map<String, serde_json::Value> {
@@ -188,15 +188,17 @@ pub fn published_descriptors() -> Vec<McpToolDescriptor> {
     ]
 }
 
-pub(super) fn mcp_input_schema<Arguments: schemars::JsonSchema>() -> serde_json::Map<String, Value>
-{
+pub(super) fn mcp_input_schema<Arguments: schemars::JsonSchema>(
+    name: &str,
+) -> serde_json::Map<String, Value> {
     let mut schema = nession_mcp::tool::schema_for::<Arguments>();
     if let Some(Value::Object(props)) = schema.get_mut("properties") {
         props.insert(
             "agent_id".into(),
             serde_json::json!({
                 "type": "string",
-                "description": "Target Agent identifier that owns this Chrome instance."
+                "minLength": 1,
+                "description": "Target Agent identifier (from `nession_server_list_agents`) that owns this Chrome instance."
             }),
         );
     }
@@ -208,7 +210,10 @@ pub(super) fn mcp_input_schema<Arguments: schemars::JsonSchema>() -> serde_json:
             list.push(Value::String("agent_id".into()));
         }
     }
-    schema
+    nession_mcp::contract_metadata::apply_input_contract_enrichment(
+        name,
+        nession_mcp::schema_normalize::normalize_input_schema(schema),
+    )
 }
 
 pub(super) fn require_agent_id(
@@ -230,7 +235,7 @@ fn descriptor<Arguments: schemars::JsonSchema, Output: schemars::JsonSchema>(
         name: name.into(),
         description: description.into(),
         provider: OWNER.into(),
-        input_schema: Value::Object(mcp_input_schema::<Arguments>()),
+        input_schema: Value::Object(mcp_input_schema::<Arguments>(name)),
         output_schema: Value::Object(nession_mcp::tool::schema_for::<Output>()),
         routing: McpToolRouting::Agent,
         deprecation: None,
@@ -238,18 +243,31 @@ fn descriptor<Arguments: schemars::JsonSchema, Output: schemars::JsonSchema>(
 }
 
 pub(super) fn map_fault(fault: Fault) -> ToolError {
-    let kind = match fault.code {
-        ChromeOutcomeCode::InvalidRequest => ToolErrorKind::InvalidArgument,
-        ChromeOutcomeCode::NotFound => ToolErrorKind::NotFound,
-        ChromeOutcomeCode::Offline | ChromeOutcomeCode::Unavailable => ToolErrorKind::Unavailable,
-        ChromeOutcomeCode::Conflict | ChromeOutcomeCode::Stale => ToolErrorKind::Conflict,
-        ChromeOutcomeCode::Unsupported => ToolErrorKind::Unsupported,
-        ChromeOutcomeCode::PermissionDenied
-        | ChromeOutcomeCode::QuotaExceeded
-        | ChromeOutcomeCode::ConfirmationRequired
-        | ChromeOutcomeCode::Ok => ToolErrorKind::Backend,
+    let (kind, reason) = match fault.code {
+        ChromeOutcomeCode::InvalidRequest => {
+            (ToolErrorKind::InvalidArgument, "chrome_invalid_request")
+        }
+        ChromeOutcomeCode::NotFound => (ToolErrorKind::NotFound, "chrome_not_found"),
+        ChromeOutcomeCode::Offline => (ToolErrorKind::Unavailable, "chrome_offline"),
+        ChromeOutcomeCode::Unavailable => (ToolErrorKind::Unavailable, "chrome_unavailable"),
+        ChromeOutcomeCode::Conflict => (ToolErrorKind::Conflict, "chrome_conflict"),
+        ChromeOutcomeCode::Stale => (ToolErrorKind::Conflict, "chrome_stale"),
+        ChromeOutcomeCode::Unsupported => (ToolErrorKind::Unsupported, "chrome_unsupported"),
+        ChromeOutcomeCode::PermissionDenied => (ToolErrorKind::Backend, "chrome_permission_denied"),
+        ChromeOutcomeCode::QuotaExceeded => (ToolErrorKind::Backend, "chrome_quota_exceeded"),
+        ChromeOutcomeCode::ConfirmationRequired => {
+            (ToolErrorKind::Backend, "chrome_confirmation_required")
+        }
+        ChromeOutcomeCode::Ok => (ToolErrorKind::Backend, "chrome_backend_error"),
     };
-    ToolError::with_reason(kind, fault.message, fault.message)
+    let message = match fault.code {
+        ChromeOutcomeCode::Conflict | ChromeOutcomeCode::Stale => format!(
+            "{} Refresh state with `nession_chrome_status`, `nession_chrome_tabs`, or `nession_chrome_snapshot` (or re-acquire the tab lease) before retrying.",
+            fault.message
+        ),
+        _ => fault.message.to_string(),
+    };
+    ToolError::with_reason(kind, reason, message)
 }
 
 #[allow(dead_code)]

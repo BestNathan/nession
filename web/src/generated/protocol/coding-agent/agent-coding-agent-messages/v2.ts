@@ -21,22 +21,166 @@ export const VERSION = 2;
 
 // ── Shapes ──
 
-export type ConversationRef = { scope: HistoryScope, provider_conversation_id: string, };
-export type HistoryScope = { agent_id: string, provider_id: string, storage_scope_id: string, };
-export type MessagePage = { conversation: ConversationSummary, items: Array<MessageRecord>, next_cursor: string | null, completeness: Completeness, };
-export type ConversationSummary = { conversation_ref: ConversationRef, title: string | null, cwd: string | null, created_at: string | null, last_activity_at: string | null, last_message_preview: string | null, activity: Activity, };
+export type ConversationRef = { 
+/**
+ * Authorized provider history storage scope owning the conversation.
+ */
+scope: HistoryScope, 
+/**
+ * Native provider-issued conversation identifier.
+ */
+provider_conversation_id: string, };
+export type HistoryScope = { 
+/**
+ * Owning Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id: string, 
+/**
+ * Registered Coding Agent provider ID (from `nession_coding_agent_list_providers`).
+ */
+provider_id: string, 
+/**
+ * Authorized opaque storage scope ID returned by list/status.
+ */
+storage_scope_id: string, };
+export type MessagePage = { 
+/**
+ * Summary metadata of the read conversation.
+ */
+conversation: ConversationSummary, 
+/**
+ * Ordered messages on this page.
+ */
+items: Array<MessageRecord>, 
+/**
+ * Opaque continuation cursor when more messages exist.
+ */
+next_cursor: string | null, 
+/**
+ * Completeness status of the returned message projection.
+ */
+completeness: Completeness, };
+export type ConversationSummary = { 
+/**
+ * Durable address of this conversation.
+ */
+conversation_ref: ConversationRef, 
+/**
+ * Optional conversation title.
+ */
+title: string | null, 
+/**
+ * Working directory recorded for the conversation, when known.
+ */
+cwd: string | null, 
+/**
+ * UTC creation timestamp, when known.
+ */
+created_at: string | null, 
+/**
+ * UTC timestamp of the latest recorded activity, when known.
+ */
+last_activity_at: string | null, 
+/**
+ * Bounded preview of the latest message, when available.
+ */
+last_message_preview: string | null, 
+/**
+ * Whether the conversation is currently active or inactive.
+ */
+activity: Activity, };
 export type Activity = "active" | "inactive" | "unknown";
 export type Completeness = "complete" | "partial" | "unknown" | "pending";
-export type MessageRecord = { message_id: string, kind: MessageKind, created_at: string | null, blocks: Array<MessageBlock>, native_turn_ref: string | null, native_item_ref: string | null, };
+export type MessageRecord = { 
+/**
+ * Stable message identifier within the conversation.
+ */
+message_id: string, 
+/**
+ * Semantic message role/kind.
+ */
+kind: MessageKind, 
+/**
+ * UTC timestamp when the message was recorded, when known.
+ */
+created_at: string | null, 
+/**
+ * Ordered content blocks composing this message.
+ */
+blocks: Array<MessageBlock>, 
+/**
+ * Optional provider-native turn identifier.
+ */
+native_turn_ref: string | null, 
+/**
+ * Optional provider-native item identifier.
+ */
+native_item_ref: string | null, };
 export type MessageKind = "user" | "assistant" | "system" | "tool" | "unknown";
-export type MessageBlock = { "kind": "text", text: string, } | { "kind": "tool_call", name: string, native_reference: string | null, } | { "kind": "tool_result", text: string | null, native_reference: string | null, } | { "kind": "unknown", native_kind: string, };
-export type MessagesRequestV2 = { contract_version: number, agent_id: string, conversation_ref: ConversationRef, cursor?: string | null, limit?: number | null, };
+export type MessageBlock = { "kind": "text", 
+/**
+ * Text body.
+ */
+text: string, } | { "kind": "tool_call", 
+/**
+ * Invoked tool name.
+ */
+name: string, 
+/**
+ * Optional provider-native call identifier.
+ */
+native_reference: string | null, } | { "kind": "tool_result", 
+/**
+ * Rendered result text, when available.
+ */
+text: string | null, 
+/**
+ * Optional provider-native result identifier.
+ */
+native_reference: string | null, } | { "kind": "unknown", 
+/**
+ * Original provider block kind label.
+ */
+native_kind: string, };
+export type MessagesRequestV2 = { contract_version: number, 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id: string, 
+/**
+ * Exact durable conversation reference obtained from `nession_coding_agent_list_conversations` or `nession_coding_agent_status`.
+ */
+conversation_ref: ConversationRef, 
+/**
+ * Optional opaque pagination cursor from a previous `next_cursor`.
+ */
+cursor?: string | null, 
+/**
+ * Optional maximum messages per page (1..=200).
+ */
+limit?: number | null, };
 export type MessagesResponseV2 = { contract_version: number, result: MessagePage, };
 
 // ── Operations ──
 
 /** The payload a caller sends. */
-export type MessagesRequest = { contract_version: number, agent_id: string, conversation_ref: ConversationRef, cursor?: string | null, limit?: number | null, };
+export type MessagesRequest = { contract_version: number, 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id: string, 
+/**
+ * Exact durable conversation reference obtained from `nession_coding_agent_list_conversations` or `nession_coding_agent_status`.
+ */
+conversation_ref: ConversationRef, 
+/**
+ * Optional opaque pagination cursor from a previous `next_cursor`.
+ */
+cursor?: string | null, 
+/**
+ * Optional maximum messages per page (1..=200).
+ */
+limit?: number | null, };
 
 /** The payload the provider answers with. */
 export type MessagesResponse = { contract_version: number, result: MessagePage, };

@@ -39,7 +39,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use nession_protocol::contracts::mcp::v1::{McpAgentCapability, McpToolDescriptor, McpToolRouting};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 /// The owner inventory contract version this build reads.
@@ -56,7 +56,9 @@ pub const OWNER_CONTRACTS_JSON: &str = include_str!("../catalog/mcp-owner-contra
 ///
 /// `default` is deliberately **not** here: it changes absent-argument behavior
 /// and therefore stays semantic.
-const ANNOTATION_KEYS: &[&str] = &["description", "title", "$schema", "$comment", "examples"];
+#[cfg(test)]
+#[allow(dead_code)]
+const ANNOTATION_KEYS: &[&str] = crate::schema_normalize::ANNOTATION_KEYS;
 
 /// The on-disk inventory document.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -248,11 +250,19 @@ impl CanonicalOwnerCatalog {
 }
 
 /// Whether a target contribution is semantically the canonical contract.
+///
+/// Output schemas must match strictly after structural normalization. Input
+/// schemas must match strictly for every structural/semantic keyword and allow
+/// additive string tightening (`minLength: 1`, `pattern`, `format`) declared on
+/// the canonical server-side schema (`#4825`, `#5819`).
 pub fn is_compatible(public: &McpToolDescriptor, target: &McpToolDescriptor) -> bool {
     public.name == target.name
         && public.provider == target.provider
         && public.routing == target.routing
-        && normalize_schema(&public.input_schema) == normalize_schema(&target.input_schema)
+        && crate::schema_normalize::input_schemas_compatible(
+            &normalize_schema(&public.input_schema),
+            &normalize_schema(&target.input_schema),
+        )
         && normalize_schema(&public.output_schema) == normalize_schema(&target.output_schema)
 }
 
@@ -283,22 +293,9 @@ pub fn capability_revision(capabilities: &[McpAgentCapability]) -> String {
     format!("sha256:{digest:x}")
 }
 
-/// Strip annotation-only keywords and sort every object key.
+/// Structurally normalize, strip annotation-only keywords, and sort object keys.
 pub(crate) fn normalize_schema(schema: &Value) -> Value {
-    match schema {
-        Value::Object(map) => {
-            let mut normalized = Map::new();
-            for (key, value) in map {
-                if ANNOTATION_KEYS.contains(&key.as_str()) {
-                    continue;
-                }
-                normalized.insert(key.clone(), normalize_schema(value));
-            }
-            Value::Object(normalized)
-        }
-        Value::Array(items) => Value::Array(items.iter().map(normalize_schema).collect()),
-        other => other.clone(),
-    }
+    crate::schema_normalize::normalize_for_compatibility(schema)
 }
 
 /// One deterministic JSON spelling (object keys sorted recursively).
@@ -373,16 +370,25 @@ pub(crate) fn missing_routing_envelope(
 /// or resource-list Tool declares it optionally, and the routing host injects
 /// one candidate Agent per call.
 pub(crate) fn declares_agent_id(schema: &Value, required: bool) -> bool {
+    let is_string_branch = |node: &Value| {
+        node.as_object()
+            .and_then(|property| property.get("type"))
+            .is_some_and(|ty| match ty {
+                Value::String(name) => name == "string",
+                Value::Array(names) => names.iter().any(|name| name.as_str() == Some("string")),
+                _ => false,
+            })
+    };
     let typed = schema
         .get("properties")
         .and_then(Value::as_object)
         .and_then(|properties| properties.get("agent_id"))
-        .and_then(Value::as_object)
-        .and_then(|property| property.get("type"))
-        .is_some_and(|ty| match ty {
-            Value::String(name) => name == "string",
-            Value::Array(names) => names.iter().any(|name| name.as_str() == Some("string")),
-            _ => false,
+        .is_some_and(|property| {
+            is_string_branch(property)
+                || property
+                    .get("anyOf")
+                    .and_then(Value::as_array)
+                    .is_some_and(|branches| branches.iter().any(is_string_branch))
         });
     if !typed {
         return false;
@@ -570,6 +576,18 @@ fn validate_at(root: &Value, schema: &Value, instance: &Value, depth: usize) -> 
                 return Err(format!("the string is longer than {max} characters"));
             }
         }
+        if let Some(pattern) = schema.get("pattern").and_then(Value::as_str) {
+            let compiled = regex::Regex::new(pattern)
+                .map_err(|error| format!("invalid schema pattern `{pattern}`: {error}"))?;
+            if !compiled.is_match(text) {
+                return Err(format!("the string does not match pattern `{pattern}`"));
+            }
+        }
+        if schema.get("format").and_then(Value::as_str) == Some("uuid")
+            && uuid::Uuid::parse_str(text).is_err()
+        {
+            return Err("the string is not a valid UUID".to_string());
+        }
     }
     if let Some(number) = instance.as_f64() {
         if let Some(min) = schema.get("minimum").and_then(Value::as_f64) {
@@ -605,6 +623,87 @@ fn instance_has_type(instance: &Value, name: &str) -> bool {
         "null" => instance.is_null(),
         _ => false,
     }
+}
+
+/// Build the single-source canonical catalog document covering all 64
+/// advertised baseline and extension MCP tools plus retired tombstones (`#5819`).
+pub fn build_canonical_catalog_document() -> Result<Value, String> {
+    let baseline = crate::tools::baseline_handlers();
+    let canonical = CanonicalOwnerCatalog::builtin().map_err(|e| e.to_string())?;
+    let ledger = crate::lifecycle::ToolLifecycleLedger::builtin();
+
+    let mut providers_by_owner: BTreeMap<String, Vec<McpToolDescriptor>> = BTreeMap::new();
+    for entry in canonical.tools() {
+        providers_by_owner
+            .entry(entry.descriptor.provider.clone())
+            .or_default()
+            .push(entry.descriptor.clone());
+    }
+    let mut routed_tools: Vec<std::sync::Arc<dyn crate::tool::ToolHandler>> = baseline;
+    for descriptors in providers_by_owner.into_values() {
+        for descriptor in descriptors {
+            routed_tools.push(crate::provider::McpToolContribution::routed(descriptor).handler);
+        }
+    }
+    let registry = crate::registry::ToolRegistry::build(routed_tools).map_err(|e| e.to_string())?;
+    let fingerprint = crate::catalog::catalog_fingerprint(&registry);
+
+    let mut tool_rows = Vec::with_capacity(registry.len());
+    for tool in registry.list() {
+        let name = tool.name.to_string();
+        let owner = canonical
+            .tool(&name)
+            .map_or_else(|| "baseline".to_string(), |c| c.descriptor.provider.clone());
+        let routing = canonical
+            .tool(&name)
+            .map_or(McpToolRouting::Agent, |c| c.descriptor.routing);
+        let lifecycle = ledger
+            .entry(&name)
+            .cloned()
+            .ok_or_else(|| format!("tool `{name}` is missing from mcp-tool-lifecycle.v1.json"))?;
+        let meta = crate::contract_metadata::metadata_for_tool(&name).ok_or_else(|| {
+            format!("tool `{name}` is missing from contract_metadata::metadata_for_tool")
+        })?;
+        let input_schema = Value::Object((*tool.input_schema).clone());
+        let output_schema = tool
+            .output_schema
+            .as_ref()
+            .map(|s| Value::Object((**s).clone()))
+            .unwrap_or(Value::Null);
+        let annotations = tool
+            .annotations
+            .as_ref()
+            .and_then(|a| serde_json::to_value(a).ok())
+            .unwrap_or(Value::Null);
+        tool_rows.push(serde_json::json!({
+            "name": name,
+            "owner": owner,
+            "routing": routing,
+            "lifecycle": lifecycle,
+            "description": tool.description.unwrap_or_default(),
+            "annotations": annotations,
+            "prerequisites": meta.prerequisites,
+            "examples": meta.examples,
+            "inputSchema": input_schema,
+            "outputSchema": output_schema,
+        }));
+    }
+
+    let retired_tools: Vec<_> = ledger
+        .entries()
+        .filter(|entry| entry.status == crate::lifecycle::ToolLifecycleStatus::Retired)
+        .cloned()
+        .collect();
+
+    Ok(serde_json::json!({
+        "schema_version": 1,
+        "workspace_version": env!("CARGO_PKG_VERSION"),
+        "protocol_versions": crate::protocol::SUPPORTED_PROTOCOL_VERSIONS,
+        "catalog_fingerprint": fingerprint,
+        "tool_count": tool_rows.len(),
+        "tools": tool_rows,
+        "retired_tools": retired_tools,
+    }))
 }
 
 #[cfg(test)]
@@ -775,5 +874,65 @@ mod tests {
             catalog.tools().next().is_some(),
             "the checked-in inventory must register at least the shipped capability owners"
         );
+    }
+
+    #[test]
+    fn the_checked_in_canonical_catalog_matches_live_export_and_passes_connector_checks() {
+        let checked_in: Value =
+            serde_json::from_str(include_str!("../catalog/mcp-canonical-catalog.v1.json"))
+                .expect("parse checked-in mcp-canonical-catalog.v1.json");
+        let rendered = build_canonical_catalog_document().expect("build canonical catalog");
+        assert_eq!(
+            checked_in, rendered,
+            "mcp-canonical-catalog.v1.json drifted from live SSOT exporter"
+        );
+
+        let tools = rendered["tools"].as_array().expect("tools array");
+        assert_eq!(
+            tools.len(),
+            64,
+            "expected 64 live tools (25 baseline + 39 extension)"
+        );
+        let retired = rendered["retired_tools"]
+            .as_array()
+            .expect("retired_tools array");
+        assert_eq!(retired.len(), 11, "expected 11 retired tombstones");
+
+        for tool in tools {
+            let name = tool["name"].as_str().expect("tool name");
+            let input_schema = &tool["inputSchema"];
+            let output_schema = &tool["outputSchema"];
+
+            let input_issues =
+                crate::schema_normalize::validate_connector_input_schema(name, input_schema);
+            assert!(
+                input_issues.is_empty(),
+                "{name} inputSchema failed connector validation: {input_issues:?}"
+            );
+            let input_doc_issues =
+                crate::schema_normalize::validate_documented_schema(name, "input", input_schema);
+            assert!(
+                input_doc_issues.is_empty(),
+                "{name} inputSchema has undocumented fields: {input_doc_issues:?}"
+            );
+            let output_doc_issues =
+                crate::schema_normalize::validate_documented_schema(name, "output", output_schema);
+            assert!(
+                output_doc_issues.is_empty(),
+                "{name} outputSchema has undocumented fields: {output_doc_issues:?}"
+            );
+
+            let examples = tool["examples"].as_array().expect("examples array");
+            assert!(
+                !examples.is_empty(),
+                "{name} must have at least one example"
+            );
+            for ex in examples {
+                let label = ex["label"].as_str().unwrap_or("?");
+                validate_instance(input_schema, &ex["arguments"]).unwrap_or_else(|error| {
+                    panic!("{name} example `{label}` failed schema validation: {error}")
+                });
+            }
+        }
     }
 }

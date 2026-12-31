@@ -141,8 +141,11 @@ pub enum PayloadKindV1 {
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
 #[derive(schemars::JsonSchema)]
 pub struct PayloadV1 {
+    /// Bounded UTF-8 text preview of the tool input or output payload.
     pub text: String,
+    /// Payload format classification (`json` or `text`).
     pub kind: PayloadKindV1,
+    /// Whether `text` was truncated to fit the response bound.
     pub truncated: bool,
 }
 
@@ -183,7 +186,10 @@ pub struct ToolActivityV1 {
 pub enum MessageContentV1 {
     /// Prose. Carried verbatim: whether it is Markdown is the client's reading,
     /// and a provider that decided would be unable to change its mind.
-    Text { text: String },
+    Text {
+        /// Verbatim text content of the message block.
+        text: String,
+    },
     /// A block type this version does not model.
     ///
     /// Kept as a position rather than dropped, so a message that carried one
@@ -215,7 +221,9 @@ pub enum MessageItemV1 {
     },
     /// A tool call, paired with its result when the transcript has one.
     Tool {
+        /// Stable within the conversation, derived from the transcript record.
         id: String,
+        /// The record's own timestamp, RFC 3339, when it carried one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         timestamp: Option<String>,
         tool: ToolActivityV1,
@@ -225,7 +233,9 @@ pub enum MessageItemV1 {
     /// Carried rather than dropped so a client can say "some events were not
     /// shown" instead of silently presenting a conversation with holes in it.
     Unknown {
+        /// Stable within the conversation, derived from the transcript record.
         id: String,
+        /// The record's own timestamp, RFC 3339, when it carried one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         timestamp: Option<String>,
     },

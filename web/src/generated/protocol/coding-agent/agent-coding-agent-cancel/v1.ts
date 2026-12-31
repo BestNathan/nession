@@ -22,15 +22,99 @@ export const VERSION = 1;
 // ── Shapes ──
 
 export type CancelOutcome = "requested" | "confirmed" | "indeterminate";
-export type ConversationRef = { scope: HistoryScope, provider_conversation_id: string, };
-export type HistoryScope = { agent_id: string, provider_id: string, storage_scope_id: string, };
-export type CancelRequestV1 = { contract_version: number, agent_id: string, session: string, expected_session_instance_id: string, provider_id: string, runtime_instance_id: string, expected_conversation_ref?: ConversationRef | null, operation_request_id: string, expected_native_turn_ref?: string | null, };
+export type ConversationRef = { 
+/**
+ * Authorized provider history storage scope owning the conversation.
+ */
+scope: HistoryScope, 
+/**
+ * Native provider-issued conversation identifier.
+ */
+provider_conversation_id: string, };
+export type HistoryScope = { 
+/**
+ * Owning Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id: string, 
+/**
+ * Registered Coding Agent provider ID (from `nession_coding_agent_list_providers`).
+ */
+provider_id: string, 
+/**
+ * Authorized opaque storage scope ID returned by list/status.
+ */
+storage_scope_id: string, };
+export type CancelRequestV1 = { contract_version: number, 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id: string, 
+/**
+ * Target Session (`<session_name>` or matching `<agent_id>:<session_name>` from `nession_agent_list_sessions`).
+ */
+session: string, 
+/**
+ * Observed durable Session incarnation ID (`instance_id` from `nession_agent_list_sessions`).
+ */
+expected_session_instance_id: string, 
+/**
+ * Registered provider ID (from `nession_coding_agent_list_providers`).
+ */
+provider_id: string, 
+/**
+ * Observed live runtime instance ID (from `nession_coding_agent_status`).
+ */
+runtime_instance_id: string, 
+/**
+ * Expected bound conversation reference (from `nession_coding_agent_status`). Required on bound runtimes.
+ */
+expected_conversation_ref?: ConversationRef | null, 
+/**
+ * Caller-supplied idempotency key for this cancellation request.
+ */
+operation_request_id: string, 
+/**
+ * Optional provider-native active turn reference (from `nession_coding_agent_status`). Canonical alias accepted as `expected_turn_ref` on MCP.
+ */
+expected_native_turn_ref?: string | null, };
 export type CancelResponseV1 = { contract_version: number, result: CancelOutcome, };
 
 // ── Operations ──
 
 /** The payload a caller sends. */
-export type CancelRequest = { contract_version: number, agent_id: string, session: string, expected_session_instance_id: string, provider_id: string, runtime_instance_id: string, expected_conversation_ref?: ConversationRef | null, operation_request_id: string, expected_native_turn_ref?: string | null, };
+export type CancelRequest = { contract_version: number, 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id: string, 
+/**
+ * Target Session (`<session_name>` or matching `<agent_id>:<session_name>` from `nession_agent_list_sessions`).
+ */
+session: string, 
+/**
+ * Observed durable Session incarnation ID (`instance_id` from `nession_agent_list_sessions`).
+ */
+expected_session_instance_id: string, 
+/**
+ * Registered provider ID (from `nession_coding_agent_list_providers`).
+ */
+provider_id: string, 
+/**
+ * Observed live runtime instance ID (from `nession_coding_agent_status`).
+ */
+runtime_instance_id: string, 
+/**
+ * Expected bound conversation reference (from `nession_coding_agent_status`). Required on bound runtimes.
+ */
+expected_conversation_ref?: ConversationRef | null, 
+/**
+ * Caller-supplied idempotency key for this cancellation request.
+ */
+operation_request_id: string, 
+/**
+ * Optional provider-native active turn reference (from `nession_coding_agent_status`). Canonical alias accepted as `expected_turn_ref` on MCP.
+ */
+expected_native_turn_ref?: string | null, };
 
 /** The payload the provider answers with. */
 export type CancelResponse = { contract_version: number, result: CancelOutcome, };

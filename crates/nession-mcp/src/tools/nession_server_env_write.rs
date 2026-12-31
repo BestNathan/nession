@@ -15,14 +15,20 @@ pub struct NessionServerEnvWrite;
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Arguments {
+    /// ENV filename including `.env` suffix (from `nession_server_env_list` or new name).
     name: String,
+    /// Storage source: `server` (default) or `agent`. When `agent`, `agent_id` is required.
     #[serde(default)]
     source: Source,
+    /// Owning Agent identifier (from `nession_server_list_agents`). Required when `source="agent"`; forbidden when `source="server"`.
     #[serde(default)]
     agent_id: Option<String>,
+    /// Raw `KEY=VALUE` file content. May contain secrets; never echo back in logs or replies.
     content: String,
+    /// Allow overwriting an existing file (default `false`, create-only protection).
     #[serde(default)]
     overwrite: bool,
+    /// Override in-use protection when running Sessions reference this file (default `false`). Requires operator approval.
     #[serde(default)]
     force: bool,
 }

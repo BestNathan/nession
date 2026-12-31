@@ -21,15 +21,87 @@ export const VERSION = 1;
 
 // ── Shapes ──
 
-export type ChromeDeleteRequestV1 = { agent_id?: string | null, chrome_id: string, expected_instance_id?: string | null, confirm_purge: boolean, };
-export type ChromeDeleteResponseV1 = { outcome: ChromeOutcomeCode, agent_id: string, chrome_id: string, purged_profile: boolean, error?: string | null, };
+export type ChromeDeleteRequestV1 = { 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id?: string | null, 
+/**
+ * Persistent Agent-scoped Chrome resource ID (from `nession_chrome_list`).
+ */
+chrome_id: string, 
+/**
+ * Active Chrome process/connection generation ID (from `nession_chrome_status` or `nession_chrome_list`).
+ */
+expected_instance_id?: string | null, 
+/**
+ * Must be true to confirm permanently deleting a stopped managed instance and its profile.
+ */
+confirm_purge: boolean, };
+export type ChromeDeleteResponseV1 = { 
+/**
+ * Typed operation outcome code.
+ */
+outcome: ChromeOutcomeCode, 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id: string, 
+/**
+ * Persistent Agent-scoped Chrome resource ID (from `nession_chrome_list`).
+ */
+chrome_id: string, 
+/**
+ * True when the instance's private `user-data-dir` profile was purged.
+ */
+purged_profile: boolean, 
+/**
+ * Redacted error description when `outcome` is not `ok`.
+ */
+error?: string | null, };
 export type ChromeOutcomeCode = "ok" | "unsupported" | "offline" | "conflict" | "stale" | "unavailable" | "not_found" | "invalid_request" | "quota_exceeded" | "confirmation_required" | "permission_denied";
 
 // ── Operations ──
 
 /** The payload a caller sends. */
-export type ChromeRequest = { agent_id?: string | null, chrome_id: string, expected_instance_id?: string | null, confirm_purge: boolean, };
+export type ChromeRequest = { 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id?: string | null, 
+/**
+ * Persistent Agent-scoped Chrome resource ID (from `nession_chrome_list`).
+ */
+chrome_id: string, 
+/**
+ * Active Chrome process/connection generation ID (from `nession_chrome_status` or `nession_chrome_list`).
+ */
+expected_instance_id?: string | null, 
+/**
+ * Must be true to confirm permanently deleting a stopped managed instance and its profile.
+ */
+confirm_purge: boolean, };
 
 /** The payload the provider answers with. */
-export type ChromeResponse = { outcome: ChromeOutcomeCode, agent_id: string, chrome_id: string, purged_profile: boolean, error?: string | null, };
+export type ChromeResponse = { 
+/**
+ * Typed operation outcome code.
+ */
+outcome: ChromeOutcomeCode, 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id: string, 
+/**
+ * Persistent Agent-scoped Chrome resource ID (from `nession_chrome_list`).
+ */
+chrome_id: string, 
+/**
+ * True when the instance's private `user-data-dir` profile was purged.
+ */
+purged_profile: boolean, 
+/**
+ * Redacted error description when `outcome` is not `ok`.
+ */
+error?: string | null, };
 

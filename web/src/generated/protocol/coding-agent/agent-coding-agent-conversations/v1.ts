@@ -21,10 +21,70 @@ export const VERSION = 1;
 
 // ── Shapes ──
 
-export type HistoryPage = { items: Array<ConversationSummary>, next_cursor: string | null, completeness: Completeness, };
-export type ConversationSummary = { conversation_ref: ConversationRef, title: string | null, cwd: string | null, created_at: string | null, last_activity_at: string | null, last_message_preview: string | null, activity: Activity, };
-export type ConversationRef = { scope: HistoryScope, provider_conversation_id: string, };
-export type HistoryScope = { agent_id: string, provider_id: string, storage_scope_id: string, };
+export type HistoryPage = { 
+/**
+ * Conversation summaries on this page.
+ */
+items: Array<ConversationSummary>, 
+/**
+ * Opaque continuation cursor when more items exist.
+ */
+next_cursor: string | null, 
+/**
+ * Whether the listing covers the full authorized storage scope.
+ */
+completeness: Completeness, };
+export type ConversationSummary = { 
+/**
+ * Durable address of this conversation.
+ */
+conversation_ref: ConversationRef, 
+/**
+ * Optional conversation title.
+ */
+title: string | null, 
+/**
+ * Working directory recorded for the conversation, when known.
+ */
+cwd: string | null, 
+/**
+ * UTC creation timestamp, when known.
+ */
+created_at: string | null, 
+/**
+ * UTC timestamp of the latest recorded activity, when known.
+ */
+last_activity_at: string | null, 
+/**
+ * Bounded preview of the latest message, when available.
+ */
+last_message_preview: string | null, 
+/**
+ * Whether the conversation is currently active or inactive.
+ */
+activity: Activity, };
+export type ConversationRef = { 
+/**
+ * Authorized provider history storage scope owning the conversation.
+ */
+scope: HistoryScope, 
+/**
+ * Native provider-issued conversation identifier.
+ */
+provider_conversation_id: string, };
+export type HistoryScope = { 
+/**
+ * Owning Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id: string, 
+/**
+ * Registered Coding Agent provider ID (from `nession_coding_agent_list_providers`).
+ */
+provider_id: string, 
+/**
+ * Authorized opaque storage scope ID returned by list/status.
+ */
+storage_scope_id: string, };
 export type Activity = "active" | "inactive" | "unknown";
 export type Completeness = "complete" | "partial" | "unknown" | "pending";
 export type ConversationsRequestV1 = { contract_version: number, agent_id: string, provider_id: string, storage_scope_id: string, cwd?: string | null, cursor?: string | null, limit?: number | null, };

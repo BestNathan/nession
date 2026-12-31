@@ -5,11 +5,14 @@ use nession_protocol::contracts::env::v1::{EnvFileRef, EnvSource};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+/// Storage location of a Nession ENV file.
 #[derive(Debug, Clone, Copy, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Source {
+    /// Stored centrally on the Nession Server (`agent_id` must be omitted).
     #[default]
     Server,
+    /// Stored locally on an Agent node (`agent_id` is required).
     Agent,
 }
 

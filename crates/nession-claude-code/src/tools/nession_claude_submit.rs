@@ -94,7 +94,7 @@ impl ToolHandler for NessionClaudeSubmit {
     }
 
     fn input_schema(&self) -> Map<String, Value> {
-        schema_for::<ClaudeSubmitInput>()
+        nession_mcp::tool::input_schema_for::<ClaudeSubmitInput>(NAME)
     }
 
     fn output_schema(&self) -> Map<String, Value> {
@@ -154,7 +154,9 @@ pub fn descriptor(provider: &str) -> nession_protocol::contracts::mcp::v1::McpTo
         name: NAME.to_string(),
         provider: provider.to_string(),
         description: DESCRIPTION.to_string(),
-        input_schema: Value::Object(schema_for::<ClaudeSubmitInput>()),
+        input_schema: Value::Object(nession_mcp::tool::input_schema_for::<ClaudeSubmitInput>(
+            NAME,
+        )),
         output_schema: Value::Object(schema_for::<ClaudeSubmitOutput>()),
         routing: nession_protocol::contracts::mcp::v1::McpToolRouting::Agent,
         deprecation: None,

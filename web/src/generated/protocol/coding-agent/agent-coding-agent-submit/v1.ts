@@ -21,17 +21,113 @@ export const VERSION = 1;
 
 // ── Shapes ──
 
-export type SubmitOutcome = { "outcome": "refused_before_send", reason: Refusal, } | { "outcome": "input_dispatched" } | { "outcome": "accepted", conversation_ref: ConversationRef, native_turn_ref: string | null, } | { "outcome": "indeterminate" };
+export type SubmitOutcome = { "outcome": "refused_before_send", 
+/**
+ * Typed refusal classification.
+ */
+reason: Refusal, } | { "outcome": "input_dispatched" } | { "outcome": "accepted", 
+/**
+ * Conversation that accepted the prompt.
+ */
+conversation_ref: ConversationRef, 
+/**
+ * Optional provider-assigned turn reference.
+ */
+native_turn_ref: string | null, } | { "outcome": "indeterminate" };
 export type Refusal = "invalid_argument" | "not_found" | "forbidden" | "unsupported" | "unavailable" | "conflict" | "stale_cursor" | "backend_error";
-export type ConversationRef = { scope: HistoryScope, provider_conversation_id: string, };
-export type HistoryScope = { agent_id: string, provider_id: string, storage_scope_id: string, };
-export type SubmitRequestV1 = { contract_version: number, agent_id: string, session: string, expected_session_instance_id: string, provider_id: string, runtime_instance_id: string, expected_conversation_ref?: ConversationRef | null, operation_request_id: string, prompt: string, };
+export type ConversationRef = { 
+/**
+ * Authorized provider history storage scope owning the conversation.
+ */
+scope: HistoryScope, 
+/**
+ * Native provider-issued conversation identifier.
+ */
+provider_conversation_id: string, };
+export type HistoryScope = { 
+/**
+ * Owning Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id: string, 
+/**
+ * Registered Coding Agent provider ID (from `nession_coding_agent_list_providers`).
+ */
+provider_id: string, 
+/**
+ * Authorized opaque storage scope ID returned by list/status.
+ */
+storage_scope_id: string, };
+export type SubmitRequestV1 = { contract_version: number, 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id: string, 
+/**
+ * Target Session (`<session_name>` or matching `<agent_id>:<session_name>` from `nession_agent_list_sessions`).
+ */
+session: string, 
+/**
+ * Observed durable Session incarnation ID (`instance_id` from `nession_agent_list_sessions`).
+ */
+expected_session_instance_id: string, 
+/**
+ * Registered provider ID (from `nession_coding_agent_list_providers`).
+ */
+provider_id: string, 
+/**
+ * Observed live runtime instance ID (from `nession_coding_agent_status` or `nession_coding_agent_enter`).
+ */
+runtime_instance_id: string, 
+/**
+ * Expected bound conversation reference (from `nession_coding_agent_status`). Required on bound runtimes to prevent cross-conversation sends.
+ */
+expected_conversation_ref?: ConversationRef | null, 
+/**
+ * Caller-supplied idempotency key; reuse verbatim when reconciling an uncertain outcome (never blindly resend).
+ */
+operation_request_id: string, 
+/**
+ * Prompt text to submit to the verified idle runtime.
+ */
+prompt: string, };
 export type SubmitResponseV1 = { contract_version: number, result: SubmitOutcome, };
 
 // ── Operations ──
 
 /** The payload a caller sends. */
-export type SubmitRequest = { contract_version: number, agent_id: string, session: string, expected_session_instance_id: string, provider_id: string, runtime_instance_id: string, expected_conversation_ref?: ConversationRef | null, operation_request_id: string, prompt: string, };
+export type SubmitRequest = { contract_version: number, 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id: string, 
+/**
+ * Target Session (`<session_name>` or matching `<agent_id>:<session_name>` from `nession_agent_list_sessions`).
+ */
+session: string, 
+/**
+ * Observed durable Session incarnation ID (`instance_id` from `nession_agent_list_sessions`).
+ */
+expected_session_instance_id: string, 
+/**
+ * Registered provider ID (from `nession_coding_agent_list_providers`).
+ */
+provider_id: string, 
+/**
+ * Observed live runtime instance ID (from `nession_coding_agent_status` or `nession_coding_agent_enter`).
+ */
+runtime_instance_id: string, 
+/**
+ * Expected bound conversation reference (from `nession_coding_agent_status`). Required on bound runtimes to prevent cross-conversation sends.
+ */
+expected_conversation_ref?: ConversationRef | null, 
+/**
+ * Caller-supplied idempotency key; reuse verbatim when reconciling an uncertain outcome (never blindly resend).
+ */
+operation_request_id: string, 
+/**
+ * Prompt text to submit to the verified idle runtime.
+ */
+prompt: string, };
 
 /** The payload the provider answers with. */
 export type SubmitResponse = { contract_version: number, result: SubmitOutcome, };
