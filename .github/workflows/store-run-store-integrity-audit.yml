@@ -1,4 +1,4 @@
-name: CI / Run Store Integrity Audit
+name: Store / Run Store Integrity Audit
 
 # Observe immutable orphan histories from trusted main code only.
 # Anchors are a separately governed secret, NEVER auto-learned from the refs.
@@ -9,7 +9,7 @@ on:
   push:
     branches: [main]
     paths:
-      - .github/workflows/ci-run-store-integrity-audit.yml
+      - .github/workflows/store-run-store-integrity-audit.yml
       - scripts/run-store-sigstore-audit.mjs
       - scripts/run-store-sigstore-checkpoint.mjs
       - scripts/run-store-integrity.mjs
@@ -26,7 +26,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-run-store-integrity-audit
+  group: store-run-store-integrity-audit
   cancel-in-progress: false
 
 jobs:

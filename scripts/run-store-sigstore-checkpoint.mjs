@@ -15,7 +15,10 @@ import {auditAnchoredRunStore} from './run-store-integrity.mjs';
 export const REPO='BestNathan/nession';
 export const REFS=Object.freeze(['acceptance-results','task-results','metrics','agent-store']);
 export const PREDICATE='https://github.com/BestNathan/nession/attestation/run-store-checkpoint/v1';
-export const SIGNER='BestNathan/nession/.github/workflows/ci-run-store-anchor.yml';
+export const SIGNER='BestNathan/nession/.github/workflows/store-run-store-anchor.yml';
+// Historical-only signer identity for pre-#5858 witnessed Rekor checkpoints
+// (e.g., FIRST_GOOD log index 3665505739 / Run 41613325000). Never wildcard.
+export const LEGACY_SIGNER='BestNathan/nession/.github/workflows/ci-run-store-anchor.yml';
 const SHA=/^[0-9a-f]{40}$/;
 const DIGEST=/^[0-9a-f]{64}$/;
 const URL='https://github.com/BestNathan/nession.git';
@@ -235,6 +238,9 @@ function selfTest(){
       ...evidence[0].verificationResult.statement,predicate:{...m,main_sha:'0'.repeat(40)},
     }}}],bytes));
   assert.equal(REFS.length,4);
+  assert.equal(SIGNER,'BestNathan/nession/.github/workflows/store-run-store-anchor.yml');
+  assert.equal(LEGACY_SIGNER,'BestNathan/nession/.github/workflows/ci-run-store-anchor.yml');
+  assert.notEqual(SIGNER,LEGACY_SIGNER);
   console.log('run-store Sigstore checkpoint: canonical roots, witnessed signature and hostile fixtures passed');
 }
 // Importing the canonical verifier for a trusted, separately scheduled

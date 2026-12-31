@@ -1,4 +1,4 @@
-name: CI / Knowledge Ledger Audit
+name: Store / Knowledge Ledger Audit
 
 # The knowledge orphan ref contains public curated project knowledge, not
 # executable source. Run only trusted main-controlled code with READ permissions.
@@ -7,7 +7,7 @@ on:
   push:
     branches: [main]
     paths:
-      - '.github/workflows/ci-knowledge-ledger-audit.yml'
+      - '.github/workflows/store-knowledge-ledger-audit.yml'
       - 'scripts/knowledge-ledger-contract.mjs'
 
 permissions:

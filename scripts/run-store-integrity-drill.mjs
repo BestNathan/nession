@@ -162,10 +162,12 @@ function selfTest(){
     SHA.test(c.baseline_sha)&&SHA.test(c.observed_sha)&&c.valid_append_preflight==='Accepted'));
   assert.equal(report.production_ref_mutated,false);
   assert.equal(report.external_alert_channel_verified,false);
-  const wf=fs.readFileSync('.github/workflows/store-governance-audit.yml','utf8');
+  const wf=fs.readFileSync('.github/workflows/store-run-store-integrity-audit.yml','utf8');
   assert.match(wf,/run-store-integrity-drill\.mjs collect/);
-  assert.match(wf,/permissions:\s*\n  contents: read\s*\n  actions: read/);
+  assert.match(wf,/permissions:\s*\n  contents: read\b/);
   assert.doesNotMatch(wf,/contents: write|RUN_STORE_WRITER_APP_PRIVATE_KEY/);
+  assert.doesNotMatch(fs.readFileSync('.github/workflows/store-governance-audit.yml','utf8'),
+    /run-store-integrity-drill\.mjs/);
   console.log('isolated Run Store audit: clean append/receipt/writer admitted; four Git mutations and three forged metadata/source/writer cases rejected; production ref untouched');
 }
 function collect(output){

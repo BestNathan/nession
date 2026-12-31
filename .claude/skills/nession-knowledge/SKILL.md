@@ -176,4 +176,4 @@ For browser/E2E scope, keep the owning Issue's `E2E Verification` (`New` and `Re
 
 ## Audit and stop conditions
 
-The trusted read-only `CI / Knowledge Ledger Audit` checks the live ref every six hours and on demand. It anchors the original orphan Git history and verifies topics, categories, global log, index consistency and Git diffs. This is detection, not server-side ref protection. Stop on missing ref, stale source, metadata conflict, invalid log, failed CAS/readback or unknown authority. Report **Pending** rather than reconstructing certainty.
+The trusted read-only `Store / Knowledge Ledger Audit` checks the live ref every six hours and on demand. It anchors the original orphan Git history and verifies topics, categories, global log, index consistency and Git diffs. This is detection, not server-side ref protection. Stop on missing ref, stale source, metadata conflict, invalid log, failed CAS/readback or unknown authority. Report **Pending** rather than reconstructing certainty.

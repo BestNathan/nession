@@ -9,15 +9,12 @@ on:
       - .github/workflows/store-governance-audit.yml
       - scripts/run-store-inventory.json
       - scripts/run-store-inventory.mjs
-      - scripts/run-store-integrity.mjs
       - scripts/run-store-policy.mjs
+      - scripts/run-store-policy-observability-receipt.mjs
       - scripts/run-store-governance-live.mjs
       - scripts/run-store-migration-baseline.json
       - scripts/run-store-agent-bootstrap-observation.json
       - scripts/audit-live-run-stores.mjs
-      - scripts/audit-live-run-stores-selftest.mjs
-      - scripts/run-store-integrity-drill.mjs
-      - scripts/run-store-cas-matrix.mjs
       - .github/workflows/*-ingest.yml
       - .github/workflows/metrics-repository.yml
       - .github/workflows/metrics-replay-request.yml
@@ -57,20 +54,9 @@ jobs:
       # owner, Store / Five-Mode Readback. It is read-only and unrelated to
       # Ruleset enforcement, so leaving it here meant this job's fail-closed
       # policy alert also discarded a genuinely passing observation.
-      # This matrix proves source/ingester/consumer bytes, NOT Ruleset policy.
-      - name: Execute isolated tamper detection drill against canonical Git audit
-        run: |
-          set -euo pipefail
-          node scripts/run-store-integrity-drill.mjs collect \
-            "${RUNNER_TEMP}/store-governance/isolated-tamper-drill.json"
-      - name: Verify concurrent CAS, idempotent replay and divergent collision in disposable bare Git
-        run: |
-          set -euo pipefail
-          node scripts/run-store-cas-matrix.mjs collect \
-            "${RUNNER_TEMP}/store-governance/isolated-cas-matrix.json"
-      # Matrix executes real concurrent publisher processes against temporary local
-      # bare Git, not live server-side Apps or branch authorization.
-      # The drill uses only disposable local Git; it cannot prove live denial.
+      # The disposable tamper drill and concurrent CAS matrix live in their
+      # canonical owners (Store / Run Store Integrity Audit and CI / Run Store
+      # Fixture Evidence); this workflow owns live Ruleset/inventory observation.
       # This remains an alert until independent administrator and write-denial
       # proof is available; the three legacy and fourth agent-store histories
       # are separately checked against explicitly unanchored Git baselines.

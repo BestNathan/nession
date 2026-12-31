@@ -75,9 +75,9 @@ export const CATALOG = [
   ['ci-toolchain-candidate', 'ci-toolchain-candidate.yml', 'CI / Toolchain Candidate', 'ci-toolchain-candidate.yml', 'CI / Toolchain Candidate', 'ci'],
   ['ci-base-candidate', 'ci-base-candidate.yml', 'CI / Base Candidate', 'ci-base-candidate.yml', 'CI / Base Candidate', 'ci'],
   ['ci-web-dist-reuse-proof', 'ci-web-dist-reuse-proof.yml', 'CI / Web Dist Reuse Proof', 'ci-web-dist-reuse-proof.yml', 'CI / Web Dist Reuse Proof', 'ci'],
-  ['ci-run-store-integrity-audit', 'ci-run-store-integrity-audit.yml', 'CI / Run Store Integrity Audit', 'ci-run-store-integrity-audit.yml', 'CI / Run Store Integrity Audit', 'ci'],
-  ['ci-run-store-anchor', 'ci-run-store-anchor.yml', 'CI / Run Store Signed Checkpoint', 'ci-run-store-anchor.yml', 'CI / Run Store Signed Checkpoint', 'ci'],
-  ['ci-knowledge-ledger-audit', 'ci-knowledge-ledger-audit.yml', 'CI / Knowledge Ledger Audit', 'ci-knowledge-ledger-audit.yml', 'CI / Knowledge Ledger Audit', 'ci'],
+  ['store-run-store-integrity-audit', 'ci-run-store-integrity-audit.yml', 'CI / Run Store Integrity Audit', 'store-run-store-integrity-audit.yml', 'Store / Run Store Integrity Audit', 'store'],
+  ['store-run-store-anchor', 'ci-run-store-anchor.yml', 'CI / Run Store Signed Checkpoint', 'store-run-store-anchor.yml', 'Store / Run Store Signed Checkpoint', 'store'],
+  ['store-knowledge-ledger-audit', 'ci-knowledge-ledger-audit.yml', 'CI / Knowledge Ledger Audit', 'store-knowledge-ledger-audit.yml', 'Store / Knowledge Ledger Audit', 'store'],
   ['ci-run-store-fixture-evidence', 'ci-run-store-fixture-evidence.yml', 'CI / Run Store Fixture Evidence', 'ci-run-store-fixture-evidence.yml', 'CI / Run Store Fixture Evidence', 'ci'],
   ['ci-pages', 'ci-pages.yml', 'CI / Pages', 'ci-pages.yml', 'CI / Pages', 'ci'],
   ['ci-chrome-linux-canary', 'ci-chrome-linux-canary.yml', 'CI / Chrome Linux Canary', 'ci-chrome-linux-canary.yml', 'CI / Chrome Linux Canary', 'ci'],
@@ -320,6 +320,52 @@ export function directlyInvokesModel(content) {
   return /@cursor\/sdk|@anthropic-ai\/claude-code|node\s+scripts\/(?:acceptance-agent|issue-audit-agent|issue-audit-cursor)\.mjs/.test(lines);
 }
 
+// #5858: CI owns deterministic code/contract checks and disposable fixtures;
+// Store owns live orphan Store refs, live Rulesets, live Knowledge ledger
+// audits, and Sigstore Store-root attestation.
+function uncommentedYaml(content) {
+  return content.split(/\r?\n/).filter((l) => !l.trimStart().startsWith('#')).join('\n');
+}
+
+export function hasLiveStoreOperation(content) {
+  const body = uncommentedYaml(content);
+  return (
+    /\brefs\/heads\/(?:acceptance-results|task-results|metrics|agent-store|knowledge)\b/.test(body) ||
+    /^\s*ref:\s*['"]?(?:acceptance-results|task-results|metrics|agent-store|knowledge)['"]?\s*$/m.test(body) ||
+    /\bnode\s+scripts\/(?:audit-live-run-stores|run-store-governance-live)\.mjs\b/.test(body) ||
+    /\bnode\s+scripts\/run-store-inventory\.mjs\s+live\b/.test(body) ||
+    /\bnode\s+scripts\/knowledge-ledger-contract\.mjs\s+check\b/.test(body) ||
+    /\/rulesets\b/.test(body) ||
+    /\bactions\/attest@/.test(body) ||
+    /\bnode\s+scripts\/run-store-sigstore-(?:checkpoint|audit)\.mjs\s+(?:collect|verify-restore)\b/.test(body) ||
+    /^\s*attestations:\s*write\b/m.test(body)
+  );
+}
+
+function extractOnTriggerBlock(content) {
+  const lines = content.split(/\r?\n/);
+  const start = lines.findIndex((l) => /^on:\s*$/.test(l));
+  if (start < 0) return '';
+  const out = [];
+  for (let i = start + 1; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (line.trim() === '' || line.trimStart().startsWith('#')) { out.push(line); continue; }
+    if (/^\S/.test(line)) break;
+    out.push(line);
+  }
+  return out.join('\n');
+}
+
+export function hasCiPrQualityOperation(content) {
+  const body = uncommentedYaml(content);
+  const onBlock = extractOnTriggerBlock(body);
+  return (
+    /^  pull_request(?:_target)?:/m.test(onBlock) ||
+    /\bscripts\/ci\/(?:quality-plan\.mjs|quality-lightweight\.sh)\b/.test(body) ||
+    /\.\/gates\/run\s+(?:--suite\s+quality\b|(?:rust|web)-)/.test(body)
+  );
+}
+
 // SC-16: Gate the *documented* live workflow entrypoints against the same
 // canonical catalog that owns path and Actions display names. No second
 // independent list of workflow names may evolve inside an individual Skill.
@@ -391,6 +437,12 @@ export function auditWorkflows(files, catalog = CATALOG, { complete = true, tele
     names.set(actual, presentPath);
     if (directlyInvokesModel(files.get(presentPath)) && domain !== 'agent') {
       errors.push(presentPath + ': direct LLM invocation must belong to Agent domain');
+    }
+    if (domain === 'ci' && hasLiveStoreOperation(files.get(presentPath))) {
+      errors.push(presentPath + ': live orphan-Store, Ruleset, Knowledge-ledger, or Sigstore Store-root operation must belong to Store domain');
+    }
+    if (domain === 'store' && hasCiPrQualityOperation(files.get(presentPath))) {
+      errors.push(presentPath + ': PR trigger or code-quality Gate runner must belong to CI domain');
     }
   }
   for (const file of files.keys()) {
@@ -599,6 +651,8 @@ function selfTest() {
   assert.match(auditCanonicalPrWorkflowTiming(stale).join('\\n'), /deprecated PR timing/);
   assert.match(auditCanonicalPrWorkflowTiming(new Map()).join('\\n'), /workflow missing/);
   const fanoutGood = new Map([
+    ['ci-web-dist-reuse-proof.yml',
+      "on:\n  workflow_run:\n    workflows: [\"CI / Quality Gate\"]\n    branches: [main]\n    types: [completed]\njobs:\n  verify:\n    if: >-\n      github.event.workflow_run.head_repository.full_name == github.repository\n"],
     ['store-receipt-readback.yml',
       "on:\n  workflow_run:\n    workflows: [\"X\"]\n    branches: [main]\n    types: [completed]\njobs:\n  readback:\n    if: >-\n      github.event.workflow_run.event == 'workflow_run' ||\n      github.event.workflow_run.event == 'schedule'\n      github.event.workflow_run.head_repository.full_name == github.repository\n      source-${source_id}.json\n"],
     ['metrics-agent-telemetry.yml',
@@ -620,6 +674,55 @@ function selfTest() {
   const fanoutBadMetrics = new Map(fanoutGood);
   fanoutBadMetrics.set('metrics-agent-telemetry.yml', 'concurrency:\n  group: metrics-writer\n' + fanoutGood.get('metrics-agent-telemetry.yml'));
   assert.match(auditWorkflowFanoutGuards(fanoutBadMetrics).join('\n'), /must not declare run-level concurrency/);
+  const fanoutBadWebDist = new Map(fanoutGood);
+  fanoutBadWebDist.set('ci-web-dist-reuse-proof.yml', fanoutGood.get('ci-web-dist-reuse-proof.yml').replace('    branches: [main]\n', ''));
+  assert.match(auditWorkflowFanoutGuards(fanoutBadWebDist).join('\n'), /ci-web-dist-reuse-proof\.yml: workflow_run must pin branches: \[main\]/);
+  // #5858: CI vs Store domain convergence counts, static responsibility checks,
+  // dual legacy+target rejection, and dangling retired-name detection.
+  assert.equal(CATALOG.filter((row) => row[5] === 'ci').length, 9, 'expected 9 CI workflows after #5858');
+  assert.equal(CATALOG.filter((row) => row[5] === 'store').length, 18, 'expected 18 Store workflows after #5858');
+  const boundaryCatalog = [
+    ['ci-fixture', 'ci-fixture.yml', 'CI / Fixture', 'ci-fixture.yml', 'CI / Fixture', 'ci'],
+    ['store-audit', 'ci-store-audit.yml', 'CI / Store Audit', 'store-store-audit.yml', 'Store / Store Audit', 'store'],
+    ['waker-fixture', 'waker-fixture.yml', 'Acceptance / Waker Fixture', 'acceptance-waker-fixture.yml', 'Acceptance / Waker Fixture', 'acceptance'],
+  ];
+  const boundaryGood = new Map([
+    ['ci-fixture.yml', 'name: CI / Fixture\non:\n  push:\n    branches: [main]\njobs:\n  verify:\n    steps:\n      - run: ./gates/run run-store-integrity'],
+    ['store-store-audit.yml', 'name: Store / Store Audit\non:\n  push:\n    branches: [main]\njobs:\n  audit:\n    steps:\n      - run: git fetch origin refs/heads/knowledge:refs/remotes/origin/knowledge'],
+    ['acceptance-waker-fixture.yml', 'name: Acceptance / Waker Fixture\non:\n  workflow_run:\n    workflows: ["Store / Store Audit"]\n    types: [completed]'],
+  ]);
+  assert.deepEqual(auditWorkflows(boundaryGood, boundaryCatalog, { requireTargetNames: true }).errors, []);
+  for (const [label, snippet] of [
+    ['live orphan ref', 'git fetch origin refs/heads/agent-store:refs/remotes/origin/agent-store'],
+    ['live Ruleset API', 'gh api repos/BestNathan/nession/rulesets'],
+    ['live governance script', 'node scripts/run-store-governance-live.mjs live out.json'],
+    ['live knowledge audit', 'node scripts/knowledge-ledger-contract.mjs check "$ledger" "$root"'],
+    ['Sigstore attestation', 'uses: actions/attest@v4'],
+    ['attestations write perm', 'permissions:\n  attestations: write'],
+    ['Sigstore checkpoint collect', 'node scripts/run-store-sigstore-checkpoint.mjs collect out.json'],
+  ]) {
+    const badCi = new Map(boundaryGood);
+    badCi.set('ci-fixture.yml', boundaryGood.get('ci-fixture.yml') + '\n      - run: ' + snippet);
+    assert.match(auditWorkflows(badCi, boundaryCatalog).errors.join('\n'),
+      /must belong to Store domain/, 'CI boundary must reject ' + label);
+  }
+  for (const [label, content] of [
+    ['pull_request trigger', 'name: Store / Store Audit\non:\n  pull_request:\n    branches: [main]\njobs:\n  x:'],
+    ['quality-plan runner', boundaryGood.get('store-store-audit.yml') + '\n      - run: node scripts/ci/quality-plan.mjs'],
+    ['quality-lightweight runner', boundaryGood.get('store-store-audit.yml') + '\n      - run: trusted/scripts/ci/quality-lightweight.sh execute x'],
+    ['quality suite runner', boundaryGood.get('store-store-audit.yml') + '\n      - run: ./gates/run --suite quality'],
+  ]) {
+    const badStore = new Map(boundaryGood);
+    badStore.set('store-store-audit.yml', content);
+    assert.match(auditWorkflows(badStore, boundaryCatalog).errors.join('\n'),
+      /must belong to CI domain/, 'Store boundary must reject ' + label);
+  }
+  const dualCopy = new Map(boundaryGood);
+  dualCopy.set('ci-store-audit.yml', 'name: CI / Store Audit\non:\n  push:\n    branches: [main]');
+  assert.match(auditWorkflows(dualCopy, boundaryCatalog).errors.join('\n'), /both legacy and target paths exist/);
+  const danglingLegacy = new Map(boundaryGood);
+  danglingLegacy.set('acceptance-waker-fixture.yml', 'name: Acceptance / Waker Fixture\non:\n  workflow_run:\n    workflows: ["CI / Store Audit"]\n    types: [completed]');
+  assert.match(auditWorkflows(danglingLegacy, boundaryCatalog).errors.join('\n'), /dangling workflow_run upstream display name: CI \/ Store Audit/);
   console.log('workflow-conventions: standard and dual-orphan positive/negative scenarios passed');
 }
 
@@ -654,6 +757,14 @@ export function auditCanonicalPrWorkflowTiming(files) {
 // on the secondary workflow_run listeners to prevent GITHUB_TOKEN exhaustion.
 export function auditWorkflowFanoutGuards(files) {
   const errors = [];
+  const webDist = files.get('ci-web-dist-reuse-proof.yml');
+  if (webDist == null) errors.push('ci-web-dist-reuse-proof.yml: missing fan-out guarded workflow');
+  else {
+    if (!/^    branches: \[main\]\s*$/m.test(webDist))
+      errors.push('ci-web-dist-reuse-proof.yml: workflow_run must pin branches: [main]');
+    if (!webDist.includes('github.event.workflow_run.head_repository.full_name == github.repository'))
+      errors.push('ci-web-dist-reuse-proof.yml: missing head_repository guard');
+  }
   const readback = files.get('store-receipt-readback.yml');
   if (readback == null) errors.push('store-receipt-readback.yml: missing fan-out guarded workflow');
   else {

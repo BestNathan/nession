@@ -239,12 +239,12 @@ test('compound Gate checks and common literal forwarding preserve the blocking c
   }), []);
 });
 
-test('existing Store duplicate checks are confined to their named expiring entrypoint', () => {
-  const file = '.github/workflows/ci-run-store-anchor.yml';
-  const raw = '  anchor:\n      - name: Verify canonical checkpoint contract and path-policy Gate\n        run: node scripts/run-store-sigstore-checkpoint.mjs self-test';
-  assert.deepEqual(auditRoutes({[file]:raw}), []);
-  assert.match(auditRoutes({[file]:raw.replace('path-policy Gate','different step')}).join('\n'), /standalone reusable check/);
-  assert.match(auditRoutes({[file]:raw},new Date('2027-02-01T00:00:00Z')).join('\n'), /expired standalone check exception/);
+test('retired #5451 standalone duplicate self-tests are rejected in CI workflows', () => {
+  const fixtureFile = '.github/workflows/ci-run-store-fixture-evidence.yml';
+  const fixtureRaw = '  verify:\n      - name: Verify main-owned read-only fixture Workflow contract\n        run: node scripts/run-store-fixture-evidence-selftest.mjs';
+  assert.match(auditRoutes({[fixtureFile]:fixtureRaw}).join('\n'), /standalone reusable check/);
+  const anchorCiRaw = '  anchor:\n      - name: Verify canonical checkpoint contract and path-policy Gate\n        run: node scripts/run-store-sigstore-checkpoint.mjs self-test';
+  assert.match(auditRoutes({'.github/workflows/ci-run-store-anchor.yml':anchorCiRaw}).join('\n'), /standalone reusable check/);
 });
 
 

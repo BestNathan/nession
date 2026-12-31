@@ -9,8 +9,8 @@ import path from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 
-export const CHECKPOINT_WORKFLOW='.github/workflows/ci-run-store-anchor.yml';
-export const CHECKPOINT_NAME='CI / Run Store Signed Checkpoint';
+export const CHECKPOINT_WORKFLOW='.github/workflows/store-run-store-anchor.yml';
+export const CHECKPOINT_NAME='Store / Run Store Signed Checkpoint';
 export const CHECKPOINT_JOB='Sign four-Store roots and rehearse read-only restore';
 const REPO='BestNathan/nession';
 const SHA=/^[a-f0-9]{40}$/;

@@ -50,7 +50,7 @@ This catches unsafe staged changes in that writer. It cannot stop another user/P
 
 ## Opt-in production read-only audit workflow
 
-`.github/workflows/ci-run-store-integrity-audit.yml` runs under `CI / Run Store Integrity Audit` (scheduled daily and manually dispatchable). **It does not enable itself or create/modify refs.** The job is skipped until the repository variable `RUN_STORE_AUDIT_ENABLED` is exactly `true`.
+`.github/workflows/store-run-store-integrity-audit.yml` runs under `Store / Run Store Integrity Audit` (scheduled daily via EventBridge `repository_dispatch`). **It does not enable itself or create/modify refs.** The legacy anchored job is skipped until the repository variable `RUN_STORE_AUDIT_ENABLED` is exactly `true`.
 
 Before opting in:
 

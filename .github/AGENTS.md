@@ -92,6 +92,13 @@ Acceptance harness never reads artifacts. A successful Full workflow run whose
 `full` job was skipped proves the suite did **not** execute; the receipt, the
 scope job's steps and the exact push run/attempt must agree.
 
+## CI vs. Store workflow boundary (#5858)
+
+`scripts/workflow-conventions.mjs` (`workflow-conventions` Gate) enforces the converged separation between `CI /` (9 workflows) and `Store /` (18 workflows):
+
+- **`ci-*` / `CI /`** owns deterministic code-change verification, repository/contract Gates, and disposable local fixtures (`ci-run-store-fixture-evidence.yml` stays in `CI /` with unfiltered `push: [main]` for SC-10 continuity). Live orphan-Store/knowledge ref fetches, live Ruleset/governance audits, live Knowledge ledger audits, and Sigstore Store-root attestation are forbidden in `ci-*`.
+- **`store-*` / `Store /`** owns orphan Store data writes/readback, live governance/Ruleset observation (`store-governance-audit.yml`), live cryptographic checkpointing/restore rehearsal (`store-run-store-anchor.yml`), live history integrity/Rekor audit (`store-run-store-integrity-audit.yml`, strictly `repository_dispatch`-only so `RUN_STORE_AUDIT_ANCHORS_JSON` is never exposed to `workflow_dispatch`), and live Knowledge ledger audit (`store-knowledge-ledger-audit.yml`). PR triggers and PR code-quality Gate runners are forbidden in `store-*`.
+
 ## External scheduler orphan branch (#5378)
 
 All scheduled GitHub Actions triggers have completed cutover to AWS EventBridge Scheduler + shared Lambda dispatcher managed on the permanent parentless orphan branch `scheduler` (`Automation / Scheduler Reconcile`, `ap-southeast-2`). `scheduler` owns **when** schedules fire (one YAML per schedule under `schedules/<task-id>.yaml`, no central task list); `main` owns **what/how** runs, authorization, exact-SHA evidence, admission, concurrency, and Run Store writes.
