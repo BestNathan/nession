@@ -46,6 +46,7 @@ import { fixtureTimersSurface } from './fixtureTimers';
 import { fixtureWorkersSurface } from './fixtureWorkers';
 import { installWorkspaceSurface } from './fixtureWorkspaces';
 import { fixtureFileOps } from './fixtureFileOps';
+import { fixtureWorkspaceProjects } from './fixtureProjects';
 import { fixtureGitSurface } from './fixtureGit';
 import { fixtureGithubSurface } from './fixtureGithub';
 import { MCP_KIT_FIXTURE_VIEW, MCP_KIT_FIXTURE_VIEW_ID } from './fixtureMcpUiKitView';
@@ -244,19 +245,10 @@ export function FixtureWorkspace() {
     ownershipSessionId,
     codingAgent,
   });
-  const selectedSession = noSession
-    ? null
-    : (sessions.find((s) => s.session_id === selectedId) ?? null);
+  const selectedSession = noSession ? null : (sessions.find((s) => s.session_id === selectedId) ?? null);
   const selectedAgent = agents.find((a) => a.agent_id === selectedSession?.agent_id);
   const domain = selectedSession
-    ? mapDomainState({
-        session: selectedSession,
-        agent: selectedAgent,
-        staleAgentIds: [],
-        clientSessionId: selectedSession.session_id,
-        attachInFlightId: null,
-        attachFailedId: null,
-      })
+    ? mapDomainState({ session: selectedSession, agent: selectedAgent, staleAgentIds: [], clientSessionId: selectedSession.session_id, attachInFlightId: null, attachFailedId: null })
     : null;
   const codingAgentReady = useFixtureCodingAgentInstall(codingAgent, agents);
   const [workEnv, setWorkEnv] = useState<ReturnType<typeof createFixtureWorkEnvironment> | null>(null);
@@ -273,24 +265,14 @@ export function FixtureWorkspace() {
       setWorkEnv(null);
     };
   }, [agents, capability, search, sessions]);
-  const surfacesReady =
-    capabilitySurfacesReady
-    && agentProcessReady
-    && codingAgentReady
-    && (capability !== 'work' || workEnv !== null);
-  if (!surfacesReady) {
-    // One frame, and only while the asked-for route's stub is being bound.
+  if (!capabilitySurfacesReady || !agentProcessReady || !codingAgentReady || (capability === 'work' && workEnv === null)) {
     return null;
   }
 
+  const fixtureProjects = fixtureWorkspaceProjects(search);
   const ctx: WorkspaceContext = {
-    session: selectedSession,
-    agent: selectedAgent,
-    agents,
-    domain,
-    fileOps,
-    experience: 'web',
-    facts,
+    session: selectedSession, agent: selectedAgent, agents, domain, fileOps, experience: 'web', facts,
+    projects: fixtureProjects.projects, projectsLoading: fixtureProjects.loading,
     ...(aiScenario ? { activeCapabilityId: capability } : {}),
     ...(workEnv ? { workRuntime: workEnv.runtime } : {}),
     onToolChange: () => {},

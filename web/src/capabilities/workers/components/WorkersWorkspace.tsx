@@ -11,6 +11,7 @@ import {
 } from '@/components/ui/dialog';
 import { OperationActions, OperationLead } from '@/components/ui/operation-surface';
 import type { WorkspaceContext, WorkspaceDepthControl } from '@/app/workspace/workspaceContext';
+import type { Project } from '@/product/project/types';
 import type { Agent } from '@/types';
 import type { WorkerDefinition, WorkerRunPayload, WorkerRunResponsePayload } from '../WorkerPlugin';
 import {
@@ -51,6 +52,8 @@ function WorkerWebDialogs({
   workers,
   initialDraft,
   agents,
+  projects,
+  projectsLoading,
   sourceSessionId,
   mutating,
   formError,
@@ -64,6 +67,8 @@ function WorkerWebDialogs({
   workers: readonly WorkerDefinition[];
   initialDraft: WorkerDraft;
   agents: readonly Agent[];
+  projects?: readonly Project[];
+  projectsLoading?: boolean;
   sourceSessionId?: string;
   mutating: boolean;
   formError: string | null;
@@ -83,6 +88,8 @@ function WorkerWebDialogs({
               hideFooter
               initialDraft={initialDraft}
               agents={agents}
+              projects={projects}
+              projectsLoading={projectsLoading}
               isEdit={screen === 'edit'}
               isApp={false}
               submitting={mutating}
@@ -131,6 +138,8 @@ function WorkerAppSubscreen({
   workers,
   initialDraft,
   agents,
+  projects,
+  projectsLoading,
   sourceSessionId,
   mutating,
   formError,
@@ -144,6 +153,8 @@ function WorkerAppSubscreen({
   workers: readonly WorkerDefinition[];
   initialDraft: WorkerDraft;
   agents: readonly Agent[];
+  projects?: readonly Project[];
+  projectsLoading?: boolean;
   sourceSessionId?: string;
   mutating: boolean;
   formError: string | null;
@@ -153,7 +164,7 @@ function WorkerAppSubscreen({
   onConfirmDelete: () => void;
 }) {
   if (screen === 'create' || screen === 'edit') {
-    return <WorkerForm initialDraft={initialDraft} agents={agents} isEdit={screen === 'edit'} isApp submitting={mutating} serverError={formError} onSubmit={onSubmit} onCancel={onLeave} />;
+    return <WorkerForm initialDraft={initialDraft} agents={agents} projects={projects} projectsLoading={projectsLoading} isEdit={screen === 'edit'} isApp submitting={mutating} serverError={formError} onSubmit={onSubmit} onCancel={onLeave} />;
   }
   if (screen === 'run') {
     return <WorkerRunBody workers={workers} initialWorkerId={selectedWorker?.worker_id} sourceSessionId={sourceSessionId} submitting={mutating} onRun={onRun} onClose={onLeave} />;
@@ -232,14 +243,14 @@ export function WorkersWorkspace({ ctx, depth }: WorkersWorkspaceProps) {
   return (
     <div data-testid="workers-workspace" className="flex min-w-0 flex-col gap-[var(--nession-shell-space-4)] p-[var(--nession-shell-space-4)]">
       {isApp && isOverlayScreen ? (
-        <WorkerAppSubscreen screen={screen} selectedWorker={selectedWorker} workers={api.workers} initialDraft={initialDraft} agents={ctx.agents} sourceSessionId={ctx.session?.session_id} mutating={api.mutating} formError={formError} onSubmit={handleSubmit} onRun={api.runWorker} onLeave={leave} onConfirmDelete={confirmDelete} />
+        <WorkerAppSubscreen screen={screen} selectedWorker={selectedWorker} workers={api.workers} initialDraft={initialDraft} agents={ctx.agents} projects={ctx.projects} projectsLoading={ctx.projectsLoading} sourceSessionId={ctx.session?.session_id} mutating={api.mutating} formError={formError} onSubmit={handleSubmit} onRun={api.runWorker} onLeave={leave} onConfirmDelete={confirmDelete} />
       ) : showDetail && selectedWorker ? (
-        <WorkerDetailView worker={selectedWorker} isApp={isApp} mutating={api.mutating} actionError={actionError} onBack={() => { setActionError(null); setScreen('list'); }} onEdit={() => { setFormError(null); setScreen('edit'); }} onRun={() => { setActionError(null); setScreen('run'); }} onDelete={() => setScreen('confirm-delete')} />
+        <WorkerDetailView worker={selectedWorker} projects={ctx.projects} isApp={isApp} mutating={api.mutating} actionError={actionError} onBack={() => { setActionError(null); setScreen('list'); }} onEdit={() => { setFormError(null); setScreen('edit'); }} onRun={() => { setActionError(null); setScreen('run'); }} onDelete={() => setScreen('confirm-delete')} />
       ) : (
-        <WorkerListView workers={filtered} loading={api.loading} error={api.error} search={search} filter={filter} onSearchChange={setSearch} onFilterChange={setFilter} onSelect={(id) => { setSelectedId(id); setActionError(null); setScreen('detail'); }} onCreate={() => { setFormError(null); setScreen('create'); }} onQuickRun={(id) => { setSelectedId(id); setActionError(null); setScreen('run'); }} />
+        <WorkerListView workers={filtered} projects={ctx.projects} loading={api.loading} error={api.error} search={search} filter={filter} onSearchChange={setSearch} onFilterChange={setFilter} onSelect={(id) => { setSelectedId(id); setActionError(null); setScreen('detail'); }} onCreate={() => { setFormError(null); setScreen('create'); }} onQuickRun={(id) => { setSelectedId(id); setActionError(null); setScreen('run'); }} />
       )}
       {!isApp && isOverlayScreen ? (
-        <WorkerWebDialogs screen={screen} selectedWorker={selectedWorker} workers={api.workers} initialDraft={initialDraft} agents={ctx.agents} sourceSessionId={ctx.session?.session_id} mutating={api.mutating} formError={formError} onSubmit={handleSubmit} onRun={api.runWorker} onLeave={leave} onConfirmDelete={confirmDelete} />
+        <WorkerWebDialogs screen={screen} selectedWorker={selectedWorker} workers={api.workers} initialDraft={initialDraft} agents={ctx.agents} projects={ctx.projects} projectsLoading={ctx.projectsLoading} sourceSessionId={ctx.session?.session_id} mutating={api.mutating} formError={formError} onSubmit={handleSubmit} onRun={api.runWorker} onLeave={leave} onConfirmDelete={confirmDelete} />
       ) : null}
     </div>
   );

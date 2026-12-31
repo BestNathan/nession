@@ -167,6 +167,20 @@ export function fixtureProjectsScenario(search: string): FixtureProjectsScenario
   return 'canonical';
 }
 
+export function fixtureWorkspaceProjects(search = ''): {
+  projects: Project[];
+  loading: boolean;
+} {
+  const scenario = fixtureProjectsScenario(search);
+  if (scenario === 'loading') {
+    return { projects: [], loading: true };
+  }
+  if (scenario === 'empty') {
+    return { projects: [], loading: false };
+  }
+  return { projects: seedProjects(), loading: false };
+}
+
 interface HeldList {
   /** The list as it stood when the read started. */
   snapshot: Project[];

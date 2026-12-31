@@ -14,7 +14,7 @@ import { FixtureAppProjectDetail } from './FixtureAppProjectDetail';
 import { AppAgentDetail } from '@/app/patterns/AppAgentDetail';
 import { useFixtureAgentLifecycle } from './fixtureAgentLifecycle';
 import type { AgentShellProps } from '@/product/agent/types';
-import type { ProjectShellProps, SessionProjectContext } from '@/product/project/types';
+import type { Project, ProjectShellProps, SessionProjectContext } from '@/product/project/types';
 import { SessionProjectDialog } from '@/product/project/components/SessionProjectDialog';
 import { useSessionProjectBinding } from '@/app/useSessionProjectBinding';
 import type { TerminalChrome } from '@/app/ShellMain';
@@ -237,6 +237,8 @@ function fixtureAppMainShared({
   setSurface,
   setTool,
   sessionProject,
+  projects,
+  projectsLoading,
   workRuntime,
   onCreate,
 }: {
@@ -248,12 +250,16 @@ function fixtureAppMainShared({
   setSurface: (surface: Surface) => void;
   setTool: (tool: CapabilityId) => void;
   sessionProject?: SessionProjectContext;
+  projects?: readonly Project[];
+  projectsLoading?: boolean;
   workRuntime?: WorkRuntimeBridge;
   onCreate: () => void;
 }) {
   return {
     selectedSession,
     sessionProject,
+    projects,
+    projectsLoading,
     workRuntime,
     selectedAgent,
     agents,
@@ -320,6 +326,7 @@ function FixtureAppDialogs({
       <SessionProjectDialog
         session={projectBinding.target}
         projects={projectLayer.projectShell.projects}
+        loading={projectLayer.projectShell.loading}
         busy={projectBinding.busy}
         error={projectBinding.error}
         conflict={projectBinding.conflict}
@@ -611,6 +618,8 @@ export function FixtureApp() {
     setSurface,
     setTool,
     sessionProject,
+    projects: projectLayer.projectShell.projects,
+    projectsLoading: projectLayer.projectShell.loading,
     workRuntime,
     onCreate: () => setCreateOpen(true),
   });

@@ -1,6 +1,8 @@
 import { Plus, Search } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { resolveProjectLabel } from '@/capabilities/project';
+import type { Project } from '@/product/project/types';
 import { cn } from '@/shared/lib/utils';
 import { chromeLabelRole, chromeMonoRole, chromeSansRole } from '@/shared/typography/chromeRoles';
 import type { TimerSummary } from '../TimerPlugin';
@@ -13,6 +15,7 @@ import {
 
 export interface TimerListViewProps {
   timers: readonly TimerSummary[];
+  projects?: readonly Project[];
   loading: boolean;
   error: string | null;
   search: string;
@@ -26,15 +29,19 @@ export interface TimerListViewProps {
 
 function TimerListRow({
   entry,
+  projects,
   isAgentOnline,
   onSelect,
 }: {
   entry: TimerSummary;
+  projects?: readonly Project[];
   isAgentOnline: (agentId: string) => boolean;
   onSelect: (timerId: string) => void;
 }) {
   const { timer, assignment } = entry;
-  const ownerLabel = timer.owner.kind === 'project' ? timer.owner.project_id : timer.owner.owner_id;
+  const ownerLabel = timer.owner.kind === 'project'
+    ? resolveProjectLabel(timer.owner.project_id, projects)
+    : timer.owner.owner_id;
   const agentId = assignment?.agent_id ?? 'unassigned';
   const online = assignment ? isAgentOnline(assignment.agent_id) : false;
   const st = deriveTimerStatus(timer, assignment, online);
@@ -81,6 +88,7 @@ function TimerListRow({
 
 export function TimerListView({
   timers,
+  projects,
   loading,
   error,
   search,
@@ -172,7 +180,7 @@ export function TimerListView({
       ) : (
         <ul data-testid="timer-resource-list" className="flex min-w-0 flex-col gap-[var(--nession-shell-space-2)]">
           {timers.map((entry) => (
-            <TimerListRow key={entry.timer.timer_id} entry={entry} isAgentOnline={isAgentOnline} onSelect={onSelect} />
+            <TimerListRow key={entry.timer.timer_id} entry={entry} projects={projects} isAgentOnline={isAgentOnline} onSelect={onSelect} />
           ))}
         </ul>
       )}

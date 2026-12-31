@@ -10,6 +10,7 @@ import type { Surface } from '@/app/patterns/SessionHeader';
 import type { CapabilityId } from '@/product/capability';
 import type { FileOps } from '@/capabilities/files';
 import type { Agent, Session } from '@/types';
+import type { Project } from '@/product/project/types';
 import { agentSupportsUnifiedCodingAgent } from '@/capabilities/coding-agent';
 import type { NeedsAttentionQueueItem } from '@/product/session/model/sessionAttention';
 import type {
@@ -39,6 +40,8 @@ interface MainShared {
   fileOps: FileOps | null;
   onSurfaceChange: (surface: Surface) => void;
   onToolChange: (tool: CapabilityId) => void;
+  projects?: readonly Project[];
+  projectsLoading?: boolean;
 }
 
 /**

@@ -4,6 +4,8 @@ import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { FormField, FormGrid, FormSection, FormSurface } from '@/components/ui/configuration-form';
 import { OperationActions, OperationError } from '@/components/ui/operation-surface';
+import { ProjectSelect } from '@/capabilities/project';
+import type { Project } from '@/product/project/types';
 import { cn } from '@/shared/lib/utils';
 import { chromeSansRole } from '@/shared/typography/chromeRoles';
 import type { Agent } from '@/types';
@@ -20,6 +22,8 @@ import {
 export interface WorkerFormProps {
   initialDraft: WorkerDraft;
   agents: readonly Agent[];
+  projects?: readonly Project[];
+  projectsLoading?: boolean;
   isEdit: boolean;
   isApp: boolean;
   submitting: boolean;
@@ -37,19 +41,48 @@ const SELECT_CLS = cn(
 
 type UpdateFn = <K extends keyof WorkerDraft>(key: K, value: WorkerDraft[K]) => void;
 
+function resolveProjectLocations(
+  projectId: string,
+  projects: readonly Project[] | undefined,
+  agentOverride: string,
+) {
+  const project = projects?.find((item) => item.project_id === projectId);
+  const existing = (project?.locations ?? []).flatMap((loc) =>
+    loc.kind.type === 'existing'
+      ? [{ agentId: loc.kind.agent_id, path: loc.kind.path, isDefault: loc.is_default }]
+      : [],
+  );
+  const match =
+    (agentOverride ? existing.find((loc) => loc.agentId === agentOverride) : undefined) ??
+    existing.find((loc) => loc.isDefault) ??
+    existing[0];
+  return { existing, pathPlaceholder: match?.path ?? '/abs/path' };
+}
+
 function WorkerTargetSection({
   draft,
   agents,
+  projects,
+  projectsLoading,
+  submitting,
   gridClass,
   update,
   onSetTargetKind,
 }: {
   draft: WorkerDraft;
   agents: readonly Agent[];
+  projects?: readonly Project[];
+  projectsLoading?: boolean;
+  submitting: boolean;
   gridClass: string | undefined;
   update: UpdateFn;
   onSetTargetKind: (kind: 'project' | 'direct') => void;
 }) {
+  const { existing, pathPlaceholder } = resolveProjectLocations(
+    draft.projectId,
+    projects,
+    draft.projectAgentId,
+  );
   return (
     <FormSection
       title="Target"
@@ -65,9 +98,27 @@ function WorkerTargetSection({
       </div>
       {draft.targetKind === 'project' ? (
         <>
-          <FormField id="worker-project-id" label="Project ID">
-            <Input id="worker-project-id" data-testid="worker-draft-project-id" value={draft.projectId} onChange={(e) => update('projectId', e.target.value)} placeholder="project-..." />
+          <FormField id="worker-project-id" label="Project">
+            <ProjectSelect
+              id="worker-project-id"
+              testId="worker-draft-project-id"
+              size="field"
+              value={draft.projectId}
+              onChange={(projectId) => update('projectId', projectId)}
+              projects={projects}
+              loading={projectsLoading}
+              disabled={submitting}
+              placeholder="Select a Project…"
+            />
           </FormField>
+          {existing.length > 0 ? (
+            <p
+              data-testid="worker-project-locations-hint"
+              className={cn('text-muted-foreground', chromeSansRole('metadata'))}
+            >
+              Declared locations: {existing.map((loc) => `${loc.agentId}:${loc.path}`).join(' · ')}
+            </p>
+          ) : null}
           <FormGrid className={gridClass}>
             <FormField id="worker-project-agent" label="Agent override (optional)">
               <select id="worker-project-agent" data-testid="worker-draft-project-agent" className={SELECT_CLS} value={draft.projectAgentId} onChange={(e) => update('projectAgentId', e.target.value)}>
@@ -78,7 +129,7 @@ function WorkerTargetSection({
               </select>
             </FormField>
             <FormField id="worker-project-path" label="Path override (optional)">
-              <Input id="worker-project-path" data-testid="worker-draft-project-path" value={draft.projectPath} onChange={(e) => update('projectPath', e.target.value)} placeholder="/abs/path" />
+              <Input id="worker-project-path" data-testid="worker-draft-project-path" value={draft.projectPath} onChange={(e) => update('projectPath', e.target.value)} placeholder={pathPlaceholder} />
             </FormField>
           </FormGrid>
         </>
@@ -171,6 +222,8 @@ function WorkerRuntimeSection({ draft, gridClass, update }: { draft: WorkerDraft
 export function WorkerForm({
   initialDraft,
   agents,
+  projects,
+  projectsLoading,
   isEdit,
   isApp,
   submitting,
@@ -219,7 +272,7 @@ export function WorkerForm({
             <Input id="worker-description" data-testid="worker-draft-description" value={draft.description} onChange={(e) => update('description', e.target.value)} placeholder="Reusable review worker for backend changes" />
           </FormField>
         </FormSection>
-        <WorkerTargetSection draft={draft} agents={agents} gridClass={gridClass} update={update} onSetTargetKind={setTargetKind} />
+        <WorkerTargetSection draft={draft} agents={agents} projects={projects} projectsLoading={projectsLoading} submitting={submitting} gridClass={gridClass} update={update} onSetTargetKind={setTargetKind} />
         <WorkerEnvSection draft={draft} update={update} />
         <WorkerRuntimeSection draft={draft} gridClass={gridClass} update={update} />
         <FormSection title="Base prompt" description={`Use ${WORK_PLACEHOLDER} to control placement; otherwise ## Work Context is appended automatically when a Work reference is attached.`}>

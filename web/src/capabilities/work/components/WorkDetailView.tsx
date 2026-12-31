@@ -4,6 +4,8 @@ import type { Agent, Session } from '@/types';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Separator } from '@/components/ui/separator';
+import { resolveProjectLabel } from '@/capabilities/project';
+import type { Project } from '@/product/project/types';
 import { Markdown } from '@/shared/markdown';
 import { cn } from '@/shared/lib/utils';
 import { chromeSansRole } from '@/shared/typography/chromeRoles';
@@ -33,6 +35,7 @@ export interface WorkDetailViewProps {
   bindings: readonly WorkSessionBinding[];
   sessions: readonly Session[];
   agents: readonly Agent[];
+  projects?: readonly Project[];
   activeSession: Session | null;
   runtime: WorkRuntimeBridge | undefined;
   isApp: boolean;
@@ -134,12 +137,14 @@ function WorkDetailBody({
   capabilities,
   detail,
   loading,
+  projects,
   onRefresh,
 }: {
   workRef: WorkRef;
   capabilities: WorkSourceCapabilities;
   detail: WorkSourceDetailResult | null;
   loading: boolean;
+  projects?: readonly Project[];
   onRefresh: () => void;
 }) {
   if (loading && !detail) {
@@ -179,7 +184,11 @@ function WorkDetailBody({
       <div className="flex flex-wrap items-center gap-[var(--nession-shell-space-2)]">
         <h2 className={cn('text-foreground', chromeSansRole('title'))}>{item.title}</h2>
         <Badge variant="outline">{item.status}</Badge>
-        {item.projectId ? <Badge variant="secondary">{item.projectId}</Badge> : null}
+        {item.projectId ? (
+          <Badge variant="secondary">
+            {resolveProjectLabel(item.projectId, projects)}
+          </Badge>
+        ) : null}
         {item.labels?.map((label) => (
           <Badge key={label} variant="secondary">{label}</Badge>
         ))}
@@ -249,7 +258,7 @@ export function WorkDetailView(props: WorkDetailViewProps) {
           </div>
         </div>
       ) : null}
-      <WorkDetailBody workRef={workRef} capabilities={capabilities} detail={detail} loading={loading} onRefresh={onRefresh} />
+      <WorkDetailBody workRef={workRef} capabilities={capabilities} detail={detail} loading={loading} projects={props.projects} onRefresh={onRefresh} />
       <Separator />
       <WorkBindingsSection
         workRef={workRef}

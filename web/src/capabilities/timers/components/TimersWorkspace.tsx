@@ -4,6 +4,7 @@ import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTi
 import { cn } from '@/shared/lib/utils';
 import { chromeSansRole } from '@/shared/typography/chromeRoles';
 import type { WorkspaceContext, WorkspaceDepthControl } from '@/app/workspace/workspaceContext';
+import type { Project } from '@/product/project/types';
 import type { TimerRunRecord, TimerSummary, WorkerDefinition } from '../TimerPlugin';
 import { useTimers } from '../hooks/useTimers';
 import {
@@ -99,6 +100,8 @@ function TimerWebDialog({
   initialDraft,
   agents,
   workers,
+  projects,
+  projectsLoading,
   mutating,
   formError,
   onSubmit,
@@ -110,6 +113,8 @@ function TimerWebDialog({
   initialDraft: TimerDraft;
   agents: WorkspaceContext['agents'];
   workers: readonly WorkerDefinition[];
+  projects?: readonly Project[];
+  projectsLoading?: boolean;
   mutating: boolean;
   formError: string | null;
   onSubmit: (draft: TimerDraft) => Promise<void>;
@@ -146,6 +151,8 @@ function TimerWebDialog({
                 initialDraft={initialDraft}
                 agents={agents}
                 workers={workers}
+                projects={projects}
+                projectsLoading={projectsLoading}
                 isEdit={screen === 'edit'}
                 isApp={false}
                 submitting={mutating}
@@ -203,7 +210,7 @@ interface TimerWorkspaceBodyProps {
 function TimerWorkspaceBody(props: TimerWorkspaceBodyProps) {
   const { screen, isApp, showDetail, selectedSummary, selectedRun, selectedRuns, detailTab, initialDraft, filtered, search, filter, formError, actionError, ctx, api, isAgentOnline, leave, handleSubmit, confirmDelete, runAction, handleOpenSession, handleViewConversation, onSetScreen, onSetSelectedId, onSetSelectedRunId, onSetDetailTab, onSetSearch, onSetFilter, onSetFormError, onSetActionError } = props;
   if (isApp && (screen === 'create' || screen === 'edit')) {
-    return <TimerForm initialDraft={initialDraft} agents={ctx.agents} workers={api.workers} isEdit={screen === 'edit'} isApp submitting={api.mutating} serverError={formError} onSubmit={handleSubmit} onCancel={leave} />;
+    return <TimerForm initialDraft={initialDraft} agents={ctx.agents} workers={api.workers} projects={ctx.projects} projectsLoading={ctx.projectsLoading} isEdit={screen === 'edit'} isApp submitting={api.mutating} serverError={formError} onSubmit={handleSubmit} onCancel={leave} />;
   }
   if (isApp && screen === 'confirm-delete' && selectedSummary) {
     return <ConfirmDeleteBody summary={selectedSummary} isApp mutating={api.mutating} onCancel={leave} onConfirm={confirmDelete} />;
@@ -240,7 +247,7 @@ function TimerWorkspaceBody(props: TimerWorkspaceBodyProps) {
   }
   return (
     <TimerListView
-      timers={filtered} loading={api.loading} error={api.error} search={search} filter={filter}
+      timers={filtered} projects={ctx.projects} loading={api.loading} error={api.error} search={search} filter={filter}
       onSearchChange={onSetSearch} onFilterChange={onSetFilter}
       onSelect={(id) => { onSetSelectedId(id); onSetDetailTab('overview'); onSetActionError(null); onSetScreen('detail'); }}
       onCreate={() => { onSetFormError(null); onSetScreen('create'); }}
@@ -344,7 +351,7 @@ export function TimersWorkspace({ ctx, depth }: TimersWorkspaceProps) {
         onSetFormError={setFormError} onSetActionError={setActionError}
       />
       {isDialogWeb ? (
-        <TimerWebDialog screen={screen} summary={selectedSummary} initialDraft={initialDraft} agents={ctx.agents} workers={api.workers} mutating={api.mutating} formError={formError} onSubmit={handleSubmit} onLeave={leave} onConfirmDelete={confirmDelete} />
+        <TimerWebDialog screen={screen} summary={selectedSummary} initialDraft={initialDraft} agents={ctx.agents} workers={api.workers} projects={ctx.projects} projectsLoading={ctx.projectsLoading} mutating={api.mutating} formError={formError} onSubmit={handleSubmit} onLeave={leave} onConfirmDelete={confirmDelete} />
       ) : null}
     </div>
   );

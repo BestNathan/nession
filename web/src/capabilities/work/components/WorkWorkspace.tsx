@@ -61,6 +61,7 @@ export function WorkWorkspace({ ctx, depth }: WorkWorkspaceProps) {
             <WorkNativeList
               items={vm.nativeItems}
               bindings={vm.allBindings}
+              projects={ctx.projects}
               statusFilter={vm.nativeStatusFilter}
               loading={vm.nativeLoading || vm.bindingsLoading}
               error={vm.nativeError}
@@ -106,6 +107,8 @@ export function WorkWorkspace({ ctx, depth }: WorkWorkspaceProps) {
         <WorkNativeForm
           mode={vm.formMode}
           initial={vm.initialEditDraft}
+          projects={ctx.projects}
+          projectsLoading={ctx.projectsLoading}
           submitting={vm.mutating}
           error={vm.formError}
           onSubmit={vm.handleSaveNative}
@@ -122,6 +125,7 @@ export function WorkWorkspace({ ctx, depth }: WorkWorkspaceProps) {
           bindings={vm.selectedBindings}
           sessions={vm.sessions}
           agents={ctx.agents}
+          projects={ctx.projects}
           activeSession={ctx.session}
           runtime={vm.runtime}
           isApp={vm.isApp}

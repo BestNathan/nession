@@ -1,3 +1,5 @@
+import { resolveProjectLabel } from '@/capabilities/project';
+import type { Project } from '@/product/project/types';
 import type {
   WorkerCleanupPolicy,
   WorkerCreatePayload,
@@ -280,11 +282,15 @@ export function validateWorkRefInput(kind: WorkerWorkRefKind, refKey: string): s
   return null;
 }
 
-export function formatWorkerTargetLabel(target: WorkerTarget): string {
+export function formatWorkerTargetLabel(
+  target: WorkerTarget,
+  projects?: readonly Pick<Project, 'project_id' | 'name'>[],
+): string {
   if (target.kind === 'project') {
+    const projectLabel = resolveProjectLabel(target.project_id, projects);
     return target.agent_id
-      ? `Project · ${target.project_id} (${target.agent_id})`
-      : `Project · ${target.project_id}`;
+      ? `Project · ${projectLabel} (${target.agent_id})`
+      : `Project · ${projectLabel}`;
   }
   return `Direct · ${target.agent_id} (${target.working_dir})`;
 }

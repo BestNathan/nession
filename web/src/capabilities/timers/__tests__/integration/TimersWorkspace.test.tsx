@@ -5,9 +5,15 @@ import { timersApi } from '../../TimerPlugin';
 import { TimersWorkspace } from '../../components/TimersWorkspace';
 import { fixtureTimersSurface } from '@/app/fixture/fixtureTimers';
 import { FIXTURE_AGENTS } from '@/app/fixture/fixtureData';
+import type { Project } from '@/product/project/types';
 import type { WorkspaceContext } from '@/app/workspace/workspaceContext';
 
-function makeCtx(experience: 'web' | 'app'): WorkspaceContext {
+const PROJECTS: Project[] = [
+  { project_id: 'nession', name: 'Nession', locations: [], created_at: 1, updated_at: 1 },
+  { project_id: 'ops', name: 'Ops notes', locations: [], created_at: 2, updated_at: 2 },
+];
+
+function makeCtx(experience: 'web' | 'app', projects: readonly Project[] = PROJECTS): WorkspaceContext {
   return {
     session: {
       session_id: 's1',
@@ -20,11 +26,13 @@ function makeCtx(experience: 'web' | 'app'): WorkspaceContext {
     domain: null,
     fileOps: null,
     experience,
+    projects,
+    projectsLoading: false,
     onToolChange: () => {},
     focusedProject: {
       status: 'ready',
       projectId: 'nession',
-      project: { project_id: 'nession', name: 'Nession', locations: [] } as never,
+      project: PROJECTS[0],
     },
   };
 }
@@ -42,6 +50,7 @@ describe('TimersWorkspace', () => {
     render(<TimersWorkspace ctx={makeCtx('web')} />);
 
     expect(await screen.findByTestId('timer-row-timer-01')).toBeInTheDocument();
+    expect(screen.getByTestId('timer-row-timer-01')).toHaveTextContent(/Nession/);
     expect(screen.getByTestId('timer-row-timer-01')).toHaveTextContent(/worker-audit@r3/i);
     expect(screen.getByTestId('timer-status-timer-02')).toHaveTextContent(/Pending/i);
     expect(screen.getByTestId('timer-row-timer-03')).toHaveTextContent(/review@inst-rev-01/i);
@@ -67,8 +76,16 @@ describe('TimersWorkspace', () => {
     await user.click(screen.getByTestId('timer-create-button'));
     expect(await screen.findByTestId('timer-dialog')).toBeInTheDocument();
     expect(screen.getByTestId('timer-draft-executor-type')).toHaveValue('worker_execution');
+    expect(screen.getByTestId('timer-draft-owner-id')).toHaveTextContent('Nession');
+    expect(screen.getByTestId('timer-placement-preview')).toHaveTextContent(/Project Nession/);
     expect(screen.queryByTestId('timer-draft-model')).toBeNull();
     expect(screen.queryByTestId('timer-draft-sandbox')).toBeNull();
+
+    // Toggling ownerKind preserves separate Project vs User owner IDs cleanly.
+    await user.selectOptions(screen.getByTestId('timer-draft-owner-kind'), 'user');
+    expect(screen.getByTestId('timer-draft-owner-id')).toHaveValue('owner');
+    await user.selectOptions(screen.getByTestId('timer-draft-owner-kind'), 'project');
+    expect(screen.getByTestId('timer-draft-owner-id')).toHaveTextContent('Nession');
 
     await user.selectOptions(screen.getByTestId('timer-draft-version-mode'), 'pinned');
     expect(screen.getByTestId('timer-draft-pinned-revision')).toBeInTheDocument();
@@ -173,5 +190,16 @@ describe('TimersWorkspace', () => {
     expect(await screen.findByTestId('timer-run-detail-view')).toBeInTheDocument();
     expect(screen.queryByTestId('timer-run-detail-back')).toBeNull();
     expect(setPush).toHaveBeenCalledWith(expect.objectContaining({ title: 'run-9102' }));
+  });
+
+  it('preserves an orphan project_id when editing a project-owned Timer', async () => {
+    const user = userEvent.setup();
+    release = timersApi.install(fixtureTimersSurface(''));
+    render(<TimersWorkspace ctx={makeCtx('web', [PROJECTS[1]])} />);
+
+    await user.click(await screen.findByTestId('timer-row-timer-01'));
+    await user.click(screen.getByTestId('timer-edit-button'));
+    expect(await screen.findByTestId('timer-dialog')).toBeInTheDocument();
+    expect(screen.getByTestId('timer-draft-owner-id')).toHaveTextContent('nession (unavailable)');
   });
 });

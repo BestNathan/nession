@@ -366,6 +366,9 @@ export function validateTimerDraft(draft: TimerDraft, workers: readonly WorkerDe
   if (!draft.name.trim()) {
     return 'Name is required.';
   }
+  if (draft.ownerKind === 'project' && !draft.ownerId.trim()) {
+    return 'Select a Project owner.';
+  }
   if (draft.scheduleKind === 'daily' && !/^([01]\d|2[0-3]):[0-5]\d$/.test(draft.timeHHMM.trim())) {
     return 'Enter a valid time in HH:MM format (e.g. 09:00).';
   }

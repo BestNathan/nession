@@ -1,6 +1,8 @@
 import { Plus, RefreshCw } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { resolveProjectLabel } from '@/capabilities/project';
+import type { Project } from '@/product/project/types';
 import { cn } from '@/shared/lib/utils';
 import { chromeSansRole } from '@/shared/typography/chromeRoles';
 import type { NativeWorkStatus, WorkSessionBinding } from '../WorkPlugin';
@@ -16,6 +18,7 @@ import {
 export interface WorkNativeListProps {
   items: readonly WorkItemSummary[];
   bindings: readonly WorkSessionBinding[];
+  projects?: readonly Project[];
   statusFilter: 'all' | NativeWorkStatus;
   loading: boolean;
   error: WorkSourceError | null;
@@ -36,6 +39,7 @@ const FILTERS: readonly { value: 'all' | NativeWorkStatus; label: string }[] = [
 export function WorkNativeList({
   items,
   bindings,
+  projects,
   statusFilter,
   loading,
   error,
@@ -114,7 +118,11 @@ export function WorkNativeList({
                         {item.title}
                       </span>
                       <Badge variant="outline">{item.status}</Badge>
-                      {item.projectId ? <Badge variant="secondary">{item.projectId}</Badge> : null}
+                      {item.projectId ? (
+                        <Badge variant="secondary">
+                          {resolveProjectLabel(item.projectId, projects)}
+                        </Badge>
+                      ) : null}
                     </div>
                     <p className={cn('text-muted-foreground', chromeSansRole('metadata'))}>
                       {refKey}{item.updatedAt ? ` · ${item.updatedAt}` : ''}

@@ -252,6 +252,7 @@ export function WorkspaceRegion(props: WorkspaceRegionProps) {
     <SessionProjectDialog
       session={projectBinding.target}
       projects={projectShell.projects}
+      loading={projectShell.loading}
       busy={projectBinding.busy}
       error={projectBinding.error}
       conflict={projectBinding.conflict}
@@ -300,6 +301,8 @@ export function WorkspaceRegion(props: WorkspaceRegionProps) {
     onCreate,
     onOpenWorktreeSession,
     sessionProject,
+    projects: projectShell.projects,
+    projectsLoading: projectShell.loading,
     workRuntime,
   };
 

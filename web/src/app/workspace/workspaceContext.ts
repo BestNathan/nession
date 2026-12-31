@@ -6,7 +6,7 @@ import type { DomainState } from '@/product/session/model/domainState';
 import type { FileOps } from '@/capabilities/files';
 import type { Agent, Session } from '@/types';
 import type { GitWorktree } from '@/capabilities/git';
-import type { FocusedProject, SessionProjectContext } from '@/product/project/types';
+import type { FocusedProject, Project, SessionProjectContext } from '@/product/project/types';
 import type { WorkRuntimeBridge } from '@/capabilities/work';
 
 export type Experience = CapsuleExperience;
@@ -68,6 +68,10 @@ export interface WorkspaceContext {
   activeCapabilityId?: CapabilityId;
   /** Project-owned content/actions for the focused Session (#3082). */
   sessionProject?: SessionProjectContext;
+  /** All authorized Projects available in the workspace (#5850). */
+  projects?: readonly Project[];
+  /** Whether the workspace Project list is currently loading (#5850). */
+  projectsLoading?: boolean;
   /** Explicit navigation back to the active Session's Terminal surface (#5711). */
   onReturnToTerminal?: () => void;
   /** Layer-safe cross-capability runtime bridge injected by app/ for Work V1 (#2541). */
