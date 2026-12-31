@@ -26983,7 +26983,7 @@
     },
     {
       "file": "web/src/product/terminal/reference/__tests__/unit/referenceEngine.test.ts",
-      "line": 291,
+      "line": 386,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "pure-unit",

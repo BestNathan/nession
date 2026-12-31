@@ -466,9 +466,8 @@ test('App: a Terminal file reference opens the pushed Files viewer at its line',
   await expect(page.getByTestId('terminal-surface')).toBeVisible();
 });
 
-// #3414: from a Session shell at `/`, the same relative reference must resolve
-// against the filesystem root, not the source-relative root. With the absolute
-// target absent the App must show the failure instead of the lookalike file.
+// #3414 / #5828 SC-02: from a Session shell at `/`, the same relative reference
+// must not confirm or fall back to the source-root lookalike file.
 test('App: a relative reference from the filesystem root never falls back into the source root', async ({ page }) => {
   test.skip(!process.env.CI, 'real stack available in CI only');
   await page.setViewportSize({ width: 390, height: 844 });
@@ -477,36 +476,37 @@ test('App: a relative reference from the filesystem root never falls back into t
   await openFileLinkApp(page, expect, runtime, 'e2e-3414-app');
   await runFileLinkCommand(page, expect, 'cd /');
   await printFileReference(page, expect, 'src/deep/target.py:3');
-  await activateFileReference(page, 'src/deep/target.py:3', {
-    expect,
-    experience: 'app',
-    expectBlocked: true,
-  });
-  const error = page.getByTestId('reference-files-error');
-  await expect(error).toBeVisible();
-  await expect(error).toContainText('/src/deep/target.py');
-  await expect(error).toContainText('moved or deleted');
-  await expect(page.getByTestId('reference-files-open')).toBeDisabled();
+  await page.waitForTimeout(450);
+  await page.getByTestId('capsule-capability-more').click();
+  const row = page
+    .getByTestId('capsule-capability-picker-references')
+    .or(page.getByTestId('capsule-context-item-references'));
+  await row.first().click();
+  const peek = page.getByTestId('terminal-references-peek');
+  await expect(peek).toBeVisible({ timeout: 10_000 });
+  await expect(peek).not.toContainText('src/deep/target.py');
   await expect(page.locator('.cm-editor')).toHaveCount(0);
   await page.getByTestId('capsule-capability-dismiss').click();
   await expect(page.getByTestId('terminal-surface')).toBeVisible();
 });
 
-// #5793 SC-01/SC-04/SC-05: lexical noise and non-existent bare tokens never
-// publish as confirmed Files references, while real paths (including git diff
-// a/ prefixes) verify, highlight, and resolve accurately.
+// #5793 / #5828 SC-02/SC-06: lexical noise, unverified HTTP routes (/api/v1/sessions,
+// /mcp), and non-existent bare tokens never publish as confirmed Files references,
+// while real files (git diff a/) and directories (src/deep/) verify and open cleanly.
 test('Web: verification gates false-positive tokens and resolves git-diff paths (#5793)', async ({ page }) => {
   test.skip(!process.env.CI, 'real stack available in CI only');
   const runtime = { server_port: E2E_SERVER_PORT, home: E2E_RUN_DIR };
   seedTerminalFiles(runtime.home);
   await openFileLinkShell(page, expect, runtime, 'e2e-5793-verify');
 
-  await runFileLinkCommand(page, expect, "printf 'console.log this.store missing_file_5793.ts\\n'");
-  const noisePt = await fileReferencePoint(page, 'console.log');
-  await page.mouse.move(noisePt.x + 2, noisePt.y);
-  await page.waitForTimeout(450);
-  await expect(page.getByTestId('terminal-reference-highlight-overlay')).toHaveCount(0);
-  await expect(page.getByTestId('terminal-reference-popover')).toHaveCount(0);
+  await runFileLinkCommand(page, expect, "printf 'console.log /api/v1/sessions /mcp missing_file_5793.ts\\n'");
+  for (const token of ['console.log', '/api/v1/sessions', '/mcp']) {
+    const pt = await fileReferencePoint(page, token);
+    await page.mouse.move(pt.x + 2, pt.y);
+    await page.waitForTimeout(450);
+    await expect(page.getByTestId('terminal-reference-highlight-overlay')).toHaveCount(0);
+    await expect(page.getByTestId('terminal-reference-popover')).toHaveCount(0);
+  }
 
   await printFileReference(page, expect, 'a/src/deep/target.py');
   const diffPt = await fileReferencePoint(page, 'a/src/deep/target.py');
@@ -518,4 +518,16 @@ test('Web: verification gates false-positive tokens and resolves git-diff paths 
   await expect(popover.getByTestId('reference-files-open')).toBeEnabled({ timeout: 10_000 });
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('terminal-reference-highlight-overlay')).toHaveCount(0);
+
+  await printFileReference(page, expect, 'src/deep/');
+  const dirPt = await fileReferencePoint(page, 'src/deep/');
+  await page.mouse.move(dirPt.x + 2, dirPt.y);
+  await expect(popover).toBeVisible({ timeout: 10_000 });
+  await expect(popover.getByTestId('terminal-reference-picker')).toHaveAttribute('data-entry-kind', 'directory');
+  await popover.getByTestId('terminal-reference-option-files').click();
+  await expect(popover.getByTestId('reference-files-dir-preview')).toBeVisible({ timeout: 10_000 });
+  await expect(popover.getByTestId('reference-files-open')).toHaveText(/Open folder/);
+  await popover.getByTestId('reference-files-open').click();
+  await expect(page.getByTestId('file-workspace')).toBeVisible({ timeout: 10_000 });
+  await page.keyboard.press('Escape');
 });

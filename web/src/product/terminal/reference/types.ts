@@ -1,4 +1,5 @@
 import type { ComponentType } from 'react';
+import type { EntryKind, PathKind } from '@nession/file-linkify';
 import type {
   ObservedLogicalLine,
   TerminalClientRect,
@@ -50,6 +51,8 @@ export interface PathCandidateHints {
   readonly endColumn?: number;
   readonly isAbsolute: boolean;
   readonly isHomePath: boolean;
+  readonly pathKind?: PathKind;
+  readonly isDirectoryHint?: boolean;
   readonly confidence?: PathConfidence;
   readonly diffPrefix?: 'a' | 'b';
   readonly sourceKind?: 'path' | 'file-uri' | 'osc8-file';
@@ -150,6 +153,7 @@ export interface ReferenceContentSlice {
 export interface ReferenceWorkspaceTarget {
   readonly capabilityId: string;
   readonly resourceId?: string;
+  readonly entryKind?: EntryKind;
   readonly line?: number;
   readonly column?: number;
   /** True when `resourceId` is already source-canonical (skip CWD re-join). */

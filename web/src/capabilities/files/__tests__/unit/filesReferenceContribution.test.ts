@@ -110,25 +110,29 @@ describe('filesReferenceContribution', () => {
       snippet: 'hello world',
     });
 
-    // Directory target is rejected.
+    // Directory target resolves cleanly as entryKind: 'directory' (#5828 SC-06).
     const dirOps = makeFileOps({
-      listDir: vi.fn(async () => ({ entries: [entry('.claude/sub', true)] })),
+      listDir: vi.fn(async (dir) => {
+        if (dir === '.claude/sub') {
+          return { entries: [entry('.claude/sub/a.json')] };
+        }
+        return { entries: [entry('.claude/sub', true)] };
+      }),
     });
     const dirRes = await view.resolve!(
       makeMatch({ rawPath: '~/.claude/sub', normalizedPath: '~/.claude/sub', isAbsolute: false, isHomePath: true }),
       makeContext(dirOps),
       controller.signal,
     );
-    expect(dirRes).toMatchObject({ status: 'unavailable', reason: expect.stringContaining('directory') });
+    expect(dirRes).toMatchObject({
+      status: 'ready',
+      entryKind: 'directory',
+      resolvedPath: '.claude/sub',
+      childCount: 1,
+      previewEntries: [{ name: 'a.json', isDir: false }],
+    });
 
-    // Trailing slash, missing entry, ambiguous entries, and listDir failure all fail closed.
-    const slashRes = await view.resolve!(
-      makeMatch({ rawPath: '~/.claude/', normalizedPath: '~/.claude/', isAbsolute: false, isHomePath: true }),
-      makeContext(fileOps),
-      controller.signal,
-    );
-    expect(slashRes).toMatchObject({ status: 'unavailable' });
-
+    // Missing entry, ambiguous entries, and listDir failure all fail closed.
     const missingRes = await view.resolve!(
       makeMatch({ rawPath: '~/nope.txt', normalizedPath: '~/nope.txt', isAbsolute: false, isHomePath: true }),
       makeContext(makeFileOps({ listDir: vi.fn(async () => ({ entries: [] })) })),
@@ -198,7 +202,16 @@ describe('filesReferenceContribution', () => {
     expect(getCwd).not.toHaveBeenCalled();
     expect(res).toEqual({
       ok: true,
-      target: { path: 'src/deep/target.py', name: 'target.py', size: 12, line: 7, column: 3 },
+      target: {
+        entryKind: 'file',
+        path: 'src/deep/target.py',
+        fullPath: 'src/deep/target.py',
+        name: 'target.py',
+        size: 12,
+        line: 7,
+        column: 3,
+        resolutionSource: 'absolute',
+      },
     });
   });
 
@@ -376,6 +389,105 @@ describe('filesReferenceContribution', () => {
     });
     expect(listDir.mock.calls.filter((args) => args[0] === 'a/src/deep')).toHaveLength(1);
     expect(listDir.mock.calls.filter((args) => args[0] === 'src/deep')).toHaveLength(1);
+    engine.dispose();
+  });
+
+  it('#5828 SC-02: rejects unverified absolute HTTP route tokens while confirming real absolute files and explicit file:// URIs', async () => {
+    const listDir = vi.fn(async (dir: string) => {
+      if (dir === '/etc') {
+        return { entries: [{ ...entry('/etc/hosts'), full_path: '/etc/hosts' }] };
+      }
+      throw new Error(`not_found: ${dir}`);
+    });
+    const fileOps = makeFileOps({ listDir, getCwd: vi.fn(async () => ({ path: '' })) });
+    const registry = new TerminalReferenceRegistry();
+    registry.register(filesReferenceContribution);
+    const engine = new TerminalReferenceEngine({
+      scope: {
+        sessionId: 'sess-abs-gate',
+        instanceId: 'inst-1',
+        agentId: 'agent-1',
+        sourceId: 'src-abs-gate',
+        contextRevision: 1,
+      },
+      registry,
+      services: { fileOps },
+    });
+
+    const line: ObservedLogicalLine = {
+      buffer: 'normal',
+      generation: 1,
+      logicalLineId: 'L-abs',
+      revision: 1,
+      startBufferLine: 1,
+      endBufferLine: 1,
+      text: 'Routes /api/v1/sessions /v2/manifests /mcp /ws Real /etc/hosts Explicit file:///virtual/doc.md',
+      osc8Spans: [],
+      visible: true,
+    };
+
+    engine.scanLines([line], 'live', 'visible');
+    // Immediately after scan: ONLY explicit file:// is confirmed; /api, /v2, /mcp, /ws, and /etc/hosts are pending.
+    expect(engine.store.listAll().map((r) => r.target.label)).toEqual(['/virtual/doc.md']);
+
+    await vi.waitFor(() => expect(engine.store.size).toBe(2));
+    const labels = engine.store.listAll().map((r) => r.target.label).sort();
+    expect(labels).toEqual(['/etc/hosts', '/virtual/doc.md']);
+    engine.dispose();
+  });
+
+  it('#5828 SC-06: verifies directories and serves preview from cached listDir without extra RPC', async () => {
+    const listDir = vi.fn(async (dir: string) => {
+      if (dir === 'crates') {
+        return { entries: [entry('crates/nession-mcp', true)] };
+      }
+      if (dir === 'crates/nession-mcp') {
+        return { entries: [entry('crates/nession-mcp/Cargo.toml'), entry('crates/nession-mcp/src', true)] };
+      }
+      return { entries: [] };
+    });
+    const fileOps = makeFileOps({ listDir, getCwd: vi.fn(async () => ({ path: '' })) });
+    const registry = new TerminalReferenceRegistry();
+    registry.register(filesReferenceContribution);
+    const engine = new TerminalReferenceEngine({
+      scope: {
+        sessionId: 'sess-dir',
+        instanceId: 'inst-1',
+        agentId: 'agent-1',
+        sourceId: 'src-dir',
+        contextRevision: 1,
+      },
+      registry,
+      services: { fileOps },
+    });
+
+    const line: ObservedLogicalLine = {
+      buffer: 'normal',
+      generation: 1,
+      logicalLineId: 'L-dir',
+      revision: 1,
+      startBufferLine: 1,
+      endBufferLine: 1,
+      text: 'Inspect crates/nession-mcp/',
+      osc8Spans: [],
+      visible: true,
+    };
+
+    engine.scanLines([line], 'live', 'visible');
+    await vi.waitFor(() => expect(engine.store.size).toBe(1));
+    const ref = engine.store.listAll()[0]!;
+    expect(ref.target.kind).toBe('directory');
+
+    const callsBeforeView = listDir.mock.calls.length;
+    const resolved = await view.resolve!(ref.matches[0]!, engine.buildContext('live'), new AbortController().signal);
+    expect(resolved).toMatchObject({
+      status: 'ready',
+      entryKind: 'directory',
+      resolvedPath: 'crates/nession-mcp',
+      childCount: 2,
+    });
+    // Zero extra RPC calls when directory cache is warm!
+    expect(listDir).toHaveBeenCalledTimes(callsBeforeView);
     engine.dispose();
   });
 });

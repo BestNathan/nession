@@ -270,4 +270,18 @@ describe('FileBrowser create destination', () => {
     expect(screen.getByRole('button', { name: 'Create' })).toBeDisabled();
     expect(fileOps.writeFile).not.toHaveBeenCalled();
   });
+
+  it('reveals and navigates when initialPath prop updates on a mounted FileBrowser (#5828 SC-06)', async () => {
+    const fileOps = makeNestedFileOps(tree());
+    const { rerender } = renderFileBrowser(
+      <FileBrowser fileOps={fileOps} onFileClick={vi.fn()} initialPath="" />,
+    );
+    await waitFor(() => expect(fileOps.listDir).toHaveBeenCalledWith(''));
+    rerender(
+      <div style={{ height: 400 }}>
+        <FileBrowser fileOps={fileOps} onFileClick={vi.fn()} initialPath="src/components" />
+      </div>,
+    );
+    await waitFor(() => expect(fileOps.listDir).toHaveBeenCalledWith('src/components'));
+  });
 });

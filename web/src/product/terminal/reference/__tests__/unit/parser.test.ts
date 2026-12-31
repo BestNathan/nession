@@ -227,4 +227,30 @@ describe('Terminal Reference parser (SC-01)', () => {
     expect(pathHintsOf(res[0]!).confidence).toBe('ambiguous');
     expect(pathHintsOf(res[1]!).confidence).toBe('ambiguous');
   });
+
+  it('recognizes trailing-slash directory hints, Windows drive paths, Rust traces, and space-fallback paths (#5828)', () => {
+    const dirs = parseObservedLine(makeLine('ls crates/nession-mcp/ /etc/nginx/'));
+    expect(dirs.map((d) => pathHintsOf(d))).toMatchObject([
+      { normalizedPath: 'crates/nession-mcp', isDirectoryHint: true },
+      { normalizedPath: '/etc/nginx', isDirectoryHint: true },
+    ]);
+
+    const win = parseObservedLine(makeLine('error C:\\Users\\dev\\app.ts:12:3'));
+    expect(pathHintsOf(win[0]!)).toMatchObject({
+      normalizedPath: 'C:/Users/dev/app.ts',
+      pathKind: 'absolute_win',
+      line: 12,
+      column: 3,
+    });
+
+    const rust = parseObservedLine(makeLine(' --> crates/nession-agent/src/main.rs:88:5'));
+    expect(pathHintsOf(rust[0]!)).toMatchObject({
+      normalizedPath: 'crates/nession-agent/src/main.rs',
+      line: 88,
+      column: 5,
+    });
+
+    const spaced = parseObservedLine(makeLine('open /Users/admin/Library/Application Support/foo.json'));
+    expect(spaced.some((c) => pathHintsOf(c).normalizedPath === '/Users/admin/Library/Application Support/foo.json')).toBe(true);
+  });
 });

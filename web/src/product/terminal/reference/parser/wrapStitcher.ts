@@ -1,6 +1,7 @@
 import type { ObservedLogicalLine } from '@/platform/terminal-runtime/emulator';
 import type { ContentSpanSegment, ReferenceCandidate } from '../types';
 import {
+  displayWidthOf,
   isAsciiWhitespace,
   isBoxBorderChar,
   MAX_STITCH_CHARS,
@@ -17,6 +18,9 @@ interface RowGutter {
   readonly contentStart: number;
   readonly contentEnd: number;
   readonly leadingIndent: number;
+  readonly leadingIndentCols: number;
+  readonly contentWidth: number;
+  readonly lineDisplayWidth: number;
   readonly hasLeftBorder: boolean;
   readonly hasRightBorder: boolean;
   readonly leftBorderCol: number;
@@ -30,11 +34,23 @@ interface StitchedPiece {
   readonly sourceOffset: number;
 }
 
-const PROMPT_PREFIX_RE = /^(?:[$%❯#>]\s|[\w.-]+@[\w.-]+[:\s].*[$%#]\s)/;
+const PROMPT_PREFIX_RE =
+  /^(?:[$%❯#>]\s|[\w.-]+@[\w.-]+[:\s].*[$%#❯>]\s|(?:bash|sh|zsh|fish|dash|ash|ksh)(?:-[\d.]+)?[$%#]\s|\([^)]+\)\s*[$%#❯>]\s)/;
+const NEW_TOKEN_PREFIX_RE = /^(?:(?:https?|file):\/\/|~\/|\.{1,2}\/|[A-Za-z]:[\\/])/;
 const HORIZONTAL_DIVIDER_RE = /^[\s┌┐└┘├┤┬┴┼─━═╭╮╰╯]+$/;
 const UNFINISHED_URL_RE = /(?:https?|file):\/\/\S+$/i;
-const UNFINISHED_PATH_RE = /(?:~\/|\.{0,2}\/|\/)?(?:[A-Za-z0-9_@+.()[\]-]+\/)+[A-Za-z0-9_@+.()[\]-]*$/;
+const UNFINISHED_URL_BREAK_RE = /(?:https?|file):\/\/\S*[/?&=_-]$/i;
+const UNFINISHED_PATH_RE = /(?:~\/|\.{0,2}\/|\/|[A-Za-z]:[\\/])?(?:[A-Za-z0-9_@+.()[\]\u3400-\u9fff-]+[\\/])+[A-Za-z0-9_@+.()[\]\u3400-\u9fff:-]*$/;
+const UNFINISHED_SLASH_PATH_RE = /(?:~\/|\.{0,2}\/|\/|[A-Za-z]:[\\/])?(?:[A-Za-z0-9_@+.()[\]\u3400-\u9fff-]+[\\/])+$/;
+const SPLIT_BEFORE_SLASH_TAIL_RE = /(?:~\/|\.{0,2}\/|\/)?[A-Za-z0-9_@+.()[\]\u3400-\u9fff-]+(?:[\\/][A-Za-z0-9_@+.()[\]\u3400-\u9fff-]+)*$/;
+const SPLIT_LOCATION_CONT_RE = /^:\d{1,7}(?::\d{1,7})?(?:\b|$)/;
+const SPLIT_SLASH_CONT_RE = /^\/[A-Za-z0-9_@+.()[\]\u3400-\u9fff:-]/;
+const LIST_BULLET_PREFIX_RE = /^(\s*(?:[-*•●▸▪→►‣⁃]|\d+[.)])\s+)/;
 const COMPLETED_URL_RE = /^https?:\/\/[^/\s]+\/[^\s]*[.,;:!?]$/i;
+
+function rowDisplayWidth(line: ObservedLogicalLine): number {
+  return line.displayWidth !== undefined ? line.displayWidth : displayWidthOf(line.text);
+}
 
 function parseRowGutter(line: ObservedLogicalLine): RowGutter {
   const text = line.text;
@@ -51,7 +67,7 @@ function parseRowGutter(line: ObservedLogicalLine): RowGutter {
   }
   if (left < text.length && isBoxBorderChar(text[left]!)) {
     hasLeftBorder = true;
-    leftBorderCol = left;
+    leftBorderCol = displayWidthOf(text.slice(0, left));
     innerStart = left + 1;
   }
 
@@ -61,7 +77,7 @@ function parseRowGutter(line: ObservedLogicalLine): RowGutter {
   }
   if (right >= innerStart && isBoxBorderChar(text[right]!)) {
     hasRightBorder = true;
-    rightBorderCol = right;
+    rightBorderCol = displayWidthOf(text.slice(0, right));
     innerEnd = right;
   }
 
@@ -75,6 +91,7 @@ function parseRowGutter(line: ObservedLogicalLine): RowGutter {
     relEnd -= 1;
   }
 
+  const content = text.slice(innerStart + relStart, innerStart + relEnd);
   return {
     line,
     innerStart,
@@ -83,6 +100,9 @@ function parseRowGutter(line: ObservedLogicalLine): RowGutter {
     contentStart: innerStart + relStart,
     contentEnd: innerStart + relEnd,
     leadingIndent: relStart,
+    leadingIndentCols: displayWidthOf(inner.slice(0, relStart)),
+    contentWidth: displayWidthOf(content),
+    lineDisplayWidth: rowDisplayWidth(line),
     hasLeftBorder,
     hasRightBorder,
     leftBorderCol,
@@ -90,42 +110,109 @@ function parseRowGutter(line: ObservedLogicalLine): RowGutter {
   };
 }
 
-function isNearWrapEdge(prev: RowGutter, next: RowGutter): boolean {
-  const trailingGap = prev.innerEnd - prev.contentEnd;
-  if (prev.hasRightBorder && next.hasRightBorder) {
-    return prev.rightBorderCol === next.rightBorderCol && trailingGap <= 2;
+function hasStrongContinuationBreak(prevTrimmed: string, nextTrimmed: string): boolean {
+  if (UNFINISHED_URL_BREAK_RE.test(prevTrimmed)) {
+    return true;
   }
-  if (prev.line.cols !== undefined && prev.line.cols > 0) {
-    return prev.line.text.length >= prev.line.cols - 2;
+  if (UNFINISHED_URL_RE.test(prevTrimmed) && !COMPLETED_URL_RE.test(prevTrimmed) && /^[/?&#]/.test(nextTrimmed)) {
+    return true;
   }
-  if (prev.hasLeftBorder && next.hasLeftBorder && prev.leftBorderCol === next.leftBorderCol) {
-    return prev.contentEnd - prev.innerStart >= 32;
+  if (UNFINISHED_SLASH_PATH_RE.test(prevTrimmed)) {
+    return true;
   }
-  return prev.line.text.length >= 40;
+  if (SPLIT_BEFORE_SLASH_TAIL_RE.test(prevTrimmed) && SPLIT_SLASH_CONT_RE.test(nextTrimmed)) {
+    return true;
+  }
+  if (SPLIT_BEFORE_SLASH_TAIL_RE.test(prevTrimmed) && SPLIT_LOCATION_CONT_RE.test(nextTrimmed)) {
+    return true;
+  }
+  return false;
 }
 
-function hasMatchingGutter(prev: RowGutter, next: RowGutter, prevTrimmed: string): boolean {
+function isNearWrapEdge(
+  prev: RowGutter,
+  next: RowGutter,
+  prevTrimmed: string,
+  nextTrimmed: string,
+): boolean {
+  const trailingGap = displayWidthOf(prev.line.text.slice(prev.contentEnd, prev.innerEnd));
+  if (prev.hasRightBorder && next.hasRightBorder) {
+    return Math.abs(prev.rightBorderCol - next.rightBorderCol) <= 1 && trailingGap <= 2;
+  }
+  if (prev.line.cols !== undefined && prev.line.cols > 0) {
+    if (prev.lineDisplayWidth >= prev.line.cols - 2) {
+      return true;
+    }
+    // Support narrow TUI panels wrapping strictly below terminal.cols without right border.
+    return prev.lineDisplayWidth >= 24 && hasStrongContinuationBreak(prevTrimmed, nextTrimmed);
+  }
+  if (prev.hasLeftBorder && next.hasLeftBorder && prev.leftBorderCol === next.leftBorderCol) {
+    return prev.contentWidth >= 24;
+  }
+  return prev.lineDisplayWidth >= 40 || (prev.lineDisplayWidth >= 24 && hasStrongContinuationBreak(prevTrimmed, nextTrimmed));
+}
+
+function isAllowedContinuationIndent(prev: RowGutter, next: RowGutter, prevTrimmed: string): boolean {
+  if (next.leadingIndentCols === prev.leadingIndentCols) {
+    return true;
+  }
+  // Standard tmux/CLI wrap back to column 0.
+  if (next.leadingIndentCols === 0) {
+    return true;
+  }
+  // Hanging 2- or 4-space continuation indent.
+  if (
+    next.leadingIndentCols === prev.leadingIndentCols + 2 ||
+    next.leadingIndentCols === prev.leadingIndentCols + 4
+  ) {
+    return true;
+  }
+  // List/bullet content alignment.
+  const bulletMatch = LIST_BULLET_PREFIX_RE.exec(prev.inner);
+  if (bulletMatch) {
+    const bulletCols = displayWidthOf(bulletMatch[1]!);
+    if (next.leadingIndentCols === bulletCols) {
+      return true;
+    }
+  }
+  // Token-start alignment.
+  const tokenStart = prevTrimmed.search(/\S+$/);
+  if (tokenStart >= 0) {
+    const tokenCols = displayWidthOf(prevTrimmed.slice(0, tokenStart));
+    if (next.leadingIndentCols === prev.leadingIndentCols + tokenCols) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasMatchingGutter(
+  prev: RowGutter,
+  next: RowGutter,
+  prevTrimmed: string,
+  nextTrimmed: string,
+): boolean {
   if (prev.hasLeftBorder !== next.hasLeftBorder) {
     return false;
   }
   if (prev.hasLeftBorder && prev.leftBorderCol !== next.leftBorderCol) {
     return false;
   }
-  if (prev.hasRightBorder && next.hasRightBorder && prev.rightBorderCol !== next.rightBorderCol) {
+  if (prev.hasRightBorder && next.hasRightBorder && Math.abs(prev.rightBorderCol - next.rightBorderCol) > 1) {
     return false;
   }
-  if (!isNearWrapEdge(prev, next)) {
+  if (!isNearWrapEdge(prev, next, prevTrimmed, nextTrimmed)) {
     return false;
   }
-  if (!prev.hasLeftBorder && next.leadingIndent !== prev.leadingIndent) {
-    const tokenStart = prevTrimmed.search(/\S+$/);
-    return tokenStart >= 0 && next.leadingIndent === prev.leadingIndent + tokenStart;
+  if (!prev.hasLeftBorder) {
+    return isAllowedContinuationIndent(prev, next, prevTrimmed);
   }
   return true;
 }
 
 function extractContinuationTail(
   prevTrimmed: string,
+  nextTrimmed: string,
   alreadyInContinuation: boolean,
 ): string | null {
   if (alreadyInContinuation) {
@@ -133,13 +220,22 @@ function extractContinuationTail(
     if (!contMatch || /[.,;:!?]$/.test(contMatch[0])) {
       return null;
     }
-    return contMatch[0];
-  }
-  const tailMatch = UNFINISHED_URL_RE.exec(prevTrimmed) ?? UNFINISHED_PATH_RE.exec(prevTrimmed);
-  if (!tailMatch || COMPLETED_URL_RE.test(tailMatch[0])) {
+    if (SPLIT_LOCATION_CONT_RE.test(nextTrimmed) || !/^[A-Z][a-z]+\s/.test(nextTrimmed)) {
+      return contMatch[0];
+    }
     return null;
   }
-  return tailMatch[0];
+  const urlOrPath = UNFINISHED_URL_RE.exec(prevTrimmed) ?? UNFINISHED_PATH_RE.exec(prevTrimmed);
+  if (urlOrPath && !COMPLETED_URL_RE.test(urlOrPath[0])) {
+    return urlOrPath[0];
+  }
+  if (SPLIT_SLASH_CONT_RE.test(nextTrimmed) || SPLIT_LOCATION_CONT_RE.test(nextTrimmed)) {
+    const splitMatch = SPLIT_BEFORE_SLASH_TAIL_RE.exec(prevTrimmed);
+    if (splitMatch) {
+      return splitMatch[0];
+    }
+  }
+  return null;
 }
 
 function isValidContinuation(
@@ -161,10 +257,10 @@ function isValidContinuation(
   if (HORIZONTAL_DIVIDER_RE.test(prevTrimmed) || HORIZONTAL_DIVIDER_RE.test(nextTrimmed)) {
     return false;
   }
-  if (PROMPT_PREFIX_RE.test(nextTrimmed) || !hasMatchingGutter(prev, next, prevTrimmed)) {
+  if (PROMPT_PREFIX_RE.test(nextTrimmed) || NEW_TOKEN_PREFIX_RE.test(nextTrimmed) || !hasMatchingGutter(prev, next, prevTrimmed, nextTrimmed)) {
     return false;
   }
-  const tail = extractContinuationTail(prevTrimmed, alreadyInContinuation);
+  const tail = extractContinuationTail(prevTrimmed, nextTrimmed, alreadyInContinuation);
   if (!tail) {
     return false;
   }
@@ -172,7 +268,10 @@ function isValidContinuation(
   if (nextFirst === ' ' || nextFirst === '\t' || isBoxBorderChar(nextFirst)) {
     return false;
   }
-  return !(tail.startsWith('http') && /^[A-Z][a-z]+\s/.test(nextTrimmed));
+  if (/^[A-Z][a-z]+\s/.test(nextTrimmed)) {
+    return false;
+  }
+  return true;
 }
 
 function mapVirtualRangeToSegments(
@@ -184,7 +283,9 @@ function mapVirtualRangeToSegments(
   for (const piece of pieces) {
     const ovStart = Math.max(vStart, piece.virtualStart);
     const ovEnd = Math.min(vEnd, piece.virtualEnd);
-    if (ovEnd <= ovStart) { continue; }
+    if (ovEnd <= ovStart) {
+      continue;
+    }
     const start = piece.sourceOffset + (ovStart - piece.virtualStart);
     const end = piece.sourceOffset + (ovEnd - piece.virtualStart);
     segments.push({
@@ -220,12 +321,12 @@ function buildStitchedWindow(gutters: readonly RowGutter[]): {
 }
 
 /**
- * Bounded TUI hard-wrap continuation stitcher (#5793 SC-02).
+ * Bounded TUI & tmux hard-wrap continuation stitcher (#5793 SC-02, #5828 SC-04).
  *
- * Joins up to 4 consecutive rows (max 16 KiB) strictly for candidate
- * extraction without mutating source lines. Emits ONLY candidates that span
- * at least 2 physical/logical rows, each carrying exact per-row
- * `ContentSpanSegment[]` back to its source lines.
+ * Joins up to 8 consecutive rows (max 16 KiB) using display-column widths
+ * (handling CJK/emoji accurately), tmux col-0/hanging/bullet indents, narrow
+ * TUI inner wrap widths, CJK path segments, and splits before `/` or across
+ * `:line:col`. Emits ONLY candidates spanning at least 2 rows.
  */
 export function stitchWrappedCandidates(
   lines: readonly ObservedLogicalLine[],

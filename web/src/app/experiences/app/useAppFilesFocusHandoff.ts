@@ -67,11 +67,15 @@ export function useAppFilesFocusHandoff({
         }
         const { target } = resolution;
         setHandoffError(null);
-        navigateToPath(sourceParentDirectory(target.path));
-        openFile(
-          { path: target.path, name: target.name, size: target.size },
-          { initialLine: target.line, initialColumn: target.column },
-        );
+        if (target.entryKind === 'directory') {
+          navigateToPath(target.path);
+        } else {
+          navigateToPath(sourceParentDirectory(target.path));
+          openFile(
+            { path: target.path, name: target.name, size: target.size },
+            { initialLine: target.line, initialColumn: target.column },
+          );
+        }
         onFocusConsumed?.();
       } catch {
         if (!cancelled) {

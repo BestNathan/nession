@@ -156,13 +156,20 @@ export class TerminalContentObserver {
     return this.collectRange(start, end, true);
   }
 
-  readLogicalWindow(centerBufferLine: number, radius = 3): readonly ObservedLogicalLine[] {
+  readLogicalWindow(centerBufferLine: number, radius = 7): readonly ObservedLogicalLine[] {
+    return this.readLogicalRange(centerBufferLine - radius, centerBufferLine + radius);
+  }
+
+  readLogicalRange(startBufferLine: number, endBufferLine: number): readonly ObservedLogicalLine[] {
     if (!this.emulator || !this.emulator.readLogicalLineAt) {
       return [];
     }
     const buf = this.emulator.readBuffer();
-    const start = Math.max(1, centerBufferLine - radius);
-    const end = Math.min(buf.length, centerBufferLine + radius);
+    const start = Math.max(1, startBufferLine);
+    const end = Math.min(buf.length, endBufferLine);
+    if (end < start) {
+      return [];
+    }
     const vis = this.visibleRange();
     const result: ObservedLogicalLine[] = [];
     const seenStarts = new Set<number>();
@@ -433,6 +440,7 @@ export class TerminalContentObserver {
       rawText: raw.text,
       rawSpans: raw.osc8Spans,
       visible,
+      displayWidth: raw.displayWidth,
     });
   }
 
@@ -442,8 +450,9 @@ export class TerminalContentObserver {
     rawText: string;
     rawSpans: readonly TerminalOsc8Span[];
     visible: boolean;
+    displayWidth?: number;
   }): ObservedLogicalLine {
-    const { startBufferLine, endBufferLine, rawText, rawSpans, visible } = params;
+    const { startBufferLine, endBufferLine, rawText, rawSpans, visible, displayWidth } = params;
     const capped = capLine(rawText, rawSpans, this.maxLineChars);
     if (capped.truncated) {
       this.metrics.truncatedLines += 1;
@@ -489,6 +498,7 @@ export class TerminalContentObserver {
       osc8Spans: capped.osc8Spans,
       visible,
       ...(this.emulator?.cols ? { cols: this.emulator.cols } : {}),
+      ...(displayWidth !== undefined ? { displayWidth } : {}),
     };
   }
 

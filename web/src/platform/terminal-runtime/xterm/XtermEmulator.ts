@@ -690,6 +690,7 @@ export class XtermEmulator implements TerminalEmulator {
       endBufferLine: line.endBufferLine,
       text: line.text,
       osc8Spans: this.projectOsc8Spans(line, buffer.type),
+      ...(line.displayWidth !== undefined ? { displayWidth: line.displayWidth } : {}),
     };
   }
 

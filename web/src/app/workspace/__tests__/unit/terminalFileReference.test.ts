@@ -89,11 +89,14 @@ describe('terminalFileReference', () => {
     expect(resolution).toEqual({
       ok: true,
       target: {
+        entryKind: 'file',
         path: 'src/deep/target.py',
+        fullPath: '/src/deep/target.py',
         name: 'target.py',
         size: 10,
         line: 7,
         column: 3,
+        resolutionSource: 'cwd',
       },
     });
   });
@@ -126,11 +129,13 @@ describe('terminalFileReference', () => {
     expect(resolution).toEqual({
       ok: true,
       target: {
+        entryKind: 'file',
         path: '/src/foo.rs',
+        fullPath: '/src/foo.rs',
         name: 'foo.rs',
         size: 10,
         line: 42,
-        column: undefined,
+        resolutionSource: 'cwd',
       },
     });
   });
@@ -187,7 +192,7 @@ describe('terminalFileReference', () => {
     });
   });
 
-  it('rejects a directory target', async () => {
+  it('resolves a directory target with entryKind=directory (#5828 SC-06)', async () => {
     const fileOps = makeFileOps({
       cwd: '',
       entries: [entry('generated.py', { is_dir: true })],
@@ -197,9 +202,13 @@ describe('terminalFileReference', () => {
       path: 'generated.py',
     });
 
-    expect(resolution).toEqual({
-      ok: false,
-      reason: expect.stringContaining('it is a directory, not a file'),
+    expect(resolution).toMatchObject({
+      ok: true,
+      target: {
+        entryKind: 'directory',
+        path: 'generated.py',
+        name: 'generated.py',
+      },
     });
   });
 
