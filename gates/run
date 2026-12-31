@@ -21,17 +21,81 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
 usage() {
   cat <<'USAGE'
 usage:
-  ./gates/run <gate-id> [gate-id ...]
-  ./gates/run --suite <suite-name>
+  ./gates/run [--jobs <N>] <gate-id> [gate-id ...]
+  ./gates/run [--jobs <N>] --suite <suite-name>
   ./gates/run --describe <gate-id> [--json]
   ./gates/run --list
   ./gates/run --list-suites
-  ./gates/run --validate
+  ./gates/run [--jobs <N>] --validate
 USAGE
 }
 
 valid_id() { [[ "$1" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]; }
 gate_path() { printf '%s/%s.sh\n' "$CHECKS_DIR" "$1"; }
+
+validate_jobs() {
+  local value="$1"
+  if ! [[ "$value" =~ ^[1-9][0-9]*$ ]]; then
+    printf '[ERROR] invalid jobs value: %s\n' "$value" >&2
+    return 2
+  fi
+}
+
+detect_default_jobs() {
+  local count=""
+  if command -v nproc >/dev/null 2>&1; then
+    count="$(nproc 2>/dev/null || true)"
+  elif command -v sysctl >/dev/null 2>&1; then
+    count="$(sysctl -n hw.ncpu 2>/dev/null || true)"
+  elif command -v getconf >/dev/null 2>&1; then
+    count="$(getconf _NPROCESSORS_ONLN 2>/dev/null || true)"
+  fi
+  if ! [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
+    count=4
+  fi
+  if [ "$count" -gt 4 ]; then
+    count=4
+  fi
+  printf '%s\n' "$count"
+}
+
+child_pids=()
+fifo_open=0
+active_tmp_dir=""
+cleaning_up=0
+
+kill_children() {
+  local pid
+  if [ "${#child_pids[@]}" -gt 0 ]; then
+    for pid in "${child_pids[@]}"; do
+      kill -TERM "$pid" 2>/dev/null || true
+    done
+    for pid in "${child_pids[@]}"; do
+      wait "$pid" 2>/dev/null || true
+    done
+    child_pids=()
+  fi
+}
+
+cleanup_run() {
+  if [ "$cleaning_up" -eq 1 ]; then
+    return
+  fi
+  cleaning_up=1
+  kill_children
+  if [ "$fifo_open" -eq 1 ]; then
+    exec 3>&- || true
+    fifo_open=0
+  fi
+  if [ -n "$active_tmp_dir" ]; then
+    rm -rf "$active_tmp_dir"
+    active_tmp_dir=""
+  fi
+}
+
+trap 'cleanup_run' EXIT
+trap 'kill_children; exit 130' INT
+trap 'kill_children; exit 143' TERM
 
 list_gates() {
   local path
@@ -93,62 +157,230 @@ contains_id() {
   return 1
 }
 
+check_syntax_parallel() {
+  local -a ids=("$@")
+  [ "${#ids[@]}" -gt 0 ] || return 0
+  local id syntax_output=""
+  if [ "$jobs" -le 1 ] || [ "${#ids[@]}" -eq 1 ]; then
+    for id in "${ids[@]}"; do
+      if ! syntax_output="$(bash -n "$(gate_path "$id")" 2>&1)"; then
+        printf '[ERROR] gate shell syntax invalid: %s\n%s\n' "$id" "$syntax_output" >&2
+        return 2
+      fi
+    done
+    return 0
+  fi
+
+  local syntax_dir done_fifo active=0 pid status
+  syntax_dir="$(mktemp -d "${TMPDIR:-/tmp}/nession-gates-syntax.XXXXXX")"
+  active_tmp_dir="$syntax_dir"
+  done_fifo="${syntax_dir}/done.fifo"
+  mkfifo "$done_fifo"
+  exec 3<>"$done_fifo"
+  fifo_open=1
+  child_pids=()
+
+  for id in "${ids[@]}"; do
+    while [ "$active" -ge "$jobs" ]; do
+      IFS= read -r _ <&3
+      active=$((active - 1))
+    done
+    (
+      child_pid=""
+      trap 'printf "1\n" >&3 2>/dev/null || true' EXIT
+      trap 'if [ -n "${child_pid:-}" ]; then kill -TERM "$child_pid" 2>/dev/null || true; wait "$child_pid" 2>/dev/null || true; fi; exit 130' INT
+      trap 'if [ -n "${child_pid:-}" ]; then kill -TERM "$child_pid" 2>/dev/null || true; wait "$child_pid" 2>/dev/null || true; fi; exit 143' TERM
+      set +e
+      bash -n "$(gate_path "$id")" >"${syntax_dir}/${id}.out" 2>&1 3>&- &
+      child_pid=$!
+      wait "$child_pid"
+      status=$?
+      child_pid=""
+      set -e
+      printf '%s\n' "$status" >"${syntax_dir}/${id}.status"
+    ) &
+    child_pids[${#child_pids[@]}]=$!
+    active=$((active + 1))
+  done
+
+  if [ "${#child_pids[@]}" -gt 0 ]; then
+    for pid in "${child_pids[@]}"; do
+      wait "$pid" 2>/dev/null || true
+    done
+    child_pids=()
+  fi
+  exec 3>&-
+  fifo_open=0
+
+  local failed_id="" failed_output=""
+  for id in "${ids[@]}"; do
+    status=2
+    if [ -f "${syntax_dir}/${id}.status" ]; then
+      status="$(cat "${syntax_dir}/${id}.status")"
+    fi
+    if ! [[ "$status" =~ ^[0-9]+$ ]] || [ "$status" -ne 0 ]; then
+      failed_id="$id"
+      if [ -f "${syntax_dir}/${id}.out" ]; then
+        failed_output="$(cat "${syntax_dir}/${id}.out")"
+      fi
+      break
+    fi
+  done
+
+  rm -rf "$syntax_dir"
+  active_tmp_dir=""
+
+  if [ -n "$failed_id" ]; then
+    printf '[ERROR] gate shell syntax invalid: %s\n%s\n' "$failed_id" "$failed_output" >&2
+    return 2
+  fi
+  return 0
+}
+
 validate_catalog() {
   # Check candidate declarations and files as data. bash -n is a syntax
   # check only; discovery never invokes check scripts or gate_main.
-  local id output summary
+  local summary id
+  local -a all_ids=()
   summary="$("$GATES_DIR/catalog" --validate)" || return 2
   while IFS= read -r id; do
-    if ! output="$(bash -n "$(gate_path "$id")" 2>&1)"; then
-      printf '[ERROR] gate shell syntax invalid: %s\n%s\n' "$id" "$output" >&2
-      return 2
-    fi
+    [ -z "$id" ] && continue
+    all_ids[${#all_ids[@]}]="$id"
   done <<EOF_GATES
 $(list_gates)
 EOF_GATES
+  if [ "${#all_ids[@]}" -gt 0 ]; then
+    check_syntax_parallel "${all_ids[@]}" || return 2
+  fi
   printf '%s\n' "$summary"
 }
 
 if [ "$#" -eq 0 ]; then usage >&2; exit 2; fi
 
-case "$1" in
-  --list)
-    [ "$#" -eq 1 ] || { usage >&2; exit 2; }
-    list_gates; exit 0
+jobs=""
+jobs_set=0
+if [ -n "${NESSION_GATE_JOBS:-}" ]; then
+  jobs="$NESSION_GATE_JOBS"
+  jobs_set=1
+fi
+
+mode=""
+suite_name=""
+describe_id=""
+describe_json=0
+requested=()
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --jobs=*)
+      jobs="${1#--jobs=}"
+      jobs_set=1
+      shift
+      ;;
+    --jobs|-j)
+      if [ "$#" -lt 2 ]; then
+        printf '[ERROR] invalid jobs value: <missing>\n' >&2
+        exit 2
+      fi
+      jobs="$2"
+      jobs_set=1
+      shift 2
+      ;;
+    --list)
+      [ -z "$mode" ] || { usage >&2; exit 2; }
+      mode="list"
+      shift
+      ;;
+    --list-suites)
+      [ -z "$mode" ] || { usage >&2; exit 2; }
+      mode="list-suites"
+      shift
+      ;;
+    --validate)
+      [ -z "$mode" ] || { usage >&2; exit 2; }
+      mode="validate"
+      shift
+      ;;
+    --describe)
+      [ -z "$mode" ] || { usage >&2; exit 2; }
+      [ "$#" -ge 2 ] || { usage >&2; exit 2; }
+      mode="describe"
+      describe_id="$2"
+      shift 2
+      ;;
+    --json)
+      [ "$mode" = "describe" ] || { usage >&2; exit 2; }
+      describe_json=1
+      shift
+      ;;
+    --suite)
+      [ -z "$mode" ] || { usage >&2; exit 2; }
+      [ "$#" -ge 2 ] || { usage >&2; exit 2; }
+      mode="suite"
+      suite_name="$2"
+      shift 2
+      ;;
+    --*)
+      usage >&2
+      exit 2
+      ;;
+    *)
+      if [ -n "$mode" ] && [ "$mode" != "suite" ]; then
+        usage >&2
+        exit 2
+      fi
+      if [ "$mode" = "suite" ]; then
+        usage >&2
+        exit 2
+      fi
+      requested[${#requested[@]}]="$1"
+      shift
+      ;;
+  esac
+done
+
+if [ "$jobs_set" -eq 1 ]; then
+  validate_jobs "$jobs" || exit 2
+else
+  jobs="$(detect_default_jobs)"
+fi
+
+case "$mode" in
+  list)
+    [ "${#requested[@]}" -eq 0 ] || { usage >&2; exit 2; }
+    list_gates
+    exit 0
     ;;
-  --list-suites)
-    [ "$#" -eq 1 ] || { usage >&2; exit 2; }
-    list_suites; exit 0
+  list-suites)
+    [ "${#requested[@]}" -eq 0 ] || { usage >&2; exit 2; }
+    list_suites
+    exit 0
     ;;
-  --validate)
-    [ "$#" -eq 1 ] || { usage >&2; exit 2; }
-    validate_catalog; exit $?
+  validate)
+    [ "${#requested[@]}" -eq 0 ] || { usage >&2; exit 2; }
+    validate_catalog
+    exit $?
     ;;
-  --describe)
-    if [ "$#" -eq 3 ] && [ "$3" = --json ]; then
-      exec "$GATES_DIR/catalog" --describe "$2"
+  describe)
+    [ "${#requested[@]}" -eq 0 ] || { usage >&2; exit 2; }
+    if [ "$describe_json" -eq 1 ]; then
+      exec "$GATES_DIR/catalog" --describe "$describe_id"
     fi
-    [ "$#" -eq 2 ] || { usage >&2; exit 2; }
-    id="$2"
-    valid_id "$id" || { printf '[ERROR] invalid gate id: %s\n' "$id" >&2; exit 2; }
-    validate_gate "$id" || exit 2
-    exec "$(gate_path "$id")" --describe
+    valid_id "$describe_id" || { printf '[ERROR] invalid gate id: %s\n' "$describe_id" >&2; exit 2; }
+    validate_gate "$describe_id" || exit 2
+    exec "$(gate_path "$describe_id")" --describe
     ;;
-  --suite)
-    [ "$#" -eq 2 ] || { usage >&2; exit 2; }
-    suite_name="$2"
+  suite)
+    [ "${#requested[@]}" -eq 0 ] || { usage >&2; exit 2; }
     valid_id "$suite_name" || { printf '[ERROR] invalid suite name: %s\n' "$suite_name" >&2; exit 2; }
     suite_tmp="$(mktemp "${TMPDIR:-/tmp}/nession-suite-${suite_name}.XXXXXX")"
     if ! load_suite "$suite_name" >"$suite_tmp"; then rm -f "$suite_tmp"; exit 2; fi
-    requested=()
     while IFS= read -r line || [ -n "$line" ]; do
       [ -z "$line" ] && continue
       requested[${#requested[@]}]="$line"
     done < "$suite_tmp"
     rm -f "$suite_tmp"
     ;;
-  --*) usage >&2; exit 2 ;;
-  *) requested=("$@"); suite_name="" ;;
 esac
 
 [ "${#requested[@]}" -gt 0 ] || { printf '[ERROR] no gates selected\n' >&2; exit 2; }
@@ -156,12 +388,28 @@ gate_ids=()
 for id in "${requested[@]}"; do
   valid_id "$id" || { printf '[ERROR] invalid gate id: %s\n' "$id" >&2; exit 2; }
   if [ "${#gate_ids[@]}" -gt 0 ] && contains_id "$id" "${gate_ids[@]}"; then continue; fi
-  validate_gate "$id" || { printf 'available gates:\n' >&2; list_gates | sed 's/^/  /' >&2; exit 2; }
   gate_ids[${#gate_ids[@]}]="$id"
 done
 
+if [ -x "$GATES_DIR/catalog" ] && [ -f "$GATES_DIR/lib/catalog.mjs" ] && command -v node >/dev/null 2>&1; then
+  if ! "$GATES_DIR/catalog" --validate-ids "${gate_ids[@]}"; then
+    printf 'available gates:\n' >&2
+    list_gates | sed 's/^/  /' >&2
+    exit 2
+  fi
+  check_syntax_parallel "${gate_ids[@]}" || {
+    printf 'available gates:\n' >&2
+    list_gates | sed 's/^/  /' >&2
+    exit 2
+  }
+else
+  for id in "${gate_ids[@]}"; do
+    validate_gate "$id" || { printf 'available gates:\n' >&2; list_gates | sed 's/^/  /' >&2; exit 2; }
+  done
+fi
+
 result_dir="$(mktemp -d "${TMPDIR:-/tmp}/nession-gates-run.XXXXXX")"
-trap 'rm -rf "$result_dir"' EXIT
+active_tmp_dir="$result_dir"
 # The trusted scope digest binds this result stream to one exact source plan.
 # Ordinary invocations keep their original output and exit-code contract.
 receipt_digest="${NESSION_GATE_RECEIPT_DIGEST:-}"
@@ -169,13 +417,65 @@ if [ -n "$receipt_digest" ] && ! [[ "$receipt_digest" =~ ^[a-f0-9]{64}$ ]]; then
   printf '[ERROR] invalid Quality receipt digest\n' >&2
   exit 2
 fi
+
+if [ "$jobs" -le 1 ] || [ "${#gate_ids[@]}" -eq 1 ]; then
+  for id in "${gate_ids[@]}"; do
+    output="${result_dir}/${id}.out"
+    set +e
+    "$(gate_path "$id")" >"$output" 2>&1
+    status=$?
+    set -e
+    printf '%s\n' "$status" >"${result_dir}/${id}.status"
+  done
+else
+  done_fifo="${result_dir}/done.fifo"
+  mkfifo "$done_fifo"
+  exec 3<>"$done_fifo"
+  fifo_open=1
+  child_pids=()
+  active=0
+  for id in "${gate_ids[@]}"; do
+    while [ "$active" -ge "$jobs" ]; do
+      IFS= read -r _ <&3
+      active=$((active - 1))
+    done
+    output="${result_dir}/${id}.out"
+    (
+      child_pid=""
+      trap 'printf "1\n" >&3 2>/dev/null || true' EXIT
+      trap 'if [ -n "${child_pid:-}" ]; then kill -TERM "$child_pid" 2>/dev/null || true; wait "$child_pid" 2>/dev/null || true; fi; exit 130' INT
+      trap 'if [ -n "${child_pid:-}" ]; then kill -TERM "$child_pid" 2>/dev/null || true; wait "$child_pid" 2>/dev/null || true; fi; exit 143' TERM
+      set +e
+      "$(gate_path "$id")" >"$output" 2>&1 3>&- &
+      child_pid=$!
+      wait "$child_pid"
+      status=$?
+      child_pid=""
+      set -e
+      printf '%s\n' "$status" >"${result_dir}/${id}.status"
+    ) &
+    child_pids[${#child_pids[@]}]=$!
+    active=$((active + 1))
+  done
+  if [ "${#child_pids[@]}" -gt 0 ]; then
+    for pid in "${child_pids[@]}"; do
+      wait "$pid" 2>/dev/null || true
+    done
+    child_pids=()
+  fi
+  exec 3>&-
+  fifo_open=0
+fi
+
 passed=0; failed=0; errors=0
 for id in "${gate_ids[@]}"; do
-  output="${result_dir}/${id}.out"
-  set +e
-  "$(gate_path "$id")" >"$output" 2>&1
-  status=$?
-  set -e
+  status=2
+  if [ -f "${result_dir}/${id}.status" ]; then
+    status="$(cat "${result_dir}/${id}.status")"
+  fi
+  if ! [[ "$status" =~ ^[0-9]+$ ]]; then
+    status=2
+  fi
   case "$status" in
     0) printf '✓ %s\n' "$id"; passed=$((passed + 1)) ;;
     1) printf '✗ %s\n' "$id"; failed=$((failed + 1)) ;;
@@ -184,15 +484,20 @@ for id in "${gate_ids[@]}"; do
   if [ -n "$receipt_digest" ]; then
     printf 'GATE_RESULT_V1 {"reportDigest":"%s","id":"%s","exitCode":%d}\n' "$receipt_digest" "$id" "$status"
   fi
-  printf '%s\n' "$status" >"${result_dir}/${id}.status"
 done
 
 printf '\n%d gates: %d passed, %d failed, %d errors\n' "${#gate_ids[@]}" "$passed" "$failed" "$errors"
 if [ "$failed" -gt 0 ] || [ "$errors" -gt 0 ]; then
   printf '\nFailures\n========\n'
   for id in "${gate_ids[@]}"; do
-    status="$(cat "${result_dir}/${id}.status")"
-    if [ "$status" -ne 0 ]; then printf '\n--- %s ---\n' "$id"; cat "${result_dir}/${id}.out"; fi
+    status=2
+    if [ -f "${result_dir}/${id}.status" ]; then
+      status="$(cat "${result_dir}/${id}.status")"
+    fi
+    if ! [[ "$status" =~ ^[0-9]+$ ]]; then
+      status=2
+    fi
+    if [ "$status" -ne 0 ]; then printf '\n--- %s ---\n' "$id"; [ -f "${result_dir}/${id}.out" ] && cat "${result_dir}/${id}.out"; fi
   done
 fi
 [ "$errors" -eq 0 ] || exit 2
