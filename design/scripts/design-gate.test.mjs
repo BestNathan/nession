@@ -2,10 +2,17 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  FAST_COMMANDS,
+  FULL_COMMANDS,
+  STANDALONE_WEB_ESLINT_COMMAND,
   checkDrawnAffordanceBand,
   checkSemanticTokenIdentity,
   formatViolation,
+  parseIncludeEslint,
+  parseJobs,
   parseProfile,
+  profileCommands,
+  runCommandsParallel,
   scanPrimitiveSource,
 } from './design-gate.mjs';
 
@@ -178,4 +185,149 @@ test('shadcn boundary rejects a design literal nested in an arbitrary value', ()
     rules('export const c = "h-[34px]";'),
     ['no-ui-primitive-arbitrary-metric'],
   );
+});
+
+test('runCommandsParallel bounds concurrency across independent specs', async () => {
+  const specs = ['a', 'b', 'c', 'd'].map((id) => ({
+    id,
+    command: `check-${id}`,
+    expected: 'ok',
+    owner: 'test',
+    repair: 'none',
+  }));
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const stdout = [];
+  const stderr = [];
+
+  const violations = await runCommandsParallel(specs, {
+    concurrency: 2,
+    writeStdout: (chunk) => stdout.push(chunk),
+    writeStderr: (chunk) => stderr.push(chunk),
+    runner: async (spec) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      inFlight -= 1;
+      return {
+        spec,
+        command: spec.command,
+        status: 0,
+        chunks: [{ stream: 'stdout', text: `out:${spec.id}\n` }],
+        violations: [],
+      };
+    },
+  });
+
+  assert.deepEqual(violations, []);
+  assert.equal(maxInFlight, 2);
+  assert.equal(stderr.length, 0);
+  const combined = stdout.join('');
+  assert.deepEqual(
+    [...combined.matchAll(/out:([a-d])/g)].map((m) => m[1]),
+    ['a', 'b', 'c', 'd'],
+  );
+});
+
+test('runCommandsParallel emits output and violations in declaration order regardless of completion order', async () => {
+  const specs = [
+    { id: 'slow-pass', command: 'slow', expected: 'e0', owner: 'o0', repair: 'r0' },
+    { id: 'mid-fail', command: 'mid', expected: 'e1', owner: 'o1', repair: 'r1' },
+    { id: 'fast-fail', command: 'fast', expected: 'e2', owner: 'o2', repair: 'r2' },
+  ];
+  const delays = new Map([
+    ['slow-pass', 45],
+    ['mid-fail', 20],
+    ['fast-fail', 5],
+  ]);
+  const finished = [];
+  const stdout = [];
+  const stderr = [];
+
+  const violations = await runCommandsParallel(specs, {
+    concurrency: 3,
+    writeStdout: (chunk) => stdout.push(chunk),
+    writeStderr: (chunk) => stderr.push(chunk),
+    runner: async (spec) => {
+      await new Promise((resolve) => setTimeout(resolve, delays.get(spec.id)));
+      finished.push(spec.id);
+      if (spec.id === 'slow-pass') {
+        return {
+          spec,
+          command: spec.command,
+          status: 0,
+          chunks: [{ stream: 'stdout', text: `done:${spec.id}\n` }],
+          violations: [],
+        };
+      }
+      return {
+        spec,
+        command: spec.command,
+        status: 1,
+        chunks: [
+          { stream: 'stdout', text: `info:${spec.id}\n` },
+          { stream: 'stderr', text: `err:${spec.id}\n` },
+        ],
+        violations: [{
+          rule: spec.id,
+          actual: 'command failed with exit 1',
+          expected: spec.expected,
+          owner: spec.owner,
+          repair: spec.repair,
+        }],
+      };
+    },
+  });
+
+  assert.deepEqual(finished, ['fast-fail', 'mid-fail', 'slow-pass']);
+  assert.deepEqual(violations.map((v) => v.rule), ['mid-fail', 'fast-fail']);
+  assert.deepEqual(
+    [...stdout.join('').matchAll(/→ \[design:([^\]]+)\]/g)].map((m) => m[1]),
+    ['slow-pass', 'mid-fail', 'fast-fail'],
+  );
+  assert.deepEqual(
+    [...stderr.join('').matchAll(/err:([^\n]+)/g)].map((m) => m[1]),
+    ['mid-fail', 'fast-fail'],
+  );
+  assert.match(stdout.join(''), /✓ \[design:slow-pass\]/);
+  assert.doesNotMatch(stdout.join(''), /✓ \[design:mid-fail\]/);
+});
+
+test('profileCommands preserves fast checks and omits duplicate full-repo eslint unless requested', () => {
+  const fastIds = profileCommands('fast').map((spec) => spec.id);
+  assert.equal(fastIds.length, 8);
+  assert.equal(FAST_COMMANDS.length, 8);
+  assert.ok(fastIds.includes('design-source-tests'));
+  assert.ok(fastIds.includes('design-eslint-rule-fixtures'));
+  assert.ok(fastIds.includes('capsule-token-boundary'));
+
+  const fullDefaultIds = profileCommands('full').map((spec) => spec.id);
+  assert.deepEqual(FULL_COMMANDS.map((spec) => spec.id), ['codemirror-renderer-boundary']);
+  assert.deepEqual(fullDefaultIds, [...fastIds, 'codemirror-renderer-boundary']);
+  assert.ok(!fullDefaultIds.includes(STANDALONE_WEB_ESLINT_COMMAND.id));
+
+  const fullWithEslintIds = profileCommands('full', { includeEslint: true }).map((spec) => spec.id);
+  assert.deepEqual(fullWithEslintIds, [
+    ...fastIds,
+    STANDALONE_WEB_ESLINT_COMMAND.id,
+    'codemirror-renderer-boundary',
+  ]);
+});
+
+test('parseIncludeEslint and parseJobs parse flags, env, defaults, and reject invalid values', () => {
+  assert.equal(parseIncludeEslint([]), false);
+  assert.equal(parseIncludeEslint(['--profile', 'full']), false);
+  assert.equal(parseIncludeEslint(['--profile', 'full', '--include-eslint']), true);
+
+  assert.equal(parseJobs([], {}, 2), 2);
+  assert.equal(parseJobs([], {}, 16), 6);
+  assert.equal(parseJobs([], { DESIGN_GATE_JOBS: '3' }, 16), 3);
+  assert.equal(parseJobs(['--jobs', '4'], { DESIGN_GATE_JOBS: '2' }, 16), 4);
+  assert.equal(parseJobs(['--jobs=5'], { DESIGN_GATE_JOBS: '2' }, 16), 5);
+
+  assert.throws(() => parseJobs(['--jobs', '0']), /Invalid --jobs/);
+  assert.throws(() => parseJobs(['--jobs=-1']), /Invalid --jobs/);
+  assert.throws(() => parseJobs(['--jobs=abc']), /Invalid --jobs/);
+  assert.throws(() => parseJobs(['--jobs']), /Invalid --jobs/);
+  assert.throws(() => parseJobs([], { DESIGN_GATE_JOBS: '0' }), /Invalid DESIGN_GATE_JOBS/);
 });
