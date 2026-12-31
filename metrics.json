@@ -2,20 +2,20 @@
   "schema_version": 4,
   "health": {
     "rust-test-unit": {
-      "status": "fresh",
+      "status": "stale",
       "availability": {
         "state": "available",
         "reason": "verified_sample"
       },
       "revision": {
-        "relation": "exact"
+        "relation": "ancestor"
       },
       "applicability": {
-        "state": "current",
-        "reason": "exact_sha"
+        "state": "changed",
+        "reason": "inputs_changed"
       },
       "age": {
-        "hours": 6.8,
+        "hours": 10.8,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -46,31 +46,31 @@
         }
       },
       "latest_attempt": {
-        "source_sha": "9771e93b9dfa49f6f823a8faa95cecb7d51b1076",
-        "run_id": 52801098479,
+        "source_sha": "2a4ba556c1590cc322f9ad8be54db0c7d1d6abf3",
+        "run_id": 52898199136,
         "run_attempt": 1,
         "workflow_id": 382079980,
-        "job_id": 163438701092,
-        "measured_at": "2026-12-30T17:29:15Z",
+        "job_id": 163766788312,
+        "measured_at": "2026-12-31T04:10:58Z",
         "outcome": "success"
       },
       "discovery": "complete"
     },
     "rust-test-integration": {
-      "status": "fresh",
+      "status": "stale",
       "availability": {
         "state": "available",
         "reason": "verified_sample"
       },
       "revision": {
-        "relation": "exact"
+        "relation": "ancestor"
       },
       "applicability": {
-        "state": "current",
-        "reason": "exact_sha"
+        "state": "changed",
+        "reason": "inputs_changed"
       },
       "age": {
-        "hours": 6.8,
+        "hours": 10.8,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -101,31 +101,31 @@
         }
       },
       "latest_attempt": {
-        "source_sha": "9771e93b9dfa49f6f823a8faa95cecb7d51b1076",
-        "run_id": 52801098479,
+        "source_sha": "2a4ba556c1590cc322f9ad8be54db0c7d1d6abf3",
+        "run_id": 52898199136,
         "run_attempt": 1,
         "workflow_id": 382079980,
-        "job_id": 163438701047,
-        "measured_at": "2026-12-30T17:30:25Z",
+        "job_id": 163766788173,
+        "measured_at": "2026-12-31T04:15:43Z",
         "outcome": "success"
       },
       "discovery": "complete"
     },
     "rust-coverage": {
-      "status": "fresh",
+      "status": "stale",
       "availability": {
         "state": "available",
         "reason": "verified_sample"
       },
       "revision": {
-        "relation": "exact"
+        "relation": "ancestor"
       },
       "applicability": {
-        "state": "current",
-        "reason": "exact_sha"
+        "state": "changed",
+        "reason": "inputs_changed"
       },
       "age": {
-        "hours": 6.8,
+        "hours": 10.8,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -231,31 +231,31 @@
         }
       },
       "latest_attempt": {
-        "source_sha": "9771e93b9dfa49f6f823a8faa95cecb7d51b1076",
-        "run_id": 52801098479,
+        "source_sha": "2a4ba556c1590cc322f9ad8be54db0c7d1d6abf3",
+        "run_id": 52898199136,
         "run_attempt": 1,
         "workflow_id": 382079980,
-        "job_id": 163438700974,
-        "measured_at": "2026-12-30T17:31:30Z",
+        "job_id": 163766788144,
+        "measured_at": "2026-12-31T04:16:40Z",
         "outcome": "success"
       },
       "discovery": "complete"
     },
     "web-test-unit": {
-      "status": "fresh",
+      "status": "stale",
       "availability": {
         "state": "available",
         "reason": "verified_sample"
       },
       "revision": {
-        "relation": "exact"
+        "relation": "ancestor"
       },
       "applicability": {
-        "state": "current",
-        "reason": "exact_sha"
+        "state": "changed",
+        "reason": "inputs_changed"
       },
       "age": {
-        "hours": 7,
+        "hours": 11,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -297,20 +297,20 @@
       "discovery": "complete"
     },
     "web-test-integration": {
-      "status": "fresh",
+      "status": "stale",
       "availability": {
         "state": "available",
         "reason": "verified_sample"
       },
       "revision": {
-        "relation": "exact"
+        "relation": "ancestor"
       },
       "applicability": {
-        "state": "current",
-        "reason": "exact_sha"
+        "state": "changed",
+        "reason": "inputs_changed"
       },
       "age": {
-        "hours": 6.9,
+        "hours": 10.9,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -352,20 +352,20 @@
       "discovery": "complete"
     },
     "web-coverage": {
-      "status": "fresh",
+      "status": "stale",
       "availability": {
         "state": "available",
         "reason": "verified_sample"
       },
       "revision": {
-        "relation": "exact"
+        "relation": "ancestor"
       },
       "applicability": {
-        "state": "current",
-        "reason": "exact_sha"
+        "state": "changed",
+        "reason": "inputs_changed"
       },
       "age": {
-        "hours": 6.9,
+        "hours": 10.9,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -421,7 +421,7 @@
         "reason": "diff_budget_exceeded"
       },
       "age": {
-        "hours": 366.8,
+        "hours": 370.8,
         "expected_cadence_hours": 24,
         "overdue": true
       },
@@ -462,12 +462,12 @@
   },
   "repository_name": "BestNathan/nession",
   "branch": "main",
-  "commit_sha": "9771e93b9dfa49f6f823a8faa95cecb7d51b1076",
-  "generated_at": "2026-12-31T00:18:28.343Z",
+  "commit_sha": "a9ac9873a767807e78e0bbccff690da0eadcbddf",
+  "generated_at": "2026-12-31T04:19:01.048Z",
   "repository": {
     "source": {
-      "loc": 1362500,
-      "files": 5380
+      "loc": 1367859,
+      "files": 5386
     },
     "tests": {
       "unit": {
@@ -692,7 +692,7 @@
       "inventory": {
         "status": "unavailable",
         "reason": "no_static_case_inventory",
-        "source_sha": "9771e93b9dfa49f6f823a8faa95cecb7d51b1076"
+        "source_sha": "a9ac9873a767807e78e0bbccff690da0eadcbddf"
       }
     },
     "execution": {
@@ -839,13 +839,13 @@
       "provenance": "reconstructed",
       "source_sha": "d82fa64ab463c240af826e60cd535528124dff26",
       "source_digest": "8e285b40a66d05f44f234f68aa7bef9d3662718ba9bb91f4ea4af8643d5d5155",
-      "published_at": "2026-12-31T00:18:28.343Z",
+      "published_at": "2026-12-31T04:19:01.048Z",
       "freshness": {
         "state": "fresh",
         "expected_latest_date": "2026-12-30",
         "lag_days": 0,
         "stale_after_hours": 36,
-        "age_hours": 8.3
+        "age_hours": 12.3
       },
       "quality": {
         "status": "partial",
@@ -1303,43 +1303,43 @@
   },
   "efficiency": {
     "window": "7d",
-    "window_start": "2026-12-24T00:18:28.343Z",
-    "window_30d_start": "2026-12-01T00:18:28.343Z",
+    "window_start": "2026-12-24T04:19:01.048Z",
+    "window_30d_start": "2026-12-01T04:19:01.048Z",
     "source_churn": {
-      "additions": 241632,
-      "deletions": 30850,
+      "additions": 247181,
+      "deletions": 31040,
       "baseline": "3440537c4636d27300f912b6bb60b470e613b9ee"
     },
     "source_churn_30d": {
-      "additions": 525812,
-      "deletions": 41113,
-      "baseline": "6f4d7c744eee7d7f437e83a1173ab8ec485aefe9"
+      "additions": 530806,
+      "deletions": 41111,
+      "baseline": "4c6b08b03beafb8915f7b67f43d5d3e041ea345f"
     },
     "commits": {
-      "total": 15070,
-      "last_7d": 91,
-      "last_30d": 1646
+      "total": 15076,
+      "last_7d": 97,
+      "last_30d": 1641
     },
     "issues": {
-      "total": 1421,
-      "open": 5,
-      "created_7d": 47,
-      "closed_7d": 68,
-      "created_30d": 245,
-      "closed_30d": 307
+      "total": 1431,
+      "open": 10,
+      "created_7d": 57,
+      "closed_7d": 73,
+      "created_30d": 254,
+      "closed_30d": 312
     },
     "pull_requests": {
-      "total": 4391,
-      "open": 0,
-      "created_7d": 89,
-      "merged_7d": 88,
-      "created_30d": 747,
+      "total": 4399,
+      "open": 2,
+      "created_7d": 97,
+      "merged_7d": 94,
+      "created_30d": 751,
       "merged_30d": 717
     },
     "workflow_runs": {
-      "total": 284180,
-      "last_7d": 18439,
-      "last_30d": 93834
+      "total": 284855,
+      "last_7d": 18906,
+      "last_30d": 94106
     }
   }
 }
