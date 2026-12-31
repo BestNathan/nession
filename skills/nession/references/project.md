@@ -140,7 +140,7 @@ Before calling write tools:
         "path": "/srv/nession"
       },
       "checkout_policy": {
-        "default_mode": "worktree",
+        "default_mode": "direct",
         "root_protection": "warn",
         "default_base_ref": "origin/main",
         "fetch_before_worktree": false
@@ -245,9 +245,9 @@ MCP exposes **non-destructive** Project and unified Location maintenance only:
   intentionally not exposed over MCP).
 - MCP does not rebind an existing Session's Project association
   (`server.session.project.set` remains Web/CLI-only).
-- MCP does not expose standalone Git worktree create/remove tools
-  (`server.project.location.worktree.*`); use
-  `nession_server_project_location_observe` for read-only worktree discovery
-  and `nession_session_create` for Session-scoped worktree checkouts.
+- MCP does not expose standalone Git worktrees create/remove tools (those
+  remain Web/CLI-only); use `nession_server_project_location_observe` for
+  read-only worktrees discovery and `nession_session_create` for
+  Session-scoped isolated checkouts.
 - None of the Project tools can delete Projects, Locations, host source
   directories, ENV files, EROFS images, active Sessions, or Git worktrees.
