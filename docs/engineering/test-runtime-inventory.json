@@ -5,7 +5,7 @@
   "summary": {
     "crates": 23,
     "entries": 2445,
-    "references": 1549,
+    "references": 1550,
     "unresolved": 0
   },
   "crates": [
@@ -326,7 +326,7 @@
       "file": "crates/nession-agent/src/session_image_mounts.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 3466
+      "line": 3525
     },
     {
       "file": "crates/nession-agent/src/session/activity/agy.rs",
@@ -2288,7 +2288,7 @@
       "file": "crates/nession-erofs/src/mount_manager.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1741
+      "line": 1781
     },
     {
       "file": "crates/nession-erofs/src/mount.rs",
@@ -13619,6 +13619,15 @@
       "effect": "execute",
       "disposition": "test-runtime-root",
       "reference": "let reader = tokio::spawn(async move {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-agent/src/session_image_mounts.rs",
+      "line": 4222,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let server_task = tokio::spawn(async move {",
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {

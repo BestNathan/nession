@@ -1252,7 +1252,47 @@ impl MountManager {
                 }
             }
         }
+        // Clean up any stale in-memory Failed entries that have no consumers,
+        // no retained blob pin, no active mount, and no durable sidecar (#5817).
+        let _ = self.reap_failed_unused();
         report
+    }
+
+    /// Remove stale in-memory `Failed` entries that are provably unused (#5817).
+    ///
+    /// Preserves fail-closed refusal for active consumers (`consumer_count > 0`),
+    /// retained live failed unmounts (`mounted == true` or `pin.is_some()`), and
+    /// entries backed by a durable identity sidecar. Only removes an entry when
+    /// no concurrent caller holds another `Arc<MountEntry>` handle.
+    pub fn reap_failed_unused(&self) -> Vec<String> {
+        let candidates: Vec<Arc<MountEntry>> = {
+            let entries = lock(&self.inner.entries);
+            entries.values().cloned().collect()
+        };
+        let mut reaped = Vec::new();
+        for entry in candidates {
+            let state = lock(&entry.state);
+            if state.phase != MountState::Failed
+                || !state.consumers.is_empty()
+                || state.pin.is_some()
+                || self.inner.backend.is_erofs_mount(&entry.mountpoint)
+                || entry.identity_path.exists()
+            {
+                continue;
+            }
+            // Strict lock order matches `reclaim_if_unused`: `entry.state` -> `inner.entries`.
+            let mut entries = lock(&self.inner.entries);
+            let is_sole_external_owner = entries
+                .get(&entry.digest)
+                .is_some_and(|current| Arc::ptr_eq(current, &entry))
+                && Arc::strong_count(&entry) == 2;
+            if is_sole_external_owner {
+                entries.remove(&entry.digest);
+                reaped.push(entry.digest.clone());
+            }
+        }
+        reaped.sort();
+        reaped
     }
 
     fn entry(&self, digest: &str) -> Option<Arc<MountEntry>> {
@@ -2115,5 +2155,173 @@ mod tests {
         assert_eq!(report.reclaimed, vec![digest]);
         assert!(!entry.identity_path.exists());
         assert!(!mount::is_mounted(&entry.mountpoint));
+    }
+
+    #[test]
+    fn reap_failed_unused_removes_unmounted_zero_consumer_failed_entries() {
+        let root = tempfile::tempdir().unwrap();
+        let (source, _) = image(root.path(), b"real bytes");
+        let requested = digest_of_bytes(b"other bytes");
+        let manager = manager(root.path(), "#!/bin/sh\nexit 0\n", Vec::new());
+        let verified = VerifiedImage::new(requested.clone(), source).unwrap();
+        assert!(manager.acquire(&verified, "exec-1").is_err());
+
+        let status = manager.lookup(&requested).unwrap();
+        assert_eq!(status.state, MountState::Failed);
+        assert!(!status.mounted);
+        assert_eq!(status.consumers, 0);
+
+        let reaped = manager.reap_failed_unused();
+        assert_eq!(reaped, vec![requested.clone()]);
+        assert!(manager.lookup(&requested).is_none());
+        assert!(manager.snapshot().is_empty());
+    }
+
+    #[derive(Default)]
+    struct FailingUnmountBackend {
+        mounted: Mutex<HashSet<PathBuf>>,
+        fail_unmount: Mutex<bool>,
+    }
+
+    impl MountBackend for FailingUnmountBackend {
+        fn mount(&self, _image: &Path, mountpoint: &Path, _settings: &MountSettings) -> Result<()> {
+            std::fs::create_dir_all(mountpoint).unwrap();
+            self.mounted
+                .lock()
+                .unwrap()
+                .insert(mountpoint.to_path_buf());
+            Ok(())
+        }
+
+        fn unmount(&self, _settings: &MountSettings, mountpoint: &Path) -> Result<()> {
+            if *self.fail_unmount.lock().unwrap() {
+                anyhow::bail!("simulated EBUSY unmount failure");
+            }
+            self.mounted.lock().unwrap().remove(mountpoint);
+            Ok(())
+        }
+
+        fn is_erofs_mount(&self, mountpoint: &Path) -> bool {
+            self.mounted.lock().unwrap().contains(mountpoint)
+        }
+    }
+
+    #[test]
+    fn reap_failed_unused_preserves_active_consumers_and_live_failed_unmounts() {
+        let root = tempfile::tempdir().unwrap();
+        let backend = Arc::new(FailingUnmountBackend::default());
+        let manager = MountManager::open_with_mounts(
+            MountManagerConfig {
+                root: root.path().join("mounts-root"),
+                settings: MountSettings::new(
+                    root.path().join("erofsfuse"),
+                    root.path().join("fusermount3"),
+                ),
+                authorized_roots: vec![root.path().join("images")],
+                pinner: None,
+            },
+            backend.clone(),
+        )
+        .unwrap();
+
+        let images = root.path().join("images");
+        std::fs::create_dir_all(&images).unwrap();
+
+        // 1. Healthy active consumer must be preserved.
+        let healthy_path = images.join("healthy.erofs");
+        std::fs::write(&healthy_path, b"healthy bytes").unwrap();
+        let healthy_digest = digest_of_bytes(b"healthy bytes");
+        let healthy_lease = manager
+            .acquire(
+                &VerifiedImage::new(healthy_digest.clone(), healthy_path).unwrap(),
+                "exec-healthy",
+            )
+            .unwrap();
+
+        // 2. Failed entry with active consumer (mount disappeared) must be preserved.
+        let vanished_path = images.join("vanished.erofs");
+        std::fs::write(&vanished_path, b"vanished bytes").unwrap();
+        let vanished_digest = digest_of_bytes(b"vanished bytes");
+        let vanished_lease = manager
+            .acquire(
+                &VerifiedImage::new(vanished_digest.clone(), vanished_path.clone()).unwrap(),
+                "exec-vanished-1",
+            )
+            .unwrap();
+        backend
+            .mounted
+            .lock()
+            .unwrap()
+            .remove(vanished_lease.mountpoint());
+        assert!(manager
+            .acquire(
+                &VerifiedImage::new(vanished_digest.clone(), vanished_path).unwrap(),
+                "exec-vanished-2",
+            )
+            .is_err());
+
+        // 3. Live failed unmount (consumer_count == 0, mounted == true) must be preserved.
+        let busy_path = images.join("busy.erofs");
+        std::fs::write(&busy_path, b"busy bytes").unwrap();
+        let busy_digest = digest_of_bytes(b"busy bytes");
+        let busy_lease = manager
+            .acquire(
+                &VerifiedImage::new(busy_digest.clone(), busy_path).unwrap(),
+                "exec-busy",
+            )
+            .unwrap();
+        *backend.fail_unmount.lock().unwrap() = true;
+        assert!(busy_lease.release().is_err());
+
+        // 4. Unmounted zero-consumer failed entry (digest mismatch) must be reaped.
+        let bad_path = images.join("bad.erofs");
+        std::fs::write(&bad_path, b"actual bad bytes").unwrap();
+        let bad_digest = digest_of_bytes(b"expected other bytes");
+        assert!(manager
+            .acquire(
+                &VerifiedImage::new(bad_digest.clone(), bad_path).unwrap(),
+                "exec-bad",
+            )
+            .is_err());
+
+        let reaped = manager.reap_failed_unused();
+        assert_eq!(reaped, vec![bad_digest.clone()]);
+        assert!(manager.lookup(&bad_digest).is_none());
+
+        let healthy = manager.lookup(&healthy_digest).unwrap();
+        assert_eq!(healthy.state, MountState::Mounted);
+        assert_eq!(healthy.consumers, 1);
+
+        let vanished = manager.lookup(&vanished_digest).unwrap();
+        assert_eq!(vanished.state, MountState::Failed);
+        assert_eq!(vanished.consumers, 1);
+
+        let busy = manager.lookup(&busy_digest).unwrap();
+        assert_eq!(busy.state, MountState::Failed);
+        assert!(busy.mounted);
+        assert_eq!(busy.consumers, 0);
+
+        // Clean up remaining leases without panicking.
+        *backend.fail_unmount.lock().unwrap() = false;
+        drop(vanished_lease);
+        drop(healthy_lease);
+    }
+
+    #[test]
+    fn reclaim_orphans_cleans_unmounted_zero_consumer_failed_entries() {
+        let root = tempfile::tempdir().unwrap();
+        let (source, _) = image(root.path(), b"real bytes");
+        let requested = digest_of_bytes(b"other bytes");
+        let manager = manager(root.path(), "#!/bin/sh\nexit 0\n", Vec::new());
+        let verified = VerifiedImage::new(requested.clone(), source).unwrap();
+        assert!(manager.acquire(&verified, "exec-1").is_err());
+        assert_eq!(
+            manager.lookup(&requested).unwrap().state,
+            MountState::Failed
+        );
+
+        let report = manager.reclaim_orphans(&HashSet::new());
+        assert!(report.reclaimed.is_empty());
+        assert!(manager.lookup(&requested).is_none());
     }
 }

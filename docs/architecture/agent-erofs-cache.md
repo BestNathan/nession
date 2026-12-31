@@ -349,6 +349,17 @@ operations stay fail-closed with no kernel loop-mount or extraction fallback.
   `mount_runtime_ready`, `mount_runtime_reason`, and `mount_runtime_missing`
   fields so callers see upfront whether physical EROFS mounts can succeed
   before attempting a mount.
+- **Preflight fail-fast & failed-mount hygiene (`#5817`)**: Every Agent/Session
+  image mount entry point (`mount_agent_binding`, `mount_session_binding`, and
+  `mount_manual`) preflights the same readiness owner before writing an intent
+  journal, downloading `/v2/` layers, or invoking `MountManager::acquire`.
+  Missing prerequisites (e.g., `/dev/fuse`) return `unsupported` immediately
+  with the exact `missing: [...]` list and zero stale `physical_mounts` records.
+  `MountManager::reap_failed_unused()` removes only unmounted, unpinned,
+  sidecar-free `MountState::Failed` entries with `consumer_count == 0` (and no
+  concurrent handle) across failed acquires, Session cleanup, orphan/startup
+  reconciliation, and `observe_agent_mounts()`, preserving fail-closed refusal
+  for active consumers and live failed unmounts.
 - **Read-only host diagnostics**: `nession agent doctor` (text and `--json`)
   reports basic host facts (`os`, `arch`, `NESSION_HOME`, `PATH` `tmux`
   availability), EROFS FUSE readiness (`erofsfuse`, `fusermount`, `/dev/fuse`),
