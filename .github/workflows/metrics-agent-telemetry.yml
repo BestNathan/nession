@@ -61,6 +61,7 @@ jobs:
           github.actor == 'github-actions[bot]' &&
           github.event.sender.login == 'github-actions[bot]') ||
         (github.event_name == 'workflow_run' &&
+          github.event.workflow_run.head_repository.full_name == github.repository &&
           (github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure') &&
           (
             (github.event.workflow_run.path == '.github/workflows/agent-develop.yml' &&
@@ -80,6 +81,7 @@ jobs:
               github.event.workflow_run.event == 'push') &&
              github.event.workflow_run.head_branch == 'main') ||
             (github.event.workflow_run.path == '.github/workflows/agent-provider-smoke.yml' &&
+             github.event.workflow_run.head_branch == 'main' &&
              (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')) ||
             (github.event.workflow_run.path == '.github/workflows/agent-cursor-resume-seed.yml' &&
              github.event.workflow_run.head_branch == 'main' &&
@@ -96,16 +98,19 @@ jobs:
              github.event.workflow_run.event == 'workflow_run' &&
              github.event.workflow_run.head_branch == 'main') ||
             (github.event.workflow_run.path == '.github/workflows/agent-sc-acceptance.yml' &&
-             github.event.workflow_run.event == 'workflow_dispatch') ||
+             github.event.workflow_run.event == 'workflow_dispatch' &&
+             github.event.workflow_run.head_branch == 'main') ||
             (github.event.workflow_run.path == '.github/workflows/agent-issue-audit.yml' &&
+             github.event.workflow_run.head_branch == 'main' &&
              (github.event.workflow_run.event == 'issues' || github.event.workflow_run.event == 'workflow_dispatch')) ||
             (github.event.workflow_run.path == '.github/workflows/acceptance-verified-stage.yml' &&
              github.event.workflow_run.event == 'issue_comment' &&
              github.event.workflow_run.head_branch == 'main') ||
             (github.event.workflow_run.path == '.github/workflows/acceptance-orchestrator.yml' &&
              (github.event.workflow_run.event == 'pull_request_target' ||
-              github.event.workflow_run.event == 'issues' ||
-              github.event.workflow_run.event == 'push'))
+              (github.event.workflow_run.event == 'push' &&
+               (github.event.workflow_run.head_branch == 'main' ||
+                github.event.workflow_run.head_branch == 'staging'))))
           )
         )
       )
@@ -489,12 +494,13 @@ jobs:
             -f "client_payload[source_sha]=$source_sha"
           echo "Notified trusted Reviewer result ingest after durable Metrics CAS: $SOURCE_RUN_ID/$SOURCE_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
 
-      # A successful authentic source write supplies one bounded follow-up
-      # when GitHub drops or delays high-frequency schedule events. The wake
-      # carries NO source/ref/writer authority and cannot recursively dispatch.
+      # AWS EventBridge Scheduler drives periodic recovery every 5 minutes, so
+      # unconditional per-write bot self-dispatch only duplicates full scans and
+      # starves metrics-writer. Keep it strictly opt-in for emergency recovery.
       - name: Wake bounded history scan after new real Agent telemetry
         if: >-
           success() &&
+          vars.METRICS_HISTORY_BOT_WAKE == 'enabled' &&
           github.event_name == 'workflow_run' &&
           steps.persist.outputs.changed != '' &&
           steps.persist.outputs.changed != '0'

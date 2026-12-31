@@ -9,6 +9,7 @@ on:
       - "Task / Result Ingest"
       - "Metrics / Agent Telemetry Ingest"
       - "Metrics / Repository Health"
+    branches: [main]
     types: [completed]
   # Only default-branch code handles trusted manual readback requests. An
   # arbitrary-ref workflow_dispatch could otherwise read Actions artifacts.
@@ -28,6 +29,8 @@ jobs:
       (github.event_name == 'repository_dispatch' ||
         (github.event_name == 'workflow_run' &&
           github.event.workflow_run.conclusion == 'success' &&
+          (github.event.workflow_run.event == 'workflow_run' ||
+           github.event.workflow_run.event == 'schedule') &&
           github.event.workflow_run.head_repository.full_name == github.repository &&
           github.event.workflow_run.head_branch == 'main'))
     runs-on: ubuntu-24.04
@@ -38,7 +41,7 @@ jobs:
         with:
           ref: main
           path: trusted
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -80,6 +83,10 @@ jobs:
             echo "PENDING: no authenticated publication receipt; cannot attest App write" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
+          # Only fetch full trusted-main history when receipts require ancestry verification.
+          if git -C trusted rev-parse --is-shallow-repository | grep -qx true; then
+            git -C trusted fetch --unshallow -q
+          fi
           mkdir -p "$RUNNER_TEMP/readback/store"
           git -C "$RUNNER_TEMP/readback/store" init -q
           git -C "$RUNNER_TEMP/readback/store" remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
@@ -98,10 +105,13 @@ jobs:
             for file in "${files[@]}"; do
               source_id="$(jq -er '.source.run_id' "$file")"
               [[ "$source_id" =~ ^[1-9][0-9]*$ ]] || exit 1
-              gh api "repos/$GITHUB_REPOSITORY/actions/runs/$source_id" > "$RUNNER_TEMP/readback/source.json"
+              source_file="$RUNNER_TEMP/readback/source-${source_id}.json"
+              if [[ ! -s "$source_file" ]]; then
+                gh api "repos/$GITHUB_REPOSITORY/actions/runs/$source_id" > "$source_file"
+              fi
               node trusted/scripts/run-store-receipt-live.mjs verify \
                 "$RUNNER_TEMP/readback/ingester.json" "$RUNNER_TEMP/readback/artifacts.json" "$plan" "$name" "$file" \
-                "$RUNNER_TEMP/readback/source.json" "$RUNNER_TEMP/readback/store" \
+                "$source_file" "$RUNNER_TEMP/readback/store" \
                 "$GITHUB_WORKSPACE/trusted" | tee -a "$RUNNER_TEMP/readback/verified.jsonl"
               verified=$((verified + 1))
             done
