@@ -44,7 +44,7 @@ use nession_common::session_activity::{
     WorkloadClass,
 };
 
-use super::osc7501::{is_claude_pane as is_claude_osc_pane, Osc7501Store};
+use super::osc7501::{is_claude_pane as is_claude_osc_pane, Osc7501State, Osc7501Store};
 use crate::claude_control::AgentClaudeControl;
 use crate::session::process_discovery;
 use crate::tmux::manager::SessionManager;
@@ -254,6 +254,12 @@ impl SessionActivityProvider for ClaudeActivityProvider {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        let key = format!("{}\0{}", context.session_name, context.session_instance_id);
+        let foreground = context
+            .foreground
+            .as_ref()
+            .map(|foreground| foreground.reference.clone())
+            .unwrap_or_default();
         if let Some(store) = osc_store {
             if let Some(status) = store.get(
                 &context.session_name,
@@ -261,6 +267,56 @@ impl SessionActivityProvider for ClaudeActivityProvider {
                 &context.pane_id,
             ) {
                 if is_claude_osc_pane(Some(&status), fg_cmd) {
+                    if status.state == Osc7501State::Blocked {
+                        let observation = match self.cached(&key, &foreground) {
+                            Some(cached) => cached,
+                            None => {
+                                let observation = self.observe(context, foreground.clone()).await;
+                                self.store(key.clone(), observation.clone());
+                                observation
+                            }
+                        };
+                        if observation.status.observation == ClaudeObservation::Verified
+                            && observation.status.process == ClaudeProcessState::Running
+                            && observation.status.waiting_for.is_none()
+                            && matches!(
+                                observation.status.activity,
+                                ClaudeActivityState::Busy | ClaudeActivityState::Idle
+                            )
+                        {
+                            if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(
+                                &observation.status.observed_at,
+                            ) {
+                                let obs_time = SystemTime::from(parsed.with_timezone(&chrono::Utc));
+                                if obs_time > status.observed_at {
+                                    if let Some((state, None)) = classify(context, &observation) {
+                                        if matches!(
+                                            state,
+                                            ActivityState::Working | ActivityState::Idle
+                                        ) {
+                                            let _ = store.retire_stale_blocked(
+                                                &context.session_name,
+                                                &context.session_instance_id,
+                                                &context.pane_id,
+                                                "claude-code",
+                                                obs_time,
+                                            );
+                                            return Ok(Some(ActivityLevel {
+                                                state,
+                                                attention: None,
+                                                workload_ref: observation.status.conversation_id,
+                                                source_generation: self
+                                                    .sequence
+                                                    .fetch_add(1, Ordering::Relaxed)
+                                                    + 1,
+                                                observed_at: obs_time,
+                                            }));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     let (state, attention) = status.to_activity_level();
                     return Ok(Some(ActivityLevel {
                         state,
@@ -272,12 +328,6 @@ impl SessionActivityProvider for ClaudeActivityProvider {
                 }
             }
         }
-        let key = format!("{}\0{}", context.session_name, context.session_instance_id);
-        let foreground = context
-            .foreground
-            .as_ref()
-            .map(|foreground| foreground.reference.clone())
-            .unwrap_or_default();
         let observation = match self.cached(&key, &foreground) {
             Some(cached) => cached,
             None => {

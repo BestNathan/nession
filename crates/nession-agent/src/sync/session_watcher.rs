@@ -665,7 +665,7 @@ impl SessionWatcher {
             if let Some(activity) = activity {
                 let now_ms = chrono::Utc::now().timestamp_millis();
                 self.event_producer
-                    .reconcile_activity_snapshots(&activity, now_ms);
+                    .reconcile_activity_snapshots_on_reconnect(&activity, now_ms);
                 if let Err(e) = self.publish_activity(&activity, true) {
                     warn!(
                         "Session Activity publication failed during full re-sync; keeping the \

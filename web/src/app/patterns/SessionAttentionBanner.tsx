@@ -1,3 +1,4 @@
+import { useCallback, useState } from 'react';
 import { CircleAlert } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/shared/lib/utils';
@@ -17,15 +18,19 @@ type OpenAttentionRequest = NonNullable<
 function AttentionRequestRow({
   req,
   isAcked,
+  isDismissing,
   isApp,
   onOpenPermission,
   onAcknowledge,
+  onDismiss,
 }: {
   req: OpenAttentionRequest;
   isAcked: boolean;
+  isDismissing: boolean;
   isApp: boolean;
   onOpenPermission?: (request: OpenAttentionRequest) => void;
   onAcknowledge: (request: OpenAttentionRequest) => void;
+  onDismiss: (request: OpenAttentionRequest) => void;
 }) {
   const reasonLabel = ATTENTION_REASON_LABELS[req.reason] ?? 'Attention required';
   const ageLabel = formatRelativeTime(new Date(req.created_at_ms).toISOString());
@@ -78,6 +83,21 @@ function AttentionRequestRow({
         >
           {isAcked ? 'Acknowledged' : 'Acknowledge'}
         </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          data-testid={`attention-dismiss-${req.attention_ref}`}
+          disabled={isDismissing}
+          onClick={() => onDismiss(req)}
+          className={cn(
+            'shrink-0 text-muted-foreground hover:text-foreground',
+            buttonHeight,
+            chromeSansRole('metadata'),
+          )}
+        >
+          {isDismissing ? 'Dismissing…' : 'Dismiss'}
+        </Button>
       </div>
     </div>
   );
@@ -85,11 +105,12 @@ function AttentionRequestRow({
 
 /**
  * Non-blocking contextual strip rendered above the mounted Terminal when the
- * focused Session incarnation has open attention requests (#5658 SC-03, SC-04).
+ * focused Session incarnation has open attention requests (#5658 SC-03, SC-04, #5830).
  *
  * Viewing or clicking `Acknowledge` marks read state only and never resolves
- * the request; resolution occurs strictly on authoritative source confirmation
- * or Session termination.
+ * the request. Clicking `Dismiss` issues a fenced `dismiss` action
+ * (`resolution_reason = "user_dismissed"`) that removes the request once
+ * confirmed by the Server, distinct from authoritative source confirmation.
  */
 export function SessionAttentionBanner({
   session,
@@ -107,7 +128,33 @@ export function SessionAttentionBanner({
     acknowledgedRefs,
     streamStale,
     acknowledgeRequest,
+    dismissRequest,
   } = useSessionAttention();
+  const [dismissingKeys, setDismissingKeys] = useState<Set<string>>(() => new Set());
+
+  const handleDismiss = useCallback(
+    async (target: OpenAttentionRequest) => {
+      const refKey = `${target.instance_id}:${target.attention_ref}`;
+      setDismissingKeys((prev) => {
+        const next = new Set(prev);
+        next.add(refKey);
+        return next;
+      });
+      try {
+        await dismissRequest(target);
+      } finally {
+        setDismissingKeys((prev) => {
+          if (!prev.has(refKey)) {
+            return prev;
+          }
+          const next = new Set(prev);
+          next.delete(refKey);
+          return next;
+        });
+      }
+    },
+    [dismissRequest],
+  );
 
   if (!session) {
     return null;
@@ -156,21 +203,27 @@ export function SessionAttentionBanner({
       </div>
 
       <div className="flex max-h-[var(--nession-shell-agents-panel-max-height)] flex-col gap-[var(--nession-shell-space-1)] overflow-y-auto">
-        {openRequests.map((req) => (
-          <AttentionRequestRow
-            key={`${req.instance_id}:${req.attention_ref}`}
-            req={req}
-            isAcked={
-              req.status === 'acknowledged' ||
-              acknowledgedRefs.has(`${req.instance_id}:${req.attention_ref}`)
-            }
-            isApp={isApp}
-            onOpenPermission={onOpenPermission}
-            onAcknowledge={(target) => {
-              void acknowledgeRequest(target);
-            }}
-          />
-        ))}
+        {openRequests.map((req) => {
+          const refKey = `${req.instance_id}:${req.attention_ref}`;
+          return (
+            <AttentionRequestRow
+              key={refKey}
+              req={req}
+              isAcked={
+                req.status === 'acknowledged' || acknowledgedRefs.has(refKey)
+              }
+              isDismissing={dismissingKeys.has(refKey)}
+              isApp={isApp}
+              onOpenPermission={onOpenPermission}
+              onAcknowledge={(target) => {
+                void acknowledgeRequest(target);
+              }}
+              onDismiss={(target) => {
+                void handleDismiss(target);
+              }}
+            />
+          );
+        })}
       </div>
     </section>
   );

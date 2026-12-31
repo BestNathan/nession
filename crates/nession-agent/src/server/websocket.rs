@@ -3468,6 +3468,9 @@ p2p_routes! { ctx, msg_type, payload_value;
                 };
 
                 if let Some(removed) = removed {
+                    ctx.service
+                        .ensure_background_osc_handoff(&payload.session_name)
+                        .await;
                     if let Err(e) = crate::session::terminal::runtime::close(&removed.backend).await {
                         warn!("Error closing session {}: {:#}", payload.session_name, e);
                     }
@@ -5532,6 +5535,10 @@ impl AgentServer {
             .retire_connection(&connection.peer_token)
             .await;
         for (name, session) in drained {
+            connection
+                .service
+                .ensure_background_osc_handoff(&name)
+                .await;
             if let Err(e) = crate::session::terminal::runtime::close(&session.backend).await {
                 warn!("Error closing session {}: {:#}", name, e);
             }

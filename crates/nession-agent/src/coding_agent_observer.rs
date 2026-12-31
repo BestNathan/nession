@@ -26,12 +26,13 @@ use nession_coding_agent::{
     RuntimeActivity, RuntimeControlMode, RuntimeObservation, SessionRef,
 };
 use nession_protocol::contracts::session::v1::{
-    SessionAttentionReason, SessionAttentionSeverity, SessionEventProvenance,
-    SessionEventSourceKind, SessionEventType,
+    SessionAttentionReason, SessionAttentionSeverity, SessionAttentionStatus,
+    SessionEventProvenance, SessionEventSourceKind, SessionEventType,
 };
 use tokio::sync::{mpsc, Semaphore};
 use tracing::{debug, info};
 
+use crate::session::activity::osc7501::Osc7501Store;
 use crate::session::events::{NativeWorkloadObservation, SessionEventProducer};
 use crate::tmux::manager::SessionManager;
 
@@ -129,6 +130,7 @@ struct SessionProviderState {
     last_emitted: Option<EmittedProjectionKey>,
     active_attention_key: Option<String>,
     active_permission_refs: BTreeSet<String>,
+    reconciled_empty_permissions: bool,
     consecutive_failures: u32,
     backoff_until: Option<Instant>,
     observation_seq: u64,
@@ -142,6 +144,7 @@ impl SessionProviderState {
             last_emitted: None,
             active_attention_key: None,
             active_permission_refs: BTreeSet::new(),
+            reconciled_empty_permissions: false,
             consecutive_failures: 0,
             backoff_until: None,
             observation_seq: 0,
@@ -184,6 +187,7 @@ pub struct CodingAgentObserver {
     tmux: Arc<SessionManager>,
     service: Arc<CodingAgentService>,
     event_producer: Arc<SessionEventProducer>,
+    osc7501_store: Mutex<Option<Arc<Osc7501Store>>>,
     inner: Mutex<ObserverInner>,
     concurrency: Arc<Semaphore>,
 }
@@ -200,9 +204,18 @@ impl CodingAgentObserver {
             tmux,
             service,
             event_producer,
+            osc7501_store: Mutex::new(None),
             inner: Mutex::new(ObserverInner::default()),
             concurrency: Arc::new(Semaphore::new(MAX_CONCURRENT_RECONCILES)),
         })
+    }
+
+    /// Attach the shared [`Osc7501Store`] so empty-permission verified `Busy`/`Idle`
+    /// observations retire stale `Osc7501State::Blocked` entries (#5830 SC-02).
+    pub fn attach_osc7501(&self, store: Arc<Osc7501Store>) {
+        if let Ok(mut guard) = self.osc7501_store.lock() {
+            *guard = Some(store);
+        }
     }
 
     /// Spawn the background coalescing reconcile loop plus lightweight hook
@@ -375,8 +388,10 @@ impl CodingAgentObserver {
             },
             AttentionResolved {
                 instance_id: String,
+                blocker_key: String,
                 next_activity: &'static str,
                 execution_ref: Option<String>,
+                is_replacement: bool,
             },
         }
 
@@ -426,6 +441,7 @@ impl CodingAgentObserver {
                 entry.last_emitted = None;
                 entry.active_attention_key = None;
                 entry.active_permission_refs.clear();
+                entry.reconciled_empty_permissions = false;
                 entry.consecutive_failures = 0;
                 entry.backoff_until = None;
             }
@@ -593,15 +609,15 @@ impl CodingAgentObserver {
                 if let Some(ref reason_code) = obs_waiting_reason {
                     let blocker_key = reason_code.clone();
                     if entry.active_attention_key.as_deref() != Some(blocker_key.as_str()) {
-                        if entry
-                            .active_attention_key
-                            .replace(blocker_key.clone())
-                            .is_some()
+                        if let Some(old_key) =
+                            entry.active_attention_key.replace(blocker_key.clone())
                         {
                             emits.push(PendingBindingEmit::AttentionResolved {
                                 instance_id: live_instance_id.to_string(),
+                                blocker_key: old_key,
                                 next_activity: obs_activity_str,
                                 execution_ref: obs_exec_ref.clone(),
+                                is_replacement: true,
                             });
                         }
                         emits.push(PendingBindingEmit::AttentionRequired {
@@ -613,12 +629,16 @@ impl CodingAgentObserver {
                         });
                     }
                 }
-            } else if !obs_is_attention && entry.active_attention_key.take().is_some() {
-                emits.push(PendingBindingEmit::AttentionResolved {
-                    instance_id: live_instance_id.to_string(),
-                    next_activity: obs_activity_str,
-                    execution_ref: obs_exec_ref,
-                });
+            } else if !obs_is_attention {
+                if let Some(old_key) = entry.active_attention_key.take() {
+                    emits.push(PendingBindingEmit::AttentionResolved {
+                        instance_id: live_instance_id.to_string(),
+                        blocker_key: old_key,
+                        next_activity: obs_activity_str,
+                        execution_ref: obs_exec_ref,
+                        is_replacement: false,
+                    });
+                }
             }
 
             // Zero duplicate event emission on unchanged polls.
@@ -810,33 +830,53 @@ impl CodingAgentObserver {
                 }
                 PendingBindingEmit::AttentionResolved {
                     instance_id,
+                    blocker_key,
                     next_activity,
                     execution_ref,
+                    is_replacement,
                 } => {
-                    let obs = match next_activity {
-                        "busy" => NativeWorkloadObservation::Running {
-                            source_kind: SessionEventSourceKind::Provider,
-                            provider_id: Some(provider_id.to_string()),
-                            execution_ref,
-                            summary: None,
-                            recoverable: false,
-                        },
-                        "idle" => NativeWorkloadObservation::Idle {
-                            source_kind: SessionEventSourceKind::Provider,
-                            provider_id: Some(provider_id.to_string()),
-                            execution_ref,
-                            completed_turn: false,
-                        },
-                        _ => NativeWorkloadObservation::Unknown {
-                            provider_id: Some(provider_id.to_string()),
-                        },
+                    let resolve_reason = match next_activity {
+                        "busy" => "workload_resumed",
+                        "idle" => "turn_completed",
+                        _ => "waiting_cleared",
                     };
-                    self.event_producer.observe_native_workload(
+                    // Always close the observer's previously opened blocker even when
+                    // `next_activity` transitions to `unknown` (#5830 SC-03).
+                    self.event_producer.resolve_attention_blocker(
                         session_name,
                         &instance_id,
-                        obs,
+                        provider_id,
+                        &blocker_key,
+                        SessionAttentionStatus::Resolved,
+                        resolve_reason,
                         now_ms,
                     );
+                    if !is_replacement {
+                        let obs = match next_activity {
+                            "busy" => NativeWorkloadObservation::Running {
+                                source_kind: SessionEventSourceKind::Provider,
+                                provider_id: Some(provider_id.to_string()),
+                                execution_ref,
+                                summary: None,
+                                recoverable: false,
+                            },
+                            "idle" => NativeWorkloadObservation::Idle {
+                                source_kind: SessionEventSourceKind::Provider,
+                                provider_id: Some(provider_id.to_string()),
+                                execution_ref,
+                                completed_turn: false,
+                            },
+                            _ => NativeWorkloadObservation::Unknown {
+                                provider_id: Some(provider_id.to_string()),
+                            },
+                        };
+                        self.event_producer.observe_native_workload(
+                            session_name,
+                            &instance_id,
+                            obs,
+                            now_ms,
+                        );
+                    }
                 }
             }
         }
@@ -848,6 +888,7 @@ impl CodingAgentObserver {
         if let Ok(mut guard) = self.inner.lock() {
             for entry in guard.entries.values_mut() {
                 entry.last_emitted = None;
+                entry.reconciled_empty_permissions = false;
             }
         }
     }
@@ -928,7 +969,24 @@ impl CodingAgentObserver {
             .iter()
             .map(|p| p.permission_ref.clone())
             .collect();
-        let (to_resolve, cleared_generic_key) = {
+        let verified_empty_obs = match discovery {
+            Discovery::Present { observation }
+                if next_refs.is_empty()
+                    && matches!(
+                        observation.activity,
+                        RuntimeActivity::Busy | RuntimeActivity::Idle
+                    )
+                    && observation.waiting_reason.is_none()
+                    && observation.freshness == Freshness::Current =>
+            {
+                Some((
+                    observation.activity == RuntimeActivity::Busy,
+                    SystemTime::from(observation.observed_at),
+                ))
+            }
+            _ => None,
+        };
+        let (to_resolve, cleared_generic_key, emit_empty_reconcile) = {
             let Ok(mut guard) = self.inner.lock() else {
                 return;
             };
@@ -948,7 +1006,20 @@ impl CodingAgentObserver {
             } else {
                 None
             };
-            (resolved, cleared_generic)
+            let emit_empty = if !next_refs.is_empty() {
+                entry.reconciled_empty_permissions = false;
+                None
+            } else if let Some((is_busy, obs_time)) = verified_empty_obs {
+                if !entry.reconciled_empty_permissions {
+                    entry.reconciled_empty_permissions = true;
+                    Some((is_busy, obs_time))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            (resolved, cleared_generic, emit_empty)
         };
         if let Some(old_key) = cleared_generic_key {
             self.event_producer.resolve_attention_blocker(
@@ -956,7 +1027,7 @@ impl CodingAgentObserver {
                 instance_id,
                 provider_id,
                 &old_key,
-                nession_protocol::contracts::session::events_v1::SessionAttentionStatus::Resolved,
+                SessionAttentionStatus::Resolved,
                 "superseded_by_canonical_permission",
                 now_ms,
             );
@@ -967,10 +1038,34 @@ impl CodingAgentObserver {
                 instance_id,
                 provider_id,
                 &format!("perm:{pref}"),
-                nession_protocol::contracts::session::events_v1::SessionAttentionStatus::Resolved,
+                SessionAttentionStatus::Resolved,
                 "permission_cleared",
                 now_ms,
             );
+        }
+        if let Some((is_busy, _)) = emit_empty_reconcile {
+            self.event_producer.emit_permissions_reconciled_empty(
+                session_name,
+                instance_id,
+                provider_id,
+                is_busy,
+                now_ms,
+            );
+        }
+        if let Some((_, obs_time)) = verified_empty_obs {
+            let osc_store = self
+                .osc7501_store
+                .lock()
+                .ok()
+                .and_then(|guard| guard.clone());
+            if let Some(store) = osc_store {
+                let _ = store.retire_stale_blocked_for_session(
+                    session_name,
+                    instance_id,
+                    provider_id,
+                    obs_time,
+                );
+            }
         }
         for perm in active_perms {
             let summary: String = perm
@@ -1930,5 +2025,104 @@ mod tests {
         // Forced reconcile overrides backoff.
         observer.reconcile_session("", "inst-live", true).await;
         assert_eq!(observer.metrics().reconcile_runs, 4);
+    }
+
+    #[tokio::test]
+    async fn unknown_transition_always_resolves_opened_blocker_and_empty_permissions_reconcile() {
+        use nession_protocol::contracts::session::v1::SessionEventDetail;
+
+        let outbox = SessionEventOutbox::in_memory("agent-1");
+        let producer = Arc::new(SessionEventProducer::new(Arc::clone(&outbox)));
+        let tmux = Arc::new(SessionManager::new());
+        let stub = Arc::new(StubProvider {
+            fail: std::sync::atomic::AtomicBool::new(false),
+        });
+        let service = Arc::new(
+            CodingAgentService::new(
+                "agent-1",
+                vec![stub as Arc<dyn nession_coding_agent::Provider>],
+                Arc::new(EmptyScopeResolver),
+            )
+            .expect("service"),
+        );
+        let observer = CodingAgentObserver::new("agent-1", tmux, service, producer);
+
+        let make_obs =
+            |activity: RuntimeActivity, waiting_reason: Option<&str>| Discovery::Present {
+                observation: Box::new(RuntimeObservation {
+                    runtime_ref: nession_coding_agent::RuntimeRef {
+                        target: SessionRef {
+                            agent_id: "agent-1".to_string(),
+                            session: "s1".to_string(),
+                        },
+                        session_instance_id: "inst-u1".to_string(),
+                        runtime_instance_id: "rt-u1".to_string(),
+                        provider_id: "stub".to_string(),
+                    },
+                    process: ProcessPresence::Running,
+                    binding: Binding::Unbound,
+                    activity,
+                    waiting_reason: waiting_reason.map(str::to_string),
+                    freshness: Freshness::Current,
+                    control_mode: Some(RuntimeControlMode::ObservationOnly),
+                    source: nession_coding_agent::ObservationSource::Provider,
+                    native_turn_ref: None,
+                    observed_at: Utc::now(),
+                    recovery_hint: None,
+                    control_transport: None,
+                    delivery_guarantee: None,
+                    binding_reason: None,
+                    last_verified_conversation_ref: None,
+                }),
+            };
+
+        // 1. Open blocker via Waiting/user_input_required.
+        observer.apply_discovery(
+            "s1",
+            "inst-u1",
+            "stub",
+            &make_obs(RuntimeActivity::Waiting, Some("user_input_required")),
+            1_000,
+        );
+        let _ = outbox.next_ready_batch(100);
+
+        // 2. Transition directly to Unknown MUST still emit AttentionResolved!
+        observer.apply_discovery(
+            "s1",
+            "inst-u1",
+            "stub",
+            &make_obs(RuntimeActivity::Unknown, None),
+            1_100,
+        );
+        let events = outbox.next_ready_batch(100);
+        assert!(
+            events.iter().any(|e| matches!(
+                &e.detail,
+                SessionEventDetail::AttentionResolved { attention_ref, .. }
+                    if attention_ref == "stub:user_input_required"
+            )),
+            "Unknown transition must not swallow AttentionResolved"
+        );
+
+        // 3. Verified empty permissions on Busy emits `permissions_reconciled_empty` once.
+        let busy = make_obs(RuntimeActivity::Busy, None);
+        observer
+            .sync_and_emit_permissions("s1", "inst-u1", "stub", &busy, 1_200)
+            .await;
+        let recon_events = outbox.next_ready_batch(100);
+        assert!(recon_events.iter().any(|e| matches!(
+            &e.detail,
+            SessionEventDetail::Execution {
+                status: nession_protocol::contracts::session::v1::SessionExecutionState::Running,
+                reason: Some(r),
+                ..
+            } if r == "permissions_reconciled_empty"
+        )));
+
+        // Repeated identical poll does not spam duplicate reconciliation event.
+        observer
+            .sync_and_emit_permissions("s1", "inst-u1", "stub", &busy, 1_300)
+            .await;
+        assert!(outbox.next_ready_batch(100).is_empty());
     }
 }

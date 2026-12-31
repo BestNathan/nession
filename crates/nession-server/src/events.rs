@@ -834,6 +834,24 @@ impl EventService {
                 &sanitized_detail,
             )
             .await?;
+            if !is_stale_or_terminated_instance {
+                Self::reconcile_orphaned_attention_on(
+                    &txn,
+                    authorized_agent_id,
+                    &session_id,
+                    &payload.instance_id,
+                    project_id.as_deref(),
+                    &payload.event_id,
+                    payload.event_type,
+                    &payload.source,
+                    execution_ref.as_deref(),
+                    payload.occurred_at_ms,
+                    now_ms,
+                    &sanitized_detail,
+                    next_offset,
+                )
+                .await?;
+            }
         }
 
         txn.commit()
@@ -1173,6 +1191,245 @@ impl EventService {
                 .context("upsert coding agent binding projection")?;
             }
             _ => {}
+        }
+
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn reconcile_orphaned_attention_on(
+        txn: &impl ConnectionTrait,
+        agent_id: &str,
+        session_id: &str,
+        instance_id: &str,
+        project_id: Option<&str>,
+        causation_event_id: &str,
+        event_type: SessionEventType,
+        source: &SessionEventSource,
+        execution_ref: Option<&str>,
+        occurred_at_ms: i64,
+        now_ms: i64,
+        detail: &SessionEventDetail,
+        base_offset: i64,
+    ) -> Result<()> {
+        if source.provenance == SessionEventProvenance::Diagnostic
+            || source.kind == SessionEventSourceKind::Workflow
+        {
+            return Ok(());
+        }
+
+        let (reconcile_reason, event_provider, include_explicit_permissions) =
+            match (event_type, detail) {
+                (
+                    SessionEventType::ExecutionStarted,
+                    SessionEventDetail::Execution {
+                        status: SessionExecutionState::Running,
+                        reason,
+                        recoverable: false,
+                    },
+                ) => {
+                    let include_perms = reason.as_deref() == Some("permissions_reconciled_empty");
+                    (
+                        "reconciled_execution_running",
+                        source.provider_id.as_deref(),
+                        include_perms,
+                    )
+                }
+                (SessionEventType::ExecutionCompleted, SessionEventDetail::Execution { .. }) => (
+                    "reconciled_execution_completed",
+                    source.provider_id.as_deref(),
+                    false,
+                ),
+                (
+                    SessionEventType::ExecutionInterrupted | SessionEventType::ExecutionFailed,
+                    SessionEventDetail::Execution { .. },
+                ) => (
+                    "reconciled_execution_ended",
+                    source.provider_id.as_deref(),
+                    false,
+                ),
+                (
+                    SessionEventType::SessionStarted,
+                    SessionEventDetail::Execution {
+                        status: SessionExecutionState::Idle,
+                        reason,
+                        ..
+                    },
+                ) => {
+                    let include_perms = reason.as_deref() == Some("permissions_reconciled_empty");
+                    (
+                        "reconciled_session_idle",
+                        source.provider_id.as_deref(),
+                        include_perms,
+                    )
+                }
+                (
+                    SessionEventType::BindingEstablished | SessionEventType::BindingRestored,
+                    SessionEventDetail::Binding {
+                        provider_id,
+                        activity: Some(act),
+                        waiting_reason: None,
+                        ..
+                    },
+                ) if matches!(act.as_str(), "busy" | "idle") => {
+                    let reason = if act == "busy" {
+                        "reconciled_binding_busy"
+                    } else {
+                        "reconciled_binding_idle"
+                    };
+                    (reason, Some(provider_id.as_str()), false)
+                }
+                (
+                    SessionEventType::BindingInvalidated,
+                    SessionEventDetail::Binding {
+                        provider_id,
+                        reason: Some(r),
+                        ..
+                    },
+                ) if r == "process_absent" => (
+                    "reconciled_provider_absent",
+                    Some(provider_id.as_str()),
+                    true,
+                ),
+                _ => return Ok(()),
+            };
+
+        let open_rows = txn
+            .query_all_raw(Statement::from_sql_and_values(
+                DbBackend::Sqlite,
+                "SELECT instance_id, attention_ref, agent_id, session_id, project_id, execution_ref, \
+                        source_json, reason, severity, title, summary, reference, revision, \
+                        created_at_ms, updated_at_ms, status, resolution_reason \
+                 FROM session_attention_requests \
+                 WHERE instance_id = ?1 AND status IN ('pending', 'acknowledged') \
+                 ORDER BY attention_ref ASC",
+                [SeaValue::from(instance_id.to_string())],
+            ))
+            .await
+            .context("query open attention requests for orphan reconciliation")?;
+
+        let mut to_close = Vec::new();
+        for row in open_rows {
+            let req = parse_attention_row(&row)?;
+            // Never auto-close workflow or server-authored blockers.
+            if matches!(
+                req.source.kind,
+                SessionEventSourceKind::Workflow | SessionEventSourceKind::Server
+            ) {
+                continue;
+            }
+            // Causal guard: only converge blockers opened at or before this event.
+            if occurred_at_ms < req.created_at_ms {
+                continue;
+            }
+            // Preserve explicit canonical pending permissions unless the provider
+            // explicitly confirmed empty permissions or process exit.
+            if !include_explicit_permissions && is_explicit_pending_permission(&req) {
+                continue;
+            }
+            if !attention_matches_reconcile_source(&req, event_provider, source.kind) {
+                continue;
+            }
+            to_close.push(req);
+        }
+
+        if to_close.is_empty() {
+            return Ok(());
+        }
+
+        let mut next_offset = base_offset;
+        for req in to_close {
+            txn.execute_raw(Statement::from_sql_and_values(
+                DbBackend::Sqlite,
+                "UPDATE session_attention_requests \
+                 SET status = 'resolved', resolution_reason = ?1, \
+                     revision = revision + 1, updated_at_ms = ?2 \
+                 WHERE instance_id = ?3 AND attention_ref = ?4 \
+                   AND status IN ('pending', 'acknowledged')",
+                [
+                    SeaValue::from(reconcile_reason.to_string()),
+                    SeaValue::from(now_ms),
+                    SeaValue::from(instance_id.to_string()),
+                    SeaValue::from(req.attention_ref.clone()),
+                ],
+            ))
+            .await
+            .context("reconcile orphaned attention request")?;
+
+            next_offset += 1;
+            let resolve_source = SessionEventSource {
+                kind: SessionEventSourceKind::Server,
+                provider_id: req.source.provider_id.clone(),
+                provenance: SessionEventProvenance::Observed,
+            };
+            let resolve_detail = SessionEventDetail::AttentionResolved {
+                attention_ref: req.attention_ref.clone(),
+                status: SessionAttentionStatus::Resolved,
+                reason: Some(reconcile_reason.to_string()),
+            };
+            let resolve_event_id = uuid::Uuid::new_v4().to_string();
+            let resolve_hash = compute_event_content_hash(
+                agent_id,
+                session_id,
+                instance_id,
+                SessionEventType::AttentionResolved,
+                &resolve_source,
+                execution_ref,
+                occurred_at_ms,
+                &resolve_detail,
+            )?;
+            let source_json = serde_json::to_string(&resolve_source)?;
+            let detail_json = serde_json::to_string(&resolve_detail)?;
+            txn.execute_raw(Statement::from_sql_and_values(
+                DbBackend::Sqlite,
+                "INSERT INTO session_events \
+                 (offset, event_id, content_hash, agent_id, session_id, instance_id, project_id, \
+                  event_type, source_json, source_epoch, source_sequence, execution_ref, \
+                  correlation_id, causation_id, occurred_at_ms, recorded_at_ms, source_gap_before, detail_json) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, NULL, ?10, NULL, ?11, ?12, ?13, 0, ?14)",
+                [
+                    SeaValue::from(next_offset),
+                    SeaValue::from(resolve_event_id.clone()),
+                    SeaValue::from(resolve_hash.clone()),
+                    SeaValue::from(agent_id.to_string()),
+                    SeaValue::from(session_id.to_string()),
+                    SeaValue::from(instance_id.to_string()),
+                    SeaValue::from(project_id.map(str::to_string).or(req.project_id)),
+                    SeaValue::from(SessionEventType::AttentionResolved.as_str().to_string()),
+                    SeaValue::from(source_json),
+                    SeaValue::from(execution_ref.map(str::to_string)),
+                    SeaValue::from(Some(causation_event_id.to_string())),
+                    SeaValue::from(occurred_at_ms),
+                    SeaValue::from(now_ms),
+                    SeaValue::from(detail_json),
+                ],
+            ))
+            .await
+            .context("insert reconciled attention.resolved event")?;
+
+            txn.execute_raw(Statement::from_sql_and_values(
+                DbBackend::Sqlite,
+                "INSERT INTO session_event_dedup_receipts (event_id, content_hash, offset, recorded_at_ms) \
+                 VALUES (?1, ?2, ?3, ?4)",
+                [
+                    SeaValue::from(resolve_event_id),
+                    SeaValue::from(resolve_hash),
+                    SeaValue::from(next_offset),
+                    SeaValue::from(now_ms),
+                ],
+            ))
+            .await
+            .context("insert reconciled attention.resolved dedup receipt")?;
+        }
+
+        if next_offset > base_offset {
+            txn.execute_raw(Statement::from_sql_and_values(
+                DbBackend::Sqlite,
+                "UPDATE session_event_store_meta SET high_watermark_offset = ?1 WHERE singleton_key = 'store'",
+                [SeaValue::from(next_offset)],
+            ))
+            .await
+            .context("advance high_watermark_offset after orphan reconciliation")?;
         }
 
         Ok(())
@@ -1856,6 +2113,94 @@ impl EventService {
                     ok: true,
                     request: Some(updated),
                     current_revision: Some(next_rev),
+                    error_code: None,
+                    error: None,
+                })
+            }
+            SessionAttentionAction::Dismiss { .. } => {
+                // Fenced user dismissal (#5830 SC-04): allows authenticated
+                // callers with Session ACL to dismiss a manually handled or
+                // stale attention request without granting provider/runtime
+                // `SourceConfirmResolve` authority.
+                txn.rollback().await.ok();
+
+                let resolution_reason = "user_dismissed".to_string();
+                let (session_name, server_instance_id, native_session_id) =
+                    match decode_session_id(&existing.session_id) {
+                        Ok(DecodedSessionId::Legacy(route)) => (route.session_name, None, None),
+                        Ok(DecodedSessionId::Scoped(identity)) => {
+                            let display_name = session_registry
+                                .get(&existing.session_id)
+                                .await
+                                .map(|s| s.session_name)
+                                .unwrap_or_else(|| identity.native_session_id.clone());
+                            (
+                                display_name,
+                                Some(identity.server_instance_id),
+                                Some(identity.native_session_id),
+                            )
+                        }
+                        Err(_) => (
+                            existing
+                                .session_id
+                                .split_once(':')
+                                .map_or(existing.session_id.as_str(), |(_, name)| name)
+                                .to_string(),
+                            None,
+                            None,
+                        ),
+                    };
+                let publish = AgentSessionEventPublishPayload {
+                    event_id: uuid::Uuid::new_v4().to_string(),
+                    agent_id: existing.agent_id.clone(),
+                    session_name,
+                    instance_id: existing.instance_id.clone(),
+                    server_instance_id,
+                    native_session_id,
+                    event_type: SessionEventType::AttentionResolved,
+                    source: SessionEventSource {
+                        kind: SessionEventSourceKind::Server,
+                        provider_id: existing.source.provider_id.clone(),
+                        provenance: SessionEventProvenance::Observed,
+                    },
+                    source_epoch: None,
+                    source_sequence: None,
+                    execution_ref: existing.execution_ref.clone(),
+                    correlation_id: None,
+                    causation_id: None,
+                    occurred_at_ms: now_ms,
+                    detail: SessionEventDetail::AttentionResolved {
+                        attention_ref: existing.attention_ref.clone(),
+                        status: SessionAttentionStatus::Resolved,
+                        reason: Some(resolution_reason.clone()),
+                    },
+                    source_gap_before: false,
+                };
+                let receipt = self
+                    .publish_agent_event(&existing.agent_id, publish, session_registry, now_ms)
+                    .await?;
+                if !receipt.accepted {
+                    return Ok(refused_act(
+                        Some(existing.revision),
+                        receipt
+                            .error_code
+                            .unwrap_or(SessionEventErrorCode::StorageUnavailable),
+                        receipt
+                            .error
+                            .as_deref()
+                            .unwrap_or("failed to commit dismissal"),
+                    ));
+                }
+
+                let mut updated = existing;
+                updated.status = SessionAttentionStatus::Resolved;
+                updated.resolution_reason = Some(resolution_reason);
+                updated.revision += 1;
+                updated.updated_at_ms = now_ms;
+                Ok(ClientSessionAttentionActResponse {
+                    ok: true,
+                    current_revision: Some(updated.revision),
+                    request: Some(updated),
                     error_code: None,
                     error: None,
                 })
@@ -3871,6 +4216,53 @@ fn parse_event_row(row: &sea_orm::QueryResult, offset: i64) -> Result<SessionEve
     })
 }
 
+fn canonical_provider_id(provider_id: &str) -> &str {
+    match provider_id.trim() {
+        "claude" | "claude-code" | "claude.exe" => "claude-code",
+        "agy" | "antigravity" | "agy-cli" => "agy",
+        other => other,
+    }
+}
+
+fn is_explicit_pending_permission(req: &SessionAttentionRequest) -> bool {
+    let is_osc7501 =
+        req.attention_ref.starts_with("osc7501:") || req.attention_ref.contains(":osc7501:");
+    let is_generic_wait = req.attention_ref == "permission_required"
+        || req.attention_ref == "input_required"
+        || req.attention_ref == "user_input_required"
+        || req.attention_ref.ends_with(":permission_required")
+        || req.attention_ref.ends_with(":input_required")
+        || req.attention_ref.ends_with(":user_input_required")
+        || req.attention_ref.contains(":startup_");
+    !is_osc7501
+        && !is_generic_wait
+        && (req.reason == SessionAttentionReason::Approval
+            || req.attention_ref.contains(":perm:")
+            || req.attention_ref.starts_with("perm:"))
+}
+
+fn attention_matches_reconcile_source(
+    req: &SessionAttentionRequest,
+    event_provider: Option<&str>,
+    event_source_kind: SessionEventSourceKind,
+) -> bool {
+    match event_provider {
+        Some(ep) => {
+            let ep_canon = canonical_provider_id(ep);
+            let req_prov_canon = req.source.provider_id.as_deref().map(canonical_provider_id);
+            let req_prefix_canon = req
+                .attention_ref
+                .split_once(':')
+                .map(|(prefix, _)| canonical_provider_id(prefix));
+            req.attention_ref.starts_with("osc7501:")
+                || req_prov_canon == Some("osc7501")
+                || req_prov_canon == Some(ep_canon)
+                || req_prefix_canon == Some(ep_canon)
+        }
+        None => event_source_kind == SessionEventSourceKind::Runtime,
+    }
+}
+
 fn parse_attention_row(row: &sea_orm::QueryResult) -> Result<SessionAttentionRequest> {
     let source_raw: String = row.try_get("", "source_json")?;
     let reason_raw: String = row.try_get("", "reason")?;
@@ -5420,6 +5812,419 @@ mod tests {
                 .and_then(|b| b.last_verified_conversation_id.as_deref()),
             Some("conv-live-1")
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn orphan_attention_reconciles_on_resumed_execution_while_preserving_explicit_permissions_and_workflow(
+    ) -> Result<()> {
+        let db = Arc::new(Database::new(":memory:").await?);
+        let agent_registry = Arc::new(AgentRegistry::new(30, Arc::clone(&db)));
+        let session_registry = Arc::new(SessionRegistry::new(Arc::clone(&db)));
+
+        agent_registry
+            .register(sample_agent("agent-a", AgentStatus::Online))
+            .await;
+        session_registry
+            .update_session(sample_session("agent-a", "worker", INST_A))
+            .await;
+
+        let open_cases = [
+            (
+                "evt-open-osc",
+                provider_source("osc7501"),
+                "osc7501:permission",
+                SessionAttentionReason::Approval,
+            ),
+            (
+                "evt-open-wait",
+                provider_source("claude"),
+                "claude:input_required",
+                SessionAttentionReason::Input,
+            ),
+            (
+                "evt-open-perm",
+                provider_source("agy"),
+                "agy:perm:real-1",
+                SessionAttentionReason::Approval,
+            ),
+            (
+                "evt-open-wf",
+                SessionEventSource {
+                    kind: SessionEventSourceKind::Workflow,
+                    provider_id: Some("workflow".to_string()),
+                    provenance: SessionEventProvenance::Native,
+                },
+                "workflow:release_gate",
+                SessionAttentionReason::Approval,
+            ),
+        ];
+        for (idx, (evt_id, src, attn_ref, reason)) in open_cases.into_iter().enumerate() {
+            let receipt = db
+                .events()
+                .publish_agent_event(
+                    "agent-a",
+                    AgentSessionEventPublishPayload {
+                        event_id: evt_id.to_string(),
+                        agent_id: "agent-a".to_string(),
+                        session_name: "worker".to_string(),
+                        instance_id: INST_A.to_string(),
+                        server_instance_id: None,
+                        native_session_id: None,
+                        event_type: SessionEventType::AttentionRequired,
+                        source: src,
+                        source_epoch: None,
+                        source_sequence: None,
+                        execution_ref: None,
+                        correlation_id: None,
+                        causation_id: None,
+                        occurred_at_ms: 1_000 + i64::try_from(idx).unwrap_or(0),
+                        detail: SessionEventDetail::AttentionRequired {
+                            attention_ref: attn_ref.to_string(),
+                            reason,
+                            severity: SessionAttentionSeverity::Urgent,
+                            title: attn_ref.to_string(),
+                            summary: "Pending human action".to_string(),
+                            reference: None,
+                        },
+                        source_gap_before: false,
+                    },
+                    &session_registry,
+                    1_000 + i64::try_from(idx).unwrap_or(0),
+                )
+                .await?;
+            assert!(receipt.accepted);
+        }
+
+        // Verified `claude-code` resumes Running: closes `claude:input_required` (alias!)
+        // and generic `osc7501:permission`, while preserving explicit `agy:perm:real-1`
+        // and `workflow:release_gate`!
+        let r_run = db
+            .events()
+            .publish_agent_event(
+                "agent-a",
+                AgentSessionEventPublishPayload {
+                    event_id: "evt-claude-run".to_string(),
+                    agent_id: "agent-a".to_string(),
+                    session_name: "worker".to_string(),
+                    instance_id: INST_A.to_string(),
+                    server_instance_id: None,
+                    native_session_id: None,
+                    event_type: SessionEventType::ExecutionStarted,
+                    source: provider_source("claude-code"),
+                    source_epoch: None,
+                    source_sequence: None,
+                    execution_ref: Some("turn-2".to_string()),
+                    correlation_id: None,
+                    causation_id: None,
+                    occurred_at_ms: 2_000,
+                    detail: SessionEventDetail::Execution {
+                        status: SessionExecutionState::Running,
+                        reason: None,
+                        recoverable: false,
+                    },
+                    source_gap_before: false,
+                },
+                &session_registry,
+                2_000,
+            )
+            .await?;
+        assert!(r_run.accepted);
+
+        let acl = EventAclScope::full("owner");
+        let after_run = db
+            .events()
+            .list_events_and_snapshot(
+                &acl,
+                &ClientSessionEventListPayload {
+                    include_snapshot: true,
+                    ..Default::default()
+                },
+                &agent_registry,
+            )
+            .await?;
+        let remaining_refs: Vec<&str> = after_run
+            .open_attention
+            .iter()
+            .map(|r| r.attention_ref.as_str())
+            .collect();
+        assert_eq!(
+            remaining_refs,
+            vec!["agy:perm:real-1", "workflow:release_gate"]
+        );
+        assert!(after_run.events.iter().any(|e| matches!(
+            &e.detail,
+            SessionEventDetail::AttentionResolved { attention_ref, reason, .. }
+                if attention_ref == "claude:input_required"
+                    && reason.as_deref() == Some("reconciled_execution_running")
+        )));
+        assert!(after_run.events.iter().any(|e| matches!(
+            &e.detail,
+            SessionEventDetail::AttentionResolved { attention_ref, .. }
+                if attention_ref == "osc7501:permission"
+        )));
+
+        // Authoritative empty-permission reconciliation from `agy` closes orphaned `agy:perm:real-1`
+        // while keeping `workflow:release_gate` untouched!
+        let r_empty = db
+            .events()
+            .publish_agent_event(
+                "agent-a",
+                AgentSessionEventPublishPayload {
+                    event_id: "evt-agy-empty-perms".to_string(),
+                    agent_id: "agent-a".to_string(),
+                    session_name: "worker".to_string(),
+                    instance_id: INST_A.to_string(),
+                    server_instance_id: None,
+                    native_session_id: None,
+                    event_type: SessionEventType::SessionStarted,
+                    source: provider_source("agy"),
+                    source_epoch: None,
+                    source_sequence: None,
+                    execution_ref: None,
+                    correlation_id: None,
+                    causation_id: None,
+                    occurred_at_ms: 2_500,
+                    detail: SessionEventDetail::Execution {
+                        status: SessionExecutionState::Idle,
+                        reason: Some("permissions_reconciled_empty".to_string()),
+                        recoverable: false,
+                    },
+                    source_gap_before: false,
+                },
+                &session_registry,
+                2_500,
+            )
+            .await?;
+        assert!(r_empty.accepted);
+
+        let after_empty = db
+            .events()
+            .list_events_and_snapshot(
+                &acl,
+                &ClientSessionEventListPayload {
+                    include_snapshot: true,
+                    ..Default::default()
+                },
+                &agent_registry,
+            )
+            .await?;
+        let final_refs: Vec<&str> = after_empty
+            .open_attention
+            .iter()
+            .map(|r| r.attention_ref.as_str())
+            .collect();
+        assert_eq!(final_refs, vec!["workflow:release_gate"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn user_dismiss_is_fenced_records_user_dismissed_and_preserves_source_confirm_boundary(
+    ) -> Result<()> {
+        let db = Arc::new(Database::new(":memory:").await?);
+        let agent_registry = Arc::new(AgentRegistry::new(30, Arc::clone(&db)));
+        let session_registry = Arc::new(SessionRegistry::new(Arc::clone(&db)));
+
+        agent_registry
+            .register(sample_agent("agent-a", AgentStatus::Online))
+            .await;
+        session_registry
+            .update_session(sample_session("agent-a", "api", INST_A))
+            .await;
+
+        let opened = db
+            .events()
+            .publish_agent_event(
+                "agent-a",
+                AgentSessionEventPublishPayload {
+                    event_id: "evt-dismiss-open".to_string(),
+                    agent_id: "agent-a".to_string(),
+                    session_name: "api".to_string(),
+                    instance_id: INST_A.to_string(),
+                    server_instance_id: None,
+                    native_session_id: None,
+                    event_type: SessionEventType::AttentionRequired,
+                    source: provider_source("agy"),
+                    source_epoch: None,
+                    source_sequence: None,
+                    execution_ref: None,
+                    correlation_id: None,
+                    causation_id: None,
+                    occurred_at_ms: 1_000,
+                    detail: SessionEventDetail::AttentionRequired {
+                        attention_ref: "agy:osc7501:permission".to_string(),
+                        reason: SessionAttentionReason::Approval,
+                        severity: SessionAttentionSeverity::Urgent,
+                        title: "Stuck permission".to_string(),
+                        summary: "Already handled in terminal".to_string(),
+                        reference: None,
+                    },
+                    source_gap_before: false,
+                },
+                &session_registry,
+                1_000,
+            )
+            .await?;
+        assert!(opened.accepted);
+
+        let acl = EventAclScope::full("owner");
+        // Untrusted browser SourceConfirmResolve without authority still refused (#5658 SC-06).
+        let spoof_resolve = db
+            .events()
+            .act_on_attention(
+                &acl,
+                ClientSessionAttentionActPayload {
+                    session_id: "agent-a:api".to_string(),
+                    expected_instance_id: INST_A.to_string(),
+                    expected_project_id: None,
+                    attention_ref: "agy:osc7501:permission".to_string(),
+                    expected_revision: 1,
+                    action: SessionAttentionAction::SourceConfirmResolve {
+                        reason: Some("spoofed".to_string()),
+                    },
+                    authority: None,
+                },
+                &agent_registry,
+                &session_registry,
+                1_100,
+            )
+            .await?;
+        assert!(!spoof_resolve.ok);
+        assert_eq!(
+            spoof_resolve.error_code,
+            Some(SessionEventErrorCode::SourceConfirmationRequired)
+        );
+
+        // Unauthorized ACL refused before revealing state.
+        let denied_acl = EventAclScope::ScopedProjects {
+            principal_id: "other".to_string(),
+            allowed_projects: ["proj-other".to_string()].into_iter().collect(),
+            allow_unassigned: false,
+            allowed_agents: None,
+        };
+        let acl_refused = db
+            .events()
+            .act_on_attention(
+                &denied_acl,
+                ClientSessionAttentionActPayload {
+                    session_id: "agent-a:api".to_string(),
+                    expected_instance_id: INST_A.to_string(),
+                    expected_project_id: None,
+                    attention_ref: "agy:osc7501:permission".to_string(),
+                    expected_revision: 1,
+                    action: SessionAttentionAction::Dismiss { reason: None },
+                    authority: None,
+                },
+                &agent_registry,
+                &session_registry,
+                1_150,
+            )
+            .await?;
+        assert!(!acl_refused.ok);
+        assert_eq!(
+            acl_refused.error_code,
+            Some(SessionEventErrorCode::Unauthorized)
+        );
+
+        // Stale instance_id refused.
+        let stale_inst = db
+            .events()
+            .act_on_attention(
+                &acl,
+                ClientSessionAttentionActPayload {
+                    session_id: "agent-a:api".to_string(),
+                    expected_instance_id: INST_B.to_string(),
+                    expected_project_id: None,
+                    attention_ref: "agy:osc7501:permission".to_string(),
+                    expected_revision: 1,
+                    action: SessionAttentionAction::Dismiss { reason: None },
+                    authority: None,
+                },
+                &agent_registry,
+                &session_registry,
+                1_200,
+            )
+            .await?;
+        assert!(!stale_inst.ok);
+        assert_eq!(
+            stale_inst.error_code,
+            Some(SessionEventErrorCode::StaleInstance)
+        );
+
+        // Stale revision refused.
+        let stale_rev = db
+            .events()
+            .act_on_attention(
+                &acl,
+                ClientSessionAttentionActPayload {
+                    session_id: "agent-a:api".to_string(),
+                    expected_instance_id: INST_A.to_string(),
+                    expected_project_id: None,
+                    attention_ref: "agy:osc7501:permission".to_string(),
+                    expected_revision: 99,
+                    action: SessionAttentionAction::Dismiss { reason: None },
+                    authority: None,
+                },
+                &agent_registry,
+                &session_registry,
+                1_250,
+            )
+            .await?;
+        assert!(!stale_rev.ok);
+        assert_eq!(
+            stale_rev.error_code,
+            Some(SessionEventErrorCode::StaleRevision)
+        );
+
+        // Valid fenced Dismiss succeeds with `user_dismissed` and emits canonical `attention.resolved`.
+        let dismissed = db
+            .events()
+            .act_on_attention(
+                &acl,
+                ClientSessionAttentionActPayload {
+                    session_id: "agent-a:api".to_string(),
+                    expected_instance_id: INST_A.to_string(),
+                    expected_project_id: None,
+                    attention_ref: "agy:osc7501:permission".to_string(),
+                    expected_revision: 1,
+                    action: SessionAttentionAction::Dismiss { reason: None },
+                    authority: None,
+                },
+                &agent_registry,
+                &session_registry,
+                1_300,
+            )
+            .await?;
+        assert!(dismissed.ok);
+        let req = dismissed.request.expect("dismissed request");
+        assert_eq!(req.status, SessionAttentionStatus::Resolved);
+        assert_eq!(req.resolution_reason.as_deref(), Some("user_dismissed"));
+        assert_eq!(req.revision, 2);
+
+        let snap = db
+            .events()
+            .list_events_and_snapshot(
+                &acl,
+                &ClientSessionEventListPayload {
+                    include_snapshot: true,
+                    ..Default::default()
+                },
+                &agent_registry,
+            )
+            .await?;
+        assert!(snap.open_attention.is_empty());
+        assert!(snap.events.iter().any(|e| matches!(
+            (&e.source.kind, &e.detail),
+            (
+                SessionEventSourceKind::Server,
+                SessionEventDetail::AttentionResolved {
+                    attention_ref,
+                    status: SessionAttentionStatus::Resolved,
+                    reason,
+                }
+            ) if attention_ref == "agy:osc7501:permission"
+                && reason.as_deref() == Some("user_dismissed")
+        )));
         Ok(())
     }
 }
