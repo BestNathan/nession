@@ -2258,13 +2258,13 @@
       "file": "crates/nession-erofs/src/distribution/http.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 224
+      "line": 281
     },
     {
       "file": "crates/nession-erofs/src/distribution/transfer.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 313
+      "line": 329
     },
     {
       "file": "crates/nession-erofs/src/git.rs",
@@ -17601,7 +17601,7 @@
     },
     {
       "file": "crates/nession-erofs/src/distribution/http.rs",
-      "line": 321,
+      "line": 378,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -17610,7 +17610,7 @@
     },
     {
       "file": "crates/nession-erofs/src/distribution/transfer.rs",
-      "line": 433,
+      "line": 449,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -17619,7 +17619,7 @@
     },
     {
       "file": "crates/nession-erofs/src/distribution/transfer.rs",
-      "line": 445,
+      "line": 461,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -17628,7 +17628,7 @@
     },
     {
       "file": "crates/nession-erofs/src/distribution/transfer.rs",
-      "line": 477,
+      "line": 493,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
