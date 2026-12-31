@@ -8,7 +8,9 @@
 
 set -euo pipefail
 
-export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
+if [ "${CI:-}" = "true" ] && [ -z "${CARGO_INCREMENTAL:-}" ]; then
+    export CARGO_INCREMENTAL=0
+fi
 
 # Private tmux socket for this run. The coverage run executes the same tests as
 # `just test`, so it creates real tmux sessions and needs the same isolation —
