@@ -319,6 +319,118 @@ pub fn metadata_for_tool(name: &str) -> Option<ToolContractMetadata> {
                 json!({ "project_id": EXAMPLE_PROJECT_ID }),
             )],
         ),
+        "nession_server_project_create" => meta(
+            name,
+            &[
+                "nession_server_list_agents",
+                "nession_server_env_list",
+                "nession_server_image_list",
+            ],
+            vec![ex(
+                "create_project",
+                "Create a Project declaration with an idempotent UUID request_id and one Existing Location.",
+                json!({
+                    "request_id": EXAMPLE_UUID,
+                    "name": "Nession Workspace",
+                    "description": "Primary development declaration",
+                    "source": {
+                        "repository_url": "https://github.com/BestNathan/nession.git",
+                        "ref": "main"
+                    },
+                    "locations": [
+                        {
+                            "name": "main-checkout",
+                            "is_default": true,
+                            "kind": {
+                                "type": "existing",
+                                "agent_id": EXAMPLE_AGENT_ID,
+                                "path": "/srv/nession"
+                            },
+                            "checkout_policy": {
+                                "default_mode": "direct",
+                                "root_protection": "warn",
+                                "default_base_ref": "origin/main",
+                                "fetch_before_worktree": false
+                            }
+                        }
+                    ],
+                    "session_defaults": {
+                        "env_profile_ids": ["base.env"]
+                    }
+                }),
+            )],
+        ),
+        "nession_server_project_update" => meta(
+            name,
+            &["nession_server_project_list", "nession_server_project_get"],
+            vec![ex(
+                "patch_project_metadata",
+                "Partially patch Project metadata with expected_revision CAS without touching locations[].",
+                json!({
+                    "project_id": EXAMPLE_PROJECT_ID,
+                    "expected_revision": 1,
+                    "name": "Nession Primary",
+                    "description": null
+                }),
+            )],
+        ),
+        "nession_server_project_location_upsert" => meta(
+            name,
+            &[
+                "nession_server_list_agents",
+                "nession_server_project_list",
+                "nession_server_project_get",
+                "nession_server_image_list",
+            ],
+            vec![
+                ex(
+                    "create_managed_location",
+                    "Create a Managed Location with expected_revision CAS and UUID request_id.",
+                    json!({
+                        "project_id": EXAMPLE_PROJECT_ID,
+                        "expected_revision": 2,
+                        "request_id": "22222222-2222-4222-8222-222222222222",
+                        "name": "managed-sandbox",
+                        "is_default": false,
+                        "kind": {
+                            "type": "managed",
+                            "agent_id": EXAMPLE_AGENT_ID,
+                            "workspace_id": "ws_12345678-1234-4234-8234-123456789abc",
+                            "lower_digests": [],
+                            "toolchains": []
+                        }
+                    }),
+                ),
+                ex(
+                    "update_existing_location",
+                    "Update an existing Location by location_id with expected_revision CAS.",
+                    json!({
+                        "project_id": EXAMPLE_PROJECT_ID,
+                        "location_id": EXAMPLE_LOCATION_ID,
+                        "expected_revision": 3,
+                        "name": "main-checkout",
+                        "is_default": true,
+                        "kind": {
+                            "type": "existing",
+                            "agent_id": EXAMPLE_AGENT_ID,
+                            "path": "/srv/nession"
+                        }
+                    }),
+                ),
+            ],
+        ),
+        "nession_server_project_location_observe" => meta(
+            name,
+            &["nession_server_project_list", "nession_server_project_get"],
+            vec![ex(
+                "observe_location",
+                "Observe live Agent availability, Git topology, or Managed telemetry for one Location.",
+                json!({
+                    "project_id": EXAMPLE_PROJECT_ID,
+                    "location_id": EXAMPLE_LOCATION_ID
+                }),
+            )],
+        ),
         "nession_server_project_session_list" => meta(
             name,
             &["nession_server_project_list"],

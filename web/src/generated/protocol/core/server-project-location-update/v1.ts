@@ -120,14 +120,22 @@ digest: string,
  * create fails closed. The Sandbox owns the final target rule.
  */
 target?: string | null, };
-export type ProjectLocationUpdatePayload = { project_id: string, location_id: string, name?: string | null, is_default: boolean, kind: LocationKind, checkout_policy: LocationCheckoutPolicy, };
-export type ProjectLocationUpdateResponsePayload = { success: boolean, location?: ProjectLocation | null, error?: string | null, error_kind?: string | null, };
+export type ProjectLocationUpdatePayload = { project_id: string, location_id: string, name?: string | null, is_default: boolean, kind: LocationKind, checkout_policy: LocationCheckoutPolicy, 
+/**
+ * Optional optimistic-concurrency precondition read from `Project.revision` (#5820).
+ */
+expected_revision?: number | null, };
+export type ProjectLocationUpdateResponsePayload = { success: boolean, location?: ProjectLocation | null, revision?: number | null, current_revision?: number | null, error?: string | null, error_kind?: string | null, reason?: string | null, warnings?: Array<string>, };
 
 // ── Operations ──
 
 /** The payload a caller sends. */
-export type ProjectLocationUpdateCall = { project_id: string, location_id: string, name?: string | null, is_default: boolean, kind: LocationKind, checkout_policy: LocationCheckoutPolicy, };
+export type ProjectLocationUpdateCall = { project_id: string, location_id: string, name?: string | null, is_default: boolean, kind: LocationKind, checkout_policy: LocationCheckoutPolicy, 
+/**
+ * Optional optimistic-concurrency precondition read from `Project.revision` (#5820).
+ */
+expected_revision?: number | null, };
 
 /** The payload the provider answers with. */
-export type ProjectLocationUpdateReply = { success: boolean, location?: ProjectLocation | null, error?: string | null, error_kind?: string | null, };
+export type ProjectLocationUpdateReply = { success: boolean, location?: ProjectLocation | null, revision?: number | null, current_revision?: number | null, error?: string | null, error_kind?: string | null, reason?: string | null, warnings?: Array<string>, };
 

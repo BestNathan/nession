@@ -120,14 +120,30 @@ digest: string,
  * create fails closed. The Sandbox owns the final target rule.
  */
 target?: string | null, };
-export type ProjectLocationCreatePayload = { project_id: string, name?: string | null, is_default: boolean, kind: LocationKind, checkout_policy: LocationCheckoutPolicy, };
-export type ProjectLocationCreateResponsePayload = { success: boolean, location?: ProjectLocation | null, error?: string | null, error_kind?: string | null, };
+export type ProjectLocationCreatePayload = { project_id: string, name?: string | null, is_default: boolean, kind: LocationKind, checkout_policy: LocationCheckoutPolicy, 
+/**
+ * Optional optimistic-concurrency precondition read from `Project.revision` (#5820).
+ */
+expected_revision?: number | null, 
+/**
+ * Optional caller-generated UUID idempotency key (#5820).
+ */
+request_id?: string | null, };
+export type ProjectLocationCreateResponsePayload = { success: boolean, location?: ProjectLocation | null, revision?: number | null, current_revision?: number | null, error?: string | null, error_kind?: string | null, reason?: string | null, warnings?: Array<string>, replayed?: boolean | null, };
 
 // ── Operations ──
 
 /** The payload a caller sends. */
-export type ProjectLocationCreateCall = { project_id: string, name?: string | null, is_default: boolean, kind: LocationKind, checkout_policy: LocationCheckoutPolicy, };
+export type ProjectLocationCreateCall = { project_id: string, name?: string | null, is_default: boolean, kind: LocationKind, checkout_policy: LocationCheckoutPolicy, 
+/**
+ * Optional optimistic-concurrency precondition read from `Project.revision` (#5820).
+ */
+expected_revision?: number | null, 
+/**
+ * Optional caller-generated UUID idempotency key (#5820).
+ */
+request_id?: string | null, };
 
 /** The payload the provider answers with. */
-export type ProjectLocationCreateReply = { success: boolean, location?: ProjectLocation | null, error?: string | null, error_kind?: string | null, };
+export type ProjectLocationCreateReply = { success: boolean, location?: ProjectLocation | null, revision?: number | null, current_revision?: number | null, error?: string | null, error_kind?: string | null, reason?: string | null, warnings?: Array<string>, replayed?: boolean | null, };
 

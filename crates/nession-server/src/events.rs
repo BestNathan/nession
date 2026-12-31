@@ -5380,6 +5380,7 @@ mod tests {
 
         db.insert_project(&ProjectRow {
             project_id: "proj-alpha".to_string(),
+            revision: 1,
             name: "Alpha".to_string(),
             description: None,
             source: None,
@@ -5392,6 +5393,7 @@ mod tests {
         .await?;
         db.insert_project(&ProjectRow {
             project_id: "proj-beta".to_string(),
+            revision: 1,
             name: "Beta".to_string(),
             description: None,
             source: None,

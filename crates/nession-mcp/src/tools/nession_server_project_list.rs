@@ -25,6 +25,8 @@ struct Arguments {}
 pub struct ProjectSummary {
     /// Stable Server-minted identity (`project-<uuid>`).
     pub project_id: String,
+    /// Monotonic Server-owned optimistic-concurrency revision (starts at 1).
+    pub revision: u64,
     /// Human-readable Project name.
     pub name: String,
     /// Optional free-text description.
@@ -38,6 +40,7 @@ impl ProjectSummary {
     fn from_project(project: &Project) -> Self {
         Self {
             project_id: project.project_id.clone(),
+            revision: project.revision,
             name: project.name.clone(),
             description: project.description.clone(),
             updated_at: project.updated_at,
@@ -113,6 +116,7 @@ mod tests {
             reply["projects"][0],
             json!({
                 "project_id": "project-123e4567-e89b-42d3-a456-426614174000",
+                "revision": 1,
                 "name": "Fixture Project",
                 "description": "a test declaration",
                 "updated_at": 2

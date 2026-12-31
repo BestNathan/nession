@@ -285,6 +285,93 @@ impl ClusterBackend for ServerClusterBackend {
         dispatch_typed(self.handler.clone(), "server.project.get", payload).await
     }
 
+    async fn project_create(
+        &self,
+        payload: nession_protocol::contracts::project::v1::ProjectCreatePayload,
+    ) -> Result<nession_protocol::contracts::project::v1::ProjectCreateResponsePayload, ToolError>
+    {
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        dispatch_typed(self.handler.clone(), "server.project.create", payload).await
+    }
+
+    async fn project_update(
+        &self,
+        payload: nession_protocol::contracts::project::v1::ProjectUpdatePayload,
+    ) -> Result<nession_protocol::contracts::project::v1::ProjectUpdateResponsePayload, ToolError>
+    {
+        let key = ResourceKey::Project(payload.project_id.clone());
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        run_keyed(
+            &self.mutations,
+            key,
+            dispatch_typed(self.handler.clone(), "server.project.update", payload),
+        )
+        .await
+    }
+
+    async fn project_location_create(
+        &self,
+        payload: nession_protocol::contracts::project::v1::ProjectLocationCreatePayload,
+    ) -> Result<
+        nession_protocol::contracts::project::v1::ProjectLocationCreateResponsePayload,
+        ToolError,
+    > {
+        let key = ResourceKey::Project(payload.project_id.clone());
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        run_keyed(
+            &self.mutations,
+            key,
+            dispatch_typed(
+                self.handler.clone(),
+                "server.project.location.create",
+                payload,
+            ),
+        )
+        .await
+    }
+
+    async fn project_location_update(
+        &self,
+        payload: nession_protocol::contracts::project::v1::ProjectLocationUpdatePayload,
+    ) -> Result<
+        nession_protocol::contracts::project::v1::ProjectLocationUpdateResponsePayload,
+        ToolError,
+    > {
+        let key = ResourceKey::Project(payload.project_id.clone());
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        run_keyed(
+            &self.mutations,
+            key,
+            dispatch_typed(
+                self.handler.clone(),
+                "server.project.location.update",
+                payload,
+            ),
+        )
+        .await
+    }
+
+    async fn project_location_observe(
+        &self,
+        payload: nession_protocol::contracts::project::v1::ProjectLocationObservePayload,
+    ) -> Result<
+        nession_protocol::contracts::project::v1::ProjectLocationObserveResponsePayload,
+        ToolError,
+    > {
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        dispatch_typed(
+            self.handler.clone(),
+            "server.project.location.observe",
+            payload,
+        )
+        .await
+    }
+
     async fn create_project_session(
         &self,
         payload: ClientSessionCreatePayload,

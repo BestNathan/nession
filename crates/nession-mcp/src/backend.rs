@@ -103,6 +103,67 @@ pub trait ClusterBackend: Send + Sync {
         payload: ProjectGetPayload,
     ) -> Result<ProjectGetResponsePayload, ToolError>;
 
+    /// `nession_server_project_create` — create a new Project declaration (#5820).
+    async fn project_create(
+        &self,
+        _payload: nession_protocol::contracts::project::v1::ProjectCreatePayload,
+    ) -> Result<nession_protocol::contracts::project::v1::ProjectCreateResponsePayload, ToolError>
+    {
+        Err(ToolError::unavailable(
+            "this MCP host cannot create Projects on the Server",
+        ))
+    }
+
+    /// `nession_server_project_update` — guarded partial metadata patch (#5820).
+    async fn project_update(
+        &self,
+        _payload: nession_protocol::contracts::project::v1::ProjectUpdatePayload,
+    ) -> Result<nession_protocol::contracts::project::v1::ProjectUpdateResponsePayload, ToolError>
+    {
+        Err(ToolError::unavailable(
+            "this MCP host cannot update Projects on the Server",
+        ))
+    }
+
+    /// `nession_server_project_location_upsert` (create branch) — create one unified Location (#5820).
+    async fn project_location_create(
+        &self,
+        _payload: nession_protocol::contracts::project::v1::ProjectLocationCreatePayload,
+    ) -> Result<
+        nession_protocol::contracts::project::v1::ProjectLocationCreateResponsePayload,
+        ToolError,
+    > {
+        Err(ToolError::unavailable(
+            "this MCP host cannot create Project Locations on the Server",
+        ))
+    }
+
+    /// `nession_server_project_location_upsert` (update branch) — update one unified Location (#5820).
+    async fn project_location_update(
+        &self,
+        _payload: nession_protocol::contracts::project::v1::ProjectLocationUpdatePayload,
+    ) -> Result<
+        nession_protocol::contracts::project::v1::ProjectLocationUpdateResponsePayload,
+        ToolError,
+    > {
+        Err(ToolError::unavailable(
+            "this MCP host cannot update Project Locations on the Server",
+        ))
+    }
+
+    /// `nession_server_project_location_observe` — live Agent observation for one Location (#5820).
+    async fn project_location_observe(
+        &self,
+        _payload: nession_protocol::contracts::project::v1::ProjectLocationObservePayload,
+    ) -> Result<
+        nession_protocol::contracts::project::v1::ProjectLocationObserveResponsePayload,
+        ToolError,
+    > {
+        Err(ToolError::unavailable(
+            "this MCP host cannot observe Project Locations on the Server",
+        ))
+    }
+
     /// `nession_session_create` — Server admission for both Session scopes.
     ///
     /// Always routes through the Server's canonical `server.session.create`,

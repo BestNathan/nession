@@ -1,11 +1,13 @@
-//! `server.project.location.update` v1 (#5787).
+//! `server.project.location.update` v1 (#5787, #5820).
 
 use serde_json::json;
 
+use super::project::collect_project_reference_warnings;
 use super::project_location::{
-    location_error_reply, location_unauth_reply, parse_location_payload, validate_ids,
+    location_error_reply_with_details, location_unauth_reply, parse_location_payload, validate_ids,
 };
 use super::{reply_json, ConnectionHandler, HandlerAction, ProtocolMessage};
+use crate::db::LocationUpdateDbOutcome;
 use nession_protocol::contracts::project::v1::{
     validate_location_draft, ProjectLocation, ProjectLocationUpdatePayload,
 };
@@ -42,10 +44,12 @@ impl ConnectionHandler {
         ) {
             Ok(n) => n,
             Err(err) => {
-                return Ok(location_error_reply(
+                return Ok(location_error_reply_with_details(
                     &msg.id,
                     WIRE,
                     "invalid",
+                    None,
+                    None,
                     &err.message(),
                 ))
             }
@@ -53,7 +57,7 @@ impl ConnectionHandler {
         let now = chrono::Utc::now().timestamp().unsigned_abs();
         let location = ProjectLocation {
             location_id: payload.location_id,
-            project_id: payload.project_id,
+            project_id: payload.project_id.clone(),
             name: normalized.name,
             is_default: normalized.is_default,
             kind: normalized.kind,
@@ -61,24 +65,76 @@ impl ConnectionHandler {
             created_at: 0,
             updated_at: now,
         };
-        match self.db.update_project_location(&location).await {
-            Ok(Some(updated)) => Ok(reply_json(
-                &msg.id,
-                WIRE,
-                json!({ "success": true, "location": updated }),
-            )),
-            Ok(None) => Ok(location_error_reply(
+        match self
+            .db
+            .update_project_location_cas(
+                &payload.project_id,
+                &location.location_id,
+                payload.expected_revision,
+                &location,
+            )
+            .await
+        {
+            Ok(LocationUpdateDbOutcome::Updated {
+                location: updated,
+                revision,
+            }) => {
+                let warnings =
+                    collect_project_reference_warnings(self, std::slice::from_ref(&updated), None, None)
+                        .await;
+                let mut body = serde_json::Map::new();
+                body.insert("success".to_string(), json!(true));
+                body.insert("location".to_string(), json!(updated));
+                body.insert("revision".to_string(), json!(revision));
+                if !warnings.is_empty() {
+                    body.insert("warnings".to_string(), json!(warnings));
+                }
+                Ok(reply_json(&msg.id, WIRE, serde_json::Value::Object(body)))
+            }
+            Ok(LocationUpdateDbOutcome::ProjectNotFound) => Ok(location_error_reply_with_details(
                 &msg.id,
                 WIRE,
                 "not_found",
+                None,
+                None,
+                "Project not found",
+            )),
+            Ok(LocationUpdateDbOutcome::LocationNotFound) => Ok(location_error_reply_with_details(
+                &msg.id,
+                WIRE,
+                "not_found",
+                None,
+                None,
                 "Project location not found",
+            )),
+            Ok(LocationUpdateDbOutcome::RevisionMismatch { current_revision }) => {
+                Ok(location_error_reply_with_details(
+                    &msg.id,
+                    WIRE,
+                    "conflict",
+                    Some("project_revision_mismatch"),
+                    Some(current_revision),
+                    &format!(
+                        "Project revision mismatch (current_revision={current_revision}); refresh via `nession_server_project_get` and retry."
+                    ),
+                ))
+            }
+            Ok(LocationUpdateDbOutcome::DuplicateLocation) => Ok(location_error_reply_with_details(
+                &msg.id,
+                WIRE,
+                "conflict",
+                Some("duplicate_location"),
+                None,
+                "A matching location already exists on this Project",
             )),
             Err(e) => {
                 tracing::error!("Failed to update location {}: {e:#}", location.location_id);
-                Ok(location_error_reply(
+                Ok(location_error_reply_with_details(
                     &msg.id,
                     WIRE,
                     "unavailable",
+                    None,
+                    None,
                     "Project location could not be saved",
                 ))
             }

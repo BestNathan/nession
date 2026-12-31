@@ -16,11 +16,28 @@ use nession_protocol::contracts::project::v1::{
 pub(super) const LOCATION_COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(super) fn location_error_reply(id: &str, wire: &str, kind: &str, error: &str) -> HandlerAction {
-    reply_json(
-        id,
-        wire,
-        json!({ "success": false, "error": error, "error_kind": kind }),
-    )
+    location_error_reply_with_details(id, wire, kind, None, None, error)
+}
+
+pub(super) fn location_error_reply_with_details(
+    id: &str,
+    wire: &str,
+    kind: &str,
+    reason: Option<&str>,
+    current_revision: Option<u64>,
+    error: &str,
+) -> HandlerAction {
+    let mut body = serde_json::Map::new();
+    body.insert("success".to_string(), json!(false));
+    body.insert("error".to_string(), json!(error));
+    body.insert("error_kind".to_string(), json!(kind));
+    if let Some(reason) = reason {
+        body.insert("reason".to_string(), json!(reason));
+    }
+    if let Some(rev) = current_revision {
+        body.insert("current_revision".to_string(), json!(rev));
+    }
+    reply_json(id, wire, Value::Object(body))
 }
 
 pub(super) fn location_unauth_reply(id: &str, wire: &str) -> HandlerAction {
@@ -49,19 +66,23 @@ pub(super) fn validate_ids(
     location_id: Option<&str>,
 ) -> Result<(), HandlerAction> {
     if !is_valid_project_id(project_id) {
-        return Err(location_error_reply(
+        return Err(location_error_reply_with_details(
             id,
             wire,
             "invalid",
+            Some("invalid_project_id"),
+            None,
             "project_id is not a valid Project identity",
         ));
     }
     if let Some(loc_id) = location_id {
         if !is_valid_location_id(loc_id) {
-            return Err(location_error_reply(
+            return Err(location_error_reply_with_details(
                 id,
                 wire,
                 "invalid",
+                Some("invalid_location_id"),
+                None,
                 "location_id is not a valid loc-<uuid> identity",
             ));
         }
