@@ -167,6 +167,17 @@ impl ToolError {
     pub fn backend(message: impl Into<String>) -> Self {
         Self::new(ToolErrorKind::Backend, message)
     }
+
+    /// Bounded machine-readable reason code carried in every MCP error envelope (`#5819`).
+    ///
+    /// Falls back to [`ToolErrorKind::as_str`] when no narrower reason was set so
+    /// every error payload always carries `{ "error": { "kind", "reason", "message" } }`.
+    pub fn effective_reason(&self) -> &str {
+        self.reason
+            .as_deref()
+            .filter(|reason| !reason.trim().is_empty())
+            .unwrap_or_else(|| self.kind.as_str())
+    }
 }
 
 #[cfg(test)]

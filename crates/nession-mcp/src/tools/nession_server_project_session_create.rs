@@ -1,8 +1,7 @@
 //! Deprecated compatibility alias for `nession_server_project_session_create`
 //! (`#5677`).
 //!
-//! Retained past the default 2-release compatibility window (`1.6.0` -> `1.10.0`)
-//! while older clients complete migration.
+//! Retained for the default 2-release compatibility window (`1.6.0` -> `1.8.0`).
 //! Translates its explicit `project_id` into `scope: { kind: "project", project_id }`
 //! and delegates **directly** to [`crate::tools::nession_session_create::NessionSessionCreate`]
 //! so Project validation, declared locations, ENV resolution, sandbox, metadata/parent
@@ -10,7 +9,7 @@
 //! execution path.
 
 use async_trait::async_trait;
-use nession_protocol::contracts::env::v1::EnvFileRef;
+use nession_protocol::contracts::env::v1::EnvSource;
 use nession_protocol::contracts::session::v1::{
     ManagedToolchainRequest, SessionInitialMetadata, SessionRef,
 };
@@ -27,92 +26,80 @@ pub struct NessionServerProjectSessionCreate;
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Arguments {
-    /// Stable Project identity (`project-<uuid>`).
+    /// Stable Project identity (`project-<uuid>`) from `nession_server_project_list` / `nession_server_project_get`.
     project_id: String,
-    /// The Agent node that will own the new Session.
+    /// Target Agent node ID (from `nession_server_list_agents`) that will own the new Session.
     agent_id: String,
-    /// The new tmux Session name.
+    /// New tmux Session name (`^[a-z0-9][a-z0-9._-]*$`, 1..=128 chars).
     name: String,
-    /// The Project-context creation target.
+    /// Project-context creation target (`existing` or `managed`).
     target: Target,
-    /// Optional stable UUID reused for retries of this request.
-    /// Generated automatically when omitted by legacy callers.
+    /// Optional stable RFC 4122 UUID reused for retries of this request. Generated automatically when omitted by legacy callers.
     #[serde(default)]
     attempt_id: Option<String>,
-    /// Create-time ENV intent. Absent means `inherit`.
+    /// Create-time ENV intent. Absent means `{"mode":"inherit"}`.
     #[serde(default)]
     environment: Option<Environment>,
-    /// Optional initial work context committed with the create (#4761).
+    /// Optional initial work context committed as revision 1 with the create (#4761).
     #[serde(default)]
     metadata: Option<SessionInitialMetadata>,
-    /// Optional caller-declared parent association (#4729).
+    /// Optional caller-declared parent association (`session_id` + `instance_id`) (#4729).
     #[serde(default)]
     parent: Option<SessionRef>,
 }
 
 /// A Project-context create target, discriminated by `kind`.
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(untagged)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Target {
-    /// An Existing Location the Project declares.
-    Existing(ExistingTarget),
-    /// A Managed EROFS-backed creation using the Project image.
-    Managed(ManagedTarget),
+    /// An Existing Location declared on the Project.
+    Existing {
+        /// Directory declared as this Project's `{agent_id, path}` location.
+        working_dir: String,
+    },
+    /// A Managed EROFS-backed creation using an authorized Base Runtime image.
+    Managed {
+        /// Base Runtime image digest (`sha256:<64 lowercase hex>`) from `nession_server_image_list`.
+        base_digest: String,
+        /// Optional read-only toolchain artifacts.
+        #[serde(default)]
+        toolchains: Vec<ManagedToolchainRequest>,
+    },
 }
 
-/// `target.kind = "existing"`.
+/// Strict closed input representation of one ENV profile reference.
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct ExistingTarget {
-    /// Literal `existing`.
-    kind: ExistingKind,
-    /// Directory declared as this Project's `{agent_id, path}` location.
-    working_dir: String,
-}
-
-#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-enum ExistingKind {
-    Existing,
-}
-
-/// `target.kind = "managed"`.
-#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct ManagedTarget {
-    /// Literal `managed`.
-    kind: ManagedKind,
-    /// `sha256:<64 lowercase hex>` Base Runtime image.
-    base_digest: String,
-    /// Optional read-only toolchain artifacts.
+struct EnvFileRefInput {
+    /// ENV filename including `.env` suffix (from `nession_server_env_list`).
+    name: String,
+    /// Storage source: `server` or `agent` (requires `agent_id`).
+    source: EnvSource,
+    /// Owning Agent ID (required when `source="agent"`; omitted when `source="server"`).
     #[serde(default)]
-    toolchains: Vec<ManagedToolchainRequest>,
-}
-
-#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-enum ManagedKind {
-    Managed,
+    agent_id: Option<String>,
 }
 
 /// Explicit create-time ENV intent.
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Environment {
-    /// `inherit` (Project defaults) or `replace` (the explicit list).
+    /// `inherit` (Project defaults; forbids `env_files`) or `replace` (explicit `env_files` list).
     #[serde(default)]
     mode: EnvironmentMode,
-    /// Complete ordered ENV selection for `replace`; `[]` binds none.
-    /// Must be absent for `inherit`.
+    /// Complete ordered ENV selection for `replace`; `[]` binds none. Must be absent for `inherit`.
     #[serde(default)]
-    env_files: Option<Vec<EnvFileRef>>,
+    env_files: Option<Vec<EnvFileRefInput>>,
 }
 
+/// Create-time ENV selection strategy.
 #[derive(Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum EnvironmentMode {
+    /// Inherit the Project's ordered default ENV references at create time.
     #[default]
     Inherit,
+    /// Replace with the explicit `env_files` array (`[]` binds none).
     Replace,
 }
 
@@ -266,7 +253,7 @@ mod tests {
         assert!(
             def.description
                 .as_deref()
-                .is_some_and(|d| d.starts_with("[DEPRECATED since 1.6.0; use `nession_session_create`; scheduled removal in 1.10.0]")),
+                .is_some_and(|d| d.starts_with("[DEPRECATED since 1.6.0; use `nession_session_create`; scheduled removal in 1.11.0]")),
             "description must carry standard deprecation prefix: {:?}",
             def.description
         );
@@ -278,7 +265,7 @@ mod tests {
         assert_eq!(meta["deprecated"], true);
         assert_eq!(meta["replacement"], "nession_session_create");
         assert_eq!(meta["since"], "1.6.0");
-        assert_eq!(meta["removal_version"], "1.10.0");
+        assert_eq!(meta["removal_version"], "1.11.0");
         let output = def.output_schema.expect("outputSchema");
         assert!(output["properties"].get("hints").is_none());
     }

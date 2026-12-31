@@ -4,11 +4,12 @@ use std::sync::Arc;
 
 use nession_mcp::{
     provider::{McpToolProvider, ToolProviderError},
-    tool::ToolHandler,
+    tool::{ToolHandler, ToolReply},
     ToolError, ToolErrorKind,
 };
 use nession_protocol::contracts::mcp::v1::{McpToolDescriptor, McpToolRouting};
-use serde_json::Value;
+use nession_protocol::{ProtocolHint, ProtocolHintKind};
+use serde_json::{Map, Value};
 
 use crate::{Endpoint, Refusal};
 
@@ -16,6 +17,7 @@ pub const OWNER: &str = crate::protocol::OWNER;
 
 #[derive(serde::Serialize, schemars::JsonSchema)]
 struct ToolOutput<T> {
+    /// Typed operation result returned by the Coding Agent owner.
     result: T,
 }
 
@@ -37,7 +39,7 @@ macro_rules! tool {
             }
 
             fn input_schema(&self) -> serde_json::Map<String, serde_json::Value> {
-                nession_mcp::tool::schema_for::<$arguments>()
+                nession_mcp::tool::input_schema_for::<$arguments>($name)
             }
 
             fn output_schema(&self) -> serde_json::Map<String, serde_json::Value> {
@@ -46,16 +48,32 @@ macro_rules! tool {
 
             async fn call(
                 &self,
-                _: &nession_mcp::ToolContext,
+                context: &nession_mcp::ToolContext,
                 arguments: serde_json::Map<String, serde_json::Value>,
             ) -> Result<serde_json::Value, nession_mcp::ToolError> {
+                self.call_reply(context, arguments)
+                    .await
+                    .map(|reply| reply.structured)
+            }
+
+            async fn call_reply(
+                &self,
+                _: &nession_mcp::ToolContext,
+                arguments: serde_json::Map<String, serde_json::Value>,
+            ) -> Result<nession_mcp::tool::ToolReply, nession_mcp::ToolError> {
+                let (arguments, hints) = super::normalize_mcp_aliases(arguments, $name)?;
                 let arguments = nession_mcp::tool::parse_arguments::<$arguments>(arguments)?;
                 let result = self
                     .0
                     .$method(arguments)
                     .await
-                    .map_err(super::map_refusal)?;
-                nession_mcp::tool::reply_value(&super::ToolOutput { result })
+                    .map_err(|r| super::map_refusal_for($name, r))?;
+                Ok(
+                    nession_mcp::tool::ToolReply::from_value(nession_mcp::tool::reply_value(
+                        &super::ToolOutput { result },
+                    )?)
+                    .with_hints(hints),
+                )
             }
         }
     };
@@ -135,14 +153,104 @@ fn descriptor<Arguments: schemars::JsonSchema, Output: schemars::JsonSchema>(
         name: name.into(),
         description: description.into(),
         provider: OWNER.into(),
-        input_schema: Value::Object(nession_mcp::tool::schema_for::<Arguments>()),
+        input_schema: Value::Object(nession_mcp::tool::input_schema_for::<Arguments>(name)),
         output_schema: Value::Object(nession_mcp::tool::schema_for::<ToolOutput<Output>>()),
         routing: McpToolRouting::Agent,
         deprecation: None,
     }
 }
 
-fn map_refusal(refusal: Refusal) -> ToolError {
+/// Normalize cross-family parameter aliases at the MCP adapter boundary only
+/// (`#5819` SC-06).
+///
+/// * Accepts `session_id` as a compatibility alias for `session` on the 8
+///   session-taking `nession_coding_agent_*` tools.
+/// * Accepts `expected_turn_ref` as an alias for `expected_native_turn_ref` on
+///   `nession_coding_agent_cancel`, and `expected_native_turn_ref` as an alias
+///   for `expected_turn_ref` on `nession_coding_agent_permission_respond`.
+/// * Refuses conflicting dual values with `invalid_argument` and emits a
+///   non-business `ProtocolHint` deprecation notice outside `structuredContent`.
+pub fn normalize_mcp_aliases(
+    mut arguments: Map<String, Value>,
+    tool_name: &str,
+) -> Result<(Map<String, Value>, Vec<ProtocolHint>), ToolError> {
+    let mut hints = Vec::new();
+    let supports_session = matches!(
+        tool_name,
+        "nession_coding_agent_status"
+            | "nession_coding_agent_enter"
+            | "nession_coding_agent_submit"
+            | "nession_coding_agent_cancel"
+            | "nession_coding_agent_exit"
+            | "nession_coding_agent_list_conversations"
+            | "nession_coding_agent_permissions"
+            | "nession_coding_agent_permission_respond"
+    );
+    if supports_session {
+        remap_alias(
+            &mut arguments,
+            "session_id",
+            "session",
+            tool_name,
+            &mut hints,
+        )?;
+    }
+    if tool_name == "nession_coding_agent_cancel" {
+        remap_alias(
+            &mut arguments,
+            "expected_turn_ref",
+            "expected_native_turn_ref",
+            tool_name,
+            &mut hints,
+        )?;
+    } else if tool_name == "nession_coding_agent_permission_respond" {
+        remap_alias(
+            &mut arguments,
+            "expected_native_turn_ref",
+            "expected_turn_ref",
+            tool_name,
+            &mut hints,
+        )?;
+    }
+    Ok((arguments, hints))
+}
+
+fn remap_alias(
+    arguments: &mut Map<String, Value>,
+    alias_key: &str,
+    canonical_key: &str,
+    tool_name: &str,
+    hints: &mut Vec<ProtocolHint>,
+) -> Result<(), ToolError> {
+    let Some(alias_val) = arguments.remove(alias_key) else {
+        return Ok(());
+    };
+    if let Some(canonical_val) = arguments.get(canonical_key) {
+        if canonical_val != &alias_val {
+            return Err(ToolError::invalid_argument(format!(
+                "conflicting values supplied for `{canonical_key}` and deprecated alias `{alias_key}` on `{tool_name}`"
+            )));
+        }
+    } else {
+        arguments.insert(canonical_key.to_string(), alias_val);
+    }
+    hints.push(ProtocolHint {
+        kind: ProtocolHintKind::Deprecation,
+        code: "deprecated_parameter_alias".to_string(),
+        subject: format!("{tool_name}.{alias_key}"),
+        replacement: Some(canonical_key.to_string()),
+        since: "1.9.0".to_string(),
+        removal_version: Some("1.11.0".to_string()),
+        action: "use_canonical_parameter".to_string(),
+        message: format!(
+            "Parameter `{alias_key}` on `{tool_name}` is deprecated since 1.9.0; use `{canonical_key}` instead."
+        ),
+        security_exception: None,
+    });
+    Ok(())
+}
+
+fn map_refusal_for(tool_name: &str, refusal: Refusal) -> ToolError {
     let kind = match refusal {
         Refusal::InvalidArgument => ToolErrorKind::InvalidArgument,
         Refusal::NotFound => ToolErrorKind::NotFound,
@@ -151,5 +259,20 @@ fn map_refusal(refusal: Refusal) -> ToolError {
         Refusal::Unsupported => ToolErrorKind::Unsupported,
         Refusal::Forbidden | Refusal::BackendError => ToolErrorKind::Backend,
     };
-    ToolError::with_reason(kind, refusal.code(), refusal.to_string())
+    let message = match refusal {
+        Refusal::Conflict => format!(
+            "{refusal}. Re-read current preconditions with `nession_coding_agent_status` (or `nession_coding_agent_permissions` for permission requests) before retrying `{tool_name}`."
+        ),
+        Refusal::StaleCursor => format!(
+            "{refusal}. Restart pagination on `{tool_name}` without `cursor`."
+        ),
+        Refusal::NotFound => format!(
+            "{refusal}. Verify target identity via `nession_coding_agent_list_providers`, `nession_coding_agent_status`, or `nession_coding_agent_list_conversations`."
+        ),
+        _ => refusal.to_string(),
+    };
+    ToolError::with_reason(kind, refusal.code(), message)
 }
+
+#[allow(dead_code)]
+fn _keep_tool_reply(_: &ToolReply) {}

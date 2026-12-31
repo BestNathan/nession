@@ -2217,3 +2217,81 @@ async fn unreconciled_indeterminate_receipt_survives_ttl_expiry_until_reconciled
             .all(|r| r.operation_request_id != "op-old-indet"));
     }
 }
+
+#[test]
+fn mcp_aliases_emit_deprecation_hints_refuse_conflicts_and_keep_ws_strict() {
+    use nession_coding_agent::protocol::enter::v1::EnterRequestV1;
+    use nession_coding_agent::tools::normalize_mcp_aliases;
+    use nession_protocol::ProtocolHintKind;
+    use serde_json::json;
+
+    // 1. `session_id` -> `session` emits structured deprecation ProtocolHint.
+    let mut args = serde_json::Map::new();
+    args.insert("agent_id".into(), json!("agent-1"));
+    args.insert("session_id".into(), json!("dev"));
+    let (normalized, hints) =
+        normalize_mcp_aliases(args, "nession_coding_agent_status").expect("alias accepted");
+    assert_eq!(normalized.get("session"), Some(&json!("dev")));
+    assert!(!normalized.contains_key("session_id"));
+    assert_eq!(hints.len(), 1);
+    assert_eq!(hints[0].kind, ProtocolHintKind::Deprecation);
+    assert_eq!(hints[0].code, "deprecated_parameter_alias");
+    assert_eq!(hints[0].replacement.as_deref(), Some("session"));
+    assert_eq!(hints[0].removal_version.as_deref(), Some("1.11.0"));
+
+    // 2. Conflicting `session_id` and `session` is refused.
+    let mut conflict = serde_json::Map::new();
+    conflict.insert("agent_id".into(), json!("agent-1"));
+    conflict.insert("session".into(), json!("dev"));
+    conflict.insert("session_id".into(), json!("other"));
+    let err = normalize_mcp_aliases(conflict, "nession_coding_agent_status").unwrap_err();
+    assert!(err.message.contains("conflicting values"));
+
+    // 3. `expected_turn_ref` <-> `expected_native_turn_ref` on cancel & permission_respond.
+    let mut cancel_args = serde_json::Map::new();
+    cancel_args.insert("agent_id".into(), json!("agent-1"));
+    cancel_args.insert("session".into(), json!("dev"));
+    cancel_args.insert("expected_turn_ref".into(), json!("turn-1"));
+    let (cancel_norm, cancel_hints) =
+        normalize_mcp_aliases(cancel_args, "nession_coding_agent_cancel").expect("cancel alias");
+    assert_eq!(
+        cancel_norm.get("expected_native_turn_ref"),
+        Some(&json!("turn-1"))
+    );
+    assert!(!cancel_norm.contains_key("expected_turn_ref"));
+    assert_eq!(cancel_hints.len(), 1);
+    assert_eq!(
+        cancel_hints[0].replacement.as_deref(),
+        Some("expected_native_turn_ref")
+    );
+
+    let mut perm_args = serde_json::Map::new();
+    perm_args.insert("agent_id".into(), json!("agent-1"));
+    perm_args.insert("session".into(), json!("dev"));
+    perm_args.insert("expected_native_turn_ref".into(), json!("turn-2"));
+    let (perm_norm, perm_hints) =
+        normalize_mcp_aliases(perm_args, "nession_coding_agent_permission_respond")
+            .expect("permission_respond alias");
+    assert_eq!(perm_norm.get("expected_turn_ref"), Some(&json!("turn-2")));
+    assert!(!perm_norm.contains_key("expected_native_turn_ref"));
+    assert_eq!(perm_hints.len(), 1);
+    assert_eq!(
+        perm_hints[0].replacement.as_deref(),
+        Some("expected_turn_ref")
+    );
+
+    // 4. WebSocket EnterRequestV1 remains strictly deny_unknown_fields (rejects `session_id`).
+    let ws_err = serde_json::from_value::<EnterRequestV1>(json!({
+        "contract_version": 1,
+        "agent_id": "agent-1",
+        "session_id": "dev",
+        "expected_session_instance_id": "inst-1",
+        "provider_id": "codex",
+        "operation_request_id": "op-1",
+        "mode": "new"
+    }));
+    assert!(
+        ws_err.is_err(),
+        "WebSocket EnterRequestV1 must reject deprecated MCP alias `session_id`"
+    );
+}

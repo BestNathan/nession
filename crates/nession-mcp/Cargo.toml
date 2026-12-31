@@ -55,6 +55,8 @@ nession-protocol = { path = "../nession-protocol", features = ["schema"] }
 nession-telemetry = { path = "../nession-telemetry" }
 # Canonical owner-contract fingerprints (#4825).
 sha2.workspace = true
+# JSON Schema `pattern` validation in canonical `validate_instance` (#5819).
+regex = "1.13"
 # Embedded OAuth JWT signing/verification, constant-time checks, CSPRNG, URL parsing and SSRF-safe CIMD fetch (#5095).
 hmac = "0.12"
 subtle = "2.6"

@@ -64,12 +64,18 @@ pub struct McpToolContribution {
 impl McpToolContribution {
     /// Derive the descriptor from the handler that actually executes the Tool.
     pub fn from_handler(handler: Arc<dyn ToolHandler>, provider: &str) -> Self {
+        let input_schema = crate::contract_metadata::apply_input_contract_enrichment(
+            handler.name(),
+            crate::schema_normalize::normalize_input_schema(handler.input_schema()),
+        );
+        let output_schema =
+            crate::schema_normalize::normalize_output_schema(handler.output_schema());
         let descriptor = McpToolDescriptor {
             name: handler.name().to_string(),
             provider: provider.to_string(),
             description: handler.description().to_string(),
-            input_schema: Value::Object(handler.input_schema()),
-            output_schema: Value::Object(handler.output_schema()),
+            input_schema: Value::Object(input_schema),
+            output_schema: Value::Object(output_schema),
             routing: handler.routing(),
             deprecation: handler.deprecation(),
         };

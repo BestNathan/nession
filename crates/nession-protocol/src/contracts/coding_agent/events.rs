@@ -44,9 +44,13 @@ pub enum PermissionDecisionKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PermissionChoice {
+    /// Stable provider-issued choice identifier passed to `permission_respond`.
     pub choice_id: String,
+    /// Human-readable label describing the choice.
     pub label: String,
+    /// Canonical classification of the choice action.
     pub decision_kind: PermissionDecisionKind,
+    /// Whether selecting this choice may perform a destructive action.
     pub is_destructive: bool,
 }
 
@@ -61,29 +65,48 @@ pub struct PermissionChoice {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PermissionRequest {
+    /// Stable identifier for this pending permission request.
     pub permission_ref: String,
+    /// Target Agent and Session reference owning the request.
     pub session_ref: CodingAgentSessionRef,
+    /// Durable tmux Session incarnation ID (`instance_id`).
     pub session_instance_id: String,
+    /// Live Coding Agent runtime generation that issued the request.
     pub runtime_generation: u64,
+    /// Associated conversation reference when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation_ref: Option<CodingAgentConversationRef>,
+    /// Associated turn reference when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_ref: Option<CodingAgentTurnRef>,
+    /// Coding Agent provider identifier.
     pub provider_id: String,
+    /// Provider-reported category of the gated action.
     pub action_kind: String,
+    /// Human-readable summary of the gated action.
     pub action_description: String,
+    /// Bounded, redacted preview of the action parameters.
     pub parameters: Vec<SafeParameterEntry>,
+    /// Exact provider-supported choices that may be submitted.
     pub choices: Vec<PermissionChoice>,
+    /// Monotonic revision used as `expected_revision` on respond.
     pub revision: u64,
+    /// Unix epoch timestamp in milliseconds when the request was created.
     pub created_at_ms: i64,
+    /// Optional Unix epoch expiration timestamp in milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at_ms: Option<i64>,
+    /// Current lifecycle outcome of the permission request.
     pub outcome: PermissionOutcome,
+    /// Choice identifier that resolved this request, when resolved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_choice_id: Option<String>,
+    /// Winning `operation_request_id` when resolved by a responder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub winner_request_id: Option<String>,
+    /// True when the prompt cannot be safely represented as actionable choices.
     pub read_only_fallback: bool,
+    /// Optional read-only detail summary when `read_only_fallback` is true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_detail_summary: Option<String>,
 }

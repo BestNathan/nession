@@ -97,8 +97,28 @@ timestamp?: string | null, role: MessageRoleV1,
  * Never empty: a turn whose blocks were all unmodelled is
  * [`MessageItemV1::Unknown`], not a message with no content.
  */
-content: Array<MessageContentV1>, } | { "kind": "tool", id: string, timestamp?: string | null, tool: ToolActivityV1, } | { "kind": "unknown", id: string, timestamp?: string | null, };
-export type MessageContentV1 = { "type": "text", text: string, } | { "type": "unknown" };
+content: Array<MessageContentV1>, } | { "kind": "tool", 
+/**
+ * Stable within the conversation, derived from the transcript record.
+ */
+id: string, 
+/**
+ * The record's own timestamp, RFC 3339, when it carried one.
+ */
+timestamp?: string | null, tool: ToolActivityV1, } | { "kind": "unknown", 
+/**
+ * Stable within the conversation, derived from the transcript record.
+ */
+id: string, 
+/**
+ * The record's own timestamp, RFC 3339, when it carried one.
+ */
+timestamp?: string | null, };
+export type MessageContentV1 = { "type": "text", 
+/**
+ * Verbatim text content of the message block.
+ */
+text: string, } | { "type": "unknown" };
 export type MessageRoleV1 = "user" | "assistant";
 export type ToolActivityV1 = { 
 /**
@@ -127,7 +147,19 @@ input?: PayloadV1 | null,
  */
 output?: PayloadV1 | null, };
 export type ToolStatusV1 = "running" | "success" | "error" | "unknown";
-export type PayloadV1 = { text: string, kind: PayloadKindV1, truncated: boolean, };
+export type PayloadV1 = { 
+/**
+ * Bounded UTF-8 text preview of the tool input or output payload.
+ */
+text: string, 
+/**
+ * Payload format classification (`json` or `text`).
+ */
+kind: PayloadKindV1, 
+/**
+ * Whether `text` was truncated to fit the response bound.
+ */
+truncated: boolean, };
 export type PayloadKindV1 = "json" | "text";
 export type ConversationItemV1 = { 
 /**

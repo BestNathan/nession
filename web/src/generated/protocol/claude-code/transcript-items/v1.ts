@@ -164,8 +164,24 @@ input?: PayloadV1 | null,
  */
 output?: PayloadV1 | null, };
 export type ToolStatusV1 = "running" | "success" | "error" | "unknown";
-export type MessageContentV1 = { "type": "text", text: string, } | { "type": "unknown" };
-export type PayloadV1 = { text: string, kind: PayloadKindV1, truncated: boolean, };
+export type MessageContentV1 = { "type": "text", 
+/**
+ * Verbatim text content of the message block.
+ */
+text: string, } | { "type": "unknown" };
+export type PayloadV1 = { 
+/**
+ * Bounded UTF-8 text preview of the tool input or output payload.
+ */
+text: string, 
+/**
+ * Payload format classification (`json` or `text`).
+ */
+kind: PayloadKindV1, 
+/**
+ * Whether `text` was truncated to fit the response bound.
+ */
+truncated: boolean, };
 export type PayloadKindV1 = "json" | "text";
 export type TranscriptItemV1 = { 
 /**

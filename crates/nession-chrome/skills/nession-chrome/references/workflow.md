@@ -14,7 +14,18 @@ description: Operational SOP for Chrome instance lifecycle, tab observation, exc
 
 1. **Discover instances**: call `nession_chrome_list` with `agent_id`, then
    inspect a specific instance with `nession_chrome_status` to read its
-   `chrome_id`, current `instance_id`, running state, and capabilities.
+   `chrome_id`, current `instance_id`, running state, and capabilities. For
+   paired external profiles, call `nession_chrome_auth_status` (`agent_id`,
+   `chrome_id`, optional `expected_instance_id`) to check remote-access opt-in
+   readiness and the optional domain allowlist before calling
+   `nession_chrome_tab_open`:
+
+```json
+{
+  "agent_id": "agent-1",
+  "chrome_id": "chrome-ext-1"
+}
+```
 2. **Managed instances**:
    - Create a new private managed instance with `nession_chrome_create`.
    - Start or stop it with `nession_chrome_start` / `nession_chrome_stop`

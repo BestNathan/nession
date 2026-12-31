@@ -981,15 +981,13 @@ fn tool_reply_result(reply: &crate::tool::ToolReply) -> CallToolResult {
     result
 }
 
-/// The stable structured error shape for a tool-level failure.
+/// The stable structured error shape for a tool-level failure (`#5819`).
 fn tool_error_result(error: &ToolError) -> CallToolResult {
     let mut error_payload = serde_json::Map::from_iter([
         ("kind".to_owned(), json!(error.kind.as_str())),
+        ("reason".to_owned(), json!(error.effective_reason())),
         ("message".to_owned(), json!(error.message)),
     ]);
-    if let Some(reason) = &error.reason {
-        error_payload.insert("reason".to_owned(), json!(reason));
-    }
     if !error.candidate_project_ids.is_empty() {
         error_payload.insert(
             "candidate_project_ids".to_owned(),

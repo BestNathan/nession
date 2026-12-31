@@ -21,29 +21,177 @@ export const VERSION = 1;
 
 // ── Shapes ──
 
-export type ProviderStatus = { provider_id: string, discovery: Discovery, };
-export type Discovery = { "state": "absent" } | { "state": "present", observation: RuntimeObservation, } | { "state": "ambiguous", observations: Array<RuntimeObservation>, } | { "state": "unknown" };
-export type RuntimeObservation = { runtime_ref: RuntimeRef, process: ProcessPresence, activity: RuntimeActivity, waiting_reason: string | null, native_turn_ref: string | null, binding: Binding, observed_at: string, source: ObservationSource, freshness: Freshness, control_mode?: RuntimeControlMode | null, recovery_hint?: RecoveryHint | null, control_transport?: RuntimeControlTransport | null, delivery_guarantee?: DeliveryGuarantee | null, binding_reason?: string | null, last_verified_conversation_ref?: ConversationRef | null, };
-export type RuntimeRef = { target: SessionRef, session_instance_id: string, runtime_instance_id: string, provider_id: string, };
-export type SessionRef = { agent_id: string, session: string, };
+export type ProviderStatus = { 
+/**
+ * Registered Coding Agent provider identifier.
+ */
+provider_id: string, 
+/**
+ * Observed runtime presence and binding discovery state for this provider.
+ */
+discovery: Discovery, };
+export type Discovery = { "state": "absent" } | { "state": "present", 
+/**
+ * The observed live runtime state.
+ */
+observation: RuntimeObservation, } | { "state": "ambiguous", 
+/**
+ * All candidate runtime observations.
+ */
+observations: Array<RuntimeObservation>, } | { "state": "unknown" };
+export type RuntimeObservation = { 
+/**
+ * Exact Session and runtime identity observed.
+ */
+runtime_ref: RuntimeRef, 
+/**
+ * Whether the provider process is running in the Session.
+ */
+process: ProcessPresence, 
+/**
+ * Observed interactive activity state.
+ */
+activity: RuntimeActivity, 
+/**
+ * Reason the runtime is waiting, when `activity` is `waiting`.
+ */
+waiting_reason: string | null, 
+/**
+ * Current native turn identifier, when exposed by the provider.
+ */
+native_turn_ref: string | null, 
+/**
+ * Current verified or unbound conversation binding state.
+ */
+binding: Binding, 
+/**
+ * UTC timestamp when this observation was captured.
+ */
+observed_at: string, 
+/**
+ * Authoritative source used to produce this observation.
+ */
+source: ObservationSource, 
+/**
+ * Freshness classification of this observation.
+ */
+freshness: Freshness, 
+/**
+ * Whether the runtime is natively managed or observation-only.
+ */
+control_mode?: RuntimeControlMode | null, 
+/**
+ * Recommended operator recovery hint, when applicable.
+ */
+recovery_hint?: RecoveryHint | null, 
+/**
+ * Control transport driving this runtime (`managed_pty`, `native_acp`, etc.).
+ */
+control_transport?: RuntimeControlTransport | null, 
+/**
+ * Delivery guarantee provided by this transport.
+ */
+delivery_guarantee?: DeliveryGuarantee | null, 
+/**
+ * Diagnostic reason when `binding` is not `verified`.
+ */
+binding_reason?: string | null, 
+/**
+ * Last verified historical conversation reference for this Session incarnation (not live authority).
+ */
+last_verified_conversation_ref?: ConversationRef | null, };
+export type RuntimeRef = { 
+/**
+ * Owning Agent and Session identity.
+ */
+target: SessionRef, 
+/**
+ * Durable tmux Session incarnation ID (`instance_id`).
+ */
+session_instance_id: string, 
+/**
+ * Live Coding Agent runtime process instance ID.
+ */
+runtime_instance_id: string, 
+/**
+ * Coding Agent provider identifier.
+ */
+provider_id: string, };
+export type SessionRef = { 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id: string, 
+/**
+ * Bare tmux Session name on that Agent.
+ */
+session: string, };
 export type ProcessPresence = "running" | "not_running" | "unknown";
 export type RuntimeActivity = "busy" | "idle" | "waiting" | "unknown";
-export type Binding = { "state": "verified", conversation_ref: ConversationRef, } | { "state": "unbound" } | { "state": "stale" } | { "state": "ambiguous" } | { "state": "unsupported" };
+export type Binding = { "state": "verified", 
+/**
+ * Exact verified conversation reference.
+ */
+conversation_ref: ConversationRef, } | { "state": "unbound" } | { "state": "stale" } | { "state": "ambiguous" } | { "state": "unsupported" };
 export type ObservationSource = "provider" | "process_probe" | "terminal_fixture";
 export type Freshness = "current" | "stale" | "unknown";
 export type RuntimeControlMode = "native_managed" | "observation_only";
 export type RecoveryHint = "none" | "resume_after_restart" | "reattach_available" | "resolve_startup_prompt" | "resolve_permission";
 export type RuntimeControlTransport = "native_acp" | "native_app_server" | "native_stream_json" | "managed_pty" | "observed_pty" | "observation_only";
 export type DeliveryGuarantee = "native_rpc_ack" | "hook_and_transcript_readback" | "pty_write_only" | "none";
-export type ConversationRef = { scope: HistoryScope, provider_conversation_id: string, };
-export type HistoryScope = { agent_id: string, provider_id: string, storage_scope_id: string, };
-export type StatusRequestV1 = { contract_version: number, agent_id: string, session: string, provider_id?: string | null, };
+export type ConversationRef = { 
+/**
+ * Authorized provider history storage scope owning the conversation.
+ */
+scope: HistoryScope, 
+/**
+ * Native provider-issued conversation identifier.
+ */
+provider_conversation_id: string, };
+export type HistoryScope = { 
+/**
+ * Owning Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id: string, 
+/**
+ * Registered Coding Agent provider ID (from `nession_coding_agent_list_providers`).
+ */
+provider_id: string, 
+/**
+ * Authorized opaque storage scope ID returned by list/status.
+ */
+storage_scope_id: string, };
+export type StatusRequestV1 = { contract_version: number, 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id: string, 
+/**
+ * Target Session (`<session_name>` or matching `<agent_id>:<session_name>` from `nession_agent_list_sessions`).
+ */
+session: string, 
+/**
+ * Optional provider ID filter (from `nession_coding_agent_list_providers`).
+ */
+provider_id?: string | null, };
 export type StatusResponseV1 = { contract_version: number, result: Array<ProviderStatus>, };
 
 // ── Operations ──
 
 /** The payload a caller sends. */
-export type StatusRequest = { contract_version: number, agent_id: string, session: string, provider_id?: string | null, };
+export type StatusRequest = { contract_version: number, 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id: string, 
+/**
+ * Target Session (`<session_name>` or matching `<agent_id>:<session_name>` from `nession_agent_list_sessions`).
+ */
+session: string, 
+/**
+ * Optional provider ID filter (from `nession_coding_agent_list_providers`).
+ */
+provider_id?: string | null, };
 
 /** The payload the provider answers with. */
 export type StatusResponse = { contract_version: number, result: Array<ProviderStatus>, };

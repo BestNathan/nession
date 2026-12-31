@@ -192,7 +192,7 @@ impl ToolHandler for NessionClaudeListConversations {
     }
 
     fn input_schema(&self) -> Map<String, Value> {
-        schema_for::<ClaudeListConversationsInput>()
+        nession_mcp::tool::input_schema_for::<ClaudeListConversationsInput>(NAME)
     }
 
     fn output_schema(&self) -> Map<String, Value> {
@@ -324,7 +324,9 @@ pub fn descriptor(provider: &str) -> nession_protocol::contracts::mcp::v1::McpTo
         name: NAME.to_string(),
         provider: provider.to_string(),
         description: DESCRIPTION.to_string(),
-        input_schema: Value::Object(schema_for::<ClaudeListConversationsInput>()),
+        input_schema: Value::Object(nession_mcp::tool::input_schema_for::<
+            ClaudeListConversationsInput,
+        >(NAME)),
         output_schema: Value::Object(schema_for::<ClaudeListConversationsOutput>()),
         routing: McpToolRouting::ResourceList,
         deprecation: None,

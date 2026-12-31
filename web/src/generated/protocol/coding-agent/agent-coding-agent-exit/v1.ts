@@ -22,15 +22,91 @@ export const VERSION = 1;
 // ── Shapes ──
 
 export type ExitOutcome = "exited" | "pending" | "indeterminate";
-export type ConversationRef = { scope: HistoryScope, provider_conversation_id: string, };
-export type HistoryScope = { agent_id: string, provider_id: string, storage_scope_id: string, };
-export type ExitRequestV1 = { contract_version: number, agent_id: string, session: string, expected_session_instance_id: string, provider_id: string, runtime_instance_id: string, expected_conversation_ref?: ConversationRef | null, operation_request_id: string, };
+export type ConversationRef = { 
+/**
+ * Authorized provider history storage scope owning the conversation.
+ */
+scope: HistoryScope, 
+/**
+ * Native provider-issued conversation identifier.
+ */
+provider_conversation_id: string, };
+export type HistoryScope = { 
+/**
+ * Owning Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id: string, 
+/**
+ * Registered Coding Agent provider ID (from `nession_coding_agent_list_providers`).
+ */
+provider_id: string, 
+/**
+ * Authorized opaque storage scope ID returned by list/status.
+ */
+storage_scope_id: string, };
+export type ExitRequestV1 = { contract_version: number, 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id: string, 
+/**
+ * Target Session (`<session_name>` or matching `<agent_id>:<session_name>` from `nession_agent_list_sessions`).
+ */
+session: string, 
+/**
+ * Observed durable Session incarnation ID (`instance_id` from `nession_agent_list_sessions`).
+ */
+expected_session_instance_id: string, 
+/**
+ * Registered provider ID (from `nession_coding_agent_list_providers`).
+ */
+provider_id: string, 
+/**
+ * Observed live runtime instance ID (from `nession_coding_agent_status`).
+ */
+runtime_instance_id: string, 
+/**
+ * Expected bound conversation reference (from `nession_coding_agent_status`). Required whenever the runtime has a verified conversation binding; omitting it on a bound runtime returns `conflict`.
+ */
+expected_conversation_ref?: ConversationRef | null, 
+/**
+ * Caller-supplied idempotency key for this exit request.
+ */
+operation_request_id: string, };
 export type ExitResponseV1 = { contract_version: number, result: ExitOutcome, };
 
 // ── Operations ──
 
 /** The payload a caller sends. */
-export type ExitRequest = { contract_version: number, agent_id: string, session: string, expected_session_instance_id: string, provider_id: string, runtime_instance_id: string, expected_conversation_ref?: ConversationRef | null, operation_request_id: string, };
+export type ExitRequest = { contract_version: number, 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id: string, 
+/**
+ * Target Session (`<session_name>` or matching `<agent_id>:<session_name>` from `nession_agent_list_sessions`).
+ */
+session: string, 
+/**
+ * Observed durable Session incarnation ID (`instance_id` from `nession_agent_list_sessions`).
+ */
+expected_session_instance_id: string, 
+/**
+ * Registered provider ID (from `nession_coding_agent_list_providers`).
+ */
+provider_id: string, 
+/**
+ * Observed live runtime instance ID (from `nession_coding_agent_status`).
+ */
+runtime_instance_id: string, 
+/**
+ * Expected bound conversation reference (from `nession_coding_agent_status`). Required whenever the runtime has a verified conversation binding; omitting it on a bound runtime returns `conflict`.
+ */
+expected_conversation_ref?: ConversationRef | null, 
+/**
+ * Caller-supplied idempotency key for this exit request.
+ */
+operation_request_id: string, };
 
 /** The payload the provider answers with. */
 export type ExitResponse = { contract_version: number, result: ExitOutcome, };

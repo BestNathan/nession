@@ -22,9 +22,12 @@ pub struct NessionServerSessionEnvBindingSet;
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ProfileArguments {
+    /// ENV filename including `.env` suffix (from `nession_server_env_list`).
     name: String,
+    /// Storage source: `server` (default) or `agent`. When `agent`, `agent_id` is required.
     #[serde(default)]
     source: Source,
+    /// Owning Agent identifier (from `nession_server_list_agents`). Required when `source="agent"`; forbidden when `source="server"`.
     #[serde(default)]
     agent_id: Option<String>,
 }
@@ -32,8 +35,11 @@ struct ProfileArguments {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Arguments {
+    /// Canonical Session ID (`<agent_id>:<session_name>`) obtained from `nession_agent_list_sessions` or `nession_server_project_session_list`.
     session_id: String,
+    /// Optimistic concurrency revision last read from `nession_server_session_env_binding_get`. A stale value returns `conflict`.
     expected_revision: u64,
+    /// Complete ordered list of ENV profiles replacing the binding. Pass `[]` to clear all bound profiles.
     #[serde(default)]
     profiles: Vec<ProfileArguments>,
 }
