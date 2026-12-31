@@ -605,6 +605,104 @@ async function verifyMergedQualityAttempt(run,jobs,identity,pr,read,readArtifact
   return [run.head_sha,pr.base.sha];
 }
 
+// Under Loose branch protection (#5573, #5856), an open PR's observed base
+// (from run.pull_requests or live pulls/<n>) can advance beyond the exact
+// merge-base sealed in quality-impact.json when unrelated commits land on the
+// protected target branch. Recover report.base only after authenticating the
+// sealed plan digest/identity, live open PR association, protected target
+// branch, and exact diverged merge-base lineage against observedBase (and, if
+// it moved further, against the live pr.base.sha).
+async function resolveOpenPrSealedBase(run,identity,observedBase,report,planAttempt,read) {
+  const repo=run.repository?.full_name;
+  assert.equal(run.event,'pull_request','open-PR Quality recovery requires pull_request');
+  assert.equal(run.status,'completed','open-PR Quality run is unfinished');
+  assert.equal(run.conclusion,'success','open-PR Quality run did not succeed');
+  assert.equal(run.path,workflow,'open-PR Quality run workflow differs');
+  assert.equal(run.head_repository?.full_name,repo,'foreign open-PR Quality run');
+  assert.match(run.head_sha,sha,'open-PR Quality run head differs');
+  assert.match(observedBase,sha,'open-PR Quality observed base differs');
+  assert.equal(report.reportDigest,identity.digest,'plan does not match trusted reportDigest');
+  const {reportDigest,...payload}=report;
+  assert.equal(digest(payload),reportDigest,'corrupt plan');
+  assert.equal(report.repo,repo,'plan does not match trusted repo');
+  assert.equal(report.event,run.event,'plan does not match trusted event');
+  assert.equal(String(report.runId),String(run.id),'plan does not match trusted runId');
+  assert.equal(String(report.attempt),planAttempt,'plan does not match trusted attempt');
+  assert.equal(report.head,run.head_sha,'plan does not match trusted head');
+  assert.equal(report.policySha,identity.policySha,'plan does not match trusted policySha');
+  assert.match(report.base,sha,'open-PR Quality plan base differs');
+  assert.notEqual(report.base,run.head_sha,'open-PR Quality sealed base equals head');
+
+  const mapping=only((run.pull_requests??[]).filter(item=>item.head?.sha===run.head_sha),
+    'open PR source mapping');
+  assert.ok(positive(mapping?.number),'open PR source mapping lacks PR number');
+  assert.ok(['main','staging'].includes(mapping?.base?.ref),'open PR source mapping target differs');
+  assert.equal(mapping.base.sha,observedBase,'open PR source mapping base differs');
+  assert.ok(mappedRepositoryMatches(repo,mapping?.head?.repo),'open PR source mapping head repository differs');
+  assert.ok(mappedRepositoryMatches(repo,mapping?.base?.repo),'open PR source mapping base repository differs');
+  assert.equal(mapping?.head?.ref,run.head_branch,'open PR source mapping head branch differs');
+
+  const [pr,associated,branch,comparison]=await Promise.all([
+    read('pulls/'+mapping.number),
+    read('commits/'+run.head_sha+'/pulls?per_page=100'),
+    read('branches/'+mapping.base.ref),
+    read('compare/'+observedBase+'...'+run.head_sha+'?per_page=1&page=2'),
+  ]);
+  assert.equal(pr.number,mapping.number,'open PR number differs');
+  assert.equal(pr.state,'open','open-PR Quality recovery requires an open PR');
+  assert.equal(pr.merged_at??null,null,'open-PR Quality recovery rejects merged PR');
+  assert.equal(pr.head?.repo?.full_name,repo,'foreign open PR head repository');
+  assert.equal(pr.base?.repo?.full_name,repo,'foreign open PR base repository');
+  assert.equal(pr.head?.ref,run.head_branch,'open PR head branch differs');
+  assert.equal(pr.head?.sha,run.head_sha,'open PR head differs');
+  assert.equal(pr.base?.ref,mapping.base.ref,'open PR target differs');
+  assert.match(pr.base?.sha,sha,'open PR base differs');
+  const runCreated=Date.parse(run.created_at), prCreated=Date.parse(pr.created_at);
+  assert.ok(Number.isFinite(runCreated) && Number.isFinite(prCreated) && prCreated<=runCreated,
+    'open-PR Quality run is before the PR or lacks creation time');
+  assert.ok(Array.isArray(associated) && associated.length<100,'incomplete open PR associations');
+  assert.ok(associated.some(item=>
+    item.number===pr.number && item.state==='open' && !item.merged_at &&
+    item.head?.sha===run.head_sha && item.head?.ref===pr.head.ref &&
+    item.head?.repo?.full_name===repo && item.base?.ref===pr.base.ref &&
+    item.base?.repo?.full_name===repo),'missing verified open PR association');
+  assert.equal(branch.name,pr.base.ref,'open PR target branch differs');
+  assert.equal(branch.protected,true,'open PR target branch is unprotected');
+  assert.match(branch.commit?.sha,sha,'open PR target branch commit differs');
+
+  const assertExactDivergedMergeBase=(cmp,label)=>{
+    assert.equal(cmp?.merge_base_commit?.sha,report.base,
+      'open-PR Quality sealed base is not the exact merge-base'+label);
+    if (cmp?.status!==undefined) {
+      assert.equal(cmp.status,'diverged',
+        'open-PR Quality base and head are not diverged'+label);
+    }
+    if (cmp?.ahead_by!==undefined) {
+      assert.ok(positive(cmp.ahead_by),
+        'open-PR Quality head is not ahead of sealed merge-base'+label);
+    }
+    if (cmp?.behind_by!==undefined) {
+      assert.ok(positive(cmp.behind_by),
+        'open-PR Quality observed base is not ahead of sealed merge-base'+label);
+    }
+  };
+  assertExactDivergedMergeBase(comparison,'');
+  const observedOnTarget=observedBase===branch.commit.sha ||
+    await hasExactMergeBase(read,observedBase,branch.commit.sha);
+  assert.ok(observedOnTarget,'open-PR Quality observed base is outside protected target');
+  if (pr.base.sha!==observedBase) {
+    const [observedBeforePrBase,prBaseOnTarget,prComparison]=await Promise.all([
+      hasExactMergeBase(read,observedBase,pr.base.sha),
+      pr.base.sha===branch.commit.sha ? true : hasExactMergeBase(read,pr.base.sha,branch.commit.sha),
+      read('compare/'+pr.base.sha+'...'+run.head_sha+'?per_page=1&page=2'),
+    ]);
+    assert.ok(observedBeforePrBase,'open-PR Quality live PR base does not descend from observed base');
+    assert.ok(prBaseOnTarget,'open-PR Quality live PR base is outside protected target');
+    assertExactDivergedMergeBase(prComparison,' of current PR base');
+  }
+  return report.base;
+}
+
 async function verifyOpenPrQualityAttempt(run,jobs,identity,base,read,readArtifact) {
   const repo=run.repository.full_name;
   let artifacts;
@@ -615,10 +713,14 @@ async function verifyOpenPrQualityAttempt(run,jobs,identity,base,read,readArtifa
   }
   if (!Array.isArray(artifacts?.artifacts)) return;
   const {artifact,planAttempt}=resolvePlanArtifact(artifacts,identity.scope,run,run.head_sha);
-  const expected={repo,event:run.event,head:run.head_sha,base,policySha:identity.policySha,
-    runId:String(run.id),attempt:String(run.run_attempt),planAttempt,reportDigest:identity.digest};
   const report=await readArtifact(artifact,'quality-impact.json');
+  assert.ok(report && typeof report==='object','open-PR Quality plan unavailable');
   assert.equal(String(report.attempt),planAttempt,'plan does not match trusted attempt');
+  const trustedBase=report.base===base
+    ? base
+    : await resolveOpenPrSealedBase(run,identity,base,report,planAttempt,read);
+  const expected={repo,event:run.event,head:run.head_sha,base:trustedBase,policySha:identity.policySha,
+    runId:String(run.id),attempt:String(run.run_attempt),planAttempt,reportDigest:identity.digest};
   const priorScope=await readPriorAttemptScope(run,planAttempt,read);
   verifyCompletedAttempt({report,expected,run,jobs,artifacts,priorScope});
   recordVerifiedPlan(jobs,run,identity,report);
