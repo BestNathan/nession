@@ -1083,3 +1083,108 @@ async fn managed_pty_permission_workflow_registers_responds_and_enforces_fences(
         "externally resolved prompt must clear from pending permissions"
     );
 }
+
+#[tokio::test]
+async fn agy_1_6_6_auto_mode_placeholder_ready_vs_default_fg_dirty_refuses_submit() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("antigravity-cli");
+    let cwd = dir.path().join("work");
+    let hook_log = dir.path().join("hooks.jsonl");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&cwd).unwrap();
+    fs::write(&hook_log, "").unwrap();
+
+    let host = Arc::new(FakePtyHost::new(root, cwd, hook_log));
+    let provider = Arc::new(AgyProvider::with_timeouts(host.clone(), test_timeouts()));
+    let service =
+        CodingAgentService::new("agent-1", vec![provider as Arc<dyn Provider>], host.clone())
+            .unwrap();
+
+    let session = SessionRef {
+        agent_id: "agent-1".into(),
+        session: "pty-auto-hint".into(),
+    };
+    let auth = MutationAuthority {
+        caller: "agent-1",
+        session: &session,
+        instance: "inst-1",
+    };
+
+    let entered = service
+        .enter(
+            &auth,
+            &EnterTarget {
+                session: session.clone(),
+                expected_session_instance_id: "inst-1".into(),
+                provider_id: AGY_PROVIDER_ID.into(),
+                mode: EnterMode::New,
+                control_transport: None,
+            },
+            "req-enter-auto-hint",
+        )
+        .await
+        .unwrap();
+    let runtime_ref = match entered {
+        EnterOutcome::Entered {
+            runtime_ref,
+            conversation_ref: None,
+        } => *runtime_ref,
+        other => panic!("expected Entered unbound managed PTY, got {other:?}"),
+    };
+    let unbound_guard = GuardedRuntime {
+        runtime_ref,
+        expected_conversation_ref: None,
+    };
+
+    // SC-02: default-foreground user text starting with "Auto mode:" MUST report dirty_composer
+    // and refuse submit with zero writes.
+    host.state.lock().await.screen_bytes = b"\x1b[94m>\x1b[39m Auto mode: my question\n".to_vec();
+    let dirty_status = service
+        .status(&session, Some(AGY_PROVIDER_ID))
+        .await
+        .unwrap();
+    match &dirty_status[0].1 {
+        Discovery::Present { observation } => {
+            assert_eq!(observation.activity, RuntimeActivity::Waiting);
+            assert_eq!(
+                observation.waiting_reason.as_deref(),
+                Some("dirty_composer")
+            );
+        }
+        other => panic!("expected Present waiting dirty_composer, got {other:?}"),
+    }
+    let dirty_submit = service
+        .submit(&auth, &unbound_guard, "req-dirty-auto", "should not send")
+        .await;
+    assert_eq!(dirty_submit, Err(Refusal::Conflict));
+    assert!(host.state.lock().await.writes.is_empty());
+
+    // SC-01: clean AGY 1.6.6 ANSI bright-black "Auto mode:" placeholder reports Idle
+    // and accepts submit.
+    host.state.lock().await.screen_bytes = b"Introducing Gemini Helium\n\x1b[94m>\x1b[39m \x1b[90mAuto mode: edits & safe commands auto-approved (shift+tab to cycle)\x1b[39m\n".to_vec();
+    let clean_status = service
+        .status(&session, Some(AGY_PROVIDER_ID))
+        .await
+        .unwrap();
+    match &clean_status[0].1 {
+        Discovery::Present { observation } => {
+            assert_eq!(observation.activity, RuntimeActivity::Idle);
+            assert_eq!(observation.waiting_reason, None);
+        }
+        other => panic!("expected Present idle, got {other:?}"),
+    }
+    let sub = service
+        .submit(&auth, &unbound_guard, "req-clean-auto", "hello auto hint")
+        .await
+        .unwrap();
+    assert_eq!(
+        sub,
+        SubmitOutcome::Accepted {
+            conversation_ref: ConversationRef {
+                scope: FakePtyHost::scope(),
+                provider_conversation_id: CONV_A.into(),
+            },
+            native_turn_ref: None,
+        }
+    );
+}
