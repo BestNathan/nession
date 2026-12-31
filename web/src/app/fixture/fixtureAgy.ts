@@ -22,11 +22,52 @@ import {
   WIRE as TRANSCRIPT_RECORDS_WIRE,
   type AgyTranscriptRecordsResponse,
 } from '@/generated/protocol/agy/transcript-records/v1';
+import {
+  WIRE as SRV_ACTIVATE_WIRE,
+  type HostAgyAccountStatus,
+  type ServerAgyAccountActivatePayload,
+  type ServerAgyAccountActivateResponsePayload,
+  type ServerAgyAccountSummary,
+} from '@/generated/protocol/core/server-agy-account-activate/v1';
+import {
+  WIRE as SRV_DELETE_WIRE,
+  type ServerAgyAccountDeletePayload,
+  type ServerAgyAccountDeleteResponsePayload,
+} from '@/generated/protocol/core/server-agy-account-delete/v1';
+import {
+  WIRE as SRV_LIST_WIRE,
+  type ServerAgyAccountListResponsePayload,
+} from '@/generated/protocol/core/server-agy-account-list/v1';
+import {
+  WIRE as SRV_LOGIN_CANCEL_WIRE,
+  type ServerAgyAccountLoginCancelResponsePayload,
+} from '@/generated/protocol/core/server-agy-account-login-cancel/v1';
+import {
+  WIRE as SRV_LOGIN_COMPLETE_WIRE,
+  type ServerAgyAccountLoginCompletePayload,
+  type ServerAgyAccountLoginCompleteResponsePayload,
+} from '@/generated/protocol/core/server-agy-account-login-complete/v1';
+import {
+  WIRE as SRV_LOGIN_START_WIRE,
+  type ServerAgyAccountLoginStartPayload,
+  type ServerAgyAccountLoginStartResponsePayload,
+} from '@/generated/protocol/core/server-agy-account-login-start/v1';
+import {
+  WIRE as SRV_SYNC_WIRE,
+  type ServerAgyAccountSyncFromAgentPayload,
+  type ServerAgyAccountSyncFromAgentResponsePayload,
+} from '@/generated/protocol/core/server-agy-account-sync-from-agent/v1';
+import {
+  WIRE as SRV_UPDATE_ALIAS_WIRE,
+  type ServerAgyAccountUpdateAliasPayload,
+  type ServerAgyAccountUpdateAliasResponsePayload,
+} from '@/generated/protocol/core/server-agy-account-update-alias/v1';
 import { AGY_ACCOUNT_ALIAS_PATTERN } from '@/capabilities/agy';
 
 export type FixtureAgyScenario =
   | 'ready'
   | 'discovery'
+  | 'server-conflict'
   | 'zero'
   | 'loading'
   | 'offline'
@@ -64,6 +105,7 @@ export function fixtureAgyScenario(search: string): FixtureAgyScenario {
   const value = new URLSearchParams(search).get('agy');
   switch (value) {
     case 'discovery':
+    case 'server-conflict':
     case 'zero':
     case 'loading':
     case 'offline':
@@ -534,6 +576,163 @@ function handleFixtureAgyRead(scenario: FixtureAgyScenario, type: string): unkno
   throw new Error(`Unexpected fixture AGY wire: ${type}`);
 }
 
+function initialServerFixtureData(scenario: FixtureAgyScenario): {
+  accounts: ServerAgyAccountSummary[];
+  hostStatus: HostAgyAccountStatus;
+} {
+  const accounts: ServerAgyAccountSummary[] =
+    scenario === 'zero'
+      ? []
+      : [
+          {
+            account_id: 'agy-acct-work',
+            alias: 'work',
+            display_identity: 'alex.work@example.test',
+            cli_version: '1.6.7',
+            bundle_generation: 2,
+            status: 'active',
+            created_at: 1735000000000,
+            updated_at: 1735000500000,
+            in_use: true,
+            active_agent_ids: ['devbox-01'],
+          },
+          {
+            account_id: 'agy-acct-personal',
+            alias: 'personal',
+            display_identity: 'alex.personal@example.test',
+            cli_version: '1.6.7',
+            bundle_generation: 1,
+            status: 'active',
+            created_at: 1735000100000,
+            updated_at: 1735000100000,
+            in_use: false,
+            active_agent_ids: [],
+          },
+        ];
+  const hostStatus: HostAgyAccountStatus = {
+    agent_id: 'devbox-01',
+    status: scenario === 'server-conflict' ? 'synced' : 'unsynced_local',
+    agy_installed: true,
+    cli_version: '1.6.7',
+    display_identity:
+      scenario === 'server-conflict' ? 'alex.work@example.test' : 'alex.local@example.test',
+    active_account_id: scenario === 'server-conflict' ? 'agy-acct-work' : null,
+    active_alias: scenario === 'server-conflict' ? 'work' : null,
+    active_bundle_generation: scenario === 'server-conflict' ? 2 : null,
+    active_agy_sessions: scenario === 'server-conflict' ? ['dev-work'] : [],
+    active_agy_process_count: scenario === 'server-conflict' ? 1 : 0,
+    observed_at: '2026-12-31T05:00:00Z',
+  };
+  return { accounts, hostStatus };
+}
+
+function createFixtureServerAgyHandler(scenario: FixtureAgyScenario) {
+  const init = initialServerFixtureData(scenario);
+  let serverAccounts = init.accounts;
+  let hostStatus = init.hostStatus;
+  let activeFlowAlias: string | null = null;
+  let activeFlowReauthId: string | null = null;
+
+  const handlers: Record<string, (payload: Record<string, unknown>) => unknown> = {
+    [SRV_LIST_WIRE]: (): ServerAgyAccountListResponsePayload => ({
+      success: true,
+      accounts: [...serverAccounts],
+      host_status: { ...hostStatus },
+    }),
+    [SRV_LOGIN_START_WIRE]: (payload): ServerAgyAccountLoginStartResponsePayload => {
+      const req = payload as unknown as ServerAgyAccountLoginStartPayload;
+      activeFlowAlias = req.alias;
+      activeFlowReauthId = req.reauth_account_id ?? null;
+      return {
+        success: true,
+        flow_id: 'agy-login-fixture-1',
+        oauth_url:
+          'https://accounts.google.com/o/oauth2/auth?client_id=fixture&response_type=code&scope=openid',
+        expires_at: new Date(Date.now() + 300_000).toISOString(),
+      };
+    },
+    [SRV_LOGIN_COMPLETE_WIRE]: (payload): ServerAgyAccountLoginCompleteResponsePayload => {
+      const req = payload as unknown as ServerAgyAccountLoginCompletePayload;
+      if (!req.code_or_callback_url.trim()) {
+        return { success: false, error: 'invalid_request: code required', error_kind: 'invalid_request' };
+      }
+      const alias = activeFlowAlias ?? 'new-google';
+      const idx = activeFlowReauthId
+        ? serverAccounts.findIndex((a) => a.account_id === activeFlowReauthId)
+        : -1;
+      const saved: ServerAgyAccountSummary =
+        idx >= 0
+          ? { ...serverAccounts[idx], bundle_generation: serverAccounts[idx].bundle_generation + 1, status: 'active', updated_at: Date.now() }
+          : { account_id: `agy-acct-${alias}`, alias, display_identity: `${alias}@example.test`, cli_version: '1.6.7', bundle_generation: 1, status: 'active', created_at: Date.now(), updated_at: Date.now(), in_use: false, active_agent_ids: [] };
+      serverAccounts = idx >= 0 ? serverAccounts.map((a, i) => (i === idx ? saved : a)) : [...serverAccounts, saved];
+      activeFlowAlias = null;
+      activeFlowReauthId = null;
+      return { success: true, account: saved };
+    },
+    [SRV_LOGIN_CANCEL_WIRE]: (): ServerAgyAccountLoginCancelResponsePayload => {
+      activeFlowAlias = null;
+      activeFlowReauthId = null;
+      return { success: true, cancelled: true };
+    },
+    [SRV_SYNC_WIRE]: (payload): ServerAgyAccountSyncFromAgentResponsePayload => {
+      const req = payload as unknown as ServerAgyAccountSyncFromAgentPayload;
+      if (!req.explicit_consent) {
+        return { success: false, error: 'agy_sync_consent_required', error_kind: 'consent_required' };
+      }
+      const saved: ServerAgyAccountSummary = {
+        account_id: `agy-acct-synced-${req.alias}`, alias: req.alias, display_identity: hostStatus.display_identity ?? 'alex.local@example.test',
+        cli_version: hostStatus.cli_version ?? '1.6.7', bundle_generation: 1, status: 'active', created_at: Date.now(), updated_at: Date.now(), in_use: true, active_agent_ids: [req.agent_id],
+      };
+      serverAccounts = [...serverAccounts, saved];
+      hostStatus = { ...hostStatus, status: 'synced', active_account_id: saved.account_id, active_alias: saved.alias, active_bundle_generation: saved.bundle_generation };
+      return { success: true, account: saved, host_status: { ...hostStatus } };
+    },
+    [SRV_ACTIVATE_WIRE]: (payload): ServerAgyAccountActivateResponsePayload => {
+      const req = payload as unknown as ServerAgyAccountActivatePayload;
+      const target = serverAccounts.find((a) => a.account_id === req.account_id || a.alias === req.alias);
+      if (!target) {
+        return { success: false, already_active: false, restarted_idle_server: false, error: 'agy_account_not_found', error_kind: 'not_found' };
+      }
+      if (scenario === 'server-conflict' && hostStatus.active_account_id && hostStatus.active_account_id !== target.account_id) {
+        return {
+          success: false, already_active: false, restarted_idle_server: false, account: target, host_status: { ...hostStatus },
+          conflict: { occupying_account_id: hostStatus.active_account_id, occupying_alias: hostStatus.active_alias ?? 'work', occupying_sessions: hostStatus.active_agy_sessions ?? ['dev-work'], occupying_process_count: hostStatus.active_agy_process_count },
+          error: 'agy_account_host_conflict: host is occupied by work', error_kind: 'agy_account_host_conflict',
+        };
+      }
+      hostStatus = { ...hostStatus, status: 'synced', active_account_id: target.account_id, active_alias: target.alias, active_bundle_generation: target.bundle_generation, display_identity: target.display_identity ?? hostStatus.display_identity };
+      return { success: true, already_active: false, restarted_idle_server: true, account: target, host_status: { ...hostStatus } };
+    },
+    [SRV_UPDATE_ALIAS_WIRE]: (payload): ServerAgyAccountUpdateAliasResponsePayload => {
+      const req = payload as unknown as ServerAgyAccountUpdateAliasPayload;
+      const idx = serverAccounts.findIndex((a) => a.account_id === req.account_id);
+      if (idx < 0) {
+        return { success: false, error: 'agy_account_not_found', error_kind: 'not_found' };
+      }
+      const updated = { ...serverAccounts[idx], alias: req.alias, updated_at: Date.now() };
+      serverAccounts = serverAccounts.map((a, i) => (i === idx ? updated : a));
+      return { success: true, account: updated };
+    },
+    [SRV_DELETE_WIRE]: (payload): ServerAgyAccountDeleteResponsePayload => {
+      const req = payload as unknown as ServerAgyAccountDeletePayload;
+      const target = serverAccounts.find((a) => a.account_id === req.account_id);
+      if (!target) {
+        return { success: false, deleted: false, error: 'agy_account_not_found', error_kind: 'not_found' };
+      }
+      if (target.in_use) {
+        return { success: false, deleted: false, error: `agy_account_in_use: account \`${target.alias}\` is active`, error_kind: 'agy_account_in_use' };
+      }
+      serverAccounts = serverAccounts.filter((a) => a.account_id !== req.account_id);
+      return { success: true, deleted: true };
+    },
+  };
+
+  return (type: string, payload: Record<string, unknown>): { handled: boolean; value?: unknown } => {
+    const fn = handlers[type];
+    return fn ? { handled: true, value: fn(payload) } : { handled: false };
+  };
+}
+
 /**
  * Deterministic AGY transport stub for `/#/fixture/workspace?capability=agy`
  * and `/#/fixture/app?agy=...` (#5393).
@@ -568,6 +767,7 @@ export function fixtureAgySurface(search: string): PluginSurface {
   }
 
   const connectionState: ConnectionState = scenario === 'offline' ? 'disconnected' : 'connected';
+  const handleServerAgy = createFixtureServerAgyHandler(scenario);
 
   const handleAccounts = async (
     agentId: string,
@@ -580,25 +780,13 @@ export function fixtureAgySurface(search: string): PluginSurface {
       return new Promise<AgyAccountsResponse>(() => undefined);
     }
     if (scenario === 'denied' && req.action === 'list') {
-      return {
-        state: 'denied',
-        accounts: [],
-        account: null,
-        error: 'permission_denied: AGY account inventory access denied',
-      };
+      return { state: 'denied', accounts: [], account: null, error: 'permission_denied: AGY account inventory access denied' };
     }
     if (scenario === 'error' && req.action === 'list') {
-      return {
-        state: 'error',
-        accounts: [],
-        account: null,
-        error: 'agy_account_storage_error: failed to read metadata store',
-      };
+      return { state: 'error', accounts: [], account: null, error: 'agy_account_storage_error: failed to read metadata store' };
     }
     if (scenario === 'stale-race' && req.action === 'list' && agentId === 'devbox-01' && !slowReleased) {
-      await new Promise<void>((resolve) => {
-        slowResolvers.push(resolve);
-      });
+      await new Promise<void>((resolve) => { slowResolvers.push(resolve); });
     }
     return mutateFixtureAccounts(store, agentId, req);
   };
@@ -613,10 +801,11 @@ export function fixtureAgySurface(search: string): PluginSurface {
     onConnectionStateChange: () => () => undefined,
     request: async <T,>(type: string, payload: Record<string, unknown>): Promise<T> => {
       if (type === ACCOUNTS_WIRE) {
-        return (await handleAccounts(
-          String(payload.agent_id ?? ''),
-          payload as unknown as AgyAccountsRequest,
-        )) as unknown as T;
+        return (await handleAccounts(String(payload.agent_id ?? ''), payload as unknown as AgyAccountsRequest)) as unknown as T;
+      }
+      const srv = handleServerAgy(type, payload);
+      if (srv.handled) {
+        return srv.value as T;
       }
       return handleFixtureAgyRead(scenario, type) as T;
     },

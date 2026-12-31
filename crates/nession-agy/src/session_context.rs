@@ -58,6 +58,15 @@ impl AgySessionSnapshot {
     }
 }
 
+/// Live AGY occupancy reported for one Nession Session on this host Agent (#5835).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveAgySessionOccupancy {
+    pub session_name: String,
+    pub session_instance_id: String,
+    pub selected_alias: Option<String>,
+    pub live_agy_pids: Vec<u32>,
+}
+
 /// Host boundary injected into [`crate::agent::AgyAgentExtension`].
 #[async_trait]
 pub trait AgySessionContext: Send + Sync {
@@ -75,5 +84,11 @@ pub trait AgySessionContext: Send + Sync {
     /// lightweight test contexts.
     async fn active_selected_agy_accounts(&self) -> BTreeSet<String> {
         BTreeSet::new()
+    }
+
+    /// Return per-Session AGY account selection and real observed AGY PIDs
+    /// for host-wide single-active-account conflict checks (#5835).
+    async fn active_agy_host_occupancy(&self) -> Vec<ActiveAgySessionOccupancy> {
+        Vec::new()
     }
 }

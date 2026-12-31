@@ -1587,9 +1587,11 @@ mod tests {
         // configuration management domains over the core control channel.
         // Up by four for #5787: `agent.location.{observe,worktree.list,worktree.create,worktree.remove}`
         // serve unified Project Location observation and 4-gate Git worktree lifecycle.
+        // Up by six for #5835: `agent.agy-account.{login-start,login-complete,login-cancel,host-status,export-host-bundle,activate}`
+        // serve Server-managed AGY multi-account login, host observation/sync, and activation.
         assert_eq!(
             manifest.protocols.len(),
-            94,
+            100,
             "the surface is {:?}",
             manifest.protocols.keys().collect::<Vec<_>>()
         );

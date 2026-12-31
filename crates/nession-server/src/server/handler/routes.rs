@@ -130,6 +130,28 @@ pub(super) fn worker_by_id(payload: &Value) -> ResourceKey {
     )
 }
 
+/// The Server-managed AGY account a payload names by its `account_id` (#5835).
+pub(super) fn agy_account_by_id(payload: &Value) -> ResourceKey {
+    ResourceKey::AgyAccount(
+        payload
+            .get("account_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+    )
+}
+
+/// The Agent host targeted by an AGY login/sync/activate mutation (#5835).
+pub(super) fn agy_agent_by_id(payload: &Value) -> ResourceKey {
+    ResourceKey::AgyAgent(
+        payload
+            .get("agent_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+    )
+}
+
 /// The Work–Session binding a payload names by `binding_id` (#2541).
 pub(super) fn work_binding_by_id(payload: &Value) -> ResourceKey {
     ResourceKey::WorkBinding(
@@ -403,4 +425,13 @@ server_routes!(handler, msg, payload;
     "server.mcp-config.share-apply" => "server.mcp-config.share-apply" => 1 => Key(session_by_id(payload)) => handler.handle_client_mcp_config_share_apply(msg).await,
     "server.mcp-config.share-remove" => "server.mcp-config.share-remove" => 1 => Key(session_by_id(payload)) => handler.handle_client_mcp_config_share_remove(msg).await,
     "server.mcp-config.share-resync" => "server.mcp-config.share-resync" => 1 => Key(session_by_id(payload)) => handler.handle_client_mcp_config_share_resync(msg).await,
+    // Server-managed AGY multi-account library, managed login, host sync & activation (#5835).
+    "server.agy-account.list" => "server.agy-account.list" => 1 => Query => handler.handle_client_agy_account_list(msg).await,
+    "server.agy-account.login-start" => "server.agy-account.login-start" => 1 => Key(agy_agent_by_id(payload)) => handler.handle_client_agy_account_login_start(msg).await,
+    "server.agy-account.login-complete" => "server.agy-account.login-complete" => 1 => Inline => handler.handle_client_agy_account_login_complete(msg).await,
+    "server.agy-account.login-cancel" => "server.agy-account.login-cancel" => 1 => Inline => handler.handle_client_agy_account_login_cancel(msg).await,
+    "server.agy-account.sync-from-agent" => "server.agy-account.sync-from-agent" => 1 => Key(agy_agent_by_id(payload)) => handler.handle_client_agy_account_sync_from_agent(msg).await,
+    "server.agy-account.activate" => "server.agy-account.activate" => 1 => Key(agy_agent_by_id(payload)) => handler.handle_client_agy_account_activate(msg).await,
+    "server.agy-account.update-alias" => "server.agy-account.update-alias" => 1 => Key(agy_account_by_id(payload)) => handler.handle_client_agy_account_update_alias(msg).await,
+    "server.agy-account.delete" => "server.agy-account.delete" => 1 => Key(agy_account_by_id(payload)) => handler.handle_client_agy_account_delete(msg).await,
 );

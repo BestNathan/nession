@@ -1039,6 +1039,22 @@ impl ConnectionHandler {
                 }
             }
         };
+        // #5835: Deliver and activate any Server-managed AGY account selected via
+        // `NESSION_AGY_ACCOUNT=<alias>` BEFORE dispatching `agent.session.create`.
+        // Covers both direct Session create and `WorkerLauncher::launch`.
+        if let Some(agy_alias) =
+            crate::agy_accounts::activation::extract_agy_account_alias_from_snapshots(&snapshots)
+        {
+            if let Err(refusal_err) = self
+                .ensure_server_agy_account_active_on_agent(agent_id, &agy_alias)
+                .await
+            {
+                return Ok(session_create_reply(
+                    &msg.id,
+                    refusal(&refusal_err.format_error()),
+                ));
+            }
+        }
         let mut materialized = crate::env::binding::materialized_profiles(&[], &env_refs, "create");
         for (materialized, snapshot) in materialized.iter_mut().zip(&snapshots) {
             materialized.content_hash = Some(crate::env::binding::snapshot_hash(snapshot));

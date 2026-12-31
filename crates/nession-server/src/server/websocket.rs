@@ -98,6 +98,8 @@ pub struct WebSocketServer {
     image_registry: Arc<crate::image::registry::ServerRegistry>,
     /// Operator-owned Sandbox policy catalog for resolving Project defaults (#5559).
     sandbox_policies: Arc<crate::sandbox_policy::SandboxPolicyCatalog>,
+    /// Server-managed encrypted AGY multi-account library (#5835).
+    agy_accounts: Arc<crate::agy_accounts::AgyAccountService>,
     /// Shared Telemetry Capability controller (#4851).
     telemetry_controller: Arc<crate::telemetry::ServerTelemetryController>,
     listener: Option<TcpListener>,
@@ -283,6 +285,9 @@ impl WebSocketServer {
         let web_client_registry = Arc::new(WebClientRegistry::new());
 
         let env_service = EnvService::new(Arc::clone(&db));
+        let agy_accounts = Arc::new(crate::agy_accounts::AgyAccountService::open_default(
+            Arc::clone(&db),
+        )?);
 
         // Import legacy filesystem env files into the DB on first run.
         // The DB is authoritative from this point forward, but filesystem
@@ -391,6 +396,7 @@ impl WebSocketServer {
                 db: Arc::clone(&db),
                 extension_tools: Some(Arc::clone(&extension_tools)),
                 sandbox_policies: Arc::clone(&sandbox_policies),
+                agy_accounts: Arc::clone(&agy_accounts),
             },
             Arc::clone(&mutations),
         )?;
@@ -413,6 +419,7 @@ impl WebSocketServer {
             image_http,
             image_registry,
             sandbox_policies,
+            agy_accounts,
             telemetry_controller,
             listener: Some(listener),
         })
@@ -804,6 +811,7 @@ impl WebSocketServer {
                         mcp: self.mcp.clone(),
                         extension_tools: Arc::clone(&self.extension_tools),
                         sandbox_policies: Arc::clone(&self.sandbox_policies),
+                        agy_accounts: Arc::clone(&self.agy_accounts),
                         telemetry_controller: Arc::clone(&self.telemetry_controller),
                         mcp_enabled: self.config.mcp.enabled,
                         mcp_path: self.config.mcp.path.clone(),
@@ -974,6 +982,8 @@ struct ServerContext {
     extension_tools: Arc<super::extension_tools::ExtensionToolCatalog>,
     /// Operator-owned Sandbox policy catalog (#5559).
     sandbox_policies: Arc<crate::sandbox_policy::SandboxPolicyCatalog>,
+    /// Server-managed encrypted AGY multi-account library (#5835).
+    agy_accounts: Arc<crate::agy_accounts::AgyAccountService>,
     /// Shared Telemetry Capability controller (#4851).
     telemetry_controller: Arc<crate::telemetry::ServerTelemetryController>,
     /// Whether `[mcp] enabled = true` (#3600). Stated separately from the
@@ -1917,6 +1927,7 @@ async fn handle_ws_stream(
         mcp: _,
         extension_tools,
         sandbox_policies,
+        agy_accounts,
         telemetry_controller,
         mcp_enabled,
         mcp_path,
@@ -1959,6 +1970,7 @@ async fn handle_ws_stream(
             db,
             extension_tools: Some(extension_tools),
             sandbox_policies,
+            agy_accounts,
         },
         crate::server::handler::ConnectionHandlerConfig {
             server_auth,
@@ -6183,6 +6195,12 @@ mod tests {
             client_registry: Arc::new(ClientRegistry::new()),
             web_client_registry: Arc::new(WebClientRegistry::new()),
             env_service: EnvService::new(Arc::clone(&db)),
+            agy_accounts: Arc::new(crate::agy_accounts::AgyAccountService::new(
+                Arc::clone(&db),
+                Arc::new(crate::agy_accounts::AgyMasterKey::from_bytes_for_test(
+                    [0x42; 32],
+                )),
+            )),
             db,
             mutations: mutation_scheduler(),
             mcp: None,

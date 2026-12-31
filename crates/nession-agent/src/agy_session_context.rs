@@ -13,7 +13,9 @@ use nession_agy::agent::AGY_ACCOUNT_ENV_KEY;
 use nession_agy::binding::{read_hook_events_from_file, AgyHookEvidence, AGY_BINDING_HISTORY_ENV};
 use nession_agy::compat::{EnvProvenance, SessionExecutionContext};
 use nession_agy::process::{is_agy_command, ObservedAgyProcess};
-use nession_agy::session_context::{AgySessionContext, AgySessionSnapshot};
+use nession_agy::session_context::{
+    ActiveAgySessionOccupancy, AgySessionContext, AgySessionSnapshot,
+};
 
 use crate::server::websocket::extract_session_name;
 use crate::tmux::manager::SessionManager;
@@ -196,5 +198,44 @@ impl AgySessionContext for TmuxAgySessionContext {
             }
         }
         active
+    }
+
+    async fn active_agy_host_occupancy(&self) -> Vec<ActiveAgySessionOccupancy> {
+        let Ok(sessions) = self.tmux.list_sessions().await else {
+            return Vec::new();
+        };
+        let mut out = Vec::with_capacity(sessions.len());
+        for session in sessions {
+            let instance_id = self
+                .tmux
+                .session_instance_id(&session.name)
+                .await
+                .unwrap_or_default();
+            let selected_alias = self
+                .read_session_var(&session.name, AGY_ACCOUNT_ENV_KEY)
+                .await;
+            let os_user = self.read_session_var(&session.name, "USER").await;
+            let cwd = self
+                .tmux
+                .get_session_cwd(&session.name)
+                .await
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from);
+            let live_agy_pids = self
+                .observe_real_agy_processes(&session.name, os_user.as_deref(), cwd.as_deref())
+                .await
+                .into_iter()
+                .map(|p| p.pid)
+                .collect();
+            out.push(ActiveAgySessionOccupancy {
+                session_name: session.name,
+                session_instance_id: instance_id,
+                selected_alias,
+                live_agy_pids,
+            });
+        }
+        out
     }
 }

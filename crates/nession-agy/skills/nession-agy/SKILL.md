@@ -30,17 +30,18 @@ owning Agent          the Nession Agent node that executes every call
 - **Session execution context**: probes and read-only queries run in the
   Session's own observed `PATH`, `HOME`, `cwd`, OS user, and Sandbox context —
   never falling back to the Agent daemon's `PATH` or `HOME`.
-- **Discovery-first local OAuth accounts**: native OAuth and
-  token refresh remain exclusively AGY-owned. Nession discovers only explicitly
-  user-authorized native roots for the effective OS user, keeps unknown
-  identities provisional without silent merges, requires explicit opt-in
-  consent before importing default-root credentials into
-  `$NESSION_HOME/agent/plugins/agy/accounts/<alias>/`, separates
-  inventory/credential/auth/usage states (token presence never proves live
-  OAuth validity), suppresses watcher resurrection via scoped tombstones, and
-  binds Managed ACP accounts fail-closed without shared-home fallback or live
-  credential swaps. No OAuth, login, token-export, HOME rewrite, or cross-Agent
-  credential sync exists.
+- **Server-managed & discovery-first OAuth accounts**: native OAuth and
+  token refresh remain exclusively AGY-owned. The Server library (`m027_agy_accounts`)
+  stores AES-256-GCM encrypted opaque native token bundles produced either by
+  managed native `agy login --no-browser` in a disposable `0700` temp `HOME`
+  (zero host `~/.gemini/` pollution) or explicit-consent `sync_from_agent` from a
+  signed-in host. Delivery for UI **Activate** or pre-start
+  `NESSION_AGY_ACCOUNT=<alias>` preserves real host `$HOME` (keeping
+  `~/.gemini/config/` MCP and host user skills shared), restarts any idle
+  shared `agy server`, and fails closed with `agy_account_host_conflict` when
+  another account has active AGY processes/sessions. Local Agent discovery
+  (`$NESSION_HOME/agent/plugins/agy/accounts/<alias>/`) continues to separate
+  inventory/credential/auth/usage states without exposing secrets.
 - **Live binding**: a `cwd`, newest transcript, or display status never proves
   live binding. Live binding requires authoritative Hook evidence correlated
   to the Session's `instance_id` and live process.

@@ -127,6 +127,42 @@ impl ConnectionHandler {
             None => None,
         };
 
+        // #5835: Pre-start Server-managed AGY account delivery for `session`
+        // executor Timers selecting `provider_id == "agy"` + `account_ref`.
+        if def.executor.executor_type == "session" {
+            let provider = def
+                .executor
+                .config
+                .get("provider_id")
+                .and_then(serde_json::Value::as_str);
+            let account_ref = def
+                .executor
+                .config
+                .get("account_ref")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if provider == Some("agy") {
+                if let Some(alias) = account_ref {
+                    if let Err(refusal) = self
+                        .ensure_server_agy_account_active_on_agent(&assignment.agent_id, alias)
+                        .await
+                    {
+                        return Ok(timer_reply(
+                            &msg.id,
+                            WIRE,
+                            &TimerTriggerNowResponsePayload {
+                                success: false,
+                                run: None,
+                                error: Some(refusal.format_error()),
+                                error_kind: Some(TimerErrorKind::Unavailable),
+                            },
+                        ));
+                    }
+                }
+            }
+        }
+
         let now_ms = chrono::Utc::now().timestamp_millis();
         let lease = TimerService::build_lease(
             &def,

@@ -1977,6 +1977,7 @@ mode = "allow"
             db: Arc::clone(&deps.db),
             extension_tools: None,
             sandbox_policies: Arc::new(catalog_v2),
+            agy_accounts: Arc::clone(&deps.agy_accounts),
         },
         ConnectionHandlerConfig {
             server_auth: nession_protocol::TokenVerifier::new("secret"),

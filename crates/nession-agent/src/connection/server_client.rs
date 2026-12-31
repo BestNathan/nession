@@ -409,6 +409,8 @@ pub struct ServerClient {
     skills_manager: Arc<crate::skills::SkillManager>,
     /// Independent non-project, user-level MCP Configuration domain (#3251).
     mcp_config_manager: Arc<crate::mcp_config::McpManager>,
+    /// Shared AGY extension for Server-managed accounts, login, and host sync (#5835).
+    agy_extension: Option<Arc<nession_agy::agent::AgyAgentExtension>>,
 }
 
 /// The Session identity fields carried by an inventory update (#4601).
@@ -909,6 +911,7 @@ impl ServerClient {
             telemetry_controller,
             skills_manager: Arc::new(crate::skills::SkillManager::new()),
             mcp_config_manager: Arc::new(crate::mcp_config::McpManager::new()),
+            agy_extension: None,
         }
     }
 
@@ -1000,6 +1003,14 @@ impl ServerClient {
         telemetry_controller: Arc<crate::telemetry_controller::AgentTelemetryController>,
     ) -> Self {
         self.telemetry_controller = telemetry_controller;
+        self
+    }
+
+    pub fn with_agy_extension(
+        mut self,
+        agy_extension: Arc<nession_agy::agent::AgyAgentExtension>,
+    ) -> Self {
+        self.agy_extension = Some(agy_extension);
         self
     }
 
@@ -8587,6 +8598,317 @@ core_routes!(agent, msg, responses;
             }).unwrap_or_default(),
         };
         reply_mcp_config_json(responses, request_id, "mcp-config.share-resync", body).await?;
+    }
+    // ── Server-managed AGY multi-account internal routes (#5835) ────────────
+    "agent.agy-account.host-status" => "agent.agy-account.host-status" => 1 => Query => {
+        let request_id = str_field(&msg.payload, "request_id");
+        let reply = match agent.agy_extension.as_ref().and_then(|ext| ext.host_account()) {
+            Some(host_mgr) => {
+                let obs = host_mgr.observe_host_status(&agent.agent_id).await;
+                serde_json::json!({
+                    "msg_type": "server.agent.command-response",
+                    "id": uuid::Uuid::new_v4().to_string(),
+                    "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                    "payload": {
+                        "request_id": request_id,
+                        "command": "agent.agy-account.host-status",
+                        "success": true,
+                        "host_status": obs.host_status,
+                        "observed_bundle_sha256": obs.observed_bundle_sha256,
+                    }
+                })
+            }
+            None => serde_json::json!({
+                "msg_type": "server.agent.command-response",
+                "id": uuid::Uuid::new_v4().to_string(),
+                "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                "payload": {
+                    "request_id": request_id,
+                    "command": "agent.agy-account.host-status",
+                    "success": false,
+                    "error": "AGY host account manager is unavailable on this Agent",
+                    "error_kind": "unavailable",
+                }
+            }),
+        };
+        responses.send(WsMessage::Text(reply.to_string())).await?;
+    }
+    "agent.agy-account.login-start" => "agent.agy-account.login-start" => 1 => Inline => {
+        let request_id = str_field(&msg.payload, "request_id");
+        let reply = match (
+            serde_json::from_value::<nession_protocol::contracts::agy_account::v1::AgentAgyAccountLoginStartPayload>(msg.payload.clone()),
+            agent.agy_extension.as_ref(),
+        ) {
+            (Ok(req), Some(ext)) => match ext.managed_login().start_login(req.flow_id, req.ttl_secs).await {
+                Ok(started) => serde_json::json!({
+                    "msg_type": "server.agent.command-response",
+                    "id": uuid::Uuid::new_v4().to_string(),
+                    "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                    "payload": {
+                        "request_id": request_id,
+                        "command": "agent.agy-account.login-start",
+                        "success": true,
+                        "flow_id": started.flow_id,
+                        "oauth_url": started.oauth_url,
+                        "expires_at": started.expires_at,
+                    }
+                }),
+                Err(err) => serde_json::json!({
+                    "msg_type": "server.agent.command-response",
+                    "id": uuid::Uuid::new_v4().to_string(),
+                    "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                    "payload": {
+                        "request_id": request_id,
+                        "command": "agent.agy-account.login-start",
+                        "success": false,
+                        "error": err.message,
+                        "error_kind": err.kind,
+                    }
+                }),
+            },
+            (Err(e), _) => serde_json::json!({
+                "msg_type": "server.agent.command-response",
+                "id": uuid::Uuid::new_v4().to_string(),
+                "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                "payload": {
+                    "request_id": request_id,
+                    "command": "agent.agy-account.login-start",
+                    "success": false,
+                    "error": format!("invalid payload: {e}"),
+                    "error_kind": "invalid_request",
+                }
+            }),
+            (_, None) => serde_json::json!({
+                "msg_type": "server.agent.command-response",
+                "id": uuid::Uuid::new_v4().to_string(),
+                "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                "payload": {
+                    "request_id": request_id,
+                    "command": "agent.agy-account.login-start",
+                    "success": false,
+                    "error": "AGY extension is unavailable on this Agent",
+                    "error_kind": "unavailable",
+                }
+            }),
+        };
+        responses.send(WsMessage::Text(reply.to_string())).await?;
+    }
+    "agent.agy-account.login-complete" => "agent.agy-account.login-complete" => 1 => Inline => {
+        let request_id = str_field(&msg.payload, "request_id");
+        let reply = match (
+            serde_json::from_value::<nession_protocol::contracts::agy_account::v1::AgentAgyAccountLoginCompletePayload>(msg.payload.clone()),
+            agent.agy_extension.as_ref(),
+        ) {
+            (Ok(req), Some(ext)) => match ext.managed_login().complete_login(&req.flow_id, &req.code_or_callback_url).await {
+                Ok(done) => serde_json::json!({
+                    "msg_type": "server.agent.command-response",
+                    "id": uuid::Uuid::new_v4().to_string(),
+                    "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                    "payload": {
+                        "request_id": request_id,
+                        "command": "agent.agy-account.login-complete",
+                        "success": true,
+                        "display_identity": done.display_identity,
+                        "cli_version": done.cli_version,
+                        "unified_token_b64": done.unified_token_b64,
+                        "unified_session_b64": done.unified_session_b64,
+                    }
+                }),
+                Err(err) => serde_json::json!({
+                    "msg_type": "server.agent.command-response",
+                    "id": uuid::Uuid::new_v4().to_string(),
+                    "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                    "payload": {
+                        "request_id": request_id,
+                        "command": "agent.agy-account.login-complete",
+                        "success": false,
+                        "error": err.message,
+                        "error_kind": err.kind,
+                    }
+                }),
+            },
+            (Err(e), _) => serde_json::json!({
+                "msg_type": "server.agent.command-response",
+                "id": uuid::Uuid::new_v4().to_string(),
+                "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                "payload": {
+                    "request_id": request_id,
+                    "command": "agent.agy-account.login-complete",
+                    "success": false,
+                    "error": format!("invalid payload: {e}"),
+                    "error_kind": "invalid_request",
+                }
+            }),
+            (_, None) => serde_json::json!({
+                "msg_type": "server.agent.command-response",
+                "id": uuid::Uuid::new_v4().to_string(),
+                "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                "payload": {
+                    "request_id": request_id,
+                    "command": "agent.agy-account.login-complete",
+                    "success": false,
+                    "error": "AGY extension is unavailable on this Agent",
+                    "error_kind": "unavailable",
+                }
+            }),
+        };
+        responses.send(WsMessage::Text(reply.to_string())).await?;
+    }
+    "agent.agy-account.login-cancel" => "agent.agy-account.login-cancel" => 1 => Inline => {
+        let request_id = str_field(&msg.payload, "request_id");
+        let reply = match (
+            serde_json::from_value::<nession_protocol::contracts::agy_account::v1::AgentAgyAccountLoginCancelPayload>(msg.payload.clone()),
+            agent.agy_extension.as_ref(),
+        ) {
+            (Ok(req), Some(ext)) => {
+                let cancelled = ext.managed_login().cancel_login(&req.flow_id).await;
+                serde_json::json!({
+                    "msg_type": "server.agent.command-response",
+                    "id": uuid::Uuid::new_v4().to_string(),
+                    "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                    "payload": {
+                        "request_id": request_id,
+                        "command": "agent.agy-account.login-cancel",
+                        "success": true,
+                        "cancelled": cancelled,
+                    }
+                })
+            }
+            (Err(e), _) => serde_json::json!({
+                "msg_type": "server.agent.command-response",
+                "id": uuid::Uuid::new_v4().to_string(),
+                "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                "payload": {
+                    "request_id": request_id,
+                    "command": "agent.agy-account.login-cancel",
+                    "success": false,
+                    "cancelled": false,
+                    "error": format!("invalid payload: {e}"),
+                    "error_kind": "invalid_request",
+                }
+            }),
+            (_, None) => serde_json::json!({
+                "msg_type": "server.agent.command-response",
+                "id": uuid::Uuid::new_v4().to_string(),
+                "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                "payload": {
+                    "request_id": request_id,
+                    "command": "agent.agy-account.login-cancel",
+                    "success": false,
+                    "cancelled": false,
+                    "error": "AGY extension is unavailable on this Agent",
+                    "error_kind": "unavailable",
+                }
+            }),
+        };
+        responses.send(WsMessage::Text(reply.to_string())).await?;
+    }
+    "agent.agy-account.export-host-bundle" => "agent.agy-account.export-host-bundle" => 1 => Query => {
+        let request_id = str_field(&msg.payload, "request_id");
+        let reply = match agent.agy_extension.as_ref().and_then(|ext| ext.host_account()) {
+            Some(host_mgr) => match host_mgr.export_host_bundle().await {
+                Ok(bundle) => serde_json::json!({
+                    "msg_type": "server.agent.command-response",
+                    "id": uuid::Uuid::new_v4().to_string(),
+                    "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                    "payload": {
+                        "request_id": request_id,
+                        "command": "agent.agy-account.export-host-bundle",
+                        "success": true,
+                        "display_identity": bundle.display_identity,
+                        "cli_version": bundle.cli_version,
+                        "unified_token_b64": bundle.unified_token_b64,
+                        "unified_session_b64": bundle.unified_session_b64,
+                    }
+                }),
+                Err(err) => serde_json::json!({
+                    "msg_type": "server.agent.command-response",
+                    "id": uuid::Uuid::new_v4().to_string(),
+                    "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                    "payload": {
+                        "request_id": request_id,
+                        "command": "agent.agy-account.export-host-bundle",
+                        "success": false,
+                        "error": err.message,
+                        "error_kind": err.kind,
+                    }
+                }),
+            },
+            None => serde_json::json!({
+                "msg_type": "server.agent.command-response",
+                "id": uuid::Uuid::new_v4().to_string(),
+                "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                "payload": {
+                    "request_id": request_id,
+                    "command": "agent.agy-account.export-host-bundle",
+                    "success": false,
+                    "error": "AGY host account manager is unavailable on this Agent",
+                    "error_kind": "unavailable",
+                }
+            }),
+        };
+        responses.send(WsMessage::Text(reply.to_string())).await?;
+    }
+    "agent.agy-account.activate" => "agent.agy-account.activate" => 1 => Inline => {
+        let request_id = str_field(&msg.payload, "request_id");
+        let reply = match (
+            serde_json::from_value::<nession_protocol::contracts::agy_account::v1::AgentAgyAccountActivatePayload>(msg.payload.clone()),
+            agent.agy_extension.as_ref().and_then(|ext| ext.host_account()),
+        ) {
+            (Ok(req), Some(host_mgr)) => match host_mgr.activate_host_account(&agent.agent_id, &req).await {
+                Ok(out) => serde_json::json!({
+                    "msg_type": "server.agent.command-response",
+                    "id": uuid::Uuid::new_v4().to_string(),
+                    "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                    "payload": {
+                        "request_id": request_id,
+                        "command": "agent.agy-account.activate",
+                        "success": true,
+                        "already_active": out.already_active,
+                        "restarted_idle_server": out.restarted_idle_server,
+                        "host_status": out.host_status,
+                    }
+                }),
+                Err(err) => serde_json::json!({
+                    "msg_type": "server.agent.command-response",
+                    "id": uuid::Uuid::new_v4().to_string(),
+                    "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                    "payload": {
+                        "request_id": request_id,
+                        "command": "agent.agy-account.activate",
+                        "success": false,
+                        "conflict": err.conflict,
+                        "error": err.message,
+                        "error_kind": err.kind,
+                    }
+                }),
+            },
+            (Err(e), _) => serde_json::json!({
+                "msg_type": "server.agent.command-response",
+                "id": uuid::Uuid::new_v4().to_string(),
+                "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                "payload": {
+                    "request_id": request_id,
+                    "command": "agent.agy-account.activate",
+                    "success": false,
+                    "error": format!("invalid payload: {e}"),
+                    "error_kind": "invalid_request",
+                }
+            }),
+            (_, None) => serde_json::json!({
+                "msg_type": "server.agent.command-response",
+                "id": uuid::Uuid::new_v4().to_string(),
+                "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                "payload": {
+                    "request_id": request_id,
+                    "command": "agent.agy-account.activate",
+                    "success": false,
+                    "error": "AGY host account manager is unavailable on this Agent",
+                    "error_kind": "unavailable",
+                }
+            }),
+        };
+        responses.send(WsMessage::Text(reply.to_string())).await?;
     }
 );
 
