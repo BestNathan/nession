@@ -3,6 +3,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
+  DialogBody,
   DialogContent,
   DialogFooter,
   DialogHeader,
@@ -53,7 +54,7 @@ function ProjectImageRows({
 }) {
   if (error) {
     return (
-      <div className="flex flex-col items-start gap-2">
+      <div className="flex flex-col items-start gap-[var(--nession-shell-space-2)]">
         <p className="text-destructive" data-testid="project-image-error">{error}</p>
         <Button type="button" variant="outline" onClick={onRetry}>Retry</Button>
       </div>
@@ -70,14 +71,14 @@ function ProjectImageRows({
     );
   }
   return (
-    <div className="flex max-h-80 flex-col overflow-auto" data-testid="project-image-list">
+    <div className="flex flex-col" data-testid="project-image-list">
       {entries.map((entry) => {
         const aliases = imageAliases(entry.image);
         const blockReason = ProjectImageBlockReason(entry);
         return (
           <div
             key={entry.image.image_id}
-            className="flex min-w-0 items-center justify-between gap-3 border-b border-border px-1 py-2 last:border-b-0"
+            className="flex min-w-0 items-center justify-between gap-[var(--nession-shell-space-3)] border-b border-border px-[var(--nession-shell-space-1)] py-[var(--nession-shell-space-2)] last:border-b-0"
             data-testid="project-image-row"
             data-image-role={libraryImageRole(entry) ?? 'unknown'}
             data-image-platform={entry.platform ?? ''}
@@ -95,7 +96,7 @@ function ProjectImageRows({
                 <p className="text-destructive" data-testid="project-image-blocked-reason">{blockReason}</p>
               ) : null}
             </div>
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="flex shrink-0 items-center gap-[var(--nession-shell-space-2)]">
               <Badge variant={entry.image.status === 'ready' ? 'secondary' : 'outline'}>
                 {entry.image.status === 'ready' ? 'Server Ready' : entry.image.status === 'failed' ? 'Failed' : 'Building'}
               </Badge>
@@ -132,11 +133,11 @@ function ProjectImageRegistryPager({
   onNext: () => void;
 }) {
   return (
-    <DialogFooter className="items-center justify-between gap-2 sm:justify-between">
+    <DialogFooter className="items-center justify-between gap-[var(--nession-shell-space-2)] sm:justify-between">
       <span className="text-muted-foreground" data-testid="project-image-page-label">
         {total === 0 ? '0 images' : `${offset + 1}–${offset + shown} of ${total}`}
       </span>
-      <span className="flex gap-1">
+      <span className="flex gap-[var(--nession-shell-space-1)]">
         <Button type="button" size="sm" variant="outline" disabled={offset === 0 || loading} onClick={onPrevious}>
           Previous
         </Button>
@@ -205,25 +206,32 @@ function ProjectImageRegistry({
 
   return (
     <>
-      <Input
-        type="search"
-        value={query}
-        placeholder="Search alias, digest, tag or source"
-        aria-label="Search Project images"
-        data-testid="project-image-search"
-        onChange={(event) => {
-          setOffset(0);
-          setQuery(event.target.value);
-        }}
-      />
-      <ProjectImageRows
-        entries={entries}
-        loading={loading}
-        error={error}
-        query={query}
-        onChoose={onChoose}
-        onRetry={() => setRevision((n) => n + 1)}
-      />
+      <DialogBody className="flex flex-col gap-[var(--nession-shell-space-3)]">
+        <p className={cn('text-muted-foreground', chromeSansRole('secondary'))}>
+          One Server-owned image digest reference. This is Project-specific; Sandbox
+          composition has its own independent flow. Only a Project directory image is
+          offered as executable.
+        </p>
+        <Input
+          type="search"
+          value={query}
+          placeholder="Search alias, digest, tag or source"
+          aria-label="Search Project images"
+          data-testid="project-image-search"
+          onChange={(event) => {
+            setOffset(0);
+            setQuery(event.target.value);
+          }}
+        />
+        <ProjectImageRows
+          entries={entries}
+          loading={loading}
+          error={error}
+          query={query}
+          onChoose={onChoose}
+          onRetry={() => setRevision((n) => n + 1)}
+        />
+      </DialogBody>
       <ProjectImageRegistryPager
         offset={offset}
         shown={entries.length}
@@ -265,15 +273,10 @@ export function ProjectImagePicker({
 
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
-      <DialogContent data-testid="project-image-picker" className="max-w-2xl">
+      <DialogContent size="wide" data-testid="project-image-picker">
         <DialogHeader>
           <DialogTitle>Select Project image</DialogTitle>
         </DialogHeader>
-        <p className={cn('text-muted-foreground', chromeSansRole('secondary'))}>
-          One Server-owned image digest reference. This is Project-specific; Sandbox
-          composition has its own independent flow. Only a Project directory image is
-          offered as executable.
-        </p>
         <ProjectImageRegistry
           key={epoch}
           open={open}

@@ -31,9 +31,14 @@ export const overlayViewportHeightClass =
   'max-h-[length:var(--nession-overlay-viewport-max-height)]';
 
 const OVERLAY_SIZE_CLASS = {
-  compact: 'sm:max-w-[length:var(--nession-overlay-compact-max-width)]',
-  standard: 'sm:max-w-[length:var(--nession-overlay-standard-max-width)]',
-  wide: 'sm:max-w-[length:var(--nession-overlay-wide-max-width)]',
+  compact:
+    'w-[min(var(--nession-overlay-viewport-max-width),var(--nession-overlay-compact-max-width))]',
+  standard:
+    'w-[min(var(--nession-overlay-viewport-max-width),var(--nession-overlay-standard-max-width))]',
+  wide:
+    'w-[min(var(--nession-overlay-viewport-max-width),var(--nession-overlay-wide-max-width))]',
+  xl:
+    'w-[min(var(--nession-overlay-viewport-max-width),var(--nession-overlay-xl-max-width))]',
 } as const;
 
 export type OverlaySize = keyof typeof OVERLAY_SIZE_CLASS;

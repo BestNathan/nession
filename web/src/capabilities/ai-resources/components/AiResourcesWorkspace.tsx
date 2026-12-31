@@ -432,7 +432,7 @@ function AiResourcesWorkspaceBody({
     <div className="flex h-full min-h-0 flex-col" data-testid={experience === 'app' ? 'ai-resources-app' : 'ai-resources-web'}>
       <AiResourcesTabBar activeTab={activeTab} ctx={ctx} onSelectTab={(tab) => { setActiveTab(tab); setAppDetailOpen(false); }} />
       <AiResourcesNotices feedback={feedback} skillsStale={skills.staleNotice?.message ?? null} mcpStale={mcp.staleNotice?.message ?? null} onDismissFeedback={() => setFeedback(null)} />
-      <div className="min-h-0 flex-1">
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         <AiResourcesPanels activeTab={activeTab} experience={experience} appDetailOpen={appDetailOpen} hasSession={hasSession} online={online} scope={scope} skills={skills} mcp={mcp} skillDialogs={skillDialogs} mcpDialogs={mcpDialogs} setAppDetailOpen={setAppDetailOpen} renderMasterDetail={renderMasterDetail} />
       </div>
       <AiResourcesDialogs skillDialogs={skillDialogs} mcpDialogs={mcpDialogs} />

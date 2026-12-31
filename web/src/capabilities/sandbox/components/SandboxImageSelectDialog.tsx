@@ -3,6 +3,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
+  DialogBody,
   DialogContent,
   DialogFooter,
   DialogHeader,
@@ -105,15 +106,15 @@ function RegistryRow({
       disabled={blockReason !== null}
       onClick={onSelect}
       className={cn(
-        'flex min-w-0 flex-col gap-1 border-b border-border px-2 py-2 text-left last:border-b-0 hover:bg-muted disabled:cursor-not-allowed disabled:opacity-60',
+        'flex min-w-0 flex-col gap-[var(--nession-shell-space-1)] border-b border-border px-[var(--nession-shell-space-2)] py-[var(--nession-shell-space-2)] text-left last:border-b-0 hover:bg-muted disabled:cursor-not-allowed disabled:opacity-60',
         selected && 'bg-muted',
       )}
     >
-      <span className="flex min-w-0 items-center justify-between gap-2">
+      <span className="flex min-w-0 items-center justify-between gap-[var(--nession-shell-space-2)]">
         <span className={cn('truncate', chromeSansRole('primary'))}>
           {aliases[0] ?? entry.image.image_id}
         </span>
-        <span className="flex shrink-0 items-center gap-1">
+        <span className="flex shrink-0 items-center gap-[var(--nession-shell-space-1)]">
           <Badge variant={entry.image.status === 'ready' ? 'secondary' : 'outline'}>
             {entry.image.status === 'ready'
               ? 'Server Ready'
@@ -125,7 +126,7 @@ function RegistryRow({
         </span>
       </span>
       <span className="truncate text-muted-foreground">{sourceLabel(entry.image)}</span>
-      <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-muted-foreground">
+      <span className="flex min-w-0 flex-wrap items-center gap-x-[var(--nession-shell-space-2)] gap-y-[var(--nession-shell-space-1)] text-muted-foreground">
         <span data-testid="sandbox-image-platform">
           {entry.platform ?? 'Platform unknown'}
         </span>
@@ -164,11 +165,11 @@ function RegistryPager({
   onNext: () => void;
 }) {
   return (
-    <div className="flex items-center justify-between gap-2" data-testid="sandbox-image-page-label">
+    <div className="flex items-center justify-between gap-[var(--nession-shell-space-2)]" data-testid="sandbox-image-page-label">
       <span className="text-muted-foreground">
         {total === 0 ? '0 images' : `${offset + 1}–${offset + shown} of ${total}`}
       </span>
-      <span className="flex gap-1">
+      <span className="flex gap-[var(--nession-shell-space-1)]">
         <Button
           type="button"
           size="sm"
@@ -264,7 +265,7 @@ function Registry({
         }}
       />
       {error ? (
-        <div className="flex flex-col items-start gap-2">
+        <div className="flex flex-col items-start gap-[var(--nession-shell-space-2)]">
           <p className="text-destructive" data-testid="sandbox-image-error">{error}</p>
           <Button type="button" variant="outline" onClick={() => setRevision((n) => n + 1)}>
             Retry
@@ -279,7 +280,7 @@ function Registry({
           {query.trim() ? 'No image matches this search.' : 'This Server holds no images.'}
         </p>
       ) : (
-        <div className="flex max-h-64 flex-col overflow-auto" data-testid="sandbox-image-list">
+        <div className="flex max-h-[calc(var(--nession-shell-space-4)*16)] flex-col overflow-auto" data-testid="sandbox-image-list">
           {entries.map((entry) => {
             const digest = entry.image.digest ?? '';
             return (
@@ -329,7 +330,7 @@ function SelectedImage({
   onTargetChange: (value: string) => void;
 }) {
   return (
-    <div className="flex flex-col gap-2 rounded-[var(--nession-radius-surface)] border border-border p-3">
+    <div className="flex flex-col gap-[var(--nession-shell-space-2)] rounded-[var(--nession-radius-surface)] border border-border p-[var(--nession-shell-space-3)]">
       <p className={chromeSansRole('primary')}>
         {imageAliases(selected.image)[0] ?? selected.image.image_id} · pinned{' '}
         {shortDigest(selected.image.digest)}
@@ -446,38 +447,40 @@ export function SandboxImageSelectDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => !next && close()}>
-      <DialogContent data-testid="sandbox-image-select-dialog" className="max-w-3xl">
+      <DialogContent size="xl" data-testid="sandbox-image-select-dialog">
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
         </DialogHeader>
-        <p className={cn('text-muted-foreground', chromeSansRole('secondary'))}>
-          This picker offers {roleTitle(role)} images. Server Ready means immutable bytes
-          exist; the Agent cache phase is observed separately for this Session&apos;s Agent
-          and is never implied by Server state.
-        </p>
-        <Registry
-          open={open}
-          role={role}
-          sessionId={sessionId}
-          targetPlatform={targetPlatform}
-          selected={selected}
-          onSelect={choose}
-        />
-        {selected ? (
-          <SelectedImage
+        <DialogBody className="flex flex-col gap-[var(--nession-shell-space-3)]">
+          <p className={cn('text-muted-foreground', chromeSansRole('secondary'))}>
+            This picker offers {roleTitle(role)} images. Server Ready means immutable bytes
+            exist; the Agent cache phase is observed separately for this Session&apos;s Agent
+            and is never implied by Server state.
+          </p>
+          <Registry
+            open={open}
+            role={role}
+            sessionId={sessionId}
+            targetPlatform={targetPlatform}
             selected={selected}
-            requireTarget={requireTarget}
-            target={target}
-            formError={formError}
-            onTargetChange={(value) => {
-              setTarget(value);
-              setFormError(null);
-            }}
+            onSelect={choose}
           />
-        ) : null}
-        <DialogFooter className="items-center justify-between gap-2 sm:justify-between">
+          {selected ? (
+            <SelectedImage
+              selected={selected}
+              requireTarget={requireTarget}
+              target={target}
+              formError={formError}
+              onTargetChange={(value) => {
+                setTarget(value);
+                setFormError(null);
+              }}
+            />
+          ) : null}
+        </DialogBody>
+        <DialogFooter className="items-center justify-between gap-[var(--nession-shell-space-2)] sm:justify-between">
           <span />
-          <span className="flex gap-1">
+          <span className="flex gap-[var(--nession-shell-space-1)]">
             <Button type="button" size="sm" variant="ghost" onClick={close}>
               Cancel
             </Button>

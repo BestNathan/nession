@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 23,
-    "entries": 2451,
+    "entries": 2452,
     "references": 1550,
     "unresolved": 0
   },
@@ -11170,6 +11170,11 @@
     },
     {
       "file": "web/src/app/workspace/__tests__/integration/filesApp.test.tsx",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
+      "file": "web/src/app/workspace/__tests__/integration/workspaceMasterDetail.test.tsx",
       "owner": "web vitest",
       "disposition": "web-unit"
     },

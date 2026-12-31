@@ -670,6 +670,9 @@
     "wideMaxWidth": {
       "value": "45rem"
     },
+    "xlMaxWidth": {
+      "value": "52rem"
+    },
     "viewportMaxWidth": {
       "value": "calc(100% - 2rem)"
     },

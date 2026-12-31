@@ -24,6 +24,8 @@ export interface WorkerFormProps {
   isApp: boolean;
   submitting: boolean;
   serverError: string | null;
+  formId?: string;
+  hideFooter?: boolean;
   onSubmit: (draft: WorkerDraft) => Promise<void>;
   onCancel: () => void;
 }
@@ -173,6 +175,8 @@ export function WorkerForm({
   isApp,
   submitting,
   serverError,
+  formId,
+  hideFooter = false,
   onSubmit,
   onCancel,
 }: WorkerFormProps) {
@@ -205,7 +209,7 @@ export function WorkerForm({
   const gridClass = isApp ? 'lg:grid-cols-1' : undefined;
 
   return (
-    <form data-testid="worker-form" onSubmit={handleSubmit}>
+    <form id={formId} data-testid="worker-form" onSubmit={handleSubmit}>
       <FormSurface>
         <FormSection title="Identity">
           <FormField id="worker-name" label="Name">
@@ -224,10 +228,12 @@ export function WorkerForm({
           </FormField>
         </FormSection>
         {errorMessage ? <OperationError testId="worker-form-error">{errorMessage}</OperationError> : null}
-        <OperationActions className="justify-end">
-          <Button type="button" variant="outline" data-testid="worker-form-cancel" onClick={() => onCancel()}>Cancel</Button>
-          <Button type="submit" data-testid="worker-form-submit" disabled={submitting}>{isEdit ? 'Save changes' : 'Create Worker'}</Button>
-        </OperationActions>
+        {!hideFooter ? (
+          <OperationActions className="justify-end">
+            <Button type="button" variant="outline" data-testid="worker-form-cancel" onClick={() => onCancel()}>Cancel</Button>
+            <Button type="submit" data-testid="worker-form-submit" disabled={submitting}>{isEdit ? 'Save changes' : 'Create Worker'}</Button>
+          </OperationActions>
+        ) : null}
       </FormSurface>
     </form>
   );

@@ -109,31 +109,31 @@ function AppFilesCreateSection({
   };
 
   return (
-    <div className="flex flex-col gap-1">
+    <div className="flex flex-col gap-[var(--nession-shell-space-1)]">
       <Button
         type="button"
         variant="ghost"
-        className="h-11 w-full justify-start gap-2 px-2"
+        className="h-[length:var(--nession-control-md)] w-full justify-start gap-[var(--nession-shell-space-2)] px-[var(--nession-shell-space-2)]"
         onClick={() => {
           setKind('file');
           setName('');
           setCreateError(null);
         }}
       >
-        <FilePlus className="size-4" aria-hidden />
+        <FilePlus className="size-[length:var(--nession-icon-md)]" aria-hidden />
         New file
       </Button>
       <Button
         type="button"
         variant="ghost"
-        className="h-11 w-full justify-start gap-2 px-2"
+        className="h-[length:var(--nession-control-md)] w-full justify-start gap-[var(--nession-shell-space-2)] px-[var(--nession-shell-space-2)]"
         onClick={() => {
           setKind('folder');
           setName('');
           setCreateError(null);
         }}
       >
-        <FolderPlus className="size-4" aria-hidden />
+        <FolderPlus className="size-[length:var(--nession-icon-md)]" aria-hidden />
         New folder
       </Button>
       {kind !== null && (
@@ -178,7 +178,7 @@ function AppFilesCreateForm({
   onCancel: () => void;
 }) {
   return (
-    <div className="px-2 pb-2" data-testid="app-files-create-form">
+    <div className="px-[var(--nession-shell-space-2)] pb-[var(--nession-shell-space-2)]" data-testid="app-files-create-form">
       <Input
         autoFocus
         aria-label={kind === 'file' ? 'New file name' : 'New folder name'}
@@ -196,7 +196,7 @@ function AppFilesCreateForm({
         }}
       />
       <p
-        className={chromeSansRole('caption') + ' pt-1 text-muted-foreground'}
+        className={chromeSansRole('caption') + ' pt-[var(--nession-shell-space-1)] text-muted-foreground'}
         data-testid="app-files-create-destination"
       >
         In {relativeDir || 'Workspace root'}
@@ -212,7 +212,7 @@ function AppFilesCreateForm({
           {createError}
         </p>
       )}
-      <div className="flex gap-2 pt-2">
+      <div className="flex gap-[var(--nession-shell-space-2)] pt-[var(--nession-shell-space-2)]">
         <Button type="button" size="sm" disabled={!canSubmit} onClick={onSubmit}>
           Create
         </Button>
@@ -254,15 +254,16 @@ export function AppFilesFolderSheet({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
+        variant="sheet"
         showCloseButton
-        className="fixed top-auto bottom-0 left-0 max-h-[min(70dvh,24rem)] w-full max-w-none translate-x-0 translate-y-0 rounded-b-none rounded-t-[var(--nession-radius-surface)] border-b-0 data-open:slide-in-from-bottom-4 data-closed:slide-out-to-bottom-4"
+        data-experience="app"
         data-testid="files-app-folder-sheet"
       >
         <DialogHeader>
           <DialogTitle>{folderTitle}</DialogTitle>
           <DialogDescription>Folder actions</DialogDescription>
         </DialogHeader>
-        <DialogBody className="flex flex-col gap-1">
+        <DialogBody className="flex flex-col gap-[var(--nession-shell-space-1)]">
           {open ? (
             <AppFilesCreateSection
               relativeDir={relativeDir}
@@ -275,31 +276,31 @@ export function AppFilesFolderSheet({
           <Button
             type="button"
             variant="ghost"
-            className="h-11 w-full justify-start gap-2 px-2"
+            className="h-[length:var(--nession-control-md)] w-full justify-start gap-[var(--nession-shell-space-2)] px-[var(--nession-shell-space-2)]"
             onClick={() => {
               onRefresh();
               onOpenChange(false);
             }}
           >
-            <RefreshCw className="size-4" aria-hidden />
+            <RefreshCw className="size-[length:var(--nession-icon-md)]" aria-hidden />
             Refresh
           </Button>
           <Button
             type="button"
             variant="ghost"
-            className="h-11 w-full justify-start gap-2 px-2"
+            className="h-[length:var(--nession-control-md)] w-full justify-start gap-[var(--nession-shell-space-2)] px-[var(--nession-shell-space-2)]"
             onClick={handleCopyRelative}
           >
-            <Copy className="size-4" aria-hidden />
+            <Copy className="size-[length:var(--nession-icon-md)]" aria-hidden />
             Copy path
           </Button>
           <Button
             type="button"
             variant="ghost"
-            className="h-11 w-full justify-start gap-2 px-2"
+            className="h-[length:var(--nession-control-md)] w-full justify-start gap-[var(--nession-shell-space-2)] px-[var(--nession-shell-space-2)]"
             onClick={handleCopyFull}
           >
-            <Copy className="size-4" aria-hidden />
+            <Copy className="size-[length:var(--nession-icon-md)]" aria-hidden />
             Copy full path
           </Button>
         </DialogBody>

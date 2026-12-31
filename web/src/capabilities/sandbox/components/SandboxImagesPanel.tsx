@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { ImagesPanel } from '@/capabilities/images';
-import { cn } from '@/shared/lib/utils';
+import { WorkspaceBoundedScrollport } from '@/components/ui/workspace-scrollport';
 import { useSessionImageMounts } from '../hooks/useSessionImageMounts';
 import { SandboxDistributionPanel } from './SandboxDistributionPanel';
 import { SandboxMountsPanel } from './SandboxMountsPanel';
@@ -32,32 +32,49 @@ export function SandboxImagesPanel({
     setMountDialogOpen(true);
   };
 
+  const panel = (
+    <ImagesPanel
+      experience={experience}
+      distribution={<SandboxDistributionPanel sessionId={sessionId} />}
+      mounts={
+        <SandboxMountsPanel
+          sessionId={sessionId}
+          state={mountsState}
+          onOpenAddMount={() => openMountDialog()}
+        />
+      }
+      onMountImage={sessionId ? (digest) => openMountDialog(digest) : undefined}
+    />
+  );
+
+  const dialog = (
+    <SessionImageMountDialog
+      open={mountDialogOpen}
+      onOpenChange={setMountDialogOpen}
+      initialDigest={mountInitialDigest}
+      onMount={mountsState.mountImage}
+    />
+  );
+
+  if (experience === 'web') {
+    return (
+      <>
+        <WorkspaceBoundedScrollport
+          data-testid="sandbox-images"
+          viewportClassName="min-w-0"
+          className="flex flex-col"
+        >
+          {panel}
+        </WorkspaceBoundedScrollport>
+        {dialog}
+      </>
+    );
+  }
+
   return (
-    <div
-      data-testid="sandbox-images"
-      className={cn(
-        'flex min-w-0 flex-col',
-        experience === 'web' && 'min-h-0 flex-1 overflow-y-auto',
-      )}
-    >
-      <ImagesPanel
-        experience={experience}
-        distribution={<SandboxDistributionPanel sessionId={sessionId} />}
-        mounts={
-          <SandboxMountsPanel
-            sessionId={sessionId}
-            state={mountsState}
-            onOpenAddMount={() => openMountDialog()}
-          />
-        }
-        onMountImage={sessionId ? (digest) => openMountDialog(digest) : undefined}
-      />
-      <SessionImageMountDialog
-        open={mountDialogOpen}
-        onOpenChange={setMountDialogOpen}
-        initialDigest={mountInitialDigest}
-        onMount={mountsState.mountImage}
-      />
+    <div data-testid="sandbox-images" className="flex min-w-0 flex-col">
+      {panel}
+      {dialog}
     </div>
   );
 }

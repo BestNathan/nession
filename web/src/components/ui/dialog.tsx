@@ -85,23 +85,26 @@ function DialogContent({
   const arrangement =
     variant === "centered"
       ? cn(
-          "fixed top-1/2 left-1/2 flex w-full -translate-x-1/2 -translate-y-1/2 flex-col gap-0 overflow-hidden p-0 text-sm duration-100 outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+          "fixed top-1/2 left-1/2 flex -translate-x-1/2 -translate-y-1/2 flex-col gap-0 overflow-hidden p-0 text-sm duration-100 outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
           overlayDialogZClass,
-          overlayViewportWidthClass,
-          overlayViewportHeightClass,
           overlaySurfaceClass,
           overlaySizeClass(size)
         )
       : variant === "fullscreen"
-        ? "fixed inset-0 z-[var(--nession-overlay-dialog-z)] flex h-[100dvh] max-h-[100dvh] w-full flex-col gap-0 overflow-hidden rounded-none bg-background p-0 text-sm text-foreground outline-none data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0"
-        : "fixed bottom-0 left-0 top-auto z-[var(--nession-overlay-dialog-z)] flex max-h-[85dvh] w-full max-w-none translate-x-0 translate-y-0 flex-col gap-0 overflow-hidden rounded-b-none rounded-t-[var(--nession-radius-surface)] border-b-0 bg-popover p-0 text-sm text-popover-foreground outline-none data-open:animate-in data-open:slide-in-from-bottom-4 data-closed:animate-out data-closed:slide-out-to-bottom-4";
+        ? "fixed inset-0 z-[var(--nession-overlay-dialog-z)] flex h-dvh max-h-dvh w-full flex-col gap-0 overflow-hidden rounded-none bg-background p-0 text-sm text-foreground outline-none data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0"
+        : "fixed bottom-0 left-0 top-auto z-[var(--nession-overlay-dialog-z)] flex max-h-[calc(var(--nession-overlay-viewport-max-height)*0.85)] w-full max-w-none translate-x-0 translate-y-0 flex-col gap-0 overflow-hidden rounded-b-none rounded-t-[var(--nession-radius-surface)] border-b-0 bg-popover p-0 text-sm text-popover-foreground outline-none data-open:animate-in data-open:slide-in-from-bottom-4 data-closed:animate-out data-closed:slide-out-to-bottom-4";
   return (
     <DialogPortal>
       <DialogOverlay />
       <DialogPrimitive.Popup
         data-slot="dialog-content"
         data-size={size}
-        className={cn(arrangement, className)}
+        className={cn(
+          arrangement,
+          className,
+          variant === "centered" && overlayViewportWidthClass,
+          variant === "centered" && overlayViewportHeightClass
+        )}
         {...props}
       >
         <PopupPortalContainerContext.Provider value={popupHost}>
@@ -127,7 +130,7 @@ function DialogContent({
             render={
               <Button
                 variant="ghost"
-                className="absolute top-2 right-2 z-20"
+                className="absolute top-[var(--nession-shell-space-2)] right-[var(--nession-shell-space-2)] z-20"
                 size="icon-sm"
               />
             }
@@ -147,9 +150,23 @@ function DialogHeader({ className, ...props }: React.ComponentProps<"div">) {
     <div
       data-slot="dialog-header"
       className={cn(
-        "flex shrink-0 flex-col gap-2 border-b bg-popover px-4 py-3 pr-12",
+        "flex shrink-0 flex-col gap-[var(--nession-shell-space-2)] border-b bg-popover px-[var(--nession-shell-space-4)] py-[var(--nession-shell-space-3)] pr-[calc(var(--nession-shell-space-4)*3)]",
         className
       )}
+      {...props}
+    />
+  )
+}
+
+/**
+ * Keeps the flex-scroll chain intact when a form wraps `DialogBody` +
+ * `DialogFooter` inside `DialogContent` (one form owner, submit in the footer).
+ */
+function DialogForm({ className, ...props }: React.ComponentProps<"form">) {
+  return (
+    <form
+      data-slot="dialog-form"
+      className={cn("flex min-h-0 flex-1 flex-col overflow-hidden", className)}
       {...props}
     />
   )
@@ -167,7 +184,7 @@ function DialogBody({ className, ...props }: React.ComponentProps<"div">) {
     <div
       data-slot="dialog-body"
       className={cn(
-        "min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-4 py-4",
+        "min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-[var(--nession-shell-space-4)] py-[var(--nession-shell-space-4)]",
         className
       )}
       {...props}
@@ -187,7 +204,7 @@ function DialogFooter({
     <div
       data-slot="dialog-footer"
       className={cn(
-        "flex shrink-0 flex-col-reverse gap-2 border-t bg-muted px-4 py-3 sm:flex-row sm:justify-end",
+        "flex shrink-0 flex-col-reverse gap-[var(--nession-shell-space-2)] border-t bg-muted px-[var(--nession-shell-space-4)] py-[var(--nession-shell-space-3)] sm:flex-row sm:justify-end",
         className
       )}
       {...props}
@@ -235,6 +252,7 @@ export {
   DialogContent,
   DialogDescription,
   DialogFooter,
+  DialogForm,
   DialogHeader,
   DialogOverlay,
   DialogPortal,
