@@ -331,6 +331,10 @@ function main() {
         errors.push(
           `deprecated tool \`${name}\` has < ${minWindow}-release window (${entry.since} -> ${entry.removal_version}) without approved \`security_exception\``,
         );
+      } else if (currentVersion && compareSemver(currentVersion, removal) >= 0) {
+        errors.push(
+          `deprecated tool \`${name}\` has stale scheduled \`removal_version\` ${entry.removal_version} at workspace version ${currentVersionRaw}; retire it or extend \`removal_version\` to a future release`,
+        );
       }
       if (extensionLive.has(name)) {
         const desc = extensionLive.get(name).tool.description ?? '';
