@@ -34,6 +34,7 @@ use nession_mcp::skills::{McpSkillContribution, McpSkillFile};
 use nession_protocol::contracts::agent::v1::AgentMetadata;
 use nession_protocol::contracts::mcp::v1::{McpSkillAnnouncement, McpSkillPackagePayload};
 use nession_protocol::contracts::project::v1::{ProjectLocation, ProjectSessionDefaults};
+use nession_server::agy_accounts::AgyMasterKey;
 use nession_server::db::{Database, ProjectRow};
 use nession_server::server::WebSocketServer;
 use rand::Rng;
@@ -167,10 +168,15 @@ async fn start_server_with_heartbeat(
     };
     let db = Database::new(":memory:").await.expect("database");
     let db = Arc::new(db);
-    let mut server =
-        WebSocketServer::with_owner_contracts(config, Arc::clone(&db), FIXTURE_OWNER_CONTRACTS)
-            .await
-            .expect("server");
+    let agy_master_key = Arc::new(AgyMasterKey::from_bytes_for_test([0x5A; 32]));
+    let mut server = WebSocketServer::with_owner_contracts_and_agy_master_key(
+        config,
+        Arc::clone(&db),
+        FIXTURE_OWNER_CONTRACTS,
+        agy_master_key,
+    )
+    .await
+    .expect("server");
     let addr = server.local_addr().expect("address");
     let handle = tokio::spawn(async move {
         let _ = server

@@ -8,6 +8,39 @@ import { buildMcpApps, verifyMcpAppsWorkspace } from '../../helpers/mcp-apps-bro
 
 const web = path.resolve(__dirname, '../../../web')
 
+function runCargoTestInTestRuntime(
+  repo: string,
+  extraEnv: Record<string, string>,
+  cargoArgs: string[],
+): string {
+  const testRuntimeScript = path.join(repo, 'scripts', 'test-runtime.sh')
+  const childEnv: NodeJS.ProcessEnv = { ...process.env, ...extraEnv }
+  // When no verified Test Runtime capability is inherited, clear ambient
+  // path overrides (such as NESSION_TMUX_SOCKET published by e2e/runtime.ts)
+  // so scripts/test-runtime.sh provisions a fresh isolated run root (#4597).
+  if (!childEnv.NSESSION_TEST_RUNTIME_DIR && !childEnv.NSESSION_TEST_RUNTIME_MANIFEST) {
+    delete childEnv.NESSION_HOME
+    delete childEnv.NESSION_RUNTIME_DIR
+    delete childEnv.NESSION_TMUX_SOCKET
+    delete childEnv.NSESSION_TEST_RUNTIME_READY
+  }
+  const script = [
+    'set -euo pipefail',
+    'runtime_script="$1"',
+    'shift',
+    '. "$runtime_script"',
+    'nession_test_runtime_init',
+    'trap "nession_test_runtime_cleanup" EXIT INT TERM',
+    'cargo "$@"',
+  ].join('\n')
+  return execFileSync('bash', ['-c', script, 'bash', testRuntimeScript, ...cargoArgs], {
+    cwd: repo,
+    encoding: 'utf8',
+    env: childEnv,
+    timeout: 280_000,
+  })
+}
+
 test.beforeAll(() => {
   test.setTimeout(120_000)
   buildMcpApps()
@@ -17,27 +50,17 @@ test('the source-bound packaged resource bytes match the wire descriptor', async
   test.setTimeout(300_000)
   const repo = path.dirname(web)
   const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim()
-  const env = { ...process.env, NESSION_MCP_APPS_DIR: path.join(web, 'dist-mcp'), NESSION_MCP_APPS_SOURCE_SHA: sha }
-  const protocolLog = execFileSync('cargo', [
+  const extraEnv = { NESSION_MCP_APPS_DIR: path.join(web, 'dist-mcp'), NESSION_MCP_APPS_SOURCE_SHA: sha }
+  const protocolLog = runCargoTestInTestRuntime(repo, extraEnv, [
     'test', '-p', 'nession-mcp', '--test', 'integration',
     'mcp_apps_packaged',
-  ], {
-    cwd: repo,
-    encoding: 'utf8',
-    env,
-    timeout: 280_000,
-  })
+  ])
   expect(protocolLog).toContain('mcp_apps_packaged_descriptors_and_resources_preserve_original_tools ... ok')
   expect(protocolLog).toContain('1 passed')
-  const standaloneLog = execFileSync('cargo', [
+  const standaloneLog = runCargoTestInTestRuntime(repo, extraEnv, [
     'test', '-p', 'nession-workspace-tests', '--test', 'integration',
     'mcp_apps_packaged',
-  ], {
-    cwd: repo,
-    encoding: 'utf8',
-    env,
-    timeout: 280_000,
-  })
+  ])
   expect(standaloneLog).toContain('mcp_apps_packaged_standalone_binary_serves_manifest_bytes ... ok')
   expect(standaloneLog).toContain('1 passed')
   await testInfo.attach('packaged-resource-wire-receipt', { body: `source_sha=${sha}\n${protocolLog}\n${standaloneLog}`, contentType: 'text/plain' })
