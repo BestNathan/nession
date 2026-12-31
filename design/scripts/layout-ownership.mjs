@@ -266,7 +266,318 @@ const RULES = {
     repair:
       'consume the published App viewport snapshot (or a surface-owned clearance) instead of reading visualViewport directly; never feed a visual-viewport height into terminal rows',
   },
+  'no-dialog-viewport-override': {
+    expected:
+      'DialogContent picks a semantic size role (compact | standard | wide | xl) and variant (centered | sheet | fullscreen) without consumer max-w-*, max-h-* or padding overrides',
+    owner: 'web/src/components/ui/dialog.tsx + web/src/components/ui/overlayStyles.ts',
+    repair:
+      'replace max-w-* overrides with size="compact" | "standard" | "wide" | "xl", remove max-h-* / p-* overrides on DialogContent, and move internal spacing into DialogBody (or use variant="sheet" for bottom sheets)',
+  },
+  'no-unwrapped-dialog-content': {
+    expected:
+      'non-fullscreen DialogContent wraps any content outside DialogHeader/DialogFooter inside DialogBody so internal padding and scrolling stay owned by DialogBody',
+    owner: 'web/src/components/ui/dialog.tsx + docs/design/design-system/patterns/overlay-surfaces.md',
+    repair:
+      'wrap modal body content inside <DialogBody> (and keep <DialogHeader> / <DialogFooter> as fixed opaque bands); use variant="fullscreen" only for App full-height operation depths',
+  },
+  'no-unbounded-dialog-form': {
+    expected:
+      'a <form> wrapping DialogBody and DialogFooter inside DialogContent uses DialogForm (or flex min-h-0 flex-1 flex-col) so it cannot expand past viewport clamps and clip the footer',
+    owner: 'web/src/components/ui/dialog.tsx + docs/design/design-system/patterns/overlay-surfaces.md',
+    repair:
+      'replace <form> with <DialogForm>, add flex min-h-0 flex-1 flex-col, or move the <form id="..."> inside <DialogBody> and submit via form="..." from DialogFooter',
+  },
 };
+
+export const DIALOG_PRIMITIVE_FILE = 'web/src/components/ui/dialog.tsx';
+const DIALOG_OVERRIDE_TOKEN_RE = /(?:^|[\s"'`])(?:[a-z0-9-]+:)*(?:max-w-|max-h-|p[xytrbl]?-)[^\s"'`]+/g;
+
+function findJsxTagEnd(source, openStart) {
+  let i = openStart + 1;
+  let braceDepth = 0;
+  let quote = null;
+  while (i < source.length) {
+    const ch = source[i];
+    if (quote) {
+      if (ch === '\\') {
+        i += 2;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch;
+      i += 1;
+      continue;
+    }
+    if (ch === '{') {
+      braceDepth += 1;
+    } else if (ch === '}') {
+      braceDepth = Math.max(0, braceDepth - 1);
+    } else if (ch === '>' && braceDepth === 0) {
+      return i;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
+function extractTagBlocks(source, tagName) {
+  const blocks = [];
+  const openRe = new RegExp(`<${tagName}(?![\\w-])`, 'g');
+  const closeToken = `</${tagName}>`;
+  let match;
+  while ((match = openRe.exec(source)) !== null) {
+    const openStart = match.index;
+    const openEnd = findJsxTagEnd(source, openStart);
+    if (openEnd === -1) break;
+    const openTag = source.slice(openStart, openEnd + 1);
+    if (openTag.endsWith('/>')) {
+      blocks.push({ index: openStart, openTag, inner: '', endIndex: openEnd + 1 });
+      openRe.lastIndex = openEnd + 1;
+      continue;
+    }
+    let depth = 1;
+    let cursor = openEnd + 1;
+    while (depth > 0 && cursor < source.length) {
+      const nextOpen = source.indexOf(`<${tagName}`, cursor);
+      const nextClose = source.indexOf(closeToken, cursor);
+      if (nextClose === -1) break;
+      const validOpen =
+        nextOpen !== -1 &&
+        nextOpen < nextClose &&
+        !/[\w-]/.test(source[nextOpen + tagName.length + 1] ?? '');
+      if (validOpen) {
+        const nestedEnd = findJsxTagEnd(source, nextOpen);
+        if (nestedEnd !== -1 && !source.slice(nextOpen, nestedEnd + 1).endsWith('/>')) {
+          depth += 1;
+        }
+        cursor = nestedEnd === -1 ? nextOpen + tagName.length + 1 : nestedEnd + 1;
+      } else {
+        depth -= 1;
+        if (depth === 0) {
+          blocks.push({
+            index: openStart,
+            openTag,
+            inner: source.slice(openEnd + 1, nextClose),
+            endIndex: nextClose + closeToken.length,
+          });
+          openRe.lastIndex = nextClose + closeToken.length;
+        }
+        cursor = nextClose + closeToken.length;
+      }
+    }
+    if (depth > 0) break;
+  }
+  return blocks;
+}
+
+function stripTagBlocks(source, tagNames) {
+  let out = source;
+  for (const name of tagNames) {
+    const blocks = extractTagBlocks(out, name);
+    for (let i = blocks.length - 1; i >= 0; i -= 1) {
+      out = out.slice(0, blocks[i].index) + out.slice(blocks[i].endIndex);
+    }
+  }
+  return out;
+}
+
+function extractClassNameStrings(openTag) {
+  const attrIndex = openTag.search(/\bclassName\s*=/);
+  if (attrIndex === -1) return '';
+  const eqIndex = openTag.indexOf('=', attrIndex);
+  let start = eqIndex + 1;
+  while (start < openTag.length && /\s/.test(openTag[start])) start += 1;
+  const first = openTag[start];
+  if (first === '"' || first === "'") {
+    let end = start + 1;
+    while (end < openTag.length && openTag[end] !== first) {
+      if (openTag[end] === '\\') end += 2;
+      else end += 1;
+    }
+    return openTag.slice(start + 1, end);
+  }
+  if (first === '{') {
+    let depth = 1;
+    let i = start + 1;
+    let quote = null;
+    while (i < openTag.length && depth > 0) {
+      const ch = openTag[i];
+      if (quote) {
+        if (ch === '\\') {
+          i += 2;
+          continue;
+        }
+        if (ch === quote) quote = null;
+      } else if (ch === '"' || ch === "'" || ch === '`') {
+        quote = ch;
+      } else if (ch === '{') {
+        depth += 1;
+      } else if (ch === '}') {
+        depth -= 1;
+      }
+      i += 1;
+    }
+    const expr = openTag.slice(start + 1, i - 1);
+    const literals = [...expr.matchAll(/(['"`])((?:\\.|(?!\1)[\s\S])*)\1/g)].map((m) => m[2]);
+    return literals.join(' ');
+  }
+  return '';
+}
+
+function skipBalanced(source, start, openChar, closeChar) {
+  let depth = 1;
+  let i = start + 1;
+  let quote = null;
+  while (i < source.length && depth > 0) {
+    const ch = source[i];
+    if (quote) {
+      if (ch === '\\') {
+        i += 2;
+        continue;
+      }
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch;
+    } else if (ch === openChar) {
+      depth += 1;
+    } else if (ch === closeChar) {
+      depth -= 1;
+    }
+    i += 1;
+  }
+  return i;
+}
+
+function findLocalComponentBody(source, name) {
+  const fnRe = new RegExp(`function\\s+${name}\\s*(?:<[^>]*>)?\\s*\\(`);
+  const match = fnRe.exec(source);
+  if (!match) return null;
+  const paramsOpen = match.index + match[0].length - 1;
+  let i = skipBalanced(source, paramsOpen, '(', ')');
+  // Skip optional return type annotation (which may itself contain `{ ... }`).
+  while (i < source.length && /\s/.test(source[i])) i += 1;
+  if (source[i] === ':') {
+    i += 1;
+    let typeBraceDepth = 0;
+    while (i < source.length) {
+      const ch = source[i];
+      if (ch === '(') {
+        i = skipBalanced(source, i, '(', ')');
+        continue;
+      }
+      if (ch === '{') {
+        // Distinguish function body `{` from return-type object literal `{`:
+        // in TS, a component return type won't precede `return`/`<`, whereas
+        // React components typically have no return type or `JSX.Element`/`ReactNode`.
+        if (typeBraceDepth === 0 && !/\b(?:=>|,|\||&)\s*$/.test(source.slice(paramsOpen, i))) {
+          break;
+        }
+        typeBraceDepth += 1;
+      } else if (ch === '}') {
+        typeBraceDepth = Math.max(0, typeBraceDepth - 1);
+      }
+      i += 1;
+    }
+  }
+  if (source[i] !== '{') return null;
+  const bodyEnd = skipBalanced(source, i, '{', '}');
+  return source.slice(i, bodyEnd);
+}
+
+function scanDialogOwnership(masked, file, violations) {
+  if (file === DIALOG_PRIMITIVE_FILE) return;
+  const blocks = extractTagBlocks(masked, 'DialogContent');
+  for (const block of blocks) {
+    // 1. no-dialog-viewport-override
+    const classes = extractClassNameStrings(block.openTag);
+    if (classes) {
+      for (const match of classes.matchAll(DIALOG_OVERRIDE_TOKEN_RE)) {
+        violations.push({
+          file,
+          line: lineNumber(masked, block.index),
+          kind: 'no-dialog-viewport-override',
+          actual: match[0].trim(),
+          ...RULES['no-dialog-viewport-override'],
+        });
+      }
+    }
+
+    // 2. no-unwrapped-dialog-content
+    const isFullscreen = /\bvariant=(?:"fullscreen"|'fullscreen'|\{\s*['"]fullscreen['"]\s*\})/.test(
+      block.openTag,
+    );
+    if (!isFullscreen && !/<DialogBody\b/.test(block.inner)) {
+      const stripped = stripTagBlocks(block.inner, [
+        'DialogHeader',
+        'DialogFooter',
+        'DialogTitle',
+        'DialogDescription',
+      ]);
+      const meaningful = stripped.replace(/\{\s*\}/g, '').trim();
+      if (meaningful.length > 0) {
+        const tagNames = [...stripped.matchAll(/<([A-Za-z][\w.-]*)(?![\w-])/g)].map((m) => m[1]);
+        let delegatedToDialogBody = false;
+        if (tagNames.length > 0 && tagNames.every((name) => /^[A-Z]/.test(name))) {
+          let sawDialogBody = false;
+          let allAllowedHelpers = true;
+          for (const name of tagNames) {
+            const helperBody = findLocalComponentBody(masked, name);
+            if (!helperBody) {
+              allAllowedHelpers = false;
+              break;
+            }
+            const hasBody = /<DialogBody\b/.test(helperBody);
+            const hasFooter = /<DialogFooter\b/.test(helperBody);
+            if (!hasBody && !hasFooter) {
+              allAllowedHelpers = false;
+              break;
+            }
+            if (hasBody) sawDialogBody = true;
+          }
+          delegatedToDialogBody = allAllowedHelpers && sawDialogBody;
+        }
+        if (!delegatedToDialogBody) {
+          violations.push({
+            file,
+            line: lineNumber(masked, block.index),
+            kind: 'no-unwrapped-dialog-content',
+            actual: meaningful.replace(/\s+/g, ' ').slice(0, 80),
+            ...RULES['no-unwrapped-dialog-content'],
+          });
+        }
+      }
+    }
+
+    // 3. no-unbounded-dialog-form
+    const outsideBody = stripTagBlocks(block.inner, ['DialogBody']);
+    const formOpenRe = /<form(?![\w-])/g;
+    let formMatch;
+    while ((formMatch = formOpenRe.exec(outsideBody)) !== null) {
+      const formEnd = findJsxTagEnd(outsideBody, formMatch.index);
+      const formOpenTag =
+        formEnd === -1 ? outsideBody.slice(formMatch.index) : outsideBody.slice(formMatch.index, formEnd + 1);
+      const formClasses = extractClassNameStrings(formOpenTag);
+      const bounded =
+        /\bflex\b/.test(formClasses) &&
+        /\bmin-h-0\b/.test(formClasses) &&
+        /\bflex-1\b/.test(formClasses) &&
+        /\bflex-col\b/.test(formClasses);
+      if (!bounded) {
+        violations.push({
+          file,
+          line: lineNumber(masked, block.index),
+          kind: 'no-unbounded-dialog-form',
+          actual: formOpenTag.replace(/\s+/g, ' ').slice(0, 80),
+          ...RULES['no-unbounded-dialog-form'],
+        });
+      }
+    }
+  }
+}
 
 function lineNumber(source, offset) {
   return source.slice(0, offset).split('\n').length;
@@ -459,6 +770,9 @@ export function scanLayoutSource(source, file = '<fixture>') {
       rule: 'no-foreign-visual-viewport',
     });
   }
+
+  // #5831: DialogContent viewport clamp, body wrapping, and bounded forms.
+  scanDialogOwnership(masked, file, violations);
 
   return violations;
 }

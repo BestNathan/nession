@@ -297,7 +297,14 @@ Rules:
   `cn('flex min-w-0 flex-col', condition && 'min-h-0 flex-1')` is a valid local
   composition, not a violation.
 - A Web scroll region that reaches the pane bottom uses
-  `WorkspaceScrollRegion`. It must not create a second page-level scroll owner.
+  `WorkspaceScrollRegion` (or `WorkspaceBoundedScrollport` inside a flex pane
+  container). It must not create a second page-level scroll owner.
+- **Unbroken flex-scroll chain (#5831).** Every ancestor between a bounded
+  container and its `WorkspaceBoundedScrollport` — including
+  `WorkspaceMasterDetail` (`navigation` and `content` slots) and intermediate
+  capability wrappers — must keep `flex min-h-0 flex-col` (plus
+  `overflow-hidden` at clipping boundaries) so `flex-1` contracts cleanly and
+  the scrollport scrolls instead of clipping.
 - Web vs App is an Experience decision, not a media-width guess: constrained
   Web stays Web, forced App stays App.
 
@@ -396,7 +403,13 @@ marker, and a reintroduction of the retired per-scroller Capsule padding; from
 the bounded clearance class outside `WorkspaceBoundedScrollport` (or the
 documented third-party adapter), an unregistered `shrink-0 border-t` footer in
 capability content, and a scroll-coverage inventory that misses a reachable
-route or owner. It accepts the declared bounded-surface recipe and a local
+route or owner. From #5831 it also enforces three Dialog ownership rules:
+`no-dialog-viewport-override` (rejects `max-w-*`, `max-h-*`, and `p*` padding
+overrides on `<DialogContent>`), `no-unwrapped-dialog-content` (requires
+`<DialogBody>` inside non-fullscreen `<DialogContent>` rendering content
+outside header/footer), and `no-unbounded-dialog-form` (requires `<DialogForm>`
+or `min-h-0 flex-1 flex-col` for forms inside `<DialogContent>` outside
+`<DialogBody>`). It accepts the declared bounded-surface recipe and a local
 list/editor scroller. It
 accepts local flex/grid composition, `data-swipe-owner` surfaces, and the
 Issue's control sample. It also owns the keyboard-avoidance binding from §15:

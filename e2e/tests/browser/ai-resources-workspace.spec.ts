@@ -30,9 +30,79 @@ test('AI Resources exposes independent Skills and MCP tabs on Web with filtering
 
   // Conversion preview excludes literal credentials and never auto-copies them
   await page.getByTestId('ai-mcp-action-share').click();
+  const shareDialog = page.getByTestId('ai-mcp-share-dialog');
+  await expect(shareDialog).toBeVisible();
+  await expect(shareDialog).toHaveAttribute('data-size', 'standard');
   await page.getByTestId('ai-mcp-share-preview-btn').click();
   await expect(page.getByTestId('ai-mcp-excluded-creds')).toContainText('header.Authorization');
+
+  // Verify dialog viewport gutter, DialogBody horizontal padding, and short-viewport scroll (#5831)
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expect
+    .poll(() =>
+      shareDialog.evaluate((el) => {
+        const rect = el.getBoundingClientRect();
+        return {
+          settled: el.getAnimations().every((a) => a.playState !== 'running'),
+          left: Math.round(rect.left),
+          rightGap: Math.round(window.innerWidth - rect.right),
+          top: Math.round(rect.top),
+          bottomGap: Math.round(window.innerHeight - rect.bottom),
+        };
+      }),
+    )
+    .toEqual(
+      expect.objectContaining({
+        settled: true,
+        left: expect.any(Number),
+        rightGap: expect.any(Number),
+        top: expect.any(Number),
+        bottomGap: expect.any(Number),
+      }),
+    );
+  const shareMetrics = await shareDialog.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    const body = el.querySelector('[data-slot="dialog-body"]') as HTMLElement;
+    const bodyStyle = getComputedStyle(body);
+    body.scrollTop = body.scrollHeight;
+    return {
+      left: rect.left,
+      rightGap: window.innerWidth - rect.right,
+      top: rect.top,
+      bottomGap: window.innerHeight - rect.bottom,
+      padLeft: parseFloat(bodyStyle.paddingLeft),
+      padRight: parseFloat(bodyStyle.paddingRight),
+      scrollHeight: body.scrollHeight,
+      clientHeight: body.clientHeight,
+      scrollTop: body.scrollTop,
+    };
+  });
+  expect(shareMetrics.left).toBeGreaterThanOrEqual(15);
+  expect(shareMetrics.rightGap).toBeGreaterThanOrEqual(15);
+  expect(shareMetrics.top).toBeGreaterThanOrEqual(15);
+  expect(shareMetrics.bottomGap).toBeGreaterThanOrEqual(15);
+  expect(shareMetrics.padLeft).toBeGreaterThanOrEqual(16);
+  expect(shareMetrics.padRight).toBeGreaterThanOrEqual(16);
+  if (shareMetrics.scrollHeight > shareMetrics.clientHeight + 1) {
+    expect(shareMetrics.scrollTop).toBeGreaterThan(0);
+  }
   await page.getByTestId('ai-mcp-share-cancel').click();
+
+  // Verify detail pane scrollport contracts cleanly and scrolls on constrained height (#5831)
+  await page.setViewportSize({ width: 1024, height: 420 });
+  const detailScroll = await page.getByTestId('ai-mcp-detail').evaluate((el) => {
+    const before = el.scrollTop;
+    el.scrollTop = el.scrollHeight;
+    return {
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+      before,
+      after: el.scrollTop,
+    };
+  });
+  if (detailScroll.scrollHeight > detailScroll.clientHeight + 1) {
+    expect(detailScroll.after).toBeGreaterThan(detailScroll.before);
+  }
 
   // Compact Web viewport keeps zero horizontal overflow
   await page.setViewportSize({ width: 1024, height: 768 });

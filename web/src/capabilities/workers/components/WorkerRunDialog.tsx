@@ -3,7 +3,7 @@ import { CheckCircle2, Play } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { FormField, FormGrid, FormSection, FormSurface } from '@/components/ui/configuration-form';
 import { OperationActions, OperationError, OperationLead } from '@/components/ui/operation-surface';
 import { cn } from '@/shared/lib/utils';
@@ -28,6 +28,7 @@ export interface WorkerRunBodyProps {
   lockedWork?: WorkerWorkPreviewInput;
   sourceSessionId?: string;
   submitting: boolean;
+  inDialog?: boolean;
   onRun: (payload: WorkerRunPayload) => Promise<WorkerRunResponsePayload>;
   onClose: () => void;
   onLaunched?: (receipt: WorkerRunResponsePayload) => void;
@@ -38,9 +39,17 @@ const SELECT_CLS = cn(
   chromeSansRole('caption'),
 );
 
-function WorkerRunReceipt({ receipt, onClose }: { receipt: WorkerRunResponsePayload; onClose: () => void }) {
-  return (
-    <FormSurface data-testid="worker-run-receipt">
+function WorkerRunReceipt({
+  receipt,
+  inDialog,
+  onClose,
+}: {
+  receipt: WorkerRunResponsePayload;
+  inDialog?: boolean;
+  onClose: () => void;
+}) {
+  const content = (
+    <>
       <div className="flex items-center gap-[var(--nession-shell-space-2)] text-foreground">
         <CheckCircle2 aria-hidden className="size-[length:var(--nession-icon-md)] text-primary" />
         <span className={chromeSansRole('secondary')}>Session launched</span>
@@ -61,6 +70,23 @@ function WorkerRunReceipt({ receipt, onClose }: { receipt: WorkerRunResponsePayl
           Provider entered: {receipt.provider_entered ? 'yes' : 'deferred'} · Prompt submitted: {receipt.prompt_submitted ? 'yes' : 'deferred'}
         </span>
       </div>
+    </>
+  );
+  if (inDialog) {
+    return (
+      <>
+        <DialogBody data-testid="worker-run-receipt" className="flex flex-col gap-[var(--nession-shell-space-3)]">
+          {content}
+        </DialogBody>
+        <DialogFooter>
+          <Button type="button" data-testid="worker-run-done" onClick={() => onClose()}>Done</Button>
+        </DialogFooter>
+      </>
+    );
+  }
+  return (
+    <FormSurface data-testid="worker-run-receipt">
+      {content}
       <OperationActions className="justify-end">
         <Button type="button" data-testid="worker-run-done" onClick={() => onClose()}>Done</Button>
       </OperationActions>
@@ -113,6 +139,7 @@ export function WorkerRunBody({
   lockedWork,
   sourceSessionId,
   submitting,
+  inDialog = false,
   onRun,
   onClose,
   onLaunched,
@@ -161,11 +188,11 @@ export function WorkerRunBody({
   };
 
   if (receipt) {
-    return <WorkerRunReceipt receipt={receipt} onClose={onClose} />;
+    return <WorkerRunReceipt receipt={receipt} inDialog={inDialog} onClose={onClose} />;
   }
 
-  return (
-    <FormSurface data-testid="worker-run-body">
+  const bodyContent = (
+    <>
       <OperationLead>
         Launches a new Session through the canonical Project/Direct pipeline with #170 ENV snapshots, Sandbox checks, and durable Worker provenance.
       </OperationLead>
@@ -193,13 +220,34 @@ export function WorkerRunBody({
         </pre>
       </FormSection>
       {error ? <OperationError testId="worker-run-error">{error}</OperationError> : null}
-      <OperationActions className="justify-end">
-        <Button type="button" variant="outline" data-testid="worker-run-cancel" onClick={() => onClose()}>Cancel</Button>
-        <Button type="button" data-testid="worker-run-submit" disabled={submitting || !selectedWorker} onClick={() => void handleLaunch()}>
-          <Play aria-hidden className="size-[length:var(--nession-icon-sm)]" />
-          Launch Session
-        </Button>
-      </OperationActions>
+    </>
+  );
+
+  const actions = (
+    <>
+      <Button type="button" variant="outline" data-testid="worker-run-cancel" onClick={() => onClose()}>Cancel</Button>
+      <Button type="button" data-testid="worker-run-submit" disabled={submitting || !selectedWorker} onClick={() => void handleLaunch()}>
+        <Play aria-hidden className="size-[length:var(--nession-icon-sm)]" />
+        Launch Session
+      </Button>
+    </>
+  );
+
+  if (inDialog) {
+    return (
+      <>
+        <DialogBody data-testid="worker-run-body">
+          <FormSurface>{bodyContent}</FormSurface>
+        </DialogBody>
+        <DialogFooter>{actions}</DialogFooter>
+      </>
+    );
+  }
+
+  return (
+    <FormSurface data-testid="worker-run-body">
+      {bodyContent}
+      <OperationActions className="justify-end">{actions}</OperationActions>
     </FormSurface>
   );
 }
@@ -213,9 +261,9 @@ export interface WorkerRunDialogProps extends WorkerRunBodyProps {
 export function WorkerRunDialog({ open, title = 'Run Worker', onOpenChange, ...bodyProps }: WorkerRunDialogProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl">
+      <DialogContent size="wide">
         <DialogHeader><DialogTitle>{title}</DialogTitle></DialogHeader>
-        <WorkerRunBody {...bodyProps} />
+        <WorkerRunBody inDialog {...bodyProps} />
       </DialogContent>
     </Dialog>
   );

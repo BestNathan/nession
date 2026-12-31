@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Dialog, DialogBody, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { TelemetryConsole } from '@/capabilities/telemetry';
 import { cn } from '@/shared/lib/utils';
 import { chromeSansRole } from '@/shared/typography/chromeRoles';
@@ -56,11 +56,13 @@ export function SidebarServerStatus({
       </Button>
       <ServerInfoMenu variant="footer" />
       <Dialog open={telemetryOpen} onOpenChange={setTelemetryOpen}>
-        <DialogContent className="max-w-3xl">
+        <DialogContent size="xl" data-testid="server-telemetry-dialog">
           <DialogHeader>
             <DialogTitle>Server Telemetry</DialogTitle>
           </DialogHeader>
-          {telemetryOpen ? <TelemetryConsole title="Server Telemetry" /> : null}
+          <DialogBody>
+            {telemetryOpen ? <TelemetryConsole title="Server Telemetry" /> : null}
+          </DialogBody>
         </DialogContent>
       </Dialog>
     </div>

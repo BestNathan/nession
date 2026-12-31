@@ -1018,3 +1018,52 @@ test.describe('App manual refresh and host pull (#4602)', () => {
     await expect(indicator).toHaveAttribute('data-phase', 'idle');
   });
 });
+
+test('AlertDialog stays vertically scrollable with viewport gutter on 844x390 landscape (#5831)', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 844, height: 390 });
+  await page.goto('/#/fixture/app');
+  await page.getByTestId('app-header-workspace').click();
+  await page.getByTestId('workspace-tool-sandbox').click();
+  await page.getByTestId('sandbox-section-workspaces').click();
+  const available = page
+    .getByTestId('sandbox-workspace-row')
+    .filter({ hasText: 'fixture-workspace' });
+  await available.getByTestId('sandbox-workspace-row-select').click();
+  await available.getByTestId('sandbox-workspace-delete').click();
+
+  const alertDialog = page.getByRole('alertdialog');
+  await expect(alertDialog).toBeVisible();
+  await expect
+    .poll(() =>
+      alertDialog.evaluate((el) => el.getAnimations().every((a) => a.playState !== 'running')),
+    )
+    .toBe(true);
+  const metrics = await alertDialog.evaluate((el) => {
+    const style = getComputedStyle(el);
+    const rect = el.getBoundingClientRect();
+    el.scrollTop = el.scrollHeight;
+    return {
+      overflowY: style.overflowY,
+      left: rect.left,
+      rightGap: window.innerWidth - rect.right,
+      top: rect.top,
+      bottomGap: window.innerHeight - rect.bottom,
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+      scrollTop: el.scrollTop,
+    };
+  });
+  expect(metrics.overflowY).toBe('auto');
+  expect(metrics.left).toBeGreaterThanOrEqual(15);
+  expect(metrics.rightGap).toBeGreaterThanOrEqual(15);
+  expect(metrics.top).toBeGreaterThanOrEqual(15);
+  expect(metrics.bottomGap).toBeGreaterThanOrEqual(15);
+  if (metrics.scrollHeight > metrics.clientHeight + 1) {
+    expect(metrics.scrollTop).toBeGreaterThan(0);
+  }
+  const confirmBtn = page.getByTestId('sandbox-workspace-delete-confirm');
+  await confirmBtn.scrollIntoViewIfNeeded();
+  await expect(confirmBtn).toBeVisible();
+});

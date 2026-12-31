@@ -55,28 +55,28 @@ function PreviewBody({
 }) {
   if (loading) {
     return (
-      <p data-testid="git-file-preview-loading" className={cn('p-4 text-muted-foreground', chromeSansRole('secondary'))}>
+      <p data-testid="git-file-preview-loading" className={cn('p-[var(--nession-shell-space-4)] text-muted-foreground', chromeSansRole('secondary'))}>
         Reading file…
       </p>
     );
   }
   if (error) {
     return (
-      <p data-testid="git-file-preview-error" role="alert" className={cn('p-4 text-destructive', chromeSansRole('body'))}>
+      <p data-testid="git-file-preview-error" role="alert" className={cn('p-[var(--nession-shell-space-4)] text-destructive', chromeSansRole('body'))}>
         {error}
       </p>
     );
   }
   if (response && response.state !== 'ok') {
     return (
-      <p data-testid="git-file-preview-unavailable" className={cn('p-4 text-muted-foreground', chromeSansRole('secondary'))}>
+      <p data-testid="git-file-preview-unavailable" className={cn('p-[var(--nession-shell-space-4)] text-muted-foreground', chromeSansRole('secondary'))}>
         {response.message ?? 'This file’s preview is not available.'}
       </p>
     );
   }
   if (!preview) {
     return (
-      <p data-testid="git-file-preview-no-selection" className={cn('p-4 text-muted-foreground', chromeSansRole('secondary'))}>
+      <p data-testid="git-file-preview-no-selection" className={cn('p-[var(--nession-shell-space-4)] text-muted-foreground', chromeSansRole('secondary'))}>
         Select a changed file to read it.
       </p>
     );
@@ -85,17 +85,17 @@ function PreviewBody({
   return (
     <>
       {message ? (
-        <p data-testid="git-file-preview-message" className={cn('p-4 text-muted-foreground', chromeSansRole('secondary'))}>
+        <p data-testid="git-file-preview-message" className={cn('p-[var(--nession-shell-space-4)] text-muted-foreground', chromeSansRole('secondary'))}>
           {message}
         </p>
       ) : null}
       {preview.binary && preview.size > 0 && !media ? (
-        <p data-testid="git-file-preview-size" className={cn('px-4 pb-2 text-muted-foreground', chromeSansRole('metadata'))}>
+        <p data-testid="git-file-preview-size" className={cn('px-[var(--nession-shell-space-4)] pb-[var(--nession-shell-space-2)] text-muted-foreground', chromeSansRole('metadata'))}>
           {formatBytes(preview.size)}
         </p>
       ) : null}
       {media ? (
-        <div data-testid="git-file-preview-media" className="min-h-0 flex-1">
+        <div data-testid="git-file-preview-media" className="flex min-h-0 flex-1 flex-col">
           <FileContentViewer
             file={{ path }}
             sourceEditor={CodeMirrorEditor}
@@ -109,7 +109,7 @@ function PreviewBody({
         </div>
       ) : null}
       {isText ? (
-        <div data-testid="git-file-preview-text" className="min-h-0 flex-1">
+        <div data-testid="git-file-preview-text" className="flex min-h-0 flex-1 flex-col">
           <FileContentViewer
             file={{ path }}
             sourceEditor={CodeMirrorEditor}
@@ -125,7 +125,7 @@ function PreviewBody({
         </div>
       ) : null}
       {preview.state === 'ready' && !preview.binary && preview.text === '' ? (
-        <p data-testid="git-file-preview-empty-file" className={cn('px-4 pb-4 text-muted-foreground', chromeSansRole('metadata'))}>
+        <p data-testid="git-file-preview-empty-file" className={cn('px-[var(--nession-shell-space-4)] pb-[var(--nession-shell-space-4)] text-muted-foreground', chromeSansRole('metadata'))}>
           No content in this file.
         </p>
       ) : null}
@@ -165,7 +165,7 @@ export function GitFilePreviewView({
 }) {
   if (!path) {
     return (
-      <p data-testid="git-file-preview-empty" className={cn('p-4 text-muted-foreground', chromeSansRole('secondary'))}>
+      <p data-testid="git-file-preview-empty" className={cn('p-[var(--nession-shell-space-4)] text-muted-foreground', chromeSansRole('secondary'))}>
         Select a changed file to read it.
       </p>
     );
@@ -178,7 +178,7 @@ export function GitFilePreviewView({
 
   return (
     <div data-testid="git-file-preview" data-state={preview?.state ?? (loading ? 'loading' : 'unavailable')} className="flex min-h-0 flex-1 flex-col">
-      <div className="shrink-0 border-b px-4 py-2">
+      <div className="shrink-0 border-b px-[var(--nession-shell-space-4)] py-[var(--nession-shell-space-2)]">
         <p
           data-testid="git-file-preview-path"
           className={cn('truncate', chromeMonoRole('code'))}

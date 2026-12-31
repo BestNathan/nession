@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
+  DialogBody,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -74,9 +75,28 @@ function WorkerWebDialogs({
   if (screen === 'create' || screen === 'edit') {
     return (
       <Dialog open onOpenChange={(open) => { if (!open) { onLeave(); } }}>
-        <DialogContent className="max-w-2xl">
+        <DialogContent size="wide">
           <DialogHeader><DialogTitle>{screen === 'edit' ? 'Edit Worker' : 'New Worker'}</DialogTitle></DialogHeader>
-          <WorkerForm initialDraft={initialDraft} agents={agents} isEdit={screen === 'edit'} isApp={false} submitting={mutating} serverError={formError} onSubmit={onSubmit} onCancel={onLeave} />
+          <DialogBody>
+            <WorkerForm
+              formId="worker-dialog-form"
+              hideFooter
+              initialDraft={initialDraft}
+              agents={agents}
+              isEdit={screen === 'edit'}
+              isApp={false}
+              submitting={mutating}
+              serverError={formError}
+              onSubmit={onSubmit}
+              onCancel={onLeave}
+            />
+          </DialogBody>
+          <DialogFooter>
+            <Button type="button" variant="outline" data-testid="worker-form-cancel" onClick={() => onLeave()}>Cancel</Button>
+            <Button type="submit" form="worker-dialog-form" data-testid="worker-form-submit" disabled={mutating}>
+              {screen === 'edit' ? 'Save changes' : 'Create Worker'}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     );
@@ -87,7 +107,7 @@ function WorkerWebDialogs({
   if (screen === 'confirm-delete' && selectedWorker) {
     return (
       <Dialog open onOpenChange={(open) => { if (!open) { onLeave(); } }}>
-        <DialogContent>
+        <DialogContent size="compact">
           <DialogHeader>
             <DialogTitle>Delete Worker</DialogTitle>
             <DialogDescription>

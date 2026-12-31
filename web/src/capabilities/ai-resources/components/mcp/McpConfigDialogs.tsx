@@ -1,14 +1,16 @@
 import { useEffect, useState } from 'react';
 import {
   Dialog,
+  DialogBody,
   DialogContent,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { FormField, FormSection, FormSurface } from '@/components/ui/configuration-form';
-import { OperationActions, OperationError, OperationLead } from '@/components/ui/operation-surface';
+import { OperationError, OperationLead } from '@/components/ui/operation-surface';
 import { cn } from '@/shared/lib/utils';
 import type {
   McpAdapterId,
@@ -200,48 +202,43 @@ export function McpConfigEditorDialog({
   const needsExternalConfirm = editingDetail?.instance.ownership === 'external';
 
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(next) => {
-        if (!next) {
-          onClose();
-        }
-      }}
-    >
-      <DialogContent data-testid="ai-mcp-editor-dialog">
+    <Dialog open={open} onOpenChange={(next) => { if (!next) { onClose(); } }}>
+      <DialogContent size="standard" data-testid="ai-mcp-editor-dialog">
         <DialogHeader>
           <DialogTitle>
             {editingDetail ? `Edit ${editingDetail.instance.name}` : 'Add MCP server'}
           </DialogTitle>
         </DialogHeader>
-        <OperationLead>
-          Configuration only — untouched credentials and client-specific fields are preserved.
-        </OperationLead>
-        {expired ? (
-          <OperationError testId="ai-mcp-dialog-expired">
-            Session changed. This dialog expired.
-          </OperationError>
-        ) : null}
-        {error ? <OperationError testId="ai-mcp-dialog-error">{error}</OperationError> : null}
-        <McpEditorFields
-          editingDetail={editingDetail}
-          adapter={adapter}
-          setAdapter={setAdapter}
-          name={name}
-          setName={setName}
-          transport={transport}
-          setTransport={setTransport}
-          url={url}
-          setUrl={setUrl}
-          command={command}
-          setCommand={setCommand}
-          argsText={argsText}
-          setArgsText={setArgsText}
-          needsExternalConfirm={needsExternalConfirm}
-          confirmExternal={confirmExternal}
-          setConfirmExternal={setConfirmExternal}
-        />
-        <OperationActions className="justify-end">
+        <DialogBody className="flex flex-col gap-[var(--nession-shell-space-3)]">
+          <OperationLead>
+            Configuration only — untouched credentials and client-specific fields are preserved.
+          </OperationLead>
+          {expired ? (
+            <OperationError testId="ai-mcp-dialog-expired">
+              Session changed. This dialog expired.
+            </OperationError>
+          ) : null}
+          {error ? <OperationError testId="ai-mcp-dialog-error">{error}</OperationError> : null}
+          <McpEditorFields
+            editingDetail={editingDetail}
+            adapter={adapter}
+            setAdapter={setAdapter}
+            name={name}
+            setName={setName}
+            transport={transport}
+            setTransport={setTransport}
+            url={url}
+            setUrl={setUrl}
+            command={command}
+            setCommand={setCommand}
+            argsText={argsText}
+            setArgsText={setArgsText}
+            needsExternalConfirm={needsExternalConfirm}
+            confirmExternal={confirmExternal}
+            setConfirmExternal={setConfirmExternal}
+          />
+        </DialogBody>
+        <DialogFooter>
           <Button type="button" variant="outline" onClick={() => onClose()}>
             Cancel
           </Button>
@@ -265,7 +262,7 @@ export function McpConfigEditorDialog({
           >
             {busy ? 'Saving…' : editingDetail ? 'Save' : 'Add'}
           </Button>
-        </OperationActions>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );
@@ -356,53 +353,55 @@ export function McpConfigShareDialog({
         }
       }}
     >
-      <DialogContent data-testid="ai-mcp-share-dialog">
+      <DialogContent size="standard" data-testid="ai-mcp-share-dialog">
         <DialogHeader>
           <DialogTitle>Copy MCP config {detail?.instance.name}</DialogTitle>
         </DialogHeader>
-        <OperationLead>
-          Converts into the target adapter&apos;s native format. Literal credentials are never copied automatically.
-        </OperationLead>
-        {expired ? (
-          <OperationError testId="ai-mcp-share-expired">
-            Session changed. Preview token expired and cannot be applied.
-          </OperationError>
-        ) : null}
-        {error ? <OperationError testId="ai-mcp-share-error">{error}</OperationError> : null}
-        <FormSurface>
-          <FormSection>
-            <FormField id="ai-mcp-share-target" label="Target adapter">
-              <select
-                id="ai-mcp-share-target"
-                value={target}
-                onChange={(e) => setTarget(e.target.value as McpAdapterId)}
-                className={cn(AI_SELECT_CLASS, AI_TEXT_SECONDARY)}
+        <DialogBody className="flex flex-col gap-[var(--nession-shell-space-3)]">
+          <OperationLead>
+            Converts into the target adapter&apos;s native format. Literal credentials are never copied automatically.
+          </OperationLead>
+          {expired ? (
+            <OperationError testId="ai-mcp-share-expired">
+              Session changed. Preview token expired and cannot be applied.
+            </OperationError>
+          ) : null}
+          {error ? <OperationError testId="ai-mcp-share-error">{error}</OperationError> : null}
+          <FormSurface>
+            <FormSection>
+              <FormField id="ai-mcp-share-target" label="Target adapter">
+                <select
+                  id="ai-mcp-share-target"
+                  value={target}
+                  onChange={(e) => setTarget(e.target.value as McpAdapterId)}
+                  className={cn(AI_SELECT_CLASS, AI_TEXT_SECONDARY)}
+                >
+                  {MCP_ADAPTER_IDS.filter((id) => id !== detail?.instance.adapter).map((id) => (
+                    <option key={id} value={id}>
+                      {mcpAdapterLabel(id)}
+                    </option>
+                  ))}
+                </select>
+              </FormField>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="ai-mcp-share-preview-btn"
+                disabled={busy || expired || !detail}
+                onClick={() => {
+                  if (detail) {
+                    void onRequestPreview(detail, target);
+                  }
+                }}
               >
-                {MCP_ADAPTER_IDS.filter((id) => id !== detail?.instance.adapter).map((id) => (
-                  <option key={id} value={id}>
-                    {mcpAdapterLabel(id)}
-                  </option>
-                ))}
-              </select>
-            </FormField>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              data-testid="ai-mcp-share-preview-btn"
-              disabled={busy || expired || !detail}
-              onClick={() => {
-                if (detail) {
-                  void onRequestPreview(detail, target);
-                }
-              }}
-            >
-              Preview conversion
-            </Button>
-          </FormSection>
-          {preview ? <McpSharePreviewSection preview={preview} /> : null}
-        </FormSurface>
-        <OperationActions className="justify-end">
+                Preview conversion
+              </Button>
+            </FormSection>
+            {preview ? <McpSharePreviewSection preview={preview} /> : null}
+          </FormSurface>
+        </DialogBody>
+        <DialogFooter>
           <Button type="button" variant="outline" data-testid="ai-mcp-share-cancel" onClick={() => onClose()}>
             Cancel
           </Button>
@@ -418,7 +417,7 @@ export function McpConfigShareDialog({
           >
             {busy ? 'Copying…' : 'Confirm copy'}
           </Button>
-        </OperationActions>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );
@@ -454,28 +453,30 @@ export function McpConfigRemoveDialog({
         }
       }}
     >
-      <DialogContent data-testid="ai-mcp-remove-dialog">
+      <DialogContent size="compact" data-testid="ai-mcp-remove-dialog">
         <DialogHeader>
           <DialogTitle>Remove MCP config {detail?.instance.name}</DialogTitle>
         </DialogHeader>
-        <OperationLead>
-          Removes only this entry from {detail?.instance.config_path}; unrelated config stays intact.
-        </OperationLead>
-        {expired ? (
-          <OperationError testId="ai-mcp-dialog-expired">Session changed. Action expired.</OperationError>
-        ) : null}
-        {error ? <OperationError testId="ai-mcp-dialog-error">{error}</OperationError> : null}
-        {needsExternalConfirm ? (
-          <label className={cn('flex items-center', AI_GAP_2, AI_TEXT_CAPTION)}>
-            <input
-              type="checkbox"
-              checked={confirmExternal}
-              onChange={(e) => setConfirmExternal(e.target.checked)}
-            />
-            Confirm removing this external MCP entry
-          </label>
-        ) : null}
-        <OperationActions className="justify-end">
+        <DialogBody className="flex flex-col gap-[var(--nession-shell-space-3)]">
+          <OperationLead>
+            Removes only this entry from {detail?.instance.config_path}; unrelated config stays intact.
+          </OperationLead>
+          {expired ? (
+            <OperationError testId="ai-mcp-dialog-expired">Session changed. Action expired.</OperationError>
+          ) : null}
+          {error ? <OperationError testId="ai-mcp-dialog-error">{error}</OperationError> : null}
+          {needsExternalConfirm ? (
+            <label className={cn('flex items-center', AI_GAP_2, AI_TEXT_CAPTION)}>
+              <input
+                type="checkbox"
+                checked={confirmExternal}
+                onChange={(e) => setConfirmExternal(e.target.checked)}
+              />
+              Confirm removing this external MCP entry
+            </label>
+          ) : null}
+        </DialogBody>
+        <DialogFooter>
           <Button type="button" variant="outline" onClick={() => onClose()}>
             Cancel
           </Button>
@@ -492,7 +493,7 @@ export function McpConfigRemoveDialog({
           >
             {busy ? 'Removing…' : 'Confirm remove'}
           </Button>
-        </OperationActions>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );
