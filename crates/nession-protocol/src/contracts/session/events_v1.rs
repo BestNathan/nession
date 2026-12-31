@@ -166,12 +166,13 @@ pub enum SessionAttentionSeverity {
     Normal,
 }
 
-/// Lifecycle status of one attention request (#5658).
+/// Lifecycle status of one attention request (#5658, #5830).
 ///
 /// `Pending` and `Acknowledged` remain open and actionable; `Acknowledged` is
 /// optional read state and never resolves the request. `Resolved` and
-/// `Cancelled` are terminal states produced only by source confirmation or
-/// Session termination.
+/// `Cancelled` are terminal states produced by source confirmation, fenced user
+/// dismissal (`user_dismissed`), authoritative reconciliation, or Session
+/// termination.
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -873,7 +874,7 @@ pub struct ClientSessionEventAckResponse {
     pub error: Option<String>,
 }
 
-/// Mutation requested on one open attention request (#5658 SC-03, SC-06).
+/// Mutation requested on one open attention request (#5658 SC-03, SC-06, #5830).
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -881,6 +882,14 @@ pub struct ClientSessionEventAckResponse {
 pub enum SessionAttentionAction {
     /// Optional user read-state acknowledgement; never resolves the request.
     Acknowledge,
+    /// Explicit user dismissal of a manually handled or stale attention request.
+    /// Distinct from `SourceConfirmResolve`: keeps browser clients unable to
+    /// forge provider/runtime/workflow authority while providing an auditable
+    /// fenced escape hatch (`resolution_reason = "user_dismissed"`).
+    Dismiss {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
     /// Authoritative source confirmation that the request was resolved.
     SourceConfirmResolve {
         #[serde(default, skip_serializing_if = "Option::is_none")]

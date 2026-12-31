@@ -527,6 +527,10 @@ async fn embedded_mcp_authenticates_and_lists_the_shared_catalog() {
             "nession_server_list_agents",
             "nession_server_project_list",
             "nession_server_project_get",
+            "nession_server_project_create",
+            "nession_server_project_update",
+            "nession_server_project_location_upsert",
+            "nession_server_project_location_observe",
             "nession_server_project_session_list",
             "nession_session_create",
             "nession_server_project_session_create",
@@ -553,6 +557,8 @@ async fn embedded_mcp_authenticates_and_lists_the_shared_catalog() {
     );
     for removed in [
         "nession_agent_create_session",
+        "nession_server_project_delete",
+        "nession_server_project_location_remove",
         "nession_server_list_sessions",
         "nession_server_get_info",
         "nession_server_capture_session_preview",
@@ -758,6 +764,7 @@ async fn embedded_mcp_project_tools_use_server_ownership() {
     let project_id = "project-123e4567-e89b-42d3-a456-426614174000";
     db.insert_project(&ProjectRow {
         project_id: project_id.to_string(),
+        revision: 1,
         name: "Server Project".to_string(),
         description: None,
         source: None,
@@ -1594,4 +1601,275 @@ async fn embedded_mcp_image_pull_policy_get_returns_redacted_policy_and_requires
     assert!(!reply.to_string().contains("server-test-token"));
 
     handle.abort();
+}
+
+#[tokio::test]
+async fn embedded_mcp_project_maintenance_lifecycle_and_non_destructive_boundary() {
+    let (addr, server, db) = start_server(enabled_mcp()).await;
+
+    // Seed an ENV file with a secret value — Project tools must NEVER leak its content.
+    db.upsert_env_file("base.env", "SECRET_TOKEN=super-secret-value\n")
+        .await
+        .expect("seed env");
+
+    // 1. Unauthenticated call fails closed with 401.
+    let unauth_body = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "nession_server_project_create",
+            "arguments": {
+                "request_id": "11111111-1111-4111-8111-111111111111",
+                "name": "Unauthorized"
+            }
+        }
+    })
+    .to_string();
+    let unauth = send(addr, "POST", "/mcp", None, None, &unauth_body)
+        .await
+        .expect("unauth response");
+    assert_eq!(unauth.status, 401);
+
+    let session = initialize(addr).await;
+
+    // 2. Delete/remove tools are NOT routable over MCP (SC-06).
+    for forbidden in [
+        "nession_server_project_delete",
+        "nession_server_project_location_remove",
+    ] {
+        let refused = call_tool(addr, &session, forbidden, json!({})).await;
+        assert_eq!(refused["isError"], true, "{forbidden}: {refused}");
+        assert_eq!(text_of(&refused)["error"]["kind"], "invalid_argument");
+    }
+
+    // 3. Create Project with offline Agent + existing ENV ref + missing image digest.
+    let create_req_id = "11111111-1111-4111-8111-111111111111";
+    let missing_digest = format!("sha256:{}", "a".repeat(64));
+    let created = call_tool(
+        addr,
+        &session,
+        "nession_server_project_create",
+        json!({
+            "request_id": create_req_id,
+            "name": "MCP Maintained",
+            "description": "initial",
+            "source": {
+                "repository_url": "https://github.com/BestNathan/nession.git",
+                "ref": "main"
+            },
+            "session_defaults": { "env_profile_ids": ["base.env"] },
+            "image_digest": missing_digest
+        }),
+    )
+    .await;
+    assert_eq!(created["isError"], false, "{created}");
+    let created_str = created.to_string();
+    assert!(
+        !created_str.contains("super-secret-value"),
+        "Project create must never leak ENV secret content"
+    );
+    let created_body = text_of(&created);
+    assert_eq!(created_body["replayed"], false);
+    assert_eq!(created_body["project"]["revision"], 1);
+    let project_id = created_body["project"]["project_id"]
+        .as_str()
+        .expect("project_id")
+        .to_string();
+    assert!(!created_body["warnings"].as_array().unwrap().is_empty());
+
+    // 4. Idempotent replay returns identical project_id and no duplicates.
+    let replay = call_tool(
+        addr,
+        &session,
+        "nession_server_project_create",
+        json!({
+            "request_id": create_req_id,
+            "name": "MCP Maintained",
+            "description": "initial",
+            "source": {
+                "repository_url": "https://github.com/BestNathan/nession.git",
+                "ref": "main"
+            },
+            "session_defaults": { "env_profile_ids": ["base.env"] },
+            "image_digest": missing_digest
+        }),
+    )
+    .await;
+    assert_eq!(replay["isError"], false, "{replay}");
+    assert_eq!(text_of(&replay)["replayed"], true);
+    assert_eq!(text_of(&replay)["project"]["project_id"], project_id);
+
+    // 5. Reusing request_id with changed payload returns conflict + idempotency_payload_mismatch.
+    let mismatch = call_tool(
+        addr,
+        &session,
+        "nession_server_project_create",
+        json!({
+            "request_id": create_req_id,
+            "name": "Changed Name"
+        }),
+    )
+    .await;
+    assert_eq!(mismatch["isError"], true, "{mismatch}");
+    assert_eq!(text_of(&mismatch)["error"]["kind"], "conflict");
+    assert_eq!(
+        text_of(&mismatch)["error"]["reason"],
+        "idempotency_payload_mismatch"
+    );
+
+    // 6. Upsert (create Existing location) with request_id + expected_revision: 1.
+    let loc_req_id = "22222222-2222-4222-8222-222222222222";
+    let loc_existing = call_tool(
+        addr,
+        &session,
+        "nession_server_project_location_upsert",
+        json!({
+            "project_id": project_id,
+            "expected_revision": 1,
+            "request_id": loc_req_id,
+            "name": "host-repo",
+            "is_default": true,
+            "kind": { "type": "existing", "agent_id": "offline-agent", "path": "/srv/repo" },
+            "checkout_policy": {
+                "default_mode": "worktree",
+                "root_protection": "warn",
+                "default_base_ref": "origin/main",
+                "fetch_before_worktree": false
+            }
+        }),
+    )
+    .await;
+    assert_eq!(loc_existing["isError"], false, "{loc_existing}");
+    let loc_ex_body = text_of(&loc_existing);
+    assert_eq!(loc_ex_body["operation"], "created");
+    assert_eq!(loc_ex_body["revision"], 2);
+    assert_eq!(loc_ex_body["replayed"], false);
+    let existing_loc_id = loc_ex_body["location"]["location_id"]
+        .as_str()
+        .expect("location_id")
+        .to_string();
+
+    // Replay with original expected_revision: 1 succeeds after revision already bumped!
+    let loc_replay = call_tool(
+        addr,
+        &session,
+        "nession_server_project_location_upsert",
+        json!({
+            "project_id": project_id,
+            "expected_revision": 1,
+            "request_id": loc_req_id,
+            "name": "host-repo",
+            "is_default": true,
+            "kind": { "type": "existing", "agent_id": "offline-agent", "path": "/srv/repo" },
+            "checkout_policy": {
+                "default_mode": "worktree",
+                "root_protection": "warn",
+                "default_base_ref": "origin/main",
+                "fetch_before_worktree": false
+            }
+        }),
+    )
+    .await;
+    assert_eq!(loc_replay["isError"], false, "{loc_replay}");
+    assert_eq!(text_of(&loc_replay)["replayed"], true);
+    assert_eq!(
+        text_of(&loc_replay)["location"]["location_id"],
+        existing_loc_id
+    );
+
+    // 7. Upsert (create Managed location with is_default: true) atomically flips default & hides host path.
+    let loc_managed = call_tool(
+        addr,
+        &session,
+        "nession_server_project_location_upsert",
+        json!({
+            "project_id": project_id,
+            "expected_revision": 2,
+            "request_id": "33333333-3333-4333-8333-333333333333",
+            "name": "managed-ws",
+            "is_default": true,
+            "kind": {
+                "type": "managed",
+                "agent_id": "offline-agent",
+                "workspace_id": "ws_12345678-1234-4234-8234-123456789abc",
+                "lower_digests": [],
+                "toolchains": []
+            }
+        }),
+    )
+    .await;
+    assert_eq!(loc_managed["isError"], false, "{loc_managed}");
+    assert_eq!(text_of(&loc_managed)["revision"], 3);
+    assert!(
+        !text_of(&loc_managed)["location"]
+            .to_string()
+            .contains("\"path\""),
+        "Managed Location leaked host path: {loc_managed}"
+    );
+
+    // 8. Project update with stale expected_revision fails with conflict + current_revision: 3.
+    let stale_update = call_tool(
+        addr,
+        &session,
+        "nession_server_project_update",
+        json!({
+            "project_id": project_id,
+            "expected_revision": 2,
+            "name": "Stale"
+        }),
+    )
+    .await;
+    assert_eq!(stale_update["isError"], true, "{stale_update}");
+    assert_eq!(text_of(&stale_update)["error"]["kind"], "conflict");
+    assert_eq!(
+        text_of(&stale_update)["error"]["reason"],
+        "project_revision_mismatch"
+    );
+    assert_eq!(text_of(&stale_update)["error"]["current_revision"], 3);
+
+    // 9. Valid patch clears description, updates name, preserves source + BOTH locations!
+    let patched = call_tool(
+        addr,
+        &session,
+        "nession_server_project_update",
+        json!({
+            "project_id": project_id,
+            "expected_revision": 3,
+            "name": "MCP Maintained v2",
+            "description": null
+        }),
+    )
+    .await;
+    assert_eq!(patched["isError"], false, "{patched}");
+    let patched_proj = &text_of(&patched)["project"];
+    assert_eq!(patched_proj["revision"], 4);
+    assert_eq!(patched_proj["name"], "MCP Maintained v2");
+    assert!(patched_proj.get("description").is_none());
+    assert_eq!(patched_proj["source"]["ref"], "main");
+    let locs = patched_proj["locations"].as_array().expect("locations");
+    assert_eq!(locs.len(), 2);
+    let default_count = locs.iter().filter(|l| l["is_default"] == true).count();
+    assert_eq!(default_count, 1, "single default invariant: {locs:?}");
+
+    // 10. Observe offline Agent degrades cleanly to availability=agent_offline.
+    let obs = call_tool(
+        addr,
+        &session,
+        "nession_server_project_location_observe",
+        json!({
+            "project_id": project_id,
+            "location_id": existing_loc_id
+        }),
+    )
+    .await;
+    assert_eq!(obs["isError"], false, "{obs}");
+    assert_eq!(text_of(&obs)["availability"], "agent_offline");
+
+    // 11. List summary exposes latest revision.
+    let list = call_tool(addr, &session, "nession_server_project_list", json!({})).await;
+    assert_eq!(list["isError"], false, "{list}");
+    assert_eq!(text_of(&list)["projects"][0]["revision"], 4);
+
+    server.abort();
 }

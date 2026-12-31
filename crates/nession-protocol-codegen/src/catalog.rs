@@ -4232,6 +4232,7 @@ wires: &["server.commands.update"],
                 let mut d = vec![
                     decl_of::<nession_protocol::contracts::project::v1::ProjectUpdatePayload>(cfg),
                     decl_of::<nession_protocol::contracts::project::v1::ProjectUpdateResponsePayload>(cfg),
+                    decl_of::<nession_protocol::contracts::project::v1::ProjectPatch>(cfg),
                     decl_of::<nession_protocol::contracts::project::v1::Project>(cfg),
                     decl_of::<nession_protocol::contracts::project::v1::ProjectSource>(cfg),
                     decl_of::<nession_protocol::contracts::project::v1::ProjectSessionDefaults>(cfg),

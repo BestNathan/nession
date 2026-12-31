@@ -53,6 +53,21 @@ pub const SERVER_PROJECT_LIST: &str = "server.project.list";
 /// `server.project.get` — one Project declaration by identity.
 pub const SERVER_PROJECT_GET: &str = "server.project.get";
 
+/// `server.project.create` — create a new Project declaration.
+pub const SERVER_PROJECT_CREATE: &str = "server.project.create";
+
+/// `server.project.update` — update or partially patch a Project declaration.
+pub const SERVER_PROJECT_UPDATE: &str = "server.project.update";
+
+/// `server.project.location.create` — create a unified Project Location.
+pub const SERVER_PROJECT_LOCATION_CREATE: &str = "server.project.location.create";
+
+/// `server.project.location.update` — update a unified Project Location.
+pub const SERVER_PROJECT_LOCATION_UPDATE: &str = "server.project.location.update";
+
+/// `server.project.location.observe` — live observation for a unified Project Location.
+pub const SERVER_PROJECT_LOCATION_OBSERVE: &str = "server.project.location.observe";
+
 /// `server.session.attach` — ask the Server how to reach a session.
 pub const SERVER_SESSION_ATTACH: &str = "server.session.attach";
 

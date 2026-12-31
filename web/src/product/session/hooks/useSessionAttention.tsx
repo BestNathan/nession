@@ -19,6 +19,7 @@ import {
   applySessionEventListResponse,
   EMPTY_SESSION_ATTENTION_SNAPSHOT,
   reduceSessionEventFrame,
+  removeAttentionRequestFromSnapshot,
   SessionAttentionContext,
   type SessionAttentionContextValue,
   type SessionAttentionSnapshotState,
@@ -84,6 +85,112 @@ function useLiveSessionAttentionSync({
   }, [connectionStatus, serverUrl, authToken, enableSse, setSnapshot, setSseStale]);
 }
 
+function useSessionAttentionActions({
+  serverScope,
+  connectionStatus,
+  setSnapshot,
+  setAcknowledgedRefs,
+}: {
+  serverScope: string;
+  connectionStatus: ConnectionState;
+  setSnapshot: Dispatch<SetStateAction<SessionAttentionSnapshotState>>;
+  setAcknowledgedRefs: Dispatch<SetStateAction<Set<string>>>;
+}) {
+  const acknowledgeRequest = useCallback(
+    async (request: SessionAttentionRequest) => {
+      const refKey = `${request.instance_id}:${request.attention_ref}`;
+      setAcknowledgedRefs((prev) => {
+        const next = new Set(prev);
+        next.add(refKey);
+        savePersistedAcknowledgedRefs(serverScope, next);
+        return next;
+      });
+      if (
+        connectionStatus !== 'connected' ||
+        typeof sessionsApi.actOnSessionAttention !== 'function'
+      ) {
+        return;
+      }
+      try {
+        const resp = await sessionsApi.actOnSessionAttention({
+          session_id: request.session_id,
+          expected_instance_id: request.instance_id,
+          expected_project_id: request.project_id,
+          attention_ref: request.attention_ref,
+          expected_revision: request.revision,
+          action: { kind: 'acknowledge' },
+        });
+        const updatedReq = resp.request;
+        if (resp.ok && updatedReq) {
+          setSnapshot((prev) => {
+            const nextMap = new Map(prev.openAttentionBySession);
+            const list = (nextMap.get(updatedReq.session_id) ?? []).map((item) =>
+              item.instance_id === updatedReq.instance_id &&
+              item.attention_ref === updatedReq.attention_ref
+                ? updatedReq
+                : item,
+            );
+            nextMap.set(updatedReq.session_id, list);
+            return { ...prev, openAttentionBySession: nextMap };
+          });
+        }
+      } catch {
+        // Local read-state acknowledgment remains preserved across transient errors.
+      }
+    },
+    [connectionStatus, serverScope, setSnapshot, setAcknowledgedRefs],
+  );
+
+  const dismissRequest = useCallback(
+    async (request: SessionAttentionRequest) => {
+      if (
+        connectionStatus !== 'connected' ||
+        typeof sessionsApi.actOnSessionAttention !== 'function'
+      ) {
+        return;
+      }
+      const refKey = `${request.instance_id}:${request.attention_ref}`;
+      try {
+        const resp = await sessionsApi.actOnSessionAttention({
+          session_id: request.session_id,
+          expected_instance_id: request.instance_id,
+          expected_project_id: request.project_id,
+          attention_ref: request.attention_ref,
+          expected_revision: request.revision,
+          action: { kind: 'dismiss' },
+        });
+        if (resp.ok) {
+          setSnapshot((prev) => removeAttentionRequestFromSnapshot(prev, request));
+          setAcknowledgedRefs((prev) => {
+            if (!prev.has(refKey)) {
+              return prev;
+            }
+            const next = new Set(prev);
+            next.delete(refKey);
+            savePersistedAcknowledgedRefs(serverScope, next);
+            return next;
+          });
+          return;
+        }
+        if (typeof sessionsApi.listSessionEvents === 'function') {
+          const refreshed = await sessionsApi.listSessionEvents({
+            include_snapshot: true,
+            limit: 0,
+          });
+          if (refreshed.ok) {
+            setSnapshot((prev) => applySessionEventListResponse(prev, refreshed));
+          }
+        }
+      } catch {
+        // Keep the request visible until Server confirms dismissal or refresh.
+      }
+    },
+    [connectionStatus, serverScope, setSnapshot, setAcknowledgedRefs],
+  );
+
+  return { acknowledgeRequest, dismissRequest };
+}
+
 /**
  * Live Server-backed provider for Session Events & Attention (#5581, #5658).
  */
@@ -128,50 +235,12 @@ export function LiveSessionAttentionProvider({
     setSseStale,
   });
 
-  const acknowledgeRequest = useCallback(
-    async (request: SessionAttentionRequest) => {
-      const refKey = `${request.instance_id}:${request.attention_ref}`;
-      setAcknowledgedRefs((prev) => {
-        const next = new Set(prev);
-        next.add(refKey);
-        savePersistedAcknowledgedRefs(serverScope, next);
-        return next;
-      });
-      if (
-        connectionStatus !== 'connected' ||
-        typeof sessionsApi.actOnSessionAttention !== 'function'
-      ) {
-        return;
-      }
-      try {
-        const resp = await sessionsApi.actOnSessionAttention({
-          session_id: request.session_id,
-          expected_instance_id: request.instance_id,
-          expected_project_id: request.project_id,
-          attention_ref: request.attention_ref,
-          expected_revision: request.revision,
-          action: { kind: 'acknowledge' },
-        });
-        const updatedReq = resp.request;
-        if (resp.ok && updatedReq) {
-          setSnapshot((prev) => {
-            const nextMap = new Map(prev.openAttentionBySession);
-            const list = (nextMap.get(updatedReq.session_id) ?? []).map((item) =>
-              item.instance_id === updatedReq.instance_id &&
-              item.attention_ref === updatedReq.attention_ref
-                ? updatedReq
-                : item,
-            );
-            nextMap.set(updatedReq.session_id, list);
-            return { ...prev, openAttentionBySession: nextMap };
-          });
-        }
-      } catch {
-        // Local read-state acknowledgment remains preserved across transient errors.
-      }
-    },
-    [connectionStatus, serverScope],
-  );
+  const { acknowledgeRequest, dismissRequest } = useSessionAttentionActions({
+    serverScope,
+    connectionStatus,
+    setSnapshot,
+    setAcknowledgedRefs,
+  });
 
   const value = useMemo<SessionAttentionContextValue>(
     () => ({
@@ -183,8 +252,16 @@ export function LiveSessionAttentionProvider({
         snapshot.hadAttention || snapshot.openAttentionBySession.size > 0,
       streamStale: connectionStatus !== 'connected' || sseStale,
       acknowledgeRequest,
+      dismissRequest,
     }),
-    [snapshot, acknowledgedRefs, connectionStatus, sseStale, acknowledgeRequest],
+    [
+      snapshot,
+      acknowledgedRefs,
+      connectionStatus,
+      sseStale,
+      acknowledgeRequest,
+      dismissRequest,
+    ],
   );
 
   return (

@@ -26,13 +26,13 @@ use std::time::{Duration, Instant, SystemTime};
 
 use async_trait::async_trait;
 use nession_agy::process::is_agy_command;
-use nession_coding_agent::{Discovery, Provider, RuntimeActivity, SessionRef};
+use nession_coding_agent::{Discovery, Freshness, Provider, RuntimeActivity, SessionRef};
 use nession_common::session_activity::{
     ActivityLevel, ActivityState, AttentionState, SessionActivityContext, SessionActivityProvider,
     WorkloadClass,
 };
 
-use super::osc7501::{is_agy_pane, Osc7501Store};
+use super::osc7501::{is_agy_pane, Osc7501State, Osc7501Store};
 use crate::session::process_discovery::{process_start, ProcessTable};
 use crate::tmux::manager::SessionManager;
 
@@ -45,6 +45,12 @@ const MAX_CACHE_ENTRIES: usize = 512;
 #[async_trait]
 pub trait AgyActivitySource: Send + Sync {
     async fn observe(&self, session: &SessionRef) -> Discovery;
+
+    /// Returns true if the provider currently reports any pending permission
+    /// approval request that must prevent retiring `Osc7501State::Blocked`.
+    async fn has_pending_permissions(&self, _session: &SessionRef) -> bool {
+        false
+    }
 }
 
 /// Production source backed by the composed `AgyProvider`.
@@ -65,6 +71,14 @@ impl AgyActivitySource for ProviderAgyActivitySource {
             .status(session)
             .await
             .unwrap_or(Discovery::Unknown)
+    }
+
+    async fn has_pending_permissions(&self, session: &SessionRef) -> bool {
+        self.provider
+            .pending_permissions(session)
+            .await
+            .map(|items| !items.is_empty())
+            .unwrap_or(false)
     }
 }
 
@@ -228,10 +242,68 @@ impl SessionActivityProvider for AgyActivityProvider {
             &context.pane_id,
         );
 
+        let key = format!("{}\0{}", context.session_name, context.session_instance_id);
+        let foreground = context
+            .foreground
+            .as_ref()
+            .map(|fg| fg.reference.clone())
+            .unwrap_or_default();
+
         // Authoritative PTY-native OSC 7501 path: immune to shared-server hook
         // crosstalk fencing and never fabricates a conversation_id.
+        // Cross-check stale `Blocked` against newer verified `Busy`/`Idle`
+        // provider observations with zero pending permissions (#5830 SC-02).
         if let Some(status) = osc.as_ref() {
             if is_agy_pane(Some(status), fg_cmd) {
+                if status.state == Osc7501State::Blocked {
+                    let observation = match self.cached(&key, &foreground) {
+                        Some(c) => c,
+                        None => {
+                            let obs = self.observe_session(context, foreground.clone()).await;
+                            self.store(key.clone(), obs.clone());
+                            obs
+                        }
+                    };
+                    if let Discovery::Present {
+                        observation: rt_obs,
+                    } = &observation.discovery
+                    {
+                        let obs_time = SystemTime::from(rt_obs.observed_at);
+                        if matches!(
+                            rt_obs.activity,
+                            RuntimeActivity::Busy | RuntimeActivity::Idle
+                        ) && rt_obs.waiting_reason.is_none()
+                            && rt_obs.freshness == Freshness::Current
+                            && obs_time > status.observed_at
+                        {
+                            let session = SessionRef {
+                                agent_id: self.agent_id.clone(),
+                                session: context.session_name.clone(),
+                            };
+                            if !self.source.has_pending_permissions(&session).await {
+                                let _ = self.osc7501.retire_stale_blocked(
+                                    &context.session_name,
+                                    &context.session_instance_id,
+                                    &context.pane_id,
+                                    "agy",
+                                    obs_time,
+                                );
+                                let (state, attention, workload_ref) =
+                                    classify_discovery(&observation.discovery);
+                                return Ok(Some(ActivityLevel {
+                                    state,
+                                    attention,
+                                    workload_ref,
+                                    source_generation: self
+                                        .sequence
+                                        .fetch_add(1, Ordering::Relaxed)
+                                        + 1,
+                                    observed_at: obs_time,
+                                }));
+                            }
+                        }
+                    }
+                }
                 let (state, attention) = status.to_activity_level();
                 return Ok(Some(ActivityLevel {
                     state,
@@ -244,12 +316,6 @@ impl SessionActivityProvider for AgyActivityProvider {
         }
 
         let fg_is_agy = fg_cmd.is_some_and(is_agy_command);
-        let key = format!("{}\0{}", context.session_name, context.session_instance_id);
-        let foreground = context
-            .foreground
-            .as_ref()
-            .map(|fg| fg.reference.clone())
-            .unwrap_or_default();
 
         // Only query the AGY provider when foreground hints `agy` or a cached
         // observation already knows about this Session.
@@ -495,5 +561,143 @@ mod tests {
             .await
             .unwrap()
             .is_none());
+    }
+
+    #[tokio::test]
+    async fn retires_stale_osc7501_blocked_only_when_newer_verified_activity_has_no_pending_permissions(
+    ) {
+        use crate::session::events::{SessionEventOutbox, SessionEventProducer};
+        use nession_protocol::contracts::session::v1::SessionEventDetail;
+
+        struct SourceWithPerms {
+            discovery: Discovery,
+            has_perms: bool,
+        }
+
+        #[async_trait]
+        impl AgyActivitySource for SourceWithPerms {
+            async fn observe(&self, _session: &SessionRef) -> Discovery {
+                self.discovery.clone()
+            }
+            async fn has_pending_permissions(&self, _session: &SessionRef) -> bool {
+                self.has_perms
+            }
+        }
+
+        let blocked_at = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
+        let older_obs =
+            chrono::DateTime::<chrono::Utc>::from(SystemTime::UNIX_EPOCH + Duration::from_secs(90));
+        let newer_obs = chrono::DateTime::<chrono::Utc>::from(
+            SystemTime::UNIX_EPOCH + Duration::from_secs(110),
+        );
+
+        let present_at =
+            |activity: RuntimeActivity, at: chrono::DateTime<chrono::Utc>| Discovery::Present {
+                observation: Box::new(RuntimeObservation {
+                    runtime_ref: RuntimeRef {
+                        target: SessionRef {
+                            agent_id: "agent-a".to_string(),
+                            session: "dev".to_string(),
+                        },
+                        session_instance_id: "inst-1".to_string(),
+                        runtime_instance_id: "rt-1".to_string(),
+                        provider_id: "agy".to_string(),
+                    },
+                    process: ProcessPresence::Running,
+                    binding: Binding::Unbound,
+                    activity,
+                    waiting_reason: None,
+                    freshness: Freshness::Current,
+                    control_mode: Some(RuntimeControlMode::ObservationOnly),
+                    source: ObservationSource::Provider,
+                    native_turn_ref: None,
+                    observed_at: at,
+                    recovery_hint: None,
+                    control_transport: None,
+                    delivery_guarantee: None,
+                    binding_reason: None,
+                    last_verified_conversation_ref: None,
+                }),
+            };
+
+        // 1. Older verified Busy does NOT retire Blocked.
+        let store1 = Arc::new(Osc7501Store::new());
+        store1.feed_bytes(
+            "dev",
+            "inst-1",
+            "%1",
+            b"\x1b]7501;state=blocked:kind=permission:app=agy\x07",
+            blocked_at,
+        );
+        let p_old = AgyActivityProvider::new(
+            "agent-a",
+            Arc::new(SessionManager::new()),
+            Arc::new(SourceWithPerms {
+                discovery: present_at(RuntimeActivity::Busy, older_obs),
+                has_perms: false,
+            }),
+            Arc::clone(&store1),
+        );
+        let lvl_old = p_old
+            .probe(&context("%1", Some("agy")))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(lvl_old.attention, Some(AttentionState::InputRequired));
+        assert!(store1.get("dev", "inst-1", "%1").is_some());
+
+        // 2. Newer verified Busy WITH active pending permissions does NOT retire Blocked.
+        let p_perm = AgyActivityProvider::new(
+            "agent-a",
+            Arc::new(SessionManager::new()),
+            Arc::new(SourceWithPerms {
+                discovery: present_at(RuntimeActivity::Busy, newer_obs),
+                has_perms: true,
+            }),
+            Arc::clone(&store1),
+        );
+        let lvl_perm = p_perm
+            .probe(&context("%1", Some("agy")))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(lvl_perm.attention, Some(AttentionState::InputRequired));
+        assert!(store1.get("dev", "inst-1", "%1").is_some());
+
+        // 3. Newer verified Busy with ZERO pending permissions retires Blocked and emits AttentionResolved.
+        let outbox = SessionEventOutbox::in_memory("agent-a");
+        let producer = Arc::new(SessionEventProducer::new(Arc::clone(&outbox)));
+        let store2 = Arc::new(Osc7501Store::new().with_event_producer(producer));
+        store2.feed_bytes(
+            "dev",
+            "inst-1",
+            "%1",
+            b"\x1b]7501;state=blocked:kind=permission:app=agy\x07",
+            blocked_at,
+        );
+        let _ = outbox.next_ready_batch(100);
+        let p_clear = AgyActivityProvider::new(
+            "agent-a",
+            Arc::new(SessionManager::new()),
+            Arc::new(SourceWithPerms {
+                discovery: present_at(RuntimeActivity::Busy, newer_obs),
+                has_perms: false,
+            }),
+            Arc::clone(&store2),
+        );
+        let lvl_clear = p_clear
+            .probe(&context("%1", Some("agy")))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(lvl_clear.state, ActivityState::Working);
+        assert_eq!(lvl_clear.attention, None);
+        assert!(store2.get("dev", "inst-1", "%1").is_none());
+        let resolved = outbox.next_ready_batch(100);
+        assert!(resolved.iter().any(|e| matches!(
+            &e.detail,
+            SessionEventDetail::AttentionResolved { attention_ref, .. }
+                if attention_ref == "agy:osc7501:permission"
+        )));
     }
 }

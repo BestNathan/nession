@@ -1039,6 +1039,7 @@ async fn sc05_retention_empty_store_epoch_reset_and_cross_agent_project_acl() ->
         .db
         .insert_project(&ProjectRow {
             project_id: "proj-a".to_string(),
+            revision: 1,
             name: "A".to_string(),
             description: None,
             source: None,

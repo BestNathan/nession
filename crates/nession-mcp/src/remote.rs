@@ -200,6 +200,82 @@ impl ClusterBackend for RemoteClusterBackend {
         Ok(reply)
     }
 
+    async fn project_create(
+        &self,
+        payload: nession_protocol::contracts::project::v1::ProjectCreatePayload,
+    ) -> Result<nession_protocol::contracts::project::v1::ProjectCreateResponsePayload, ToolError>
+    {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .project_create(payload)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
+    async fn project_update(
+        &self,
+        payload: nession_protocol::contracts::project::v1::ProjectUpdatePayload,
+    ) -> Result<nession_protocol::contracts::project::v1::ProjectUpdateResponsePayload, ToolError>
+    {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .project_update(payload)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
+    async fn project_location_create(
+        &self,
+        payload: nession_protocol::contracts::project::v1::ProjectLocationCreatePayload,
+    ) -> Result<
+        nession_protocol::contracts::project::v1::ProjectLocationCreateResponsePayload,
+        ToolError,
+    > {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .project_location_create(payload)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
+    async fn project_location_update(
+        &self,
+        payload: nession_protocol::contracts::project::v1::ProjectLocationUpdatePayload,
+    ) -> Result<
+        nession_protocol::contracts::project::v1::ProjectLocationUpdateResponsePayload,
+        ToolError,
+    > {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .project_location_update(payload)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
+    async fn project_location_observe(
+        &self,
+        payload: nession_protocol::contracts::project::v1::ProjectLocationObservePayload,
+    ) -> Result<
+        nession_protocol::contracts::project::v1::ProjectLocationObserveResponsePayload,
+        ToolError,
+    > {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .project_location_observe(payload)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
     async fn create_project_session(
         &self,
         payload: ClientSessionCreatePayload,

@@ -11,6 +11,7 @@ use anyhow::Result;
 use tokio::sync::{mpsc, watch};
 
 use crate::config::AttachMode;
+use crate::session::activity::{BackgroundOsc7501Observer, Osc7501Store};
 use crate::tmux::control::{ControlModeSession, OutputStream, PaneOutputTap};
 use crate::tmux::manager::SessionManager;
 use crate::tmux::pty::PtySession;
@@ -20,6 +21,8 @@ pub struct SessionService {
     tmux: Arc<SessionManager>,
     attach_mode: AttachMode,
     pane_output_tap: OnceLock<PaneOutputTap>,
+    background_osc_observer: OnceLock<Arc<BackgroundOsc7501Observer>>,
+    osc7501_store: OnceLock<Arc<Osc7501Store>>,
 }
 
 impl SessionService {
@@ -28,6 +31,8 @@ impl SessionService {
             tmux,
             attach_mode,
             pane_output_tap: OnceLock::new(),
+            background_osc_observer: OnceLock::new(),
+            osc7501_store: OnceLock::new(),
         }
     }
 
@@ -35,6 +40,37 @@ impl SessionService {
     /// to every primary attachment (#5807).
     pub fn set_pane_output_tap(&self, tap: PaneOutputTap) {
         let _ = self.pane_output_tap.set(tap);
+    }
+
+    /// Wire the shared background OSC 7501 observer and store so detach can
+    /// re-attach the observer before closing the foreground PTY (#5830 SC-02).
+    pub fn set_background_osc_handoff(
+        &self,
+        observer: Arc<BackgroundOsc7501Observer>,
+        store: Arc<Osc7501Store>,
+    ) {
+        let _ = self.background_osc_observer.set(observer);
+        let _ = self.osc7501_store.set(store);
+    }
+
+    /// Ensure the background OSC 7501 observer is attached and handshaken for
+    /// `session_name` before tearing down the last foreground PTY attachment (#5830 SC-02).
+    pub async fn ensure_background_osc_handoff(&self, session_name: &str) {
+        let Some(observer) = self.background_osc_observer.get() else {
+            return;
+        };
+        let instance_id = if let Some(store) = self.osc7501_store.get() {
+            if let Some((inst, _)) = store.active_pane_identity(session_name) {
+                Some(inst)
+            } else {
+                self.tmux.session_instance_id(session_name).await.ok()
+            }
+        } else {
+            self.tmux.session_instance_id(session_name).await.ok()
+        };
+        if let Some(inst) = instance_id {
+            observer.ensure_session_observed(session_name, &inst).await;
+        }
     }
 
     /// The configured read-only output tap, if any (used by Plain PTY attach).

@@ -994,6 +994,9 @@ fn tool_error_result(error: &ToolError) -> CallToolResult {
             json!(error.candidate_project_ids),
         );
     }
+    if let Some(current_revision) = error.current_revision {
+        error_payload.insert("current_revision".to_owned(), json!(current_revision));
+    }
     let payload = json!({ "error": error_payload });
     let text = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| error.message.clone());
     let mut result = CallToolResult::error(vec![ContentBlock::text(text)]);

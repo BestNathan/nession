@@ -169,3 +169,95 @@ async fn project_update_rejects_invalid_data_without_changing_the_stored_project
         .clone();
     assert_eq!(stored, created, "a rejected update must not mutate storage");
 }
+
+#[tokio::test]
+async fn project_update_patch_preserves_locations_and_enforces_revision_cas() {
+    let mut h = test_handler("tok").await;
+    authenticate(&mut h).await;
+
+    let created = create(
+        &mut h,
+        json!({
+            "name": "Patched",
+            "description": "initial description",
+            "source": {
+                "repository_url": "https://github.com/BestNathan/nession.git",
+                "ref": "main"
+            },
+            "locations": [{ "agent_id": "agent-a", "path": "/srv/keep" }],
+            "session_defaults": { "shell": "bash", "env_profile_ids": ["base.env"] }
+        }),
+    )
+    .await["project"]
+        .clone();
+    let project_id = created["project_id"].as_str().unwrap().to_string();
+    assert_eq!(created["revision"], 1);
+
+    // Reject empty patch.
+    let empty = update(
+        &mut h,
+        json!({
+            "project_id": project_id,
+            "expected_revision": 1,
+            "patch": {}
+        }),
+    )
+    .await;
+    assert_eq!(empty["success"], false);
+    assert_eq!(empty["error_kind"], "invalid");
+    assert_eq!(empty["reason"], "empty_patch");
+
+    // Reject locations inside patch.
+    let bad_loc = update(
+        &mut h,
+        json!({
+            "project_id": project_id,
+            "expected_revision": 1,
+            "patch": { "locations": [] }
+        }),
+    )
+    .await;
+    assert_eq!(bad_loc["success"], false);
+    assert_eq!(bad_loc["error_kind"], "invalid");
+
+    // Valid partial patch: rename + clear description; source, defaults & locations preserved.
+    let patched = update(
+        &mut h,
+        json!({
+            "project_id": project_id,
+            "expected_revision": 1,
+            "patch": {
+                "name": "Patched v2",
+                "description": null
+            }
+        }),
+    )
+    .await;
+    assert_eq!(patched["success"], true, "{patched}");
+    let updated = &patched["project"];
+    assert_eq!(updated["revision"], 2);
+    assert_eq!(updated["name"], "Patched v2");
+    assert!(updated.get("description").is_none());
+    assert_eq!(updated["source"]["ref"], "main");
+    assert_eq!(
+        updated["session_defaults"]["env_profile_ids"][0],
+        "base.env"
+    );
+    assert_eq!(updated["locations"].as_array().unwrap().len(), 1);
+    assert_eq!(updated["locations"][0]["kind"]["path"], "/srv/keep");
+
+    // Stale expected_revision fails closed with conflict + current_revision.
+    let stale = update(
+        &mut h,
+        json!({
+            "project_id": project_id,
+            "expected_revision": 1,
+            "patch": { "name": "Stale Overwrite" }
+        }),
+    )
+    .await;
+    assert_eq!(stale["success"], false, "{stale}");
+    assert_eq!(stale["error_kind"], "conflict");
+    assert_eq!(stale["reason"], "project_revision_mismatch");
+    assert_eq!(stale["current_revision"], 2);
+}

@@ -29,6 +29,11 @@ export type Project = {
  */
 project_id: string, 
 /**
+ * Monotonic Server-owned optimistic-concurrency revision (starts at 1,
+ * incremented atomically on every Project or Project Location mutation).
+ */
+revision?: number, 
+/**
  * Human-readable Project name.
  */
 name: string, 

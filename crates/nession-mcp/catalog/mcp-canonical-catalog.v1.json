@@ -1,5 +1,5 @@
 {
-  "catalog_fingerprint": "sha256:f948c940557e1875c098e30b7f25731e49c3e888e7cc63c11b4e5df55cad5451",
+  "catalog_fingerprint": "sha256:5f1c3c288428f894de3428be2d3f2c6f787afc18eee958923060184b2234a110",
   "protocol_versions": [
     "2026-07-28",
     "2025-03-26"
@@ -116,7 +116,7 @@
     }
   ],
   "schema_version": 1,
-  "tool_count": 64,
+  "tool_count": 68,
   "tools": [
     {
       "annotations": {
@@ -575,6 +575,11 @@
                   "description": "Stable Server-minted identity (`project-<uuid>`).",
                   "type": "string"
                 },
+                "revision": {
+                  "description": "Monotonic Server-owned optimistic-concurrency revision (starts at 1).",
+                  "minimum": 0,
+                  "type": "integer"
+                },
                 "updated_at": {
                   "description": "Unix timestamp (seconds) of the last declaration update.",
                   "minimum": 0,
@@ -583,6 +588,7 @@
               },
               "required": [
                 "project_id",
+                "revision",
                 "name",
                 "updated_at"
               ],
@@ -886,6 +892,12 @@
             "description": "Stable Server-minted identity (`project-<uuid>`).",
             "type": "string"
           },
+          "revision": {
+            "default": 1,
+            "description": "Monotonic Server-owned optimistic-concurrency revision (starts at 1,\nincremented atomically on every Project or Project Location mutation).",
+            "minimum": 0,
+            "type": "integer"
+          },
           "session_defaults": {
             "anyOf": [
               {
@@ -974,6 +986,2494 @@
       "owner": "baseline",
       "prerequisites": [
         "nession_server_project_list"
+      ],
+      "routing": "agent"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Create a new Server-owned Project declaration (non-destructive). Requires a caller UUID `request_id` for idempotent retries and a `name` (1..=120 chars). Optionally declares `description`, declarative Git `source`, initial unified `locations` (`existing` or `managed`; never accepts physical host cache paths on `managed`), link-only `session_defaults` (ENV filenames from `nession_server_env_list`, never secrets), and `image_digest` (from `nession_server_image_list`). Discover `agent_id` via `nession_server_list_agents`. Offline Agents and absent ENV/image names succeed with non-fatal `warnings`. Verify afterwards with `nession_server_project_get`. Project deletion is Web/CLI-only. Example: {\"request_id\":\"11111111-1111-4111-8111-111111111111\",\"name\":\"demo\",\"locations\":[{\"is_default\":true,\"kind\":{\"type\":\"existing\",\"agent_id\":\"agent-1\",\"path\":\"/srv/demo\"}}]}",
+      "examples": [
+        {
+          "arguments": {
+            "description": "Primary development declaration",
+            "locations": [
+              {
+                "checkout_policy": {
+                  "default_base_ref": "origin/main",
+                  "default_mode": "direct",
+                  "fetch_before_worktree": false,
+                  "root_protection": "warn"
+                },
+                "is_default": true,
+                "kind": {
+                  "agent_id": "agent-1",
+                  "path": "/srv/nession",
+                  "type": "existing"
+                },
+                "name": "main-checkout"
+              }
+            ],
+            "name": "Nession Workspace",
+            "request_id": "11111111-1111-4111-8111-111111111111",
+            "session_defaults": {
+              "env_profile_ids": [
+                "base.env"
+              ]
+            },
+            "source": {
+              "ref": "main",
+              "repository_url": "https://github.com/BestNathan/nession.git"
+            }
+          },
+          "description": "Create a Project declaration with an idempotent UUID request_id and one Existing Location.",
+          "label": "create_project"
+        }
+      ],
+      "inputSchema": {
+        "additionalProperties": false,
+        "examples": [
+          {
+            "description": "Primary development declaration",
+            "locations": [
+              {
+                "checkout_policy": {
+                  "default_mode": "worktree",
+                  "fetch_before_worktree": false,
+                  "root_protection": "warn"
+                },
+                "is_default": true,
+                "kind": {
+                  "agent_id": "agent-1",
+                  "path": "/srv/nession",
+                  "type": "existing"
+                },
+                "name": "main-checkout"
+              }
+            ],
+            "name": "Nession Workspace",
+            "request_id": "11111111-1111-4111-8111-111111111111",
+            "session_defaults": {
+              "env_profile_ids": [
+                "base.env"
+              ]
+            },
+            "source": {
+              "ref": "main",
+              "repository_url": "https://github.com/BestNathan/nession.git"
+            }
+          }
+        ],
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional free-text Project description (<=2000 chars, no forbidden control chars)."
+          },
+          "image_digest": {
+            "anyOf": [
+              {
+                "maxLength": 71,
+                "minLength": 71,
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional immutable EROFS image digest (`sha256:<64 lowercase hex>`; discover via `nession_server_image_list`). Link-only; never mutates the image store."
+          },
+          "locations": {
+            "description": "Optional initial unified Locations (max 64; at most one `is_default: true`; duplicate `(agent_id, path)` or `(agent_id, workspace_id)` refused). Use `nession_server_list_agents` to discover `agent_id` and `nession_server_image_list` for digests.",
+            "items": {
+              "additionalProperties": false,
+              "description": "Strict tagged Location draft accepted by `nession_server_project_create`.",
+              "properties": {
+                "checkout_policy": {
+                  "additionalProperties": false,
+                  "default": {
+                    "default_mode": "direct",
+                    "fetch_before_worktree": false,
+                    "root_protection": "none"
+                  },
+                  "description": "Optional checkout and Git worktree policy for Sessions launched on this Location.",
+                  "properties": {
+                    "default_base_ref": {
+                      "anyOf": [
+                        {
+                          "maxLength": 255,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Optional default base Git ref for new worktrees (e.g. `origin/main`; <=255 chars)."
+                    },
+                    "default_mode": {
+                      "default": "direct",
+                      "description": "Default checkout mode for new Sessions (`direct` or `worktree`; defaults to `direct`).",
+                      "enum": [
+                        "direct",
+                        "worktree"
+                      ],
+                      "type": "string"
+                    },
+                    "fetch_before_worktree": {
+                      "default": false,
+                      "description": "Whether `new_worktree` runs `git fetch` first and fails closed on fetch error (defaults to `false`).",
+                      "type": "boolean"
+                    },
+                    "root_protection": {
+                      "default": "none",
+                      "description": "Direct-root checkout protection policy (`none`, `warn`, or `forbid_direct`; defaults to `none`).",
+                      "enum": [
+                        "none",
+                        "warn",
+                        "forbid_direct"
+                      ],
+                      "type": "string"
+                    },
+                    "worktree_base_dir": {
+                      "anyOf": [
+                        {
+                          "maxLength": 4096,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Optional override directory for Nession-managed worktrees (1..=4096 chars, no `..` or control chars)."
+                    }
+                  },
+                  "required": [],
+                  "type": "object"
+                },
+                "is_default": {
+                  "default": false,
+                  "description": "Whether this Location is the Project default (defaults to `false`; at most one Location per Project may be `true`).",
+                  "type": "boolean"
+                },
+                "kind": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "description": "User-owned host directory on an Agent. Deleting the Project or Location\nnever deletes host files or Git worktrees.",
+                      "properties": {
+                        "agent_id": {
+                          "description": "Agent node ID owning this directory (from `nession_server_list_agents`; 1..=128 chars, no whitespace).",
+                          "maxLength": 128,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "path": {
+                          "description": "Absolute directory path on that Agent (1..=4096 chars, no `..` or control chars).",
+                          "maxLength": 4096,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "type": {
+                          "description": "Discriminator tag; must be `existing`.",
+                          "enum": [
+                            "existing"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "agent_id",
+                        "path"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "description": "Agent-owned persistent/EROFS Overlay Workspace (`ws_<uuid>`). Never\naccepts or exposes a physical host cache path.",
+                      "properties": {
+                        "agent_id": {
+                          "description": "Agent node ID owning this managed Workspace (from `nession_server_list_agents`; 1..=128 chars, no whitespace).",
+                          "maxLength": 128,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "base_digest": {
+                          "anyOf": [
+                            {
+                              "maxLength": 71,
+                              "minLength": 71,
+                              "pattern": "^sha256:[0-9a-f]{64}$",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Optional Base Runtime EROFS image digest (`sha256:<64 lowercase hex>`; from `nession_server_image_list`)."
+                        },
+                        "lower_digests": {
+                          "description": "Optional ordered immutable EROFS lower layer digests (`sha256:<64 lowercase hex>`, max 16; from `nession_server_image_list`).",
+                          "items": {
+                            "description": "Ordered immutable EROFS lower layer digests (`sha256:<64 lowercase hex>`).",
+                            "maxLength": 71,
+                            "minLength": 71,
+                            "pattern": "^sha256:[0-9a-f]{64}$",
+                            "type": "string"
+                          },
+                          "maxItems": 16,
+                          "type": "array"
+                        },
+                        "toolchains": {
+                          "description": "Optional read-only toolchain artifacts mounted at `/opt/<name>` (digests from `nession_server_image_list`).",
+                          "items": {
+                            "additionalProperties": false,
+                            "description": "Strict toolchain reference for a `managed` Location.",
+                            "properties": {
+                              "digest": {
+                                "description": "Immutable EROFS artifact digest (`sha256:<64 lowercase hex>`; from `nession_server_image_list`).",
+                                "maxLength": 71,
+                                "minLength": 71,
+                                "pattern": "^sha256:[0-9a-f]{64}$",
+                                "type": "string"
+                              },
+                              "target": {
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "description": "Optional mount target override (e.g. `/opt/rust`); absent lets the manifest propose a default."
+                              }
+                            },
+                            "required": [
+                              "digest"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "type": {
+                          "description": "Discriminator tag; must be `managed`.",
+                          "enum": [
+                            "managed"
+                          ],
+                          "type": "string"
+                        },
+                        "workspace_id": {
+                          "description": "Opaque Agent-minted Workspace ID (`ws_<uuid>`, lowercase UUID).",
+                          "maxLength": 39,
+                          "minLength": 39,
+                          "pattern": "^ws_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "agent_id",
+                        "workspace_id"
+                      ],
+                      "type": "object"
+                    }
+                  ],
+                  "description": "Backing resource discriminator (`existing` host directory or `managed` Agent Workspace; never accepts host cache paths on `managed`). Discover `agent_id` via `nession_server_list_agents` and digests via `nession_server_image_list`."
+                },
+                "name": {
+                  "anyOf": [
+                    {
+                      "maxLength": 120,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "Optional human-readable Location label (1..=120 chars, no control chars). Derived from `path` or `workspace_id` when omitted."
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "name": {
+            "description": "Human-readable Project name (required, 1..=120 Unicode scalar chars, no control chars).",
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "request_id": {
+            "description": "Caller-generated UUID idempotency key (required). Replaying the same `request_id` with an identical normalized payload returns the original Project (`replayed: true`); reusing it with a different payload fails with `conflict` / `idempotency_payload_mismatch`.",
+            "format": "uuid",
+            "minLength": 1,
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "type": "string"
+          },
+          "session_defaults": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "description": "Strict `ProjectSessionDefaults` input argument (link-only ENV names).",
+                "properties": {
+                  "env_profile_ids": {
+                    "default": [],
+                    "description": "Ordered Server ENV profile filenames (max 32, each `*.env`, <=128 chars; from `nession_server_env_list`). Names only; never contains secrets.",
+                    "items": {
+                      "maxLength": 128,
+                      "minLength": 5,
+                      "pattern": "^[^/\\\\\\s]+\\.env$",
+                      "type": "string"
+                    },
+                    "maxItems": 32,
+                    "type": "array"
+                  },
+                  "sandbox_policy_ref": {
+                    "anyOf": [
+                      {
+                        "maxLength": 256,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Optional preferred Sandbox policy reference for new Sessions (1..=256 chars, no control chars)."
+                  },
+                  "shell": {
+                    "anyOf": [
+                      {
+                        "maxLength": 256,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Optional preferred shell reference for new Sessions (1..=256 chars, no control chars)."
+                  }
+                },
+                "required": [],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional create-time Session defaults. `env_profile_ids` stores Server ENV filenames only (max 32, each `*.env`; discover via `nession_server_env_list`); never stores or expands secrets."
+          },
+          "source": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "description": "Strict `ProjectSource` input argument (declarative only; never clones).",
+                "properties": {
+                  "ref": {
+                    "description": "Declarative Git branch name or full commit SHA (1..=255 chars; no whitespace or `..`).",
+                    "maxLength": 255,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "repository_url": {
+                    "description": "Declarative Git repository URL (`https://`, `ssh://`, `git://`, or `user@host:path`; 1..=2048 chars).",
+                    "maxLength": 2048,
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "repository_url",
+                  "ref"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional declarative Git source (`repository_url` + `ref`); never clones or modifies a repository."
+          }
+        },
+        "required": [
+          "request_id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "lifecycle": {
+        "name": "nession_server_project_create",
+        "owner": "baseline",
+        "since": "1.9.0",
+        "status": "active"
+      },
+      "name": "nession_server_project_create",
+      "outputSchema": {
+        "additionalProperties": false,
+        "description": "The success reply of `nession_server_project_create`.",
+        "properties": {
+          "project": {
+            "additionalProperties": false,
+            "description": "The persisted Project declaration including Server-minted `project_id` and `revision: 1`.",
+            "properties": {
+              "created_at": {
+                "description": "Unix timestamp (seconds) when the Server created the declaration.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "description": {
+                "anyOf": [
+                  {
+                    "maxLength": 2000,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional free-text description."
+              },
+              "image_digest": {
+                "anyOf": [
+                  {
+                    "maxLength": 71,
+                    "minLength": 71,
+                    "pattern": "^sha256:[0-9a-f]{64}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Immutable digest reference to an EROFS image artifact.\n\nThe artifact belongs to the global Image Manager. A Project never owns\nthe blob bytes, and deleting the Project never deletes shared content."
+              },
+              "locations": {
+                "default": [],
+                "description": "Unified Existing & Managed Locations the Project declares; may be empty.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One unified Project Location (`loc-<uuid>`, #5787).\n\nUnifies user-owned `Existing` directories and Agent-owned `Managed`\npersistent/EROFS Overlay workspaces under one Server-persisted sub-resource.",
+                  "properties": {
+                    "checkout_policy": {
+                      "additionalProperties": false,
+                      "default": {
+                        "default_mode": "direct",
+                        "fetch_before_worktree": false,
+                        "root_protection": "none"
+                      },
+                      "description": "Checkout and Git worktree policy.",
+                      "properties": {
+                        "default_base_ref": {
+                          "anyOf": [
+                            {
+                              "maxLength": 255,
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Optional default base ref for new worktrees (e.g. `origin/main`)."
+                        },
+                        "default_mode": {
+                          "default": "direct",
+                          "description": "Default checkout mode (`direct` for backward compatibility and non-Git dirs).",
+                          "enum": [
+                            "direct",
+                            "worktree"
+                          ],
+                          "type": "string"
+                        },
+                        "fetch_before_worktree": {
+                          "default": false,
+                          "description": "Whether `new_worktree` must run `git fetch` first and fail closed if it fails.",
+                          "type": "boolean"
+                        },
+                        "root_protection": {
+                          "default": "none",
+                          "description": "Three-level direct-root checkout protection.",
+                          "enum": [
+                            "none",
+                            "warn",
+                            "forbid_direct"
+                          ],
+                          "type": "string"
+                        },
+                        "worktree_base_dir": {
+                          "anyOf": [
+                            {
+                              "maxLength": 4096,
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Optional override for where Nession-managed worktrees are created.\nAbsent defaults to `~/.nession/worktrees/<location_id>/<slug>`."
+                        }
+                      },
+                      "required": [],
+                      "type": "object"
+                    },
+                    "created_at": {
+                      "default": 0,
+                      "description": "Unix timestamp (seconds) when the Location was created.",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "is_default": {
+                      "default": false,
+                      "description": "At most one Location per Project may be marked default.",
+                      "type": "boolean"
+                    },
+                    "kind": {
+                      "anyOf": [
+                        {
+                          "additionalProperties": false,
+                          "description": "User-owned host directory on an Agent. Deleting the Location or Project\nnever deletes host bytes or worktrees.",
+                          "properties": {
+                            "agent_id": {
+                              "description": "The Agent node that owns the referenced directory.",
+                              "maxLength": 128,
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "path": {
+                              "description": "Absolute, user-owned directory path on that Agent.",
+                              "maxLength": 4096,
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "type": {
+                              "description": "Discriminator tag; must be `existing`.",
+                              "enum": [
+                                "existing"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "type",
+                            "agent_id",
+                            "path"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "description": "Agent-owned persistent/EROFS Overlay Workspace (`ws_<uuid>`).\nHost cache path is strictly Agent-internal and never exposed here.",
+                          "properties": {
+                            "agent_id": {
+                              "description": "The Agent node that owns the managed Workspace.",
+                              "maxLength": 128,
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "base_digest": {
+                              "anyOf": [
+                                {
+                                  "maxLength": 71,
+                                  "minLength": 71,
+                                  "pattern": "^sha256:[0-9a-f]{64}$",
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "Optional Base Runtime image digest (`sha256:<64 hex>`)."
+                            },
+                            "lower_digests": {
+                              "description": "Ordered immutable EROFS lower digests (`sha256:<64 hex>`).",
+                              "items": {
+                                "description": "Ordered immutable EROFS lower layer digests (`sha256:<64 lowercase hex>`).",
+                                "maxLength": 71,
+                                "minLength": 71,
+                                "pattern": "^sha256:[0-9a-f]{64}$",
+                                "type": "string"
+                              },
+                              "maxItems": 16,
+                              "type": "array"
+                            },
+                            "toolchains": {
+                              "description": "Optional read-only toolchain artifacts (`/opt/<name>`).",
+                              "items": {
+                                "additionalProperties": false,
+                                "description": "One read-only toolchain artifact requested for a Managed Session.",
+                                "properties": {
+                                  "digest": {
+                                    "description": "`sha256:<64 lowercase hex>` of a ready Image Manager artifact.",
+                                    "maxLength": 71,
+                                    "minLength": 71,
+                                    "pattern": "^sha256:[0-9a-f]{64}$",
+                                    "type": "string"
+                                  },
+                                  "target": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "description": "Optional user/Session override for the actual mount target.\n\nWhen absent, the resolved Manifest's advisory\n`io.nession.mount.default` proposes the target; when neither exists the\ncreate fails closed. The Sandbox owns the final target rule."
+                                  }
+                                },
+                                "required": [
+                                  "digest"
+                                ],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "type": {
+                              "description": "Discriminator tag; must be `managed`.",
+                              "enum": [
+                                "managed"
+                              ],
+                              "type": "string"
+                            },
+                            "workspace_id": {
+                              "description": "Opaque Agent-minted Workspace identity (`ws_<uuid>`).",
+                              "maxLength": 39,
+                              "minLength": 39,
+                              "pattern": "^ws_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "type",
+                            "agent_id",
+                            "workspace_id"
+                          ],
+                          "type": "object"
+                        }
+                      ],
+                      "description": "Backing resource (`existing` or `managed`)."
+                    },
+                    "location_id": {
+                      "description": "Stable Server-minted identity (`loc-<uuid>`).",
+                      "maxLength": 40,
+                      "minLength": 40,
+                      "pattern": "^loc-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "Human-readable Location name.",
+                      "maxLength": 120,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "project_id": {
+                      "description": "Owning Project identity (`project-<uuid>`).",
+                      "maxLength": 44,
+                      "minLength": 44,
+                      "pattern": "^project-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                      "type": "string"
+                    },
+                    "updated_at": {
+                      "default": 0,
+                      "description": "Unix timestamp (seconds) of the last Location update.",
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "location_id",
+                    "project_id",
+                    "name",
+                    "kind"
+                  ],
+                  "type": "object"
+                },
+                "maxItems": 64,
+                "type": "array"
+              },
+              "name": {
+                "description": "Human-readable Project name.",
+                "maxLength": 120,
+                "minLength": 1,
+                "type": "string"
+              },
+              "project_id": {
+                "description": "Stable Server-minted identity (`project-<uuid>`).",
+                "maxLength": 44,
+                "minLength": 44,
+                "pattern": "^project-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              "revision": {
+                "default": 1,
+                "description": "Monotonic Server-owned optimistic-concurrency revision (starts at 1,\nincremented atomically on every Project or Project Location mutation).",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "session_defaults": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "description": "Optional defaults a new Session created in this Project should start from.",
+                    "properties": {
+                      "env_profile_ids": {
+                        "default": [],
+                        "description": "Server env file names applied at create time when the request selects\nno env files. An explicit request selection takes precedence, and the\nresulting binding belongs to the Session, not the Project.",
+                        "items": {
+                          "maxLength": 128,
+                          "minLength": 5,
+                          "pattern": "^[^/\\\\\\s]+\\.env$",
+                          "type": "string"
+                        },
+                        "maxItems": 32,
+                        "type": "array"
+                      },
+                      "sandbox_policy_ref": {
+                        "anyOf": [
+                          {
+                            "maxLength": 256,
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Preferred Sandbox policy reference for new Sessions, when declared."
+                      },
+                      "shell": {
+                        "anyOf": [
+                          {
+                            "maxLength": 256,
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Preferred shell reference for new Sessions, when the Project declares one."
+                      }
+                    },
+                    "required": [],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional Session presets applied at create time."
+              },
+              "source": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "description": "Optional Git source for a Project.\n\n`ref` is either a branch name or a full commit SHA. The Project only\ndeclares the source; checking it out or cloning it is a separate capability.",
+                    "properties": {
+                      "ref": {
+                        "description": "Branch name or full commit SHA the Project declares.",
+                        "maxLength": 255,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "repository_url": {
+                        "description": "Repository the Project declares; checked out by a separate capability.",
+                        "maxLength": 2048,
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "repository_url",
+                      "ref"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional Git source declaration."
+              },
+              "updated_at": {
+                "description": "Unix timestamp (seconds) of the last declaration update.",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "project_id",
+              "name",
+              "created_at",
+              "updated_at"
+            ],
+            "type": "object"
+          },
+          "replayed": {
+            "default": false,
+            "description": "`true` when this call replayed a previously committed create for the same `request_id`.",
+            "type": "boolean"
+          },
+          "warnings": {
+            "default": [],
+            "description": "Non-fatal advisory warnings (e.g. offline Agents or absent referenced ENV/image names).",
+            "items": {
+              "description": "Non-fatal advisory warnings (for example offline Agents or absent referenced ENV/image names).",
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "project"
+        ],
+        "type": "object"
+      },
+      "owner": "baseline",
+      "prerequisites": [
+        "nession_server_list_agents",
+        "nession_server_env_list",
+        "nession_server_image_list"
+      ],
+      "routing": "agent"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Partially patch metadata of an existing Server-owned Project declaration (non-destructive). Requires `project_id` and `expected_revision` read from `nession_server_project_get`. Deliberately excludes `locations[]` so edits never wipe Locations; use `nession_server_project_location_upsert` to manage Locations. Per field: omitted preserves, explicit `null` clears nullable fields (`description`, `source`, `session_defaults`, `image_digest`), and a value replaces it. Empty patches are refused (`empty_patch`). Stale revisions fail with `conflict` / `project_revision_mismatch` and `current_revision`. Verify with `nession_server_project_get`. Project deletion is Web/CLI-only. Example: {\"project_id\":\"project-123e4567-e89b-42d3-a456-426614174000\",\"expected_revision\":1,\"name\":\"Renamed\",\"description\":null}",
+      "examples": [
+        {
+          "arguments": {
+            "description": null,
+            "expected_revision": 1,
+            "name": "Nession Primary",
+            "project_id": "project-123e4567-e89b-42d3-a456-426614174000"
+          },
+          "description": "Partially patch Project metadata with expected_revision CAS without touching locations[].",
+          "label": "patch_project_metadata"
+        }
+      ],
+      "inputSchema": {
+        "additionalProperties": false,
+        "examples": [
+          {
+            "description": null,
+            "expected_revision": 1,
+            "name": "Renamed Project",
+            "project_id": "project-123e4567-e89b-42d3-a456-426614174000"
+          }
+        ],
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional description patch: omitted preserves, explicit `null` clears, string (<=2000 chars) replaces."
+          },
+          "expected_revision": {
+            "description": "Optimistic-concurrency revision last read from `nession_server_project_get` or a prior mutation reply (required, integer >= 1). Stale values fail with `conflict` / `project_revision_mismatch` and `current_revision`.",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "image_digest": {
+            "anyOf": [
+              {
+                "maxLength": 71,
+                "minLength": 71,
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional immutable EROFS image digest patch (`sha256:<64 lowercase hex>` from `nession_server_image_list`): omitted preserves, explicit `null` clears, digest replaces."
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Replacement Project name (1..=120 chars, no control chars). Omitted preserves the current name."
+          },
+          "project_id": {
+            "description": "Target Project identity (`project-<uuid>`, required; discover via `nession_server_project_list` or `nession_server_project_get`).",
+            "maxLength": 44,
+            "minLength": 44,
+            "pattern": "^project-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "session_defaults": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "description": "Strict `ProjectSessionDefaults` input argument (link-only ENV names).",
+                "properties": {
+                  "env_profile_ids": {
+                    "default": [],
+                    "description": "Ordered Server ENV profile filenames (max 32, each `*.env`, <=128 chars; from `nession_server_env_list`). Names only; never contains secrets.",
+                    "items": {
+                      "maxLength": 128,
+                      "minLength": 5,
+                      "pattern": "^[^/\\\\\\s]+\\.env$",
+                      "type": "string"
+                    },
+                    "maxItems": 32,
+                    "type": "array"
+                  },
+                  "sandbox_policy_ref": {
+                    "anyOf": [
+                      {
+                        "maxLength": 256,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Optional preferred Sandbox policy reference for new Sessions (1..=256 chars, no control chars)."
+                  },
+                  "shell": {
+                    "anyOf": [
+                      {
+                        "maxLength": 256,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Optional preferred shell reference for new Sessions (1..=256 chars, no control chars)."
+                  }
+                },
+                "required": [],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional create-time Session defaults patch: omitted preserves, explicit `null` clears, object replaces. `env_profile_ids` stores Server ENV filenames only (`*.env` from `nession_server_env_list`)."
+          },
+          "source": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "description": "Strict `ProjectSource` input argument (declarative only; never clones).",
+                "properties": {
+                  "ref": {
+                    "description": "Declarative Git branch name or full commit SHA (1..=255 chars; no whitespace or `..`).",
+                    "maxLength": 255,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "repository_url": {
+                    "description": "Declarative Git repository URL (`https://`, `ssh://`, `git://`, or `user@host:path`; 1..=2048 chars).",
+                    "maxLength": 2048,
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "repository_url",
+                  "ref"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional declarative Git source patch: omitted preserves, explicit `null` clears, object replaces. Never clones."
+          }
+        },
+        "required": [
+          "project_id",
+          "expected_revision"
+        ],
+        "type": "object"
+      },
+      "lifecycle": {
+        "name": "nession_server_project_update",
+        "owner": "baseline",
+        "since": "1.9.0",
+        "status": "active"
+      },
+      "name": "nession_server_project_update",
+      "outputSchema": {
+        "additionalProperties": false,
+        "description": "The success reply of `nession_server_project_update`.",
+        "properties": {
+          "project": {
+            "additionalProperties": false,
+            "description": "Updated Project declaration with incremented `revision` and preserved `locations[]`.",
+            "properties": {
+              "created_at": {
+                "description": "Unix timestamp (seconds) when the Server created the declaration.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "description": {
+                "anyOf": [
+                  {
+                    "maxLength": 2000,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional free-text description."
+              },
+              "image_digest": {
+                "anyOf": [
+                  {
+                    "maxLength": 71,
+                    "minLength": 71,
+                    "pattern": "^sha256:[0-9a-f]{64}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Immutable digest reference to an EROFS image artifact.\n\nThe artifact belongs to the global Image Manager. A Project never owns\nthe blob bytes, and deleting the Project never deletes shared content."
+              },
+              "locations": {
+                "default": [],
+                "description": "Unified Existing & Managed Locations the Project declares; may be empty.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One unified Project Location (`loc-<uuid>`, #5787).\n\nUnifies user-owned `Existing` directories and Agent-owned `Managed`\npersistent/EROFS Overlay workspaces under one Server-persisted sub-resource.",
+                  "properties": {
+                    "checkout_policy": {
+                      "additionalProperties": false,
+                      "default": {
+                        "default_mode": "direct",
+                        "fetch_before_worktree": false,
+                        "root_protection": "none"
+                      },
+                      "description": "Checkout and Git worktree policy.",
+                      "properties": {
+                        "default_base_ref": {
+                          "anyOf": [
+                            {
+                              "maxLength": 255,
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Optional default base ref for new worktrees (e.g. `origin/main`)."
+                        },
+                        "default_mode": {
+                          "default": "direct",
+                          "description": "Default checkout mode (`direct` for backward compatibility and non-Git dirs).",
+                          "enum": [
+                            "direct",
+                            "worktree"
+                          ],
+                          "type": "string"
+                        },
+                        "fetch_before_worktree": {
+                          "default": false,
+                          "description": "Whether `new_worktree` must run `git fetch` first and fail closed if it fails.",
+                          "type": "boolean"
+                        },
+                        "root_protection": {
+                          "default": "none",
+                          "description": "Three-level direct-root checkout protection.",
+                          "enum": [
+                            "none",
+                            "warn",
+                            "forbid_direct"
+                          ],
+                          "type": "string"
+                        },
+                        "worktree_base_dir": {
+                          "anyOf": [
+                            {
+                              "maxLength": 4096,
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Optional override for where Nession-managed worktrees are created.\nAbsent defaults to `~/.nession/worktrees/<location_id>/<slug>`."
+                        }
+                      },
+                      "required": [],
+                      "type": "object"
+                    },
+                    "created_at": {
+                      "default": 0,
+                      "description": "Unix timestamp (seconds) when the Location was created.",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "is_default": {
+                      "default": false,
+                      "description": "At most one Location per Project may be marked default.",
+                      "type": "boolean"
+                    },
+                    "kind": {
+                      "anyOf": [
+                        {
+                          "additionalProperties": false,
+                          "description": "User-owned host directory on an Agent. Deleting the Location or Project\nnever deletes host bytes or worktrees.",
+                          "properties": {
+                            "agent_id": {
+                              "description": "The Agent node that owns the referenced directory.",
+                              "maxLength": 128,
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "path": {
+                              "description": "Absolute, user-owned directory path on that Agent.",
+                              "maxLength": 4096,
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "type": {
+                              "description": "Discriminator tag; must be `existing`.",
+                              "enum": [
+                                "existing"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "type",
+                            "agent_id",
+                            "path"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "description": "Agent-owned persistent/EROFS Overlay Workspace (`ws_<uuid>`).\nHost cache path is strictly Agent-internal and never exposed here.",
+                          "properties": {
+                            "agent_id": {
+                              "description": "The Agent node that owns the managed Workspace.",
+                              "maxLength": 128,
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "base_digest": {
+                              "anyOf": [
+                                {
+                                  "maxLength": 71,
+                                  "minLength": 71,
+                                  "pattern": "^sha256:[0-9a-f]{64}$",
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "Optional Base Runtime image digest (`sha256:<64 hex>`)."
+                            },
+                            "lower_digests": {
+                              "description": "Ordered immutable EROFS lower digests (`sha256:<64 hex>`).",
+                              "items": {
+                                "description": "Ordered immutable EROFS lower layer digests (`sha256:<64 lowercase hex>`).",
+                                "maxLength": 71,
+                                "minLength": 71,
+                                "pattern": "^sha256:[0-9a-f]{64}$",
+                                "type": "string"
+                              },
+                              "maxItems": 16,
+                              "type": "array"
+                            },
+                            "toolchains": {
+                              "description": "Optional read-only toolchain artifacts (`/opt/<name>`).",
+                              "items": {
+                                "additionalProperties": false,
+                                "description": "One read-only toolchain artifact requested for a Managed Session.",
+                                "properties": {
+                                  "digest": {
+                                    "description": "`sha256:<64 lowercase hex>` of a ready Image Manager artifact.",
+                                    "maxLength": 71,
+                                    "minLength": 71,
+                                    "pattern": "^sha256:[0-9a-f]{64}$",
+                                    "type": "string"
+                                  },
+                                  "target": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "description": "Optional user/Session override for the actual mount target.\n\nWhen absent, the resolved Manifest's advisory\n`io.nession.mount.default` proposes the target; when neither exists the\ncreate fails closed. The Sandbox owns the final target rule."
+                                  }
+                                },
+                                "required": [
+                                  "digest"
+                                ],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "type": {
+                              "description": "Discriminator tag; must be `managed`.",
+                              "enum": [
+                                "managed"
+                              ],
+                              "type": "string"
+                            },
+                            "workspace_id": {
+                              "description": "Opaque Agent-minted Workspace identity (`ws_<uuid>`).",
+                              "maxLength": 39,
+                              "minLength": 39,
+                              "pattern": "^ws_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "type",
+                            "agent_id",
+                            "workspace_id"
+                          ],
+                          "type": "object"
+                        }
+                      ],
+                      "description": "Backing resource (`existing` or `managed`)."
+                    },
+                    "location_id": {
+                      "description": "Stable Server-minted identity (`loc-<uuid>`).",
+                      "maxLength": 40,
+                      "minLength": 40,
+                      "pattern": "^loc-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "Human-readable Location name.",
+                      "maxLength": 120,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "project_id": {
+                      "description": "Owning Project identity (`project-<uuid>`).",
+                      "maxLength": 44,
+                      "minLength": 44,
+                      "pattern": "^project-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                      "type": "string"
+                    },
+                    "updated_at": {
+                      "default": 0,
+                      "description": "Unix timestamp (seconds) of the last Location update.",
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "location_id",
+                    "project_id",
+                    "name",
+                    "kind"
+                  ],
+                  "type": "object"
+                },
+                "maxItems": 64,
+                "type": "array"
+              },
+              "name": {
+                "description": "Human-readable Project name.",
+                "maxLength": 120,
+                "minLength": 1,
+                "type": "string"
+              },
+              "project_id": {
+                "description": "Stable Server-minted identity (`project-<uuid>`).",
+                "maxLength": 44,
+                "minLength": 44,
+                "pattern": "^project-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              "revision": {
+                "default": 1,
+                "description": "Monotonic Server-owned optimistic-concurrency revision (starts at 1,\nincremented atomically on every Project or Project Location mutation).",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "session_defaults": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "description": "Optional defaults a new Session created in this Project should start from.",
+                    "properties": {
+                      "env_profile_ids": {
+                        "default": [],
+                        "description": "Server env file names applied at create time when the request selects\nno env files. An explicit request selection takes precedence, and the\nresulting binding belongs to the Session, not the Project.",
+                        "items": {
+                          "maxLength": 128,
+                          "minLength": 5,
+                          "pattern": "^[^/\\\\\\s]+\\.env$",
+                          "type": "string"
+                        },
+                        "maxItems": 32,
+                        "type": "array"
+                      },
+                      "sandbox_policy_ref": {
+                        "anyOf": [
+                          {
+                            "maxLength": 256,
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Preferred Sandbox policy reference for new Sessions, when declared."
+                      },
+                      "shell": {
+                        "anyOf": [
+                          {
+                            "maxLength": 256,
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Preferred shell reference for new Sessions, when the Project declares one."
+                      }
+                    },
+                    "required": [],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional Session presets applied at create time."
+              },
+              "source": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "description": "Optional Git source for a Project.\n\n`ref` is either a branch name or a full commit SHA. The Project only\ndeclares the source; checking it out or cloning it is a separate capability.",
+                    "properties": {
+                      "ref": {
+                        "description": "Branch name or full commit SHA the Project declares.",
+                        "maxLength": 255,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "repository_url": {
+                        "description": "Repository the Project declares; checked out by a separate capability.",
+                        "maxLength": 2048,
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "repository_url",
+                      "ref"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional Git source declaration."
+              },
+              "updated_at": {
+                "description": "Unix timestamp (seconds) of the last declaration update.",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "project_id",
+              "name",
+              "created_at",
+              "updated_at"
+            ],
+            "type": "object"
+          },
+          "warnings": {
+            "default": [],
+            "description": "Non-fatal advisory warnings (e.g. offline Agents or absent referenced ENV/image names).",
+            "items": {
+              "description": "Non-fatal advisory warnings (for example offline Agents or absent referenced ENV/image names).",
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "project"
+        ],
+        "type": "object"
+      },
+      "owner": "baseline",
+      "prerequisites": [
+        "nession_server_project_list",
+        "nession_server_project_get"
+      ],
+      "routing": "agent"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Create (when `location_id` is omitted) or update (when `location_id` is supplied) one unified Project Location (`existing` host directory or `managed` Agent Workspace) with `expected_revision` CAS from `nession_server_project_get` (non-destructive). Creating requires a caller UUID `request_id` for idempotent retries; updating refuses unknown `location_id` with `not_found`. Setting `is_default: true` atomically clears the flag on all sibling Locations. Duplicate `(agent_id, path)` or `(agent_id, workspace_id)` fails with `conflict` / `duplicate_location`. Managed Locations strictly forbid physical host cache paths (`host_path_forbidden`). Discover `agent_id` via `nession_server_list_agents` and digests via `nession_server_image_list`. Location removal is Web/CLI-only. Example (create): {\"project_id\":\"project-123e4567-e89b-42d3-a456-426614174000\",\"expected_revision\":1,\"request_id\":\"22222222-2222-4222-8222-222222222222\",\"is_default\":true,\"kind\":{\"type\":\"existing\",\"agent_id\":\"agent-1\",\"path\":\"/srv/repo\"}}",
+      "examples": [
+        {
+          "arguments": {
+            "expected_revision": 2,
+            "is_default": false,
+            "kind": {
+              "agent_id": "agent-1",
+              "lower_digests": [],
+              "toolchains": [],
+              "type": "managed",
+              "workspace_id": "ws_12345678-1234-4234-8234-123456789abc"
+            },
+            "name": "managed-sandbox",
+            "project_id": "project-123e4567-e89b-42d3-a456-426614174000",
+            "request_id": "22222222-2222-4222-8222-222222222222"
+          },
+          "description": "Create a Managed Location with expected_revision CAS and UUID request_id.",
+          "label": "create_managed_location"
+        },
+        {
+          "arguments": {
+            "expected_revision": 3,
+            "is_default": true,
+            "kind": {
+              "agent_id": "agent-1",
+              "path": "/srv/nession",
+              "type": "existing"
+            },
+            "location_id": "loc-00000000-0000-4000-8000-000000000001",
+            "name": "main-checkout",
+            "project_id": "project-123e4567-e89b-42d3-a456-426614174000"
+          },
+          "description": "Update an existing Location by location_id with expected_revision CAS.",
+          "label": "update_existing_location"
+        }
+      ],
+      "inputSchema": {
+        "additionalProperties": false,
+        "examples": [
+          {
+            "checkout_policy": {
+              "default_base_ref": "origin/main",
+              "default_mode": "worktree",
+              "fetch_before_worktree": true,
+              "root_protection": "forbid_direct"
+            },
+            "expected_revision": 1,
+            "is_default": true,
+            "kind": {
+              "agent_id": "agent-1",
+              "path": "/srv/repo",
+              "type": "existing"
+            },
+            "name": "primary-repo",
+            "project_id": "project-123e4567-e89b-42d3-a456-426614174000",
+            "request_id": "22222222-2222-4222-8222-222222222222"
+          },
+          {
+            "expected_revision": 2,
+            "is_default": false,
+            "kind": {
+              "agent_id": "agent-1",
+              "lower_digests": [],
+              "toolchains": [],
+              "type": "managed",
+              "workspace_id": "ws_12345678-1234-4234-8234-123456789abc"
+            },
+            "location_id": "loc-00000000-0000-4000-8000-000000000001",
+            "name": "managed-sandbox",
+            "project_id": "project-123e4567-e89b-42d3-a456-426614174000"
+          }
+        ],
+        "properties": {
+          "checkout_policy": {
+            "additionalProperties": false,
+            "default": {
+              "default_mode": "direct",
+              "fetch_before_worktree": false,
+              "root_protection": "none"
+            },
+            "description": "Optional checkout and Git worktree policy for Sessions launched on this Location.",
+            "properties": {
+              "default_base_ref": {
+                "anyOf": [
+                  {
+                    "maxLength": 255,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional default base Git ref for new worktrees (e.g. `origin/main`; <=255 chars)."
+              },
+              "default_mode": {
+                "default": "direct",
+                "description": "Default checkout mode for new Sessions (`direct` or `worktree`; defaults to `direct`).",
+                "enum": [
+                  "direct",
+                  "worktree"
+                ],
+                "type": "string"
+              },
+              "fetch_before_worktree": {
+                "default": false,
+                "description": "Whether `new_worktree` runs `git fetch` first and fails closed on fetch error (defaults to `false`).",
+                "type": "boolean"
+              },
+              "root_protection": {
+                "default": "none",
+                "description": "Direct-root checkout protection policy (`none`, `warn`, or `forbid_direct`; defaults to `none`).",
+                "enum": [
+                  "none",
+                  "warn",
+                  "forbid_direct"
+                ],
+                "type": "string"
+              },
+              "worktree_base_dir": {
+                "anyOf": [
+                  {
+                    "maxLength": 4096,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional override directory for Nession-managed worktrees (1..=4096 chars, no `..` or control chars)."
+              }
+            },
+            "required": [],
+            "type": "object"
+          },
+          "expected_revision": {
+            "description": "Optimistic-concurrency revision last read from `nession_server_project_get` or a prior mutation reply (required, integer >= 1). Stale values fail with `conflict` / `project_revision_mismatch` and `current_revision`.",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "is_default": {
+            "default": false,
+            "description": "Whether this Location becomes the Project default (defaults to `false`). Setting `true` atomically clears `is_default` on all sibling Locations.",
+            "type": "boolean"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "description": "User-owned host directory on an Agent. Deleting the Project or Location\nnever deletes host files or Git worktrees.",
+                "properties": {
+                  "agent_id": {
+                    "description": "Agent node ID owning this directory (from `nession_server_list_agents`; 1..=128 chars, no whitespace).",
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "path": {
+                    "description": "Absolute directory path on that Agent (1..=4096 chars, no `..` or control chars).",
+                    "maxLength": 4096,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "type": {
+                    "description": "Discriminator tag; must be `existing`.",
+                    "enum": [
+                      "existing"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "agent_id",
+                  "path"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Agent-owned persistent/EROFS Overlay Workspace (`ws_<uuid>`). Never\naccepts or exposes a physical host cache path.",
+                "properties": {
+                  "agent_id": {
+                    "description": "Agent node ID owning this managed Workspace (from `nession_server_list_agents`; 1..=128 chars, no whitespace).",
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "base_digest": {
+                    "anyOf": [
+                      {
+                        "maxLength": 71,
+                        "minLength": 71,
+                        "pattern": "^sha256:[0-9a-f]{64}$",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Optional Base Runtime EROFS image digest (`sha256:<64 lowercase hex>`; from `nession_server_image_list`)."
+                  },
+                  "lower_digests": {
+                    "description": "Optional ordered immutable EROFS lower layer digests (`sha256:<64 lowercase hex>`, max 16; from `nession_server_image_list`).",
+                    "items": {
+                      "description": "Ordered immutable EROFS lower layer digests (`sha256:<64 lowercase hex>`).",
+                      "maxLength": 71,
+                      "minLength": 71,
+                      "pattern": "^sha256:[0-9a-f]{64}$",
+                      "type": "string"
+                    },
+                    "maxItems": 16,
+                    "type": "array"
+                  },
+                  "toolchains": {
+                    "description": "Optional read-only toolchain artifacts mounted at `/opt/<name>` (digests from `nession_server_image_list`).",
+                    "items": {
+                      "additionalProperties": false,
+                      "description": "Strict toolchain reference for a `managed` Location.",
+                      "properties": {
+                        "digest": {
+                          "description": "Immutable EROFS artifact digest (`sha256:<64 lowercase hex>`; from `nession_server_image_list`).",
+                          "maxLength": 71,
+                          "minLength": 71,
+                          "pattern": "^sha256:[0-9a-f]{64}$",
+                          "type": "string"
+                        },
+                        "target": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Optional mount target override (e.g. `/opt/rust`); absent lets the manifest propose a default."
+                        }
+                      },
+                      "required": [
+                        "digest"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "type": {
+                    "description": "Discriminator tag; must be `managed`.",
+                    "enum": [
+                      "managed"
+                    ],
+                    "type": "string"
+                  },
+                  "workspace_id": {
+                    "description": "Opaque Agent-minted Workspace ID (`ws_<uuid>`, lowercase UUID).",
+                    "maxLength": 39,
+                    "minLength": 39,
+                    "pattern": "^ws_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "agent_id",
+                  "workspace_id"
+                ],
+                "type": "object"
+              }
+            ],
+            "description": "Backing resource discriminator (`existing` host directory or `managed` Agent Workspace; never accepts host cache paths on `managed`). Discover `agent_id` via `nession_server_list_agents` and digests via `nession_server_image_list`."
+          },
+          "location_id": {
+            "anyOf": [
+              {
+                "description": "Stable Server-minted Project Location identity (`loc-<uuid>`).",
+                "maxLength": 40,
+                "minLength": 40,
+                "pattern": "^loc-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Existing Location identity (`loc-<uuid>` from `nession_server_project_get`). Omit to create a new Location (requires `request_id`); supply to update an existing Location."
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional human-readable Location label (1..=120 chars, no control chars). Derived from `path` or `workspace_id` when omitted."
+          },
+          "project_id": {
+            "description": "Owning Project identity (`project-<uuid>`, required; discover via `nession_server_project_list` or `nession_server_project_get`).",
+            "maxLength": 44,
+            "minLength": 44,
+            "pattern": "^project-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "minLength": 1,
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Caller-generated UUID idempotency key. Required when creating (`location_id` omitted); replaying the same `request_id` with identical payload returns the original Location (`replayed: true`), even after `projects.revision` incremented. Mismatched payload fails with `conflict` / `idempotency_payload_mismatch`."
+          }
+        },
+        "required": [
+          "project_id",
+          "expected_revision",
+          "kind"
+        ],
+        "type": "object"
+      },
+      "lifecycle": {
+        "name": "nession_server_project_location_upsert",
+        "owner": "baseline",
+        "since": "1.9.0",
+        "status": "active"
+      },
+      "name": "nession_server_project_location_upsert",
+      "outputSchema": {
+        "additionalProperties": false,
+        "description": "The success reply of `nession_server_project_location_upsert`.",
+        "properties": {
+          "location": {
+            "additionalProperties": false,
+            "description": "The persisted unified `ProjectLocation` (strictly omits host path for `managed` Locations).",
+            "properties": {
+              "checkout_policy": {
+                "additionalProperties": false,
+                "default": {
+                  "default_mode": "direct",
+                  "fetch_before_worktree": false,
+                  "root_protection": "none"
+                },
+                "description": "Checkout and Git worktree policy.",
+                "properties": {
+                  "default_base_ref": {
+                    "anyOf": [
+                      {
+                        "maxLength": 255,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Optional default base ref for new worktrees (e.g. `origin/main`)."
+                  },
+                  "default_mode": {
+                    "default": "direct",
+                    "description": "Default checkout mode (`direct` for backward compatibility and non-Git dirs).",
+                    "enum": [
+                      "direct",
+                      "worktree"
+                    ],
+                    "type": "string"
+                  },
+                  "fetch_before_worktree": {
+                    "default": false,
+                    "description": "Whether `new_worktree` must run `git fetch` first and fail closed if it fails.",
+                    "type": "boolean"
+                  },
+                  "root_protection": {
+                    "default": "none",
+                    "description": "Three-level direct-root checkout protection.",
+                    "enum": [
+                      "none",
+                      "warn",
+                      "forbid_direct"
+                    ],
+                    "type": "string"
+                  },
+                  "worktree_base_dir": {
+                    "anyOf": [
+                      {
+                        "maxLength": 4096,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Optional override for where Nession-managed worktrees are created.\nAbsent defaults to `~/.nession/worktrees/<location_id>/<slug>`."
+                  }
+                },
+                "required": [],
+                "type": "object"
+              },
+              "created_at": {
+                "default": 0,
+                "description": "Unix timestamp (seconds) when the Location was created.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "is_default": {
+                "default": false,
+                "description": "At most one Location per Project may be marked default.",
+                "type": "boolean"
+              },
+              "kind": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "description": "User-owned host directory on an Agent. Deleting the Location or Project\nnever deletes host bytes or worktrees.",
+                    "properties": {
+                      "agent_id": {
+                        "description": "The Agent node that owns the referenced directory.",
+                        "maxLength": 128,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "path": {
+                        "description": "Absolute, user-owned directory path on that Agent.",
+                        "maxLength": 4096,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "type": {
+                        "description": "Discriminator tag; must be `existing`.",
+                        "enum": [
+                          "existing"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "agent_id",
+                      "path"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "description": "Agent-owned persistent/EROFS Overlay Workspace (`ws_<uuid>`).\nHost cache path is strictly Agent-internal and never exposed here.",
+                    "properties": {
+                      "agent_id": {
+                        "description": "The Agent node that owns the managed Workspace.",
+                        "maxLength": 128,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "base_digest": {
+                        "anyOf": [
+                          {
+                            "maxLength": 71,
+                            "minLength": 71,
+                            "pattern": "^sha256:[0-9a-f]{64}$",
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Optional Base Runtime image digest (`sha256:<64 hex>`)."
+                      },
+                      "lower_digests": {
+                        "description": "Ordered immutable EROFS lower digests (`sha256:<64 hex>`).",
+                        "items": {
+                          "description": "Ordered immutable EROFS lower layer digests (`sha256:<64 lowercase hex>`).",
+                          "maxLength": 71,
+                          "minLength": 71,
+                          "pattern": "^sha256:[0-9a-f]{64}$",
+                          "type": "string"
+                        },
+                        "maxItems": 16,
+                        "type": "array"
+                      },
+                      "toolchains": {
+                        "description": "Optional read-only toolchain artifacts (`/opt/<name>`).",
+                        "items": {
+                          "additionalProperties": false,
+                          "description": "One read-only toolchain artifact requested for a Managed Session.",
+                          "properties": {
+                            "digest": {
+                              "description": "`sha256:<64 lowercase hex>` of a ready Image Manager artifact.",
+                              "maxLength": 71,
+                              "minLength": 71,
+                              "pattern": "^sha256:[0-9a-f]{64}$",
+                              "type": "string"
+                            },
+                            "target": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "Optional user/Session override for the actual mount target.\n\nWhen absent, the resolved Manifest's advisory\n`io.nession.mount.default` proposes the target; when neither exists the\ncreate fails closed. The Sandbox owns the final target rule."
+                            }
+                          },
+                          "required": [
+                            "digest"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "type": {
+                        "description": "Discriminator tag; must be `managed`.",
+                        "enum": [
+                          "managed"
+                        ],
+                        "type": "string"
+                      },
+                      "workspace_id": {
+                        "description": "Opaque Agent-minted Workspace identity (`ws_<uuid>`).",
+                        "maxLength": 39,
+                        "minLength": 39,
+                        "pattern": "^ws_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "agent_id",
+                      "workspace_id"
+                    ],
+                    "type": "object"
+                  }
+                ],
+                "description": "Backing resource (`existing` or `managed`)."
+              },
+              "location_id": {
+                "description": "Stable Server-minted identity (`loc-<uuid>`).",
+                "maxLength": 40,
+                "minLength": 40,
+                "pattern": "^loc-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              "name": {
+                "description": "Human-readable Location name.",
+                "maxLength": 120,
+                "minLength": 1,
+                "type": "string"
+              },
+              "project_id": {
+                "description": "Owning Project identity (`project-<uuid>`).",
+                "maxLength": 44,
+                "minLength": 44,
+                "pattern": "^project-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              "updated_at": {
+                "default": 0,
+                "description": "Unix timestamp (seconds) of the last Location update.",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "location_id",
+              "project_id",
+              "name",
+              "kind"
+            ],
+            "type": "object"
+          },
+          "operation": {
+            "description": "Whether this call created a new Location (`created`) or updated an existing one (`updated`).",
+            "type": "string"
+          },
+          "replayed": {
+            "default": false,
+            "description": "`true` when this create call replayed a previously committed result for the same `request_id`.",
+            "type": "boolean"
+          },
+          "revision": {
+            "description": "Updated monotonic Project `revision` after this mutation (or original committed revision on replay).",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "warnings": {
+            "default": [],
+            "description": "Non-fatal advisory warnings (e.g. offline Agent or absent referenced digests).",
+            "items": {
+              "description": "Non-fatal advisory warnings (for example offline Agents or absent referenced ENV/image names).",
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "operation",
+          "revision",
+          "location"
+        ],
+        "type": "object"
+      },
+      "owner": "baseline",
+      "prerequisites": [
+        "nession_server_list_agents",
+        "nession_server_project_list",
+        "nession_server_project_get",
+        "nession_server_image_list"
+      ],
+      "routing": "agent"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Observe live state for one unified Project Location from its owning Agent (read-only). Returns `availability` (`verified`, `missing`, `not_a_directory`, `agent_offline`, or `permission_denied`), Git topology + discovered worktrees with `bound_session_ids[]` for `existing` Locations, or Managed telemetry (strictly omitting any physical host cache path) for `managed` Locations. When the owning Agent is offline, returns `availability: \"agent_offline\"` instead of failing. Discover `project_id` and `location_id` via `nession_server_project_get`. Example: {\"project_id\":\"project-123e4567-e89b-42d3-a456-426614174000\",\"location_id\":\"loc-00000000-0000-4000-8000-000000000001\"}",
+      "examples": [
+        {
+          "arguments": {
+            "location_id": "loc-00000000-0000-4000-8000-000000000001",
+            "project_id": "project-123e4567-e89b-42d3-a456-426614174000"
+          },
+          "description": "Observe live Agent availability, Git topology, or Managed telemetry for one Location.",
+          "label": "observe_location"
+        }
+      ],
+      "inputSchema": {
+        "additionalProperties": false,
+        "examples": [
+          {
+            "location_id": "loc-00000000-0000-4000-8000-000000000001",
+            "project_id": "project-123e4567-e89b-42d3-a456-426614174000"
+          }
+        ],
+        "properties": {
+          "location_id": {
+            "description": "Target Location identity (`loc-<uuid>`, required; discover via `nession_server_project_get`).",
+            "maxLength": 40,
+            "minLength": 40,
+            "pattern": "^loc-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "project_id": {
+            "description": "Owning Project identity (`project-<uuid>`, required; discover via `nession_server_project_list` or `nession_server_project_get`).",
+            "maxLength": 44,
+            "minLength": 44,
+            "pattern": "^project-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_id",
+          "location_id"
+        ],
+        "type": "object"
+      },
+      "lifecycle": {
+        "name": "nession_server_project_location_observe",
+        "owner": "baseline",
+        "since": "1.9.0",
+        "status": "active"
+      },
+      "name": "nession_server_project_location_observe",
+      "outputSchema": {
+        "additionalProperties": false,
+        "description": "Live observation of one `ProjectLocation` (never cached as truth in Server DB).",
+        "properties": {
+          "availability": {
+            "description": "Live availability of a `ProjectLocation` observed from its owning Agent.",
+            "enum": [
+              "verified",
+              "missing",
+              "not_a_directory",
+              "agent_offline",
+              "permission_denied"
+            ],
+            "type": "string"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "description": "Optional human-readable diagnostic detail from live observation.",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional human-readable diagnostic detail from live observation."
+          },
+          "git": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "description": "Live Git topology for an `Existing` Location.",
+                "properties": {
+                  "common_dir": {
+                    "anyOf": [
+                      {
+                        "description": "Git common directory path reported by the Agent.",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Git common directory path reported by the Agent."
+                  },
+                  "dirty": {
+                    "default": false,
+                    "description": "Whether uncommitted changes were detected in the working tree.",
+                    "type": "boolean"
+                  },
+                  "head_branch": {
+                    "anyOf": [
+                      {
+                        "description": "Current checked-out branch name at HEAD, if attached.",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Current checked-out branch name at HEAD, if attached."
+                  },
+                  "is_git_repo": {
+                    "description": "Whether the observed `existing` directory is a Git repository.",
+                    "type": "boolean"
+                  },
+                  "repo_root": {
+                    "anyOf": [
+                      {
+                        "description": "Git repository root directory reported by the Agent.",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Git repository root directory reported by the Agent."
+                  },
+                  "worktrees": {
+                    "default": [],
+                    "description": "Git worktrees discovered via `git worktree list --porcelain`.",
+                    "items": {
+                      "additionalProperties": false,
+                      "description": "One Git worktree observed under a Location via `git worktree list --porcelain`.",
+                      "properties": {
+                        "bare": {
+                          "default": false,
+                          "description": "Whether this entry represents a bare repository.",
+                          "type": "boolean"
+                        },
+                        "bound_session_ids": {
+                          "default": [],
+                          "description": "Live Nession Session IDs bound to this worktree (`1:N`).",
+                          "items": {
+                            "description": "Live Nession Session IDs currently bound to this worktree.",
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "branch": {
+                          "anyOf": [
+                            {
+                              "description": "Git branch checked out in this worktree, if attached.",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Git branch checked out in this worktree, if attached."
+                        },
+                        "detached": {
+                          "default": false,
+                          "description": "Whether this worktree has a detached HEAD.",
+                          "type": "boolean"
+                        },
+                        "dirty": {
+                          "default": false,
+                          "description": "Whether uncommitted changes were detected in the working tree.",
+                          "type": "boolean"
+                        },
+                        "head_sha": {
+                          "anyOf": [
+                            {
+                              "description": "HEAD commit SHA of this worktree.",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "HEAD commit SHA of this worktree."
+                        },
+                        "locked": {
+                          "anyOf": [
+                            {
+                              "description": "Optional Git worktree lock reason.",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Optional Git worktree lock reason."
+                        },
+                        "ownership": {
+                          "description": "Ownership classification for a Git worktree discovered under a Location. Allowed values: `nession_managed`: Created by Nession under the Location's authorized `worktree_base_dir`. `attached_existing`: Pre-existing worktree that one or more Nession Sessions attached to. `external_discovered`: Discovered via `git worktree list --porcelain` with no Nession management.",
+                          "enum": [
+                            "nession_managed",
+                            "attached_existing",
+                            "external_discovered"
+                          ],
+                          "type": "string"
+                        },
+                        "path": {
+                          "description": "Absolute filesystem path reported for an `existing` Location or discovered Git worktree (never present on `managed` Locations).",
+                          "maxLength": 4096,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "prunable": {
+                          "anyOf": [
+                            {
+                              "description": "Optional Git worktree prunable reason.",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Optional Git worktree prunable reason."
+                        },
+                        "unpushed": {
+                          "default": false,
+                          "description": "Whether commits in this worktree are not yet pushed to a remote ref.",
+                          "type": "boolean"
+                        },
+                        "worktree_id": {
+                          "description": "Deterministic worktree identifier.",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "worktree_id",
+                        "path",
+                        "ownership"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "is_git_repo"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Live Git topology for an `Existing` Location."
+          },
+          "location_id": {
+            "description": "Stable Server-minted Project Location identity (`loc-<uuid>`).",
+            "maxLength": 40,
+            "minLength": 40,
+            "pattern": "^loc-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "managed": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "description": "Live Agent-observed telemetry for a `Managed` Location.\n\nStrictly omits the physical host cache path.",
+                "properties": {
+                  "consumers": {
+                    "default": [],
+                    "description": "Active consumer identifiers currently holding the managed Workspace.",
+                    "items": {
+                      "description": "Active consumer identifiers currently holding the managed Workspace.",
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "lease_count": {
+                    "default": 0,
+                    "description": "Number of active leases holding the managed Workspace.",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "lower_digests": {
+                    "default": [],
+                    "description": "Ordered immutable EROFS lower layer digests (`sha256:<64 lowercase hex>`).",
+                    "items": {
+                      "description": "Ordered immutable EROFS lower layer digests (`sha256:<64 lowercase hex>`).",
+                      "maxLength": 71,
+                      "minLength": 71,
+                      "pattern": "^sha256:[0-9a-f]{64}$",
+                      "type": "string"
+                    },
+                    "maxItems": 16,
+                    "type": "array"
+                  },
+                  "mounted": {
+                    "default": false,
+                    "description": "Whether the managed Workspace is currently mounted on the Agent.",
+                    "type": "boolean"
+                  },
+                  "overlay_storage": {
+                    "default": false,
+                    "description": "Whether the managed Workspace uses EROFS overlay storage.",
+                    "type": "boolean"
+                  },
+                  "status": {
+                    "description": "The observed status of one Workspace resource. Allowed values: `available`: The durable directory exists and no execution holds an RW lease. `in_use`: An execution holds an RW lease. `missing`: Metadata exists but the durable directory is missing. `error`: The path or metadata cannot be used safely. `unobserved`: A Project Existing Location: a declaration the Agent does not own and\ndid not observe. It is never deletable and never evidences availability.",
+                    "enum": [
+                      "available",
+                      "in_use",
+                      "missing",
+                      "error",
+                      "unobserved"
+                    ],
+                    "type": "string"
+                  },
+                  "used_bytes": {
+                    "anyOf": [
+                      {
+                        "description": "Observed disk bytes consumed by the managed Workspace, if reported.",
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Observed disk bytes consumed by the managed Workspace, if reported."
+                  },
+                  "workspace_id": {
+                    "description": "Opaque Agent-minted Managed Workspace identity (`ws_<uuid>`).",
+                    "maxLength": 39,
+                    "minLength": 39,
+                    "pattern": "^ws_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "workspace_id",
+                  "status"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Live Agent-observed telemetry for a `Managed` Location.\n\nStrictly omits the physical host cache path."
+          },
+          "observed_at": {
+            "description": "Unix timestamp (seconds) when the observation was recorded.",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "location_id",
+          "availability",
+          "observed_at"
+        ],
+        "type": "object"
+      },
+      "owner": "baseline",
+      "prerequisites": [
+        "nession_server_project_list",
+        "nession_server_project_get"
       ],
       "routing": "agent"
     },

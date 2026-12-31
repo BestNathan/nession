@@ -33,7 +33,7 @@ export type WorktreeOwnership = "nession_managed" | "attached_existing" | "exter
 export type LocationManagedTelemetry = { workspace_id: string, status: AgentWorkspaceStatus, mounted: boolean, lease_count: number, used_bytes?: number | null, lower_digests: Array<string>, overlay_storage: boolean, consumers: Array<string>, };
 export type AgentWorkspaceStatus = "available" | "in_use" | "missing" | "error" | "unobserved";
 export type ProjectLocationObservePayload = { project_id: string, location_id: string, };
-export type ProjectLocationObserveResponsePayload = { success: boolean, observation?: ProjectLocationObservation | null, error?: string | null, error_kind?: string | null, };
+export type ProjectLocationObserveResponsePayload = { success: boolean, observation?: ProjectLocationObservation | null, error?: string | null, error_kind?: string | null, reason?: string | null, };
 
 // ── Operations ──
 
@@ -41,5 +41,5 @@ export type ProjectLocationObserveResponsePayload = { success: boolean, observat
 export type ProjectLocationObserveCall = { project_id: string, location_id: string, };
 
 /** The payload the provider answers with. */
-export type ProjectLocationObserveReply = { success: boolean, observation?: ProjectLocationObservation | null, error?: string | null, error_kind?: string | null, };
+export type ProjectLocationObserveReply = { success: boolean, observation?: ProjectLocationObservation | null, error?: string | null, error_kind?: string | null, reason?: string | null, };
 
