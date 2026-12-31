@@ -1564,15 +1564,36 @@ function selfTest() {
     assert.match(source, /trustedIntegrationTree\(lane\.sha,plan\.main_sha\)/);
     assert.match(source, /trustedIntegrationTree\(lane\.sha,pinnedMain\)/);
     const prevRepo = process.env.GITHUB_REPOSITORY;
+    const prevObjDir = process.env.GIT_OBJECT_DIRECTORY;
+    const prevAltObjDirs = process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES;
+    const tempObjects = fs.mkdtempSync(path.join(os.tmpdir(), 'nession-merge-tree-objs-'));
     process.env.GITHUB_REPOSITORY = 'BestNathan/nession';
     try {
+      const objectsDir = shell('git', ['rev-parse', '--path-format=absolute', '--git-path', 'objects']);
+      const alternates = [objectsDir];
+      const alternatesFile = path.join(objectsDir, 'info', 'alternates');
+      if (fs.existsSync(alternatesFile)) {
+        for (const rawLine of fs.readFileSync(alternatesFile, 'utf8').split(/\r?\n/)) {
+          const line = rawLine.trim();
+          if (!line || line.startsWith('#')) continue;
+          alternates.push(path.resolve(objectsDir, line));
+        }
+      }
+      if (prevAltObjDirs) alternates.push(...prevAltObjDirs.split(path.delimiter).filter(Boolean));
+      process.env.GIT_OBJECT_DIRECTORY = tempObjects;
+      process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES = [...new Set(alternates)].join(path.delimiter);
       const head = shell('git', ['rev-parse', 'HEAD']);
       const selfMerge = trustedIntegrationTree(head, head);
       assert.equal(selfMerge.conflict, undefined);
       assert.equal(selfMerge.tree, shell('git', ['rev-parse', 'HEAD^{tree}']));
     } finally {
+      if (prevObjDir === undefined) delete process.env.GIT_OBJECT_DIRECTORY;
+      else process.env.GIT_OBJECT_DIRECTORY = prevObjDir;
+      if (prevAltObjDirs === undefined) delete process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES;
+      else process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES = prevAltObjDirs;
       if (prevRepo === undefined) delete process.env.GITHUB_REPOSITORY;
       else process.env.GITHUB_REPOSITORY = prevRepo;
+      fs.rmSync(tempObjects, { recursive: true, force: true });
     }
   }
   // #5029: the cutover switch is absent until the owner-reviewed cutover PR
