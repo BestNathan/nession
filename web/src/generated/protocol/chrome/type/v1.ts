@@ -21,19 +21,211 @@ export const VERSION = 1;
 
 // ── Shapes ──
 
-export type ChromeTypeRequestV1 = { agent_id?: string | null, chrome_id: string, expected_instance_id: string, tab_id: string, expected_document_epoch: number, lease_id: string, lease_generation: number, target?: ChromeActionTarget | null, text: string, submit: boolean, request_id?: string | null, };
-export type ChromeTypeResponseV1 = { outcome: ChromeOutcomeCode, agent_id: string, receipt?: ChromeActionReceipt | null, error?: string | null, };
+export type ChromeTypeRequestV1 = { 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id?: string | null, 
+/**
+ * Persistent Agent-scoped Chrome resource ID (from `nession_chrome_list`).
+ */
+chrome_id: string, 
+/**
+ * Active Chrome process/connection generation ID (from `nession_chrome_status` or `nession_chrome_list`).
+ */
+expected_instance_id: string, 
+/**
+ * Opaque authorized tab identifier within this Chrome generation (from `nession_chrome_tabs`).
+ */
+tab_id: string, 
+/**
+ * Document epoch last observed on the tab (from `nession_chrome_tabs` or `nession_chrome_snapshot`). A stale epoch returns `conflict`.
+ */
+expected_document_epoch: number, 
+/**
+ * Exclusive tab mutation lease ID obtained from `nession_chrome_lease_acquire`.
+ */
+lease_id: string, 
+/**
+ * Monotonic lease generation fence obtained from `nession_chrome_lease_acquire`.
+ */
+lease_generation: number, 
+/**
+ * Optional element ref (`snapshot_id` + `element_ref` from `nession_chrome_snapshot`) or coordinate target; omits to type into the currently focused element.
+ */
+target?: ChromeActionTarget | null, 
+/**
+ * Literal UTF-8 text to type into the target or focused element.
+ */
+text: string, 
+/**
+ * Whether to press Enter after typing (default `false`).
+ */
+submit: boolean, 
+/**
+ * Optional caller-supplied idempotency key used to deduplicate retried mutations.
+ */
+request_id?: string | null, };
+export type ChromeTypeResponseV1 = { 
+/**
+ * Typed operation outcome code.
+ */
+outcome: ChromeOutcomeCode, 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id: string, 
+/**
+ * Action receipt confirming resulting tab handle, document epoch, URL, and deduplication status.
+ */
+receipt?: ChromeActionReceipt | null, 
+/**
+ * Redacted error description when `outcome` is not `ok`.
+ */
+error?: string | null, };
 export type ChromeOutcomeCode = "ok" | "unsupported" | "offline" | "conflict" | "stale" | "unavailable" | "not_found" | "invalid_request" | "quota_exceeded" | "confirmation_required" | "permission_denied";
-export type ChromeActionReceipt = { handle: ChromeTabHandle, document_epoch: number, url: string, origin: string, deduplicated: boolean, };
-export type ChromeTabHandle = { chrome_id: string, instance_id: string, tab_id: string, };
-export type ChromeActionTarget = { snapshot_id?: string | null, element_ref?: string | null, frame_id?: string | null, coordinate?: ChromeCoordinateTarget | null, };
-export type ChromeCoordinateTarget = { x: number, y: number, frame_seq: number, viewport_width: number, viewport_height: number, device_scale_factor: number, };
+export type ChromeActionReceipt = { 
+/**
+ * Handle of the mutated tab.
+ */
+handle: ChromeTabHandle, 
+/**
+ * Resulting document epoch after the action.
+ */
+document_epoch: number, 
+/**
+ * Resulting tab URL.
+ */
+url: string, 
+/**
+ * Resulting document origin.
+ */
+origin: string, 
+/**
+ * True when the action was deduplicated by `request_id`.
+ */
+deduplicated: boolean, };
+export type ChromeTabHandle = { 
+/**
+ * Persistent Agent-scoped Chrome instance ID.
+ */
+chrome_id: string, 
+/**
+ * Active Chrome process/connection generation ID.
+ */
+instance_id: string, 
+/**
+ * Opaque authorized tab identifier within this Chrome generation.
+ */
+tab_id: string, };
+export type ChromeActionTarget = { 
+/**
+ * Snapshot ID from `nession_chrome_snapshot` (required with `element_ref`).
+ */
+snapshot_id?: string | null, 
+/**
+ * Element ref ID returned inside `nession_chrome_snapshot.elements[].ref_id`.
+ */
+element_ref?: string | null, 
+/**
+ * Optional frame ID owning the targeted element.
+ */
+frame_id?: string | null, 
+/**
+ * Frame-bound CSS coordinate target (alternative to `snapshot_id` + `element_ref`).
+ */
+coordinate?: ChromeCoordinateTarget | null, };
+export type ChromeCoordinateTarget = { 
+/**
+ * Horizontal CSS pixel coordinate within the viewport.
+ */
+x: number, 
+/**
+ * Vertical CSS pixel coordinate within the viewport.
+ */
+y: number, 
+/**
+ * Monotonic frame sequence number the coordinate was measured against.
+ */
+frame_seq: number, 
+/**
+ * Observed viewport width in CSS pixels.
+ */
+viewport_width: number, 
+/**
+ * Observed viewport height in CSS pixels.
+ */
+viewport_height: number, 
+/**
+ * Observed device pixel ratio.
+ */
+device_scale_factor: number, };
 
 // ── Operations ──
 
 /** The payload a caller sends. */
-export type ChromeRequest = { agent_id?: string | null, chrome_id: string, expected_instance_id: string, tab_id: string, expected_document_epoch: number, lease_id: string, lease_generation: number, target?: ChromeActionTarget | null, text: string, submit: boolean, request_id?: string | null, };
+export type ChromeRequest = { 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id?: string | null, 
+/**
+ * Persistent Agent-scoped Chrome resource ID (from `nession_chrome_list`).
+ */
+chrome_id: string, 
+/**
+ * Active Chrome process/connection generation ID (from `nession_chrome_status` or `nession_chrome_list`).
+ */
+expected_instance_id: string, 
+/**
+ * Opaque authorized tab identifier within this Chrome generation (from `nession_chrome_tabs`).
+ */
+tab_id: string, 
+/**
+ * Document epoch last observed on the tab (from `nession_chrome_tabs` or `nession_chrome_snapshot`). A stale epoch returns `conflict`.
+ */
+expected_document_epoch: number, 
+/**
+ * Exclusive tab mutation lease ID obtained from `nession_chrome_lease_acquire`.
+ */
+lease_id: string, 
+/**
+ * Monotonic lease generation fence obtained from `nession_chrome_lease_acquire`.
+ */
+lease_generation: number, 
+/**
+ * Optional element ref (`snapshot_id` + `element_ref` from `nession_chrome_snapshot`) or coordinate target; omits to type into the currently focused element.
+ */
+target?: ChromeActionTarget | null, 
+/**
+ * Literal UTF-8 text to type into the target or focused element.
+ */
+text: string, 
+/**
+ * Whether to press Enter after typing (default `false`).
+ */
+submit: boolean, 
+/**
+ * Optional caller-supplied idempotency key used to deduplicate retried mutations.
+ */
+request_id?: string | null, };
 
 /** The payload the provider answers with. */
-export type ChromeResponse = { outcome: ChromeOutcomeCode, agent_id: string, receipt?: ChromeActionReceipt | null, error?: string | null, };
+export type ChromeResponse = { 
+/**
+ * Typed operation outcome code.
+ */
+outcome: ChromeOutcomeCode, 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id: string, 
+/**
+ * Action receipt confirming resulting tab handle, document epoch, URL, and deduplication status.
+ */
+receipt?: ChromeActionReceipt | null, 
+/**
+ * Redacted error description when `outcome` is not `ok`.
+ */
+error?: string | null, };
 

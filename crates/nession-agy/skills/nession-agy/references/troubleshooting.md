@@ -21,11 +21,11 @@ For general MCP connection, auth, and error-kind diagnostics, see the core
 ## Binding: `unbound`, `stale`, or `ambiguous`
 
 - **`unbound`**: no authoritative Hook evidence has been observed for this
-  Session incarnation. Authorized history reads (`nession_agy_list_conversations`,
-  `nession_agy_get_conversation`) may still work, while live controls stay
+  Session incarnation. Authorized history reads (`nession_coding_agent_list_conversations`,
+  `nession_coding_agent_get_conversation` with `provider_id = "agy"`) may still work, while live controls stay
   disabled.
 - **`stale`**: Hook evidence belongs to a prior Session incarnation, an exited
-  process, or a reused PID. Re-read `nession_agy_status` before acting.
+  process, or a reused PID. Re-read `nession_coding_agent_status` before acting.
 - **`ambiguous`**: multiple live `agy` processes or conversations exist in one
   Session without unique PID correlation. Fails closed rather than guessing.
 
@@ -39,10 +39,10 @@ For general MCP connection, auth, and error-kind diagnostics, see the core
   explicit operator authorization for core Capture → Input → Capture manual
   interaction. Legacy `NESSION_AGY_CONTROL_MODE` is deprecated and ignored.
 - Genuine `busy`, `waiting`, stale, ambiguous, or mismatched-ID target: returns
-  `conflict`; re-read `nession_agy_status` before acting.
+  `conflict`; re-read `nession_coding_agent_status` before acting.
 - Single-writer conflict between TUI and ACP: another live `agy` candidate
   already owns the conversation or storage scope. Observe via
-  `nession_agy_status` and stop rather than forcing takeover.
+  `nession_coding_agent_status` and stop rather than forcing takeover.
 
 ## `state: stale_cursor` (`reload_required: true`)
 

@@ -76,7 +76,15 @@ error?: string | null,
  * The stable machine-readable classification of `error`.
  */
 error_kind?: string | null, };
-export type SessionInputAction = { "type": "text", text: string, } | { "type": "key", key: SessionInputKey, };
+export type SessionInputAction = { "type": "text", 
+/**
+ * Literal UTF-8 text without embedded CR, LF, ESC, or other control bytes.
+ */
+text: string, } | { "type": "key", 
+/**
+ * Key name from the closed v1 allowlist (`enter`, `escape`, `tab`, ...).
+ */
+key: SessionInputKey, };
 export type SessionInputKey = "enter" | "escape" | "tab" | "backspace" | "delete" | "arrow_up" | "arrow_down" | "arrow_left" | "arrow_right" | "home" | "end" | "page_up" | "page_down" | "ctrl_c" | "ctrl_l" | "ctrl_d";
 export type SessionInputDelivery = "applied" | "partial" | "refused" | "unknown";
 

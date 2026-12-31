@@ -2177,3 +2177,73 @@ async fn chrome_remote_access_toggle_and_domain_allowlist_5767() {
             || n.contains("revoke")
     }));
 }
+
+#[tokio::test]
+async fn chrome_mcp_tools_reject_unknown_fields_and_emit_bounded_reason_codes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::set_permissions(&root, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let manager = Arc::new(
+        ChromeManager::open(
+            "agent-5819".into(),
+            ExtensionContext::new("chrome", root),
+            None,
+        )
+        .await
+        .unwrap(),
+    );
+    let provider = ChromeTools(Arc::clone(&manager));
+    let status_tool = provider
+        .tools()
+        .unwrap()
+        .into_iter()
+        .find(|t| t.name() == "nession_chrome_status")
+        .expect("nession_chrome_status tool");
+    let ctx = ToolContext::new(
+        Arc::new(UnavailableClusterBackend::new("test")),
+        Arc::new(UnavailableNodeBackend::new("test")),
+    );
+
+    // 1. Unknown fields are rejected (matching `additionalProperties: false`).
+    let mut extra = serde_json::Map::new();
+    extra.insert("agent_id".into(), json!("agent-5819"));
+    extra.insert("chrome_id".into(), json!("chrome-missing"));
+    extra.insert("unexpected_extra_field".into(), json!(true));
+    let err = status_tool.call_reply(&ctx, extra).await.unwrap_err();
+    assert_eq!(err.kind, nession_mcp::ToolErrorKind::InvalidArgument);
+    assert!(err.message.contains("unknown field"));
+
+    // 2. `chrome_tool!` returns `is_error: true` with bounded snake_case outcome/error.
+    let mut missing = serde_json::Map::new();
+    missing.insert("agent_id".into(), json!("agent-5819"));
+    missing.insert("chrome_id".into(), json!("chrome-missing"));
+    let reply = status_tool.call_reply(&ctx, missing).await.unwrap();
+    assert!(reply.is_error);
+    assert_eq!(reply.structured["outcome"], "invalid_request");
+    let code = reply.structured["error"].as_str().expect("error code");
+    assert_eq!(code, "invalid_chrome_id");
+    assert!(code
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'));
+
+    // 3. `map_fault` paths (e.g. `nession_chrome_screenshot`) emit bounded snake_case `reason` codes.
+    let shot_tool = provider
+        .tools()
+        .unwrap()
+        .into_iter()
+        .find(|t| t.name() == "nession_chrome_screenshot")
+        .expect("nession_chrome_screenshot tool");
+    let mut shot_missing = serde_json::Map::new();
+    shot_missing.insert("agent_id".into(), json!("agent-5819"));
+    shot_missing.insert("chrome_id".into(), json!(Uuid::new_v4().to_string()));
+    shot_missing.insert("expected_instance_id".into(), json!("inst-missing"));
+    shot_missing.insert("tab_id".into(), json!("tab-missing"));
+    shot_missing.insert("full_page".into(), json!(false));
+    let err = shot_tool.call_reply(&ctx, shot_missing).await.unwrap_err();
+    assert_eq!(err.kind, nession_mcp::ToolErrorKind::NotFound);
+    let reason = err.effective_reason();
+    assert_eq!(reason, "chrome_not_found");
+    assert!(reason
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'));
+}

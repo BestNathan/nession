@@ -21,14 +21,30 @@ export const VERSION = 2;
 
 // ── Shapes ──
 
-export type ProviderDescriptor = { provider_id: string, display_name: string, };
-export type ProvidersRequestV2 = { contract_version: number, agent_id: string, };
+export type ProviderDescriptor = { 
+/**
+ * Stable provider identifier passed as `provider_id`.
+ */
+provider_id: string, 
+/**
+ * Human-readable display name for this provider.
+ */
+display_name: string, };
+export type ProvidersRequestV2 = { contract_version: number, 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id: string, };
 export type ProvidersResponseV2 = { contract_version: number, result: Array<ProviderDescriptor>, };
 
 // ── Operations ──
 
 /** The payload a caller sends. */
-export type ProvidersRequest = { contract_version: number, agent_id: string, };
+export type ProvidersRequest = { contract_version: number, 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id: string, };
 
 /** The payload the provider answers with. */
 export type ProvidersResponse = { contract_version: number, result: Array<ProviderDescriptor>, };

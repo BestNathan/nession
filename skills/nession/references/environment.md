@@ -62,9 +62,16 @@ Workflow:
    before retrying.
 4. Distinguish desired revision (Server) from applied revision (Agent) when
    reporting status.
+5. After `set` or `reapply`, expect `status: "pending_shell"` while
+   `shell_revision` trails `desired_revision` until the interactive shell
+   executes its next prompt hook (so the first command immediately after bind
+   or reapply may still see the previous value; subsequent commands converge to
+   `in_sync` with `shell_revision == desired_revision`).
 
 ## EROFS images
 
+- Use `nession_server_image_pull_policy_get` (`{}`) to inspect the Server's
+  non-secret OCI pull allowlist, redirect hosts, and proxy configuration status.
 - Use `nession_server_image_list` and `nession_server_image_pull` (per their
   advertised schemas) to inspect and pull authorized immutable images.
 - Images are global, digest-addressed, and **read-only**. Updating an

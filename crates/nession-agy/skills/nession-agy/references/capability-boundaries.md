@@ -7,16 +7,20 @@ description: Product capability boundaries for Nession's AGY integration — sup
 
 ## Supported MCP Tools
 
-1. `nession_agy_status` — Session-scoped runtime availability, probed CLI
-   capabilities, process liveness, activity, and fail-closed Hook binding.
-2. `nession_agy_accounts` — Agent-local bounded non-secret account listing,
-   explicit enrollment, reconciliation, and removal (`in_use` removal refused;
-   never exposes tokens or raw filesystem paths).
-3. `nession_agy_list_conversations` — Native conversation index with explicit
-   `complete | partial | unsupported | unknown` completeness.
-4. `nession_agy_get_conversation` — Paginated semantic messages for one
-   explicitly addressed full `conversation_id`, with source transcript
-   provenance and stale-cursor detection.
+AGY capabilities are served through the unified `nession_coding_agent_*` Tools with `provider_id = "agy"`:
+
+1. `nession_coding_agent_status` — Session-scoped runtime availability, process
+   liveness, activity, and fail-closed Hook binding.
+2. `nession_coding_agent_enter` / `nession_coding_agent_submit` /
+   `nession_coding_agent_cancel` / `nession_coding_agent_exit` — managed runtime
+   lifecycle (`managed_pty` default, or explicit `native_acp`).
+3. `nession_coding_agent_list_conversations` — Native conversation index with
+   explicit `complete | partial | unknown | pending` completeness.
+4. `nession_coding_agent_get_conversation` — Paginated semantic messages for one
+   explicitly addressed `conversation_ref`, with source provenance and
+   stale-cursor detection.
+5. `nession_coding_agent_permissions` / `nession_coding_agent_permission_respond`
+   — Canonical pending tool permission query and explicit operator response.
 
 ## Explicitly excluded / out of scope
 

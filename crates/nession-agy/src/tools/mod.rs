@@ -165,30 +165,30 @@ mod tests {
 
     #[test]
     fn shipped_skill_mentions_only_advertised_agy_tools() {
-        let advertised: BTreeSet<&str> = BTreeSet::from([
-            nession_agy_status::NAME,
-            nession_agy_accounts::NAME,
-            nession_agy_list_conversations::NAME,
-            nession_agy_get_conversation::NAME,
-        ]);
-
-        let mut mentioned = BTreeSet::new();
+        let mut mentioned_coding_agent = BTreeSet::new();
         for (path, bytes) in crate::skill_assets::AGY_SKILL_FILES {
             let text = std::str::from_utf8(bytes).expect("utf-8 skill file");
             for token in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
-                if token.starts_with("nession_agy_") && token.len() > "nession_agy_".len() {
-                    assert!(
-                        advertised.contains(token),
-                        "skill file {path} mentions unadvertised tool `{token}`"
-                    );
-                    mentioned.insert(token.to_string());
+                assert!(
+                    !(token.starts_with("nession_agy_") && token.len() > "nession_agy_".len()),
+                    "skill file {path} mentions unadvertised tool `{token}`; use nession_coding_agent_* with provider_id=\"agy\""
+                );
+                if token.starts_with("nession_coding_agent_")
+                    && token.len() > "nession_coding_agent_".len()
+                {
+                    mentioned_coding_agent.insert(token.to_string());
                 }
             }
         }
-        for tool in &advertised {
+        for required in [
+            "nession_coding_agent_status",
+            "nession_coding_agent_enter",
+            "nession_coding_agent_list_conversations",
+            "nession_coding_agent_get_conversation",
+        ] {
             assert!(
-                mentioned.contains(*tool),
-                "advertised tool `{tool}` is missing from nession-agy skill"
+                mentioned_coding_agent.contains(required),
+                "required unified tool `{required}` is missing from nession-agy skill"
             );
         }
     }

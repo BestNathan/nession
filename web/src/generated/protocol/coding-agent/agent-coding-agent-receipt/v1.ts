@@ -21,12 +21,52 @@ export const VERSION = 1;
 
 // ── Shapes ──
 
-export type CodingAgentSessionRef = { agent_id: string, session: string, session_instance_id?: string | null, };
-export type CodingAgentHistoryScope = { agent_id: string, provider_id: string, storage_scope_id: string, };
-export type CodingAgentConversationRef = { scope: CodingAgentHistoryScope, provider_conversation_id: string, };
+export type CodingAgentSessionRef = { 
+/**
+ * Owning Agent identifier from `nession_server_list_agents`.
+ */
+agent_id: string, 
+/**
+ * Bare tmux Session name on that Agent.
+ */
+session: string, 
+/**
+ * Optional durable tmux Session incarnation ID (`instance_id`).
+ */
+session_instance_id?: string | null, };
+export type CodingAgentHistoryScope = { 
+/**
+ * Owning Agent identifier from `nession_server_list_agents`.
+ */
+agent_id: string, 
+/**
+ * Coding Agent provider ID from `nession_coding_agent_list_providers`.
+ */
+provider_id: string, 
+/**
+ * Authorized opaque storage scope ID returned by list/status.
+ */
+storage_scope_id: string, };
+export type CodingAgentConversationRef = { 
+/**
+ * Authorized provider history storage scope owning the conversation.
+ */
+scope: CodingAgentHistoryScope, 
+/**
+ * Native provider-issued conversation identifier.
+ */
+provider_conversation_id: string, };
 export type CodingAgentRuntimeRef = { session_ref: CodingAgentSessionRef, session_instance_id: string, runtime_instance_id: string, runtime_generation: number, provider_id: string, };
 export type TurnRefProvenance = "native" | "derived";
-export type CodingAgentTurnRef = { turn_id: string, provenance: TurnRefProvenance, };
+export type CodingAgentTurnRef = { 
+/**
+ * Provider-issued or derived turn identifier.
+ */
+turn_id: string, 
+/**
+ * Whether `turn_id` came directly from the native provider or was derived.
+ */
+provenance: TurnRefProvenance, };
 export type RuntimeLifecycleState = "idle" | "working" | "waiting_input" | "unknown" | "offline";
 export type BindingConfidence = "authoritative" | "corroborated" | "heuristic_unverified";
 export type BindingSource = "managed_handshake" | "provider_hook" | "provider_native_api" | "native_record_correlated" | "process_probe" | "unknown";
@@ -36,9 +76,53 @@ export type ControlMode = "native_managed" | "manual_observe_only" | "detached" 
 export type ControlTransport = "native_acp" | "native_app_server" | "native_stream_json" | "managed_pty" | "observed_pty" | "observation_only";
 export type WaitingReason = "permission" | "user_input" | "auth" | "startup_prompt" | "other";
 export type CodingAgentErrorCode = "unsupported" | "unavailable" | "forbidden" | "conflict" | "stale_binding" | "invalid_input" | "indeterminate" | "not_found" | "stale_cursor" | "expired";
-export type CodingAgentError = { code: CodingAgentErrorCode, message: string, retryable: boolean, expected_revision?: number | null, actual_revision?: number | null, receipt_id?: string | null, };
+export type CodingAgentError = { 
+/**
+ * Canonical coding-agent error classification.
+ */
+code: CodingAgentErrorCode, 
+/**
+ * Human-readable, credential-free refusal or failure message.
+ */
+message: string, 
+/**
+ * Whether retrying the operation may succeed once preconditions settle.
+ */
+retryable: boolean, 
+/**
+ * Caller-supplied expected revision when a revision conflict occurred.
+ */
+expected_revision?: number | null, 
+/**
+ * Observed authoritative revision when a revision conflict occurred.
+ */
+actual_revision?: number | null, 
+/**
+ * Durable command receipt identifier correlated with this failure.
+ */
+receipt_id?: string | null, };
 export type SafeValueKind = "string" | "number" | "boolean" | "path" | "command" | "list" | "object_summary" | "redacted";
-export type SafeParameterEntry = { key: string, value_preview: string, value_kind: SafeValueKind, truncated: boolean, redacted: boolean, };
+export type SafeParameterEntry = { 
+/**
+ * Parameter key name.
+ */
+key: string, 
+/**
+ * Bounded, redacted preview of the parameter value.
+ */
+value_preview: string, 
+/**
+ * Structural kind of the previewed value.
+ */
+value_kind: SafeValueKind, 
+/**
+ * Whether `value_preview` was truncated to fit bounds.
+ */
+truncated: boolean, 
+/**
+ * Whether sensitive content was redacted from `value_preview`.
+ */
+redacted: boolean, };
 export type CodingAgentOperation = "providers" | "status" | "conversations" | "messages" | "changes" | "permissions" | "enter_new" | "enter_resume" | "submit_text" | "submit_image" | "submit_file" | "cancel" | "exit" | "permission_respond" | "receipt_lookup" | "events_subscribe";
 export type CapabilityAvailability = "available" | "blocked" | "unknown";
 export type RuntimeReadiness = "ready" | "not_running" | "busy" | "waiting_input" | "observe_only" | "disconnected" | "unknown";
@@ -66,8 +150,100 @@ export type ResetReason = "source_replaced" | "compacted_or_rewritten" | "cursor
 export type ConversationSnapshotV3 = { conversation: ConversationSummaryV3, epoch: string, source_generation: string, watermark_seq: number, revision: number, coverage: ConversationCoverage, records: Array<MessageRecordV3>, older_cursor?: string | null, newer_cursor?: string | null, retained_boundary: RetainedBoundary, reset_reason?: ResetReason | null, };
 export type PermissionOutcome = "pending" | "resolved" | "expired" | "unknown";
 export type PermissionDecisionKind = "allow_once" | "allow_session" | "allow_always" | "deny" | "abort" | "other";
-export type PermissionChoice = { choice_id: string, label: string, decision_kind: PermissionDecisionKind, is_destructive: boolean, };
-export type PermissionRequest = { permission_ref: string, session_ref: CodingAgentSessionRef, session_instance_id: string, runtime_generation: number, conversation_ref?: CodingAgentConversationRef | null, turn_ref?: CodingAgentTurnRef | null, provider_id: string, action_kind: string, action_description: string, parameters: Array<SafeParameterEntry>, choices: Array<PermissionChoice>, revision: number, created_at_ms: number, expires_at_ms?: number | null, outcome: PermissionOutcome, resolved_choice_id?: string | null, winner_request_id?: string | null, read_only_fallback: boolean, native_detail_summary?: string | null, };
+export type PermissionChoice = { 
+/**
+ * Stable provider-issued choice identifier passed to `permission_respond`.
+ */
+choice_id: string, 
+/**
+ * Human-readable label describing the choice.
+ */
+label: string, 
+/**
+ * Canonical classification of the choice action.
+ */
+decision_kind: PermissionDecisionKind, 
+/**
+ * Whether selecting this choice may perform a destructive action.
+ */
+is_destructive: boolean, };
+export type PermissionRequest = { 
+/**
+ * Stable identifier for this pending permission request.
+ */
+permission_ref: string, 
+/**
+ * Target Agent and Session reference owning the request.
+ */
+session_ref: CodingAgentSessionRef, 
+/**
+ * Durable tmux Session incarnation ID (`instance_id`).
+ */
+session_instance_id: string, 
+/**
+ * Live Coding Agent runtime generation that issued the request.
+ */
+runtime_generation: number, 
+/**
+ * Associated conversation reference when known.
+ */
+conversation_ref?: CodingAgentConversationRef | null, 
+/**
+ * Associated turn reference when known.
+ */
+turn_ref?: CodingAgentTurnRef | null, 
+/**
+ * Coding Agent provider identifier.
+ */
+provider_id: string, 
+/**
+ * Provider-reported category of the gated action.
+ */
+action_kind: string, 
+/**
+ * Human-readable summary of the gated action.
+ */
+action_description: string, 
+/**
+ * Bounded, redacted preview of the action parameters.
+ */
+parameters: Array<SafeParameterEntry>, 
+/**
+ * Exact provider-supported choices that may be submitted.
+ */
+choices: Array<PermissionChoice>, 
+/**
+ * Monotonic revision used as `expected_revision` on respond.
+ */
+revision: number, 
+/**
+ * Unix epoch timestamp in milliseconds when the request was created.
+ */
+created_at_ms: number, 
+/**
+ * Optional Unix epoch expiration timestamp in milliseconds.
+ */
+expires_at_ms?: number | null, 
+/**
+ * Current lifecycle outcome of the permission request.
+ */
+outcome: PermissionOutcome, 
+/**
+ * Choice identifier that resolved this request, when resolved.
+ */
+resolved_choice_id?: string | null, 
+/**
+ * Winning `operation_request_id` when resolved by a responder.
+ */
+winner_request_id?: string | null, 
+/**
+ * True when the prompt cannot be safely represented as actionable choices.
+ */
+read_only_fallback: boolean, 
+/**
+ * Optional read-only detail summary when `read_only_fallback` is true.
+ */
+native_detail_summary?: string | null, };
 export type CodingAgentEventPayload = { "event_kind": "record_upsert", record: MessageRecordV3, } | { "event_kind": "record_retract", message_id: string, revision: number, reason?: string | null, } | { "event_kind": "content_delta", message_id: string, block_id: string, base_revision: number, new_revision: number, byte_offset: number, text_delta: string, } | { "event_kind": "turn_activity", state: RuntimeLifecycleState, turn_ref?: CodingAgentTurnRef | null, waiting_reason?: WaitingReason | null, session_event_id?: string | null, } | { "event_kind": "capability_changed", capabilities: Array<OperationCapability>, generation: number, } | { "event_kind": "permission_requested", permission: PermissionRequest, } | { "event_kind": "permission_resolved", permission_ref: string, revision: number, outcome: PermissionOutcome, resolved_choice_id?: string | null, winner_request_id?: string | null, } | { "event_kind": "binding_changed", binding: BindingState, runtime_generation: number, session_event_id?: string | null, } | { "event_kind": "stream_reset", new_epoch: string, new_watermark_seq: number, reason: ResetReason, requires_fresh_snapshot: boolean, };
 export type CodingAgentEvent = { epoch: string, seq: number, occurred_at_ms: number, correlation_session_event_id?: string | null, payload: CodingAgentEventPayload, };
 export type EventSubscriptionScope = { "scope_kind": "session", session_ref: CodingAgentSessionRef, provider_id?: string | null, } | { "scope_kind": "conversation", conversation_ref: CodingAgentConversationRef, };
@@ -76,7 +252,67 @@ export type CommandEnvelope = { request_id: string, operation: CodingAgentOperat
 export type TransportAckStatus = "admitted" | "rejected";
 export type NativeSubmitStatus = "not_applicable" | "not_sent" | "accepted" | "rejected" | "unknown";
 export type ExecutionOutcome = "pending" | "succeeded" | "failed" | "cancelled" | "unknown";
-export type CommandReceipt = { request_id: string, idempotency_key: string, payload_fingerprint: string, operation: CodingAgentOperation, session_ref: CodingAgentSessionRef, session_instance_id: string, runtime_generation?: number | null, conversation_ref?: CodingAgentConversationRef | null, transport_ack: TransportAckStatus, native_submit: NativeSubmitStatus, execution_outcome: ExecutionOutcome, replayed: boolean, reconciled: boolean, recorded_at_ms: number, error?: CodingAgentError | null, };
+export type CommandReceipt = { 
+/**
+ * Caller-supplied operation request identifier.
+ */
+request_id: string, 
+/**
+ * Derived idempotency key binding caller, target, and operation.
+ */
+idempotency_key: string, 
+/**
+ * Content hash of the normalized command payload.
+ */
+payload_fingerprint: string, 
+/**
+ * Operation recorded by this receipt.
+ */
+operation: CodingAgentOperation, 
+/**
+ * Target Agent and Session reference.
+ */
+session_ref: CodingAgentSessionRef, 
+/**
+ * Durable tmux Session incarnation ID observed for this command.
+ */
+session_instance_id: string, 
+/**
+ * Observed Coding Agent runtime generation when known.
+ */
+runtime_generation?: number | null, 
+/**
+ * Target conversation reference when applicable.
+ */
+conversation_ref?: CodingAgentConversationRef | null, 
+/**
+ * Stage 1 transport admission outcome.
+ */
+transport_ack: TransportAckStatus, 
+/**
+ * Stage 2 native provider submission outcome.
+ */
+native_submit: NativeSubmitStatus, 
+/**
+ * Stage 3 observed execution outcome.
+ */
+execution_outcome: ExecutionOutcome, 
+/**
+ * Whether this receipt was replayed from an earlier matching request.
+ */
+replayed: boolean, 
+/**
+ * Whether an indeterminate receipt was subsequently reconciled.
+ */
+reconciled: boolean, 
+/**
+ * Unix epoch timestamp in milliseconds when the receipt was recorded.
+ */
+recorded_at_ms: number, 
+/**
+ * Structured error payload when the command failed or was refused.
+ */
+error?: CodingAgentError | null, };
 export type ReceiptLookupRequestV1 = { contract_version: number, agent_id: string, session_ref: CodingAgentSessionRef, 
 /**
  * Caller-supplied idempotency ID (distinct from the Server relay's

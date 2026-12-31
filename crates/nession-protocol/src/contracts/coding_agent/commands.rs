@@ -83,22 +83,37 @@ pub enum ExecutionOutcome {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CommandReceipt {
+    /// Caller-supplied operation request identifier.
     pub request_id: String,
+    /// Derived idempotency key binding caller, target, and operation.
     pub idempotency_key: String,
+    /// Content hash of the normalized command payload.
     pub payload_fingerprint: String,
+    /// Operation recorded by this receipt.
     pub operation: CodingAgentOperation,
+    /// Target Agent and Session reference.
     pub session_ref: CodingAgentSessionRef,
+    /// Durable tmux Session incarnation ID observed for this command.
     pub session_instance_id: String,
+    /// Observed Coding Agent runtime generation when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_generation: Option<u64>,
+    /// Target conversation reference when applicable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation_ref: Option<CodingAgentConversationRef>,
+    /// Stage 1 transport admission outcome.
     pub transport_ack: TransportAckStatus,
+    /// Stage 2 native provider submission outcome.
     pub native_submit: NativeSubmitStatus,
+    /// Stage 3 observed execution outcome.
     pub execution_outcome: ExecutionOutcome,
+    /// Whether this receipt was replayed from an earlier matching request.
     pub replayed: bool,
+    /// Whether an indeterminate receipt was subsequently reconciled.
     pub reconciled: bool,
+    /// Unix epoch timestamp in milliseconds when the receipt was recorded.
     pub recorded_at_ms: i64,
+    /// Structured error payload when the command failed or was refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<CodingAgentError>,
 }
@@ -288,11 +303,16 @@ pub struct PermissionRespondRequestV1 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PermissionRespondResponseV1 {
+    /// Protocol contract version (`1`).
     pub contract_version: u32,
+    /// Durable idempotency receipt for this response decision.
     pub receipt: CommandReceipt,
+    /// Updated permission request state, when observable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission: Option<PermissionRequest>,
+    /// True when the permission request was already resolved before this call.
     pub already_resolved: bool,
+    /// Structured error detail when the decision could not be applied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<CodingAgentError>,
 }

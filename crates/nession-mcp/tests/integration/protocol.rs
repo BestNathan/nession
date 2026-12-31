@@ -2461,7 +2461,7 @@ async fn compatibility_alias_deprecation_metadata_and_retirement_tombstones_dual
         .as_str()
         .expect("description")
         .starts_with(
-            "[DEPRECATED since 1.6.0; use `nession_session_create`; scheduled removal in 1.8.0]"
+            "[DEPRECATED since 1.6.0; use `nession_session_create`; scheduled removal in 1.11.0]"
         ));
     assert_eq!(
         deprecated_tool["_meta"]["nession/deprecation"]["deprecated"],
@@ -2477,7 +2477,7 @@ async fn compatibility_alias_deprecation_metadata_and_retirement_tombstones_dual
     );
     assert_eq!(
         deprecated_tool["_meta"]["nession/deprecation"]["removal_version"],
-        json!("1.8.0")
+        json!("1.11.0")
     );
     assert!(deprecated_tool["outputSchema"]["properties"]
         .get("hints")
@@ -2521,7 +2521,7 @@ async fn compatibility_alias_deprecation_metadata_and_retirement_tombstones_dual
     assert_eq!(ok_hints[0]["code"], json!("tool_deprecated"));
     assert_eq!(ok_hints[0]["replacement"], json!("nession_session_create"));
     assert_eq!(ok_hints[0]["since"], json!("1.6.0"));
-    assert_eq!(ok_hints[0]["removal_version"], json!("1.8.0"));
+    assert_eq!(ok_hints[0]["removal_version"], json!("1.11.0"));
     let content_blocks = alias_ok_json["result"]["content"]
         .as_array()
         .expect("content blocks");
@@ -2782,6 +2782,198 @@ async fn legacy_session_receives_list_changed_immediately_after_initialize() {
             .and_then(Value::as_str),
         Some(snapshot.fingerprint())
     );
+
+    client.cancel().await.expect("cancel");
+    server_task.abort();
+}
+
+/// `#5819` SC-01/02/05/07: full 64-tool vs 59-tool (without `claude-code`) live
+/// `McpService` composition parity, connector validation, deterministic
+/// `catalogRevision` / distinct `catalogFingerprint`, `notifications/tools/list_changed`
+/// on reconfigure, and standardized `{ "error": { "kind", "reason", "message" } }`
+/// error envelope with hints strictly in `_meta["nession/hints"]`.
+#[tokio::test]
+async fn live_64_vs_59_composition_reconfigure_and_error_envelope_parity() {
+    let owner_catalog =
+        nession_mcp::canonical::CanonicalOwnerCatalog::builtin().expect("canonical owner catalog");
+    let all_ext: Vec<_> = owner_catalog
+        .tools()
+        .map(|entry| entry.descriptor.clone())
+        .collect();
+    assert_eq!(all_ext.len(), 39);
+    let without_claude: Vec<_> = all_ext
+        .iter()
+        .filter(|d| d.provider != "claude-code")
+        .cloned()
+        .collect();
+    assert_eq!(without_claude.len(), 34);
+
+    let full_manifest = nession_protocol::contracts::mcp::v1::McpToolManifest::new(all_ext);
+    let partial_manifest =
+        nession_protocol::contracts::mcp::v1::McpToolManifest::new(without_claude);
+
+    let catalog = Arc::new(nession_mcp::McpCatalog::baseline().expect("baseline catalog"));
+    let initial_snap = catalog
+        .reconfigure_from_manifest(&full_manifest, &[])
+        .expect("configure 64 tools");
+    assert_eq!(initial_snap.tools().len(), 64);
+    let full_rev = initial_snap.revision();
+    let full_fp = initial_snap.fingerprint().to_string();
+
+    let service = Arc::new(
+        McpService::with_catalog(
+            ServiceConfig::new(TOKEN),
+            Arc::new(nession_mcp::UnavailableClusterBackend::new("no server")),
+            Arc::new(nession_mcp::UnavailableNodeBackend::new("no agent")),
+            Arc::clone(&catalog),
+        )
+        .expect("service"),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let serve_service = Arc::clone(&service);
+    let server_task = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let service = Arc::clone(&serve_service);
+            tokio::spawn(async move {
+                if let Ok(Sniffed::Http { stream, .. }) =
+                    http::sniff(stream, http::DEFAULT_IO_TIMEOUT).await
+                {
+                    let _ = service.serve(stream).await;
+                }
+            });
+        }
+    });
+
+    #[derive(Clone)]
+    struct Watcher(tokio::sync::mpsc::UnboundedSender<()>);
+    impl rmcp::ClientHandler for Watcher {
+        async fn on_tool_list_changed(
+            &self,
+            _context: rmcp::service::NotificationContext<rmcp::RoleClient>,
+        ) {
+            let _ = self.0.send(());
+        }
+    }
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let client = Watcher(tx)
+        .serve_with_lifecycle(
+            StreamableHttpClientTransport::from_config(client_config(addr)),
+            ClientLifecycleMode::Initialize,
+        )
+        .await
+        .expect("legacy client");
+
+    // 1. Live 64-tool `tools/list` passes strict connector validation with deterministic metadata.
+    let canonical_doc: Value =
+        serde_json::from_str(include_str!("../../catalog/mcp-canonical-catalog.v1.json"))
+            .expect("canonical catalog json");
+    let listed_64 = client.list_tools(None).await.expect("tools/list 64");
+    assert_eq!(listed_64.tools.len(), 64);
+    let meta_64 = listed_64.meta.as_ref().expect("meta on 64 tools/list");
+    assert_eq!(
+        meta_64
+            .0
+            .get("nession/catalogRevision")
+            .and_then(Value::as_u64),
+        Some(full_rev)
+    );
+    assert_eq!(
+        meta_64
+            .0
+            .get("nession/catalogFingerprint")
+            .and_then(Value::as_str),
+        Some(full_fp.as_str())
+    );
+    let canonical_by_name: std::collections::BTreeMap<&str, &Value> = canonical_doc["tools"]
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .map(|entry| (entry["name"].as_str().expect("name"), entry))
+        .collect();
+    for tool in &listed_64.tools {
+        let name = tool.name.as_ref();
+        let input_schema = Value::Object((*tool.input_schema).clone());
+        let issues =
+            nession_mcp::schema_normalize::validate_connector_input_schema(name, &input_schema);
+        assert!(
+            issues.is_empty(),
+            "live tool `{name}` failed connector validation: {issues:?}"
+        );
+        let canonical = canonical_by_name
+            .get(name)
+            .unwrap_or_else(|| panic!("live tool `{name}` missing from canonical catalog"));
+        assert_eq!(
+            input_schema, canonical["inputSchema"],
+            "live `inputSchema` drifted for `{name}`"
+        );
+    }
+
+    // 2. Reconfigure 64 -> 59 advances revision, produces a distinct fingerprint,
+    //    and pushes `notifications/tools/list_changed`.
+    let snap_59 = catalog
+        .reconfigure_from_manifest(&partial_manifest, &[])
+        .expect("configure 59 tools");
+    assert_eq!(snap_59.tools().len(), 59);
+    assert!(snap_59.revision() > full_rev);
+    assert_ne!(snap_59.fingerprint(), full_fp);
+    service.notify_catalog_changed();
+
+    tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .expect("expected notifications/tools/list_changed on 64 -> 59 reconfigure")
+        .expect("channel open");
+
+    let listed_59 = client.list_tools(None).await.expect("tools/list 59");
+    assert_eq!(listed_59.tools.len(), 59);
+    let meta_59 = listed_59.meta.as_ref().expect("meta on 59 tools/list");
+    assert_eq!(
+        meta_59
+            .0
+            .get("nession/catalogRevision")
+            .and_then(Value::as_u64),
+        Some(snap_59.revision())
+    );
+    assert_eq!(
+        meta_59
+            .0
+            .get("nession/catalogFingerprint")
+            .and_then(Value::as_str),
+        Some(snap_59.fingerprint())
+    );
+
+    // 3. Error envelope parity on invalid call + retired tool call.
+    let err_result = client
+        .call_tool(CallToolRequestParams::new("nession_agent_create_session"))
+        .await
+        .expect("retired tool returns tool-level error result");
+    assert_eq!(err_result.is_error, Some(true));
+    assert!(
+        err_result.structured_content.is_none(),
+        "error responses must omit structuredContent"
+    );
+    let err_text = err_result
+        .content
+        .iter()
+        .find_map(|block| match block {
+            ContentBlock::Text(t) => Some(t.text.as_str()),
+            _ => None,
+        })
+        .expect("text error body");
+    let err_json: Value = serde_json::from_str(err_text).expect("json error envelope");
+    let err_obj = err_json["error"].as_object().expect("error object");
+    let kind = err_obj["kind"].as_str().expect("error.kind");
+    let reason = err_obj["reason"].as_str().expect("error.reason");
+    let message = err_obj["message"].as_str().expect("error.message");
+    assert_eq!(kind, "unsupported");
+    assert_eq!(reason, "tool_retired");
+    assert!(!message.trim().is_empty());
+    assert!(err_result
+        .meta
+        .as_ref()
+        .and_then(|m| m.0.get("nession/hints"))
+        .is_some());
 
     client.cancel().await.expect("cancel");
     server_task.abort();

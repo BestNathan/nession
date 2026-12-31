@@ -80,7 +80,11 @@ software_version?: string | null,
  * The Agent guarantees that closing an auth-only P2P socket preserves existing Session subscriptions and control leases.
  */
 p2p_preparation_safe?: boolean | null, };
-export type ContractSupport = { versions: Array<ContractVersion>, 
+export type ContractSupport = { 
+/**
+ * Supported contract versions advertised for this Protocol Unit.
+ */
+versions: Array<ContractVersion>, 
 /**
  * The wire message types this contract travels as.
  *

@@ -1,6 +1,6 @@
 ---
 name: nession-agy
-description: AGY-specific SOP for observing native Antigravity CLI (agy) Sessions, managing local user-owned accounts, understanding ACP-only native control vs manual TUI, and reading conversations through nession_agy_* MCP Tools. Not general Antigravity CLI training.
+description: AGY-specific SOP for observing native Antigravity CLI (agy) Sessions, managing local user-owned accounts, understanding Managed PTY default vs explicit native_acp vs manual TUI, and reading conversations through the unified nession_coding_agent_* MCP Tools (provider_id = "agy"). Not general Antigravity CLI training.
 ---
 
 # Antigravity CLI (`agy`) in Nession
@@ -8,9 +8,9 @@ description: AGY-specific SOP for observing native Antigravity CLI (agy) Session
 ## Purpose and when to use
 
 Use this Skill for Antigravity CLI (`agy`)-specific capabilities, account
-boundaries, and ACP-only native control vs manual TUI semantics inside Nession
-Sessions. General Session lifecycle and provider-neutral coding-agent dispatch
-are owned by companion Skills:
+boundaries, and Managed PTY default vs explicit `native_acp` vs manual TUI
+semantics inside Nession Sessions. General Session lifecycle and
+provider-neutral coding-agent dispatch are owned by companion Skills:
 
 - Provider-neutral coding agent SOP (`provider_id = "agy"`): `nession-coding-agent` (`skill://nession-coding-agent/SKILL.md`)
 - Core Session & terminal fallback SOP: `nession` (`skill://nession/references/session.md`)
@@ -47,14 +47,21 @@ owning Agent          the Nession Agent node that executes every call
 
 ## Advertised Tools
 
+AGY uses the unified `nession_coding_agent_*` MCP surface with `provider_id = "agy"`.
 Inspect `tools/list` for authoritative schemas:
 
 | Tool | Role |
 |---|---|
-| `nession_agy_status` | Observe Session-scoped `agy` availability, probed CLI capabilities, live process state, activity, and fail-closed binding |
-| `nession_agy_accounts` | List, enroll, reconcile, or remove Agent-local user-owned AGY accounts (non-secret metadata only; refuses removing in-use accounts) |
-| `nession_agy_list_conversations` | List native AGY conversations with explicit completeness and binding state |
-| `nession_agy_get_conversation` | Read semantic conversation messages for one explicit `conversation_id` with cursor pagination and provenance |
+| `nession_coding_agent_list_providers` | Confirm `agy` is registered on the target `agent_id` |
+| `nession_coding_agent_status` | Observe Session-scoped `agy` availability, live process state, activity, and fail-closed binding |
+| `nession_coding_agent_enter` | Start or resume a managed AGY runtime (`managed_pty` default, or explicit `native_acp`) |
+| `nession_coding_agent_submit` | Submit a prompt to a verified idle managed AGY runtime |
+| `nession_coding_agent_cancel` | Cancel an active turn on a managed AGY runtime |
+| `nession_coding_agent_exit` | Safely exit a managed AGY runtime while preserving the Session shell |
+| `nession_coding_agent_list_conversations` | List native AGY conversations with explicit completeness |
+| `nession_coding_agent_get_conversation` | Read semantic conversation messages with cursor pagination and provenance |
+| `nession_coding_agent_permissions` | Query canonical pending AGY permission requests |
+| `nession_coding_agent_permission_respond` | Submit an explicit operator choice for a pending permission request |
 
 ## Native control modes: Managed PTY default, explicit ACP, manual TUI
 

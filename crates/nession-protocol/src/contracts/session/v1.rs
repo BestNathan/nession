@@ -294,8 +294,17 @@ pub enum EnvSelectionMode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SessionCreateScope {
-    Project { project_id: String },
-    Standalone { reason: String },
+    /// Associate the new Session with a Nession Project resolved from
+    /// `nession_server_project_list` / `nession_server_project_get`.
+    Project {
+        /// Server-minted Project identity (`project-<uuid>`).
+        project_id: String,
+    },
+    /// Create an explicitly independent Session outside any Project.
+    Standalone {
+        /// Concise human-readable reason (no credentials) why this Session is independent.
+        reason: String,
+    },
 }
 
 use crate::contracts::project::v1::{
@@ -332,16 +341,23 @@ pub enum SessionCheckoutIntent {
     Direct,
     /// Create a fresh Nession-managed Git worktree before starting the Session.
     NewWorktree {
+        /// Git branch name to create or check out for the new worktree.
         branch: String,
+        /// Optional base Git ref (branch, tag, or commit SHA) for the new worktree.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         base_ref: Option<String>,
+        /// Optional short directory slug under the managed worktree root.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         slug: Option<String>,
+        /// Cleanup policy applied when the Session bound to this worktree terminates.
         #[serde(default)]
         cleanup_policy: WorktreeCleanupPolicy,
     },
     /// Attach this Session (`1:N`) to an existing Git worktree matching `common_dir`.
-    AttachWorktree { worktree_path: String },
+    AttachWorktree {
+        /// Absolute path to an existing Git worktree sharing the Location's repository.
+        worktree_path: String,
+    },
 }
 
 /// Worktree metadata recorded inside a [`SessionWorkspaceBinding`] (#5787).
@@ -1760,9 +1776,15 @@ pub struct WebSessionCaptureResponse {
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
 pub enum SessionInputAction {
     /// Literal text. No implicit Enter, no shell escaping, no interpolation.
-    Text { text: String },
+    Text {
+        /// Literal UTF-8 text without embedded CR, LF, ESC, or other control bytes.
+        text: String,
+    },
     /// One supported key, encoded by the Agent.
-    Key { key: SessionInputKey },
+    Key {
+        /// Key name from the closed v1 allowlist (`enter`, `escape`, `tab`, ...).
+        key: SessionInputKey,
+    },
 }
 
 /// The v1 key allowlist.
@@ -3649,7 +3671,9 @@ pub enum SessionImageObservationCompleteness {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MountOwnerType {
+    /// Agent-owned mount binding (survives Session churn; no `session_id` allowed).
     Agent,
+    /// Session-owned mount binding fenced by `session_id` and `expected_instance_id`.
     Session,
 }
 

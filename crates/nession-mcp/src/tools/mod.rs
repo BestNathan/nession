@@ -695,6 +695,14 @@ mod tests {
             "the catalog is exactly 25 baseline Tools (18 session/project/env + 1 deprecated alias + 6 image/mount)"
         );
         for tool in tools {
+            let input_schema = serde_json::Value::Object((*tool.input_schema).clone());
+            let connector_errors =
+                crate::schema_normalize::validate_connector_input_schema(&tool.name, &input_schema);
+            assert!(
+                connector_errors.is_empty(),
+                "baseline tool `{}` failed strict connector input validation: {connector_errors:?}",
+                tool.name
+            );
             let schema = tool
                 .output_schema
                 .as_ref()
@@ -706,6 +714,16 @@ mod tests {
                 .unwrap_or_else(|| panic!("`{}` declares no fields", tool.name));
             assert!(!properties.is_empty(), "{}", tool.name);
             assert_documented(&schema, &schema, "", &mut HashSet::new());
+            let doc_errors = crate::schema_normalize::validate_documented_schema(
+                &tool.name,
+                "outputSchema",
+                &schema,
+            );
+            assert!(
+                doc_errors.is_empty(),
+                "baseline tool `{}` outputSchema violations: {doc_errors:?}",
+                tool.name
+            );
         }
     }
 

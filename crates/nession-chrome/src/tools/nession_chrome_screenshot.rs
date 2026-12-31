@@ -21,16 +21,27 @@ const DESCRIPTION: &str = "Capture a bounded PNG screenshot of an authorized Chr
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 struct ScreenshotMetadataOutput {
+    /// Typed operation outcome code.
     outcome: ChromeOutcomeCode,
+    /// Owning Agent identifier.
     agent_id: String,
+    /// Handle of the captured tab.
     handle: ChromeTabHandle,
+    /// Document epoch observed during screenshot capture.
     document_epoch: u64,
+    /// Current URL of the captured tab.
     url: String,
+    /// Origin of the captured tab.
     origin: String,
+    /// Image MIME type (`image/png`).
     mime_type: String,
+    /// Rendered PNG width in pixels.
     width_px: u32,
+    /// Rendered PNG height in pixels.
     height_px: u32,
+    /// Encoded PNG byte length (image bytes travel as a native MCP image content block).
     byte_length: u64,
+    /// Optional CSS viewport metrics captured with the screenshot.
     #[serde(skip_serializing_if = "Option::is_none")]
     viewport: Option<ChromeViewportMetrics>,
 }
@@ -52,7 +63,7 @@ impl ToolHandler for Tool {
     }
 
     fn input_schema(&self) -> Map<String, Value> {
-        super::mcp_input_schema::<ChromeScreenshotRequestV1>()
+        super::mcp_input_schema::<ChromeScreenshotRequestV1>(NAME)
     }
 
     fn output_schema(&self) -> Map<String, Value> {

@@ -193,8 +193,13 @@ pub trait ToolHandler: Send + Sync {
             Some(notice) => notice.format_description(self.description()),
             None => self.description().to_string(),
         };
-        let mut tool = Tool::new(self.name().to_string(), description, self.input_schema())
-            .with_raw_output_schema(Arc::new(self.output_schema()))
+        let input_schema = crate::contract_metadata::apply_input_contract_enrichment(
+            self.name(),
+            crate::schema_normalize::normalize_input_schema(self.input_schema()),
+        );
+        let output_schema = crate::schema_normalize::normalize_output_schema(self.output_schema());
+        let mut tool = Tool::new(self.name().to_string(), description, input_schema)
+            .with_raw_output_schema(Arc::new(output_schema))
             .with_annotations(crate::annotations::for_tool(self.name()));
         if let Some(notice) = deprecation {
             if let Ok(value) = serde_json::to_value(&notice) {
@@ -221,27 +226,37 @@ pub fn reply_value<T: serde::Serialize>(reply: &T) -> Result<Value, ToolError> {
     })
 }
 
-/// Turn a typed contract into an emitted Tool schema.
+/// Turn a typed contract into a connector-safe normalized output schema.
 ///
-/// Used for both the argument contract and the success output contract. The
-/// schema and the runtime contract come from the same `serde` type, so they
-/// cannot drift: `deny_unknown_fields` becomes `additionalProperties: false`,
-/// and a rejected field is rejected by both.
+/// Used for output contracts (and baseline helpers). For tool input schemas
+/// prefer [`input_schema_for`] or [`ToolHandler::definition`], which also
+/// enforces `additionalProperties: false` on every object node and applies
+/// cross-family parameter constraints (`#5819`).
 pub fn schema_for<T: schemars::JsonSchema>() -> Map<String, Value> {
     let schema = schemars::schema_for!(T);
     // A `schemars::Schema` has no value shape that fails JSON serialization;
     // the empty-object fallback keeps the function total, and the contract
     // tests assert the emitted schema on a real typed fixture.
     let value = serde_json::to_value(schema).unwrap_or(Value::Null);
-    let mut map = match value {
+    let map = match value {
         Value::Object(map) => map,
         _ => return Map::new(),
     };
-    // MCP's `inputSchema` is the argument contract itself; these two JSON
-    // Schema document keys carry no meaning for a Tool caller.
-    map.remove("$schema");
-    map.remove("title");
-    map
+    crate::schema_normalize::normalize_output_schema(map)
+}
+
+/// Turn a typed argument contract into a connector-safe, enriched `inputSchema`.
+pub fn input_schema_for<T: schemars::JsonSchema>(tool_name: &str) -> Map<String, Value> {
+    let schema = schemars::schema_for!(T);
+    let value = serde_json::to_value(schema).unwrap_or(Value::Null);
+    let map = match value {
+        Value::Object(map) => map,
+        _ => return Map::new(),
+    };
+    crate::contract_metadata::apply_input_contract_enrichment(
+        tool_name,
+        crate::schema_normalize::normalize_input_schema(map),
+    )
 }
 
 /// Deserialize typed arguments, reporting the same kind of failure the schema

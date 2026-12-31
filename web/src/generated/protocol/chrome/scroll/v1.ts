@@ -21,17 +21,177 @@ export const VERSION = 1;
 
 // ── Shapes ──
 
-export type ChromeScrollRequestV1 = { agent_id?: string | null, chrome_id: string, expected_instance_id: string, tab_id: string, expected_document_epoch: number, lease_id: string, lease_generation: number, delta_x: number, delta_y: number, x?: number | null, y?: number | null, request_id?: string | null, };
-export type ChromeScrollResponseV1 = { outcome: ChromeOutcomeCode, agent_id: string, receipt?: ChromeActionReceipt | null, error?: string | null, };
+export type ChromeScrollRequestV1 = { 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id?: string | null, 
+/**
+ * Persistent Agent-scoped Chrome resource ID (from `nession_chrome_list`).
+ */
+chrome_id: string, 
+/**
+ * Active Chrome process/connection generation ID (from `nession_chrome_status` or `nession_chrome_list`).
+ */
+expected_instance_id: string, 
+/**
+ * Opaque authorized tab identifier within this Chrome generation (from `nession_chrome_tabs`).
+ */
+tab_id: string, 
+/**
+ * Document epoch last observed on the tab (from `nession_chrome_tabs` or `nession_chrome_snapshot`). A stale epoch returns `conflict`.
+ */
+expected_document_epoch: number, 
+/**
+ * Exclusive tab mutation lease ID obtained from `nession_chrome_lease_acquire`.
+ */
+lease_id: string, 
+/**
+ * Monotonic lease generation fence obtained from `nession_chrome_lease_acquire`.
+ */
+lease_generation: number, 
+/**
+ * Horizontal scroll distance in CSS pixels.
+ */
+delta_x: number, 
+/**
+ * Vertical scroll distance in CSS pixels.
+ */
+delta_y: number, 
+/**
+ * Optional horizontal CSS pixel origin inside the viewport for scrolling.
+ */
+x?: number | null, 
+/**
+ * Optional vertical CSS pixel origin inside the viewport for scrolling.
+ */
+y?: number | null, 
+/**
+ * Optional caller-supplied idempotency key used to deduplicate retried mutations.
+ */
+request_id?: string | null, };
+export type ChromeScrollResponseV1 = { 
+/**
+ * Typed operation outcome code.
+ */
+outcome: ChromeOutcomeCode, 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id: string, 
+/**
+ * Action receipt confirming resulting tab handle, document epoch, URL, and deduplication status.
+ */
+receipt?: ChromeActionReceipt | null, 
+/**
+ * Redacted error description when `outcome` is not `ok`.
+ */
+error?: string | null, };
 export type ChromeOutcomeCode = "ok" | "unsupported" | "offline" | "conflict" | "stale" | "unavailable" | "not_found" | "invalid_request" | "quota_exceeded" | "confirmation_required" | "permission_denied";
-export type ChromeActionReceipt = { handle: ChromeTabHandle, document_epoch: number, url: string, origin: string, deduplicated: boolean, };
-export type ChromeTabHandle = { chrome_id: string, instance_id: string, tab_id: string, };
+export type ChromeActionReceipt = { 
+/**
+ * Handle of the mutated tab.
+ */
+handle: ChromeTabHandle, 
+/**
+ * Resulting document epoch after the action.
+ */
+document_epoch: number, 
+/**
+ * Resulting tab URL.
+ */
+url: string, 
+/**
+ * Resulting document origin.
+ */
+origin: string, 
+/**
+ * True when the action was deduplicated by `request_id`.
+ */
+deduplicated: boolean, };
+export type ChromeTabHandle = { 
+/**
+ * Persistent Agent-scoped Chrome instance ID.
+ */
+chrome_id: string, 
+/**
+ * Active Chrome process/connection generation ID.
+ */
+instance_id: string, 
+/**
+ * Opaque authorized tab identifier within this Chrome generation.
+ */
+tab_id: string, };
 
 // ── Operations ──
 
 /** The payload a caller sends. */
-export type ChromeRequest = { agent_id?: string | null, chrome_id: string, expected_instance_id: string, tab_id: string, expected_document_epoch: number, lease_id: string, lease_generation: number, delta_x: number, delta_y: number, x?: number | null, y?: number | null, request_id?: string | null, };
+export type ChromeRequest = { 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id?: string | null, 
+/**
+ * Persistent Agent-scoped Chrome resource ID (from `nession_chrome_list`).
+ */
+chrome_id: string, 
+/**
+ * Active Chrome process/connection generation ID (from `nession_chrome_status` or `nession_chrome_list`).
+ */
+expected_instance_id: string, 
+/**
+ * Opaque authorized tab identifier within this Chrome generation (from `nession_chrome_tabs`).
+ */
+tab_id: string, 
+/**
+ * Document epoch last observed on the tab (from `nession_chrome_tabs` or `nession_chrome_snapshot`). A stale epoch returns `conflict`.
+ */
+expected_document_epoch: number, 
+/**
+ * Exclusive tab mutation lease ID obtained from `nession_chrome_lease_acquire`.
+ */
+lease_id: string, 
+/**
+ * Monotonic lease generation fence obtained from `nession_chrome_lease_acquire`.
+ */
+lease_generation: number, 
+/**
+ * Horizontal scroll distance in CSS pixels.
+ */
+delta_x: number, 
+/**
+ * Vertical scroll distance in CSS pixels.
+ */
+delta_y: number, 
+/**
+ * Optional horizontal CSS pixel origin inside the viewport for scrolling.
+ */
+x?: number | null, 
+/**
+ * Optional vertical CSS pixel origin inside the viewport for scrolling.
+ */
+y?: number | null, 
+/**
+ * Optional caller-supplied idempotency key used to deduplicate retried mutations.
+ */
+request_id?: string | null, };
 
 /** The payload the provider answers with. */
-export type ChromeResponse = { outcome: ChromeOutcomeCode, agent_id: string, receipt?: ChromeActionReceipt | null, error?: string | null, };
+export type ChromeResponse = { 
+/**
+ * Typed operation outcome code.
+ */
+outcome: ChromeOutcomeCode, 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id: string, 
+/**
+ * Action receipt confirming resulting tab handle, document epoch, URL, and deduplication status.
+ */
+receipt?: ChromeActionReceipt | null, 
+/**
+ * Redacted error description when `outcome` is not `ok`.
+ */
+error?: string | null, };
 

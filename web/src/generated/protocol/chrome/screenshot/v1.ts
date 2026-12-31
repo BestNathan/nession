@@ -21,18 +21,122 @@ export const VERSION = 1;
 
 // ── Shapes ──
 
-export type ChromeScreenshotRequestV1 = { agent_id?: string | null, chrome_id: string, expected_instance_id: string, tab_id: string, full_page: boolean, };
-export type ChromeScreenshotResponseV1 = { outcome: ChromeOutcomeCode, agent_id: string, screenshot?: ChromeScreenshotView | null, error?: string | null, };
+export type ChromeScreenshotRequestV1 = { 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id?: string | null, 
+/**
+ * Persistent Agent-scoped Chrome resource ID (from `nession_chrome_list`).
+ */
+chrome_id: string, 
+/**
+ * Active Chrome process/connection generation ID (from `nession_chrome_status` or `nession_chrome_list`).
+ */
+expected_instance_id: string, 
+/**
+ * Opaque authorized tab identifier within this Chrome generation (from `nession_chrome_tabs`).
+ */
+tab_id: string, 
+/**
+ * Capture the full scrollable page instead of only the visible viewport (default `false`).
+ */
+full_page: boolean, };
+export type ChromeScreenshotResponseV1 = { 
+/**
+ * Typed operation outcome code.
+ */
+outcome: ChromeOutcomeCode, 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id: string, 
+/**
+ * Bounded PNG screenshot view with viewport metadata.
+ */
+screenshot?: ChromeScreenshotView | null, 
+/**
+ * Redacted error description when `outcome` is not `ok`.
+ */
+error?: string | null, };
 export type ChromeOutcomeCode = "ok" | "unsupported" | "offline" | "conflict" | "stale" | "unavailable" | "not_found" | "invalid_request" | "quota_exceeded" | "confirmation_required" | "permission_denied";
 export type ChromeScreenshotView = { handle: ChromeTabHandle, document_epoch: number, url: string, origin: string, mime_type: string, width_px: number, height_px: number, byte_length: number, viewport?: ChromeViewportMetrics | null, image_b64: string, };
-export type ChromeViewportMetrics = { width: number, height: number, scroll_x: number, scroll_y: number, device_scale_factor: number, };
-export type ChromeTabHandle = { chrome_id: string, instance_id: string, tab_id: string, };
+export type ChromeViewportMetrics = { 
+/**
+ * CSS viewport width in pixels.
+ */
+width: number, 
+/**
+ * CSS viewport height in pixels.
+ */
+height: number, 
+/**
+ * Horizontal scroll offset in CSS pixels.
+ */
+scroll_x: number, 
+/**
+ * Vertical scroll offset in CSS pixels.
+ */
+scroll_y: number, 
+/**
+ * Device pixel ratio (`window.devicePixelRatio`).
+ */
+device_scale_factor: number, };
+export type ChromeTabHandle = { 
+/**
+ * Persistent Agent-scoped Chrome instance ID.
+ */
+chrome_id: string, 
+/**
+ * Active Chrome process/connection generation ID.
+ */
+instance_id: string, 
+/**
+ * Opaque authorized tab identifier within this Chrome generation.
+ */
+tab_id: string, };
 
 // ── Operations ──
 
 /** The payload a caller sends. */
-export type ChromeRequest = { agent_id?: string | null, chrome_id: string, expected_instance_id: string, tab_id: string, full_page: boolean, };
+export type ChromeRequest = { 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id?: string | null, 
+/**
+ * Persistent Agent-scoped Chrome resource ID (from `nession_chrome_list`).
+ */
+chrome_id: string, 
+/**
+ * Active Chrome process/connection generation ID (from `nession_chrome_status` or `nession_chrome_list`).
+ */
+expected_instance_id: string, 
+/**
+ * Opaque authorized tab identifier within this Chrome generation (from `nession_chrome_tabs`).
+ */
+tab_id: string, 
+/**
+ * Capture the full scrollable page instead of only the visible viewport (default `false`).
+ */
+full_page: boolean, };
 
 /** The payload the provider answers with. */
-export type ChromeResponse = { outcome: ChromeOutcomeCode, agent_id: string, screenshot?: ChromeScreenshotView | null, error?: string | null, };
+export type ChromeResponse = { 
+/**
+ * Typed operation outcome code.
+ */
+outcome: ChromeOutcomeCode, 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id: string, 
+/**
+ * Bounded PNG screenshot view with viewport metadata.
+ */
+screenshot?: ChromeScreenshotView | null, 
+/**
+ * Redacted error description when `outcome` is not `ok`.
+ */
+error?: string | null, };
 

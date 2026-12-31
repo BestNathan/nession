@@ -21,15 +21,119 @@ export const VERSION = 1;
 
 // ── Shapes ──
 
-export type ChromeTabCloseRequestV1 = { agent_id?: string | null, chrome_id: string, expected_instance_id: string, tab_id: string, lease_id: string, lease_generation: number, request_id?: string | null, };
-export type ChromeTabCloseResponseV1 = { outcome: ChromeOutcomeCode, agent_id: string, chrome_id: string, tab_id: string, closed: boolean, error?: string | null, };
+export type ChromeTabCloseRequestV1 = { 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id?: string | null, 
+/**
+ * Persistent Agent-scoped Chrome resource ID (from `nession_chrome_list`).
+ */
+chrome_id: string, 
+/**
+ * Active Chrome process/connection generation ID (from `nession_chrome_status` or `nession_chrome_list`).
+ */
+expected_instance_id: string, 
+/**
+ * Opaque authorized tab identifier within this Chrome generation (from `nession_chrome_tabs`).
+ */
+tab_id: string, 
+/**
+ * Exclusive tab mutation lease ID obtained from `nession_chrome_lease_acquire`.
+ */
+lease_id: string, 
+/**
+ * Monotonic lease generation fence obtained from `nession_chrome_lease_acquire`.
+ */
+lease_generation: number, 
+/**
+ * Optional caller-supplied idempotency key used to deduplicate retried mutations.
+ */
+request_id?: string | null, };
+export type ChromeTabCloseResponseV1 = { 
+/**
+ * Typed operation outcome code.
+ */
+outcome: ChromeOutcomeCode, 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id: string, 
+/**
+ * Persistent Agent-scoped Chrome resource ID (from `nession_chrome_list`).
+ */
+chrome_id: string, 
+/**
+ * Opaque authorized tab identifier within this Chrome generation (from `nession_chrome_tabs`).
+ */
+tab_id: string, 
+/**
+ * True when the targeted tab was closed.
+ */
+closed: boolean, 
+/**
+ * Redacted error description when `outcome` is not `ok`.
+ */
+error?: string | null, };
 export type ChromeOutcomeCode = "ok" | "unsupported" | "offline" | "conflict" | "stale" | "unavailable" | "not_found" | "invalid_request" | "quota_exceeded" | "confirmation_required" | "permission_denied";
 
 // ── Operations ──
 
 /** The payload a caller sends. */
-export type ChromeRequest = { agent_id?: string | null, chrome_id: string, expected_instance_id: string, tab_id: string, lease_id: string, lease_generation: number, request_id?: string | null, };
+export type ChromeRequest = { 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id?: string | null, 
+/**
+ * Persistent Agent-scoped Chrome resource ID (from `nession_chrome_list`).
+ */
+chrome_id: string, 
+/**
+ * Active Chrome process/connection generation ID (from `nession_chrome_status` or `nession_chrome_list`).
+ */
+expected_instance_id: string, 
+/**
+ * Opaque authorized tab identifier within this Chrome generation (from `nession_chrome_tabs`).
+ */
+tab_id: string, 
+/**
+ * Exclusive tab mutation lease ID obtained from `nession_chrome_lease_acquire`.
+ */
+lease_id: string, 
+/**
+ * Monotonic lease generation fence obtained from `nession_chrome_lease_acquire`.
+ */
+lease_generation: number, 
+/**
+ * Optional caller-supplied idempotency key used to deduplicate retried mutations.
+ */
+request_id?: string | null, };
 
 /** The payload the provider answers with. */
-export type ChromeResponse = { outcome: ChromeOutcomeCode, agent_id: string, chrome_id: string, tab_id: string, closed: boolean, error?: string | null, };
+export type ChromeResponse = { 
+/**
+ * Typed operation outcome code.
+ */
+outcome: ChromeOutcomeCode, 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id: string, 
+/**
+ * Persistent Agent-scoped Chrome resource ID (from `nession_chrome_list`).
+ */
+chrome_id: string, 
+/**
+ * Opaque authorized tab identifier within this Chrome generation (from `nession_chrome_tabs`).
+ */
+tab_id: string, 
+/**
+ * True when the targeted tab was closed.
+ */
+closed: boolean, 
+/**
+ * Redacted error description when `outcome` is not `ok`.
+ */
+error?: string | null, };
 

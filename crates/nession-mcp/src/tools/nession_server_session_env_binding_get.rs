@@ -21,6 +21,7 @@ pub struct NessionServerSessionEnvBindingGet;
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Arguments {
+    /// Canonical Session ID (`<agent_id>:<session_name>`) obtained from `nession_agent_list_sessions` or `nession_server_project_session_list`.
     session_id: String,
 }
 

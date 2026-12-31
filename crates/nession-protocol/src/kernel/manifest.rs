@@ -26,6 +26,7 @@ use super::identity::{ContractVersion, ProtocolId};
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ContractSupport {
+    /// Supported contract versions advertised for this Protocol Unit.
     pub versions: Vec<ContractVersion>,
     /// The wire message types this contract travels as.
     ///

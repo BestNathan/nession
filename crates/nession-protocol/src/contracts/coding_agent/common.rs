@@ -44,8 +44,11 @@ pub const MAX_BUFFERED_EVENTS: u32 = 512;
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CodingAgentSessionRef {
+    /// Owning Agent identifier from `nession_server_list_agents`.
     pub agent_id: String,
+    /// Bare tmux Session name on that Agent.
     pub session: String,
+    /// Optional durable tmux Session incarnation ID (`instance_id`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_instance_id: Option<String>,
 }
@@ -56,8 +59,11 @@ pub struct CodingAgentSessionRef {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CodingAgentHistoryScope {
+    /// Owning Agent identifier from `nession_server_list_agents`.
     pub agent_id: String,
+    /// Coding Agent provider ID from `nession_coding_agent_list_providers`.
     pub provider_id: String,
+    /// Authorized opaque storage scope ID returned by list/status.
     pub storage_scope_id: String,
 }
 
@@ -67,7 +73,9 @@ pub struct CodingAgentHistoryScope {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CodingAgentConversationRef {
+    /// Authorized provider history storage scope owning the conversation.
     pub scope: CodingAgentHistoryScope,
+    /// Native provider-issued conversation identifier.
     pub provider_conversation_id: String,
 }
 
@@ -100,7 +108,9 @@ pub enum TurnRefProvenance {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CodingAgentTurnRef {
+    /// Provider-issued or derived turn identifier.
     pub turn_id: String,
+    /// Whether `turn_id` came directly from the native provider or was derived.
     pub provenance: TurnRefProvenance,
 }
 
@@ -284,13 +294,19 @@ impl CodingAgentErrorCode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CodingAgentError {
+    /// Canonical coding-agent error classification.
     pub code: CodingAgentErrorCode,
+    /// Human-readable, credential-free refusal or failure message.
     pub message: String,
+    /// Whether retrying the operation may succeed once preconditions settle.
     pub retryable: bool,
+    /// Caller-supplied expected revision when a revision conflict occurred.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_revision: Option<u64>,
+    /// Observed authoritative revision when a revision conflict occurred.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actual_revision: Option<u64>,
+    /// Durable command receipt identifier correlated with this failure.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub receipt_id: Option<String>,
 }
@@ -347,9 +363,14 @@ pub enum SafeValueKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SafeParameterEntry {
+    /// Parameter key name.
     pub key: String,
+    /// Bounded, redacted preview of the parameter value.
     pub value_preview: String,
+    /// Structural kind of the previewed value.
     pub value_kind: SafeValueKind,
+    /// Whether `value_preview` was truncated to fit bounds.
     pub truncated: bool,
+    /// Whether sensitive content was redacted from `value_preview`.
     pub redacted: bool,
 }
