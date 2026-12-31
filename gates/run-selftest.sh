@@ -272,25 +272,40 @@ check_inc_case() {
 }
 
 for target_script in \
-  "$RUST_INC_FIXTURE/gates/checks/rust-clippy.sh" \
+  "$RUST_INC_FIXTURE/gates/checks/rust-clippy.sh"; do
+  name=$(basename "$target_script")
+  check_inc_case "$name default" '0' '<unset>' env -u CI -u CARGO_INCREMENTAL -u RUSTC_WRAPPER "$target_script"
+  check_inc_case "$name override=1" '1' '<unset>' env -u CI -u RUSTC_WRAPPER CARGO_INCREMENTAL=1 "$target_script"
+  check_inc_case "$name ci empty wrapper" '0' '' env -u CARGO_INCREMENTAL CI=true RUSTC_WRAPPER= "$target_script"
+done
+
+# #5836 SC-04: owned Rust Gate adapters and filtered-test.sh default
+# CARGO_INCREMENTAL=0 only when CI=true, preserving local incremental compilation.
+for target_script in \
   "$RUST_INC_FIXTURE/gates/checks/rust-test-unit.sh" \
   "$RUST_INC_FIXTURE/gates/checks/rust-test-integration.sh" \
   "$RUST_INC_FIXTURE/gates/checks/rust-coverage.sh"; do
   name=$(basename "$target_script")
-  check_inc_case "$name default" '0' '<unset>' env -u CARGO_INCREMENTAL -u RUSTC_WRAPPER "$target_script"
-  check_inc_case "$name override=1" '1' '<unset>' env -u RUSTC_WRAPPER CARGO_INCREMENTAL=1 "$target_script"
-  check_inc_case "$name ci empty wrapper" '0' '' env -u CARGO_INCREMENTAL CI=true RUSTC_WRAPPER= "$target_script"
+  check_inc_case "$name local unset" '<unset>' '<unset>' env -u CI -u CARGO_INCREMENTAL -u RUSTC_WRAPPER "$target_script"
+  check_inc_case "$name local override=1" '1' '<unset>' env -u CI -u RUSTC_WRAPPER CARGO_INCREMENTAL=1 "$target_script"
+  check_inc_case "$name local override=0" '0' '<unset>' env -u CI -u RUSTC_WRAPPER CARGO_INCREMENTAL=0 "$target_script"
+  check_inc_case "$name ci default" '0' '' env -u CARGO_INCREMENTAL CI=true RUSTC_WRAPPER= "$target_script"
+  check_inc_case "$name ci override=1" '1' '<unset>' env -u RUSTC_WRAPPER CI=true CARGO_INCREMENTAL=1 "$target_script"
 done
 
 for mode_args in "--route unit" ""; do
   if [ -n "$mode_args" ]; then
-    check_inc_case "filtered-test --route unit default" '0' '<unset>' env -u CARGO_INCREMENTAL -u RUSTC_WRAPPER bash "$RUST_INC_FIXTURE/scripts/filtered-test.sh" --route unit
-    check_inc_case "filtered-test --route unit override=1" '1' '<unset>' env -u RUSTC_WRAPPER CARGO_INCREMENTAL=1 bash "$RUST_INC_FIXTURE/scripts/filtered-test.sh" --route unit
-    check_inc_case "filtered-test --route unit ci empty wrapper" '0' '' env -u CARGO_INCREMENTAL CI=true RUSTC_WRAPPER= bash "$RUST_INC_FIXTURE/scripts/filtered-test.sh" --route unit
+    check_inc_case "filtered-test --route unit local unset" '<unset>' '<unset>' env -u CI -u CARGO_INCREMENTAL -u RUSTC_WRAPPER bash "$RUST_INC_FIXTURE/scripts/filtered-test.sh" --route unit
+    check_inc_case "filtered-test --route unit local override=1" '1' '<unset>' env -u CI -u RUSTC_WRAPPER CARGO_INCREMENTAL=1 bash "$RUST_INC_FIXTURE/scripts/filtered-test.sh" --route unit
+    check_inc_case "filtered-test --route unit local override=0" '0' '<unset>' env -u CI -u RUSTC_WRAPPER CARGO_INCREMENTAL=0 bash "$RUST_INC_FIXTURE/scripts/filtered-test.sh" --route unit
+    check_inc_case "filtered-test --route unit ci default" '0' '' env -u CARGO_INCREMENTAL CI=true RUSTC_WRAPPER= bash "$RUST_INC_FIXTURE/scripts/filtered-test.sh" --route unit
+    check_inc_case "filtered-test --route unit ci override=1" '1' '<unset>' env -u RUSTC_WRAPPER CI=true CARGO_INCREMENTAL=1 bash "$RUST_INC_FIXTURE/scripts/filtered-test.sh" --route unit
   else
-    check_inc_case "filtered-test direct default" '0' '<unset>' env -u CARGO_INCREMENTAL -u RUSTC_WRAPPER bash "$RUST_INC_FIXTURE/scripts/filtered-test.sh"
-    check_inc_case "filtered-test direct override=1" '1' '<unset>' env -u RUSTC_WRAPPER CARGO_INCREMENTAL=1 bash "$RUST_INC_FIXTURE/scripts/filtered-test.sh"
-    check_inc_case "filtered-test direct ci empty wrapper" '0' '' env -u CARGO_INCREMENTAL CI=true RUSTC_WRAPPER= bash "$RUST_INC_FIXTURE/scripts/filtered-test.sh"
+    check_inc_case "filtered-test direct local unset" '<unset>' '<unset>' env -u CI -u CARGO_INCREMENTAL -u RUSTC_WRAPPER bash "$RUST_INC_FIXTURE/scripts/filtered-test.sh"
+    check_inc_case "filtered-test direct local override=1" '1' '<unset>' env -u CI -u RUSTC_WRAPPER CARGO_INCREMENTAL=1 bash "$RUST_INC_FIXTURE/scripts/filtered-test.sh"
+    check_inc_case "filtered-test direct local override=0" '0' '<unset>' env -u CI -u RUSTC_WRAPPER CARGO_INCREMENTAL=0 bash "$RUST_INC_FIXTURE/scripts/filtered-test.sh"
+    check_inc_case "filtered-test direct ci default" '0' '' env -u CARGO_INCREMENTAL CI=true RUSTC_WRAPPER= bash "$RUST_INC_FIXTURE/scripts/filtered-test.sh"
+    check_inc_case "filtered-test direct ci override=1" '1' '<unset>' env -u RUSTC_WRAPPER CI=true CARGO_INCREMENTAL=1 bash "$RUST_INC_FIXTURE/scripts/filtered-test.sh"
   fi
 done
 
@@ -319,5 +334,160 @@ chmod +x "$RUST_INC_BIN/cargo"
 check_inc_case "check-coverage direct default" '0' '<unset>' env -u CARGO_INCREMENTAL -u RUSTC_WRAPPER bash "$COV_DIRECT_DIR/check-coverage.sh" nession-common
 check_inc_case "check-coverage direct override=1" '1' '<unset>' env -u RUSTC_WRAPPER CARGO_INCREMENTAL=1 bash "$COV_DIRECT_DIR/check-coverage.sh" nession-common
 check_inc_case "check-coverage direct ci empty wrapper" '0' '' env -u CARGO_INCREMENTAL CI=true RUSTC_WRAPPER= bash "$COV_DIRECT_DIR/check-coverage.sh" nession-common
+
+# #5836 SC-01/SC-05: scoped Gate adapters invoke scope.mjs once via --format=tsv,
+# web-eslint caches full runs under node_modules/.cache/eslint/, and local
+# web-typecheck passes --incremental under node_modules/.cache/tsc/.
+SCOPE_ADAPTER_FIXTURE="$TMP_DIR/scope-adapters/repo"
+SCOPE_ADAPTER_BIN="$TMP_DIR/scope-adapters/bin"
+NODE_CALLS_LOG="$TMP_DIR/scope-adapters/node-calls.log"
+PNPM_CALLS_LOG="$TMP_DIR/scope-adapters/pnpm-calls.log"
+mkdir -p "$SCOPE_ADAPTER_FIXTURE/gates/lib" "$SCOPE_ADAPTER_FIXTURE/gates/checks" \
+  "$SCOPE_ADAPTER_FIXTURE/scripts" "$SCOPE_ADAPTER_FIXTURE/web/node_modules" \
+  "$SCOPE_ADAPTER_FIXTURE/web/src" "$SCOPE_ADAPTER_BIN"
+cp "$GATES_DIR/lib/common.sh" "$SCOPE_ADAPTER_FIXTURE/gates/lib/common.sh"
+for lib_script in catalog.mjs impact.mjs scope.mjs scope-rust.mjs scope-web.mjs scope-e2e.mjs; do
+  cp "$GATES_DIR/lib/$lib_script" "$SCOPE_ADAPTER_FIXTURE/gates/lib/$lib_script"
+done
+cp "$GATES_DIR/../scripts/e2e-full-applicability.mjs" "$SCOPE_ADAPTER_FIXTURE/scripts/e2e-full-applicability.mjs"
+for gate_script in web-eslint.sh web-typecheck.sh rust-test-unit.sh rust-test-integration.sh rust-coverage.sh; do
+  cp "$GATES_DIR/checks/$gate_script" "$SCOPE_ADAPTER_FIXTURE/gates/checks/$gate_script"
+  chmod +x "$SCOPE_ADAPTER_FIXTURE/gates/checks/$gate_script"
+done
+printf 'export const ok = true;\n' > "$SCOPE_ADAPTER_FIXTURE/web/src/App.tsx"
+
+REAL_NODE="$(command -v node)"
+cat > "$SCOPE_ADAPTER_BIN/node" <<EOF_NODE_SHIM
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$NODE_CALLS_LOG"
+exec "$REAL_NODE" "\$@"
+EOF_NODE_SHIM
+chmod +x "$SCOPE_ADAPTER_BIN/node"
+cat > "$SCOPE_ADAPTER_BIN/pnpm" <<EOF_PNPM_SHIM
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$PNPM_CALLS_LOG"
+exit 0
+EOF_PNPM_SHIM
+chmod +x "$SCOPE_ADAPTER_BIN/pnpm"
+cat > "$SCOPE_ADAPTER_FIXTURE/scripts/repository-health-gate.sh" <<'EOF_RH2'
+repository_health_run() {
+  shift
+  "$@"
+}
+repository_health_emit_empty() { :; }
+EOF_RH2
+cat > "$SCOPE_ADAPTER_FIXTURE/scripts/filtered-test.sh" <<'EOF_FT2'
+#!/usr/bin/env bash
+printf 'filtered-test %s\n' "$*" >> "$SCOPE_CMD_LOG"
+exit 0
+EOF_FT2
+chmod +x "$SCOPE_ADAPTER_FIXTURE/scripts/filtered-test.sh"
+printf 'stub\n' > "$SCOPE_ADAPTER_FIXTURE/scripts/rust-test-route.mjs"
+cat > "$SCOPE_ADAPTER_FIXTURE/scripts/check-coverage.sh" <<'EOF_COV2'
+#!/usr/bin/env bash
+printf 'check-coverage %s\n' "$*" >> "$SCOPE_CMD_LOG"
+exit 0
+EOF_COV2
+chmod +x "$SCOPE_ADAPTER_FIXTURE/scripts/check-coverage.sh"
+for stub in cargo tmux curl jq cargo-llvm-cov python3; do
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$SCOPE_ADAPTER_BIN/$stub"
+  chmod +x "$SCOPE_ADAPTER_BIN/$stub"
+done
+
+SCOPE_CMD_LOG="$TMP_DIR/scope-adapters/cmds.log"
+SCOPE_TREE='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+SCOPE_FILE="$TMP_DIR/scope-adapters/scope.json"
+"$REAL_NODE" --input-type=module -e '
+  import fs from "node:fs";
+  import path from "node:path";
+  import { pathToFileURL } from "node:url";
+  const { digest } = await import(pathToFileURL(path.join(process.argv[3], "lib/impact.mjs")).href);
+  const payload = {
+    schemaVersion: 1,
+    kind: "nession.gate-scope.v1",
+    base: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    head: process.argv[1],
+    mode: "scoped",
+    reason: "impact-scoped",
+    diffStatus: "verified",
+    changedPathsCount: 1,
+    domains: {
+      rust: {
+        mode: "scoped",
+        reason: "fixture-rust",
+        matchedFiles: ["crates/demo/src/lib.rs"],
+        changedCrates: ["demo"],
+        targetOnly: false,
+        clippyPackages: ["demo"],
+        unitPackages: ["demo", "other"],
+        unitEmpty: false,
+        integrationMode: "targets",
+        integrationPackages: ["demo"],
+        integrationTargets: [{ package: "demo", target: "it_one" }],
+        coverageCrates: ["demo"],
+      },
+      web: {
+        mode: "scoped",
+        reason: "fixture-web",
+        eslintMode: "scoped",
+        eslintReason: "changed-web-files",
+        matchedFiles: ["web/src/App.tsx"],
+        affectedFileCount: 1,
+        unitTestFiles: [],
+        integrationTestFiles: [],
+        coverageInclude: ["src/App.tsx"],
+        eslintFiles: ["src/App.tsx"],
+      },
+      e2e: { mode: "full", reason: "unused" },
+    },
+  };
+  fs.writeFileSync(process.argv[2], JSON.stringify({ ...payload, scopeDigest: digest(payload) }));
+' "$SCOPE_TREE" "$SCOPE_FILE" "$GATES_DIR"
+
+# web-eslint full mode uses --cache under node_modules/.cache/eslint/
+: > "$NODE_CALLS_LOG"; : > "$PNPM_CALLS_LOG"
+capture 0 "$TMP_DIR/eslint-full.out" env -u NESSION_GATE_SCOPE_FILE -u NESSION_GATE_SCOPE_TREE \
+  PATH="$SCOPE_ADAPTER_BIN:$PATH" "$SCOPE_ADAPTER_FIXTURE/gates/checks/web-eslint.sh"
+[ "$(wc -l < "$NODE_CALLS_LOG" | tr -d ' ')" = "1" ] || fail "web-eslint full invoked node more than once: $(cat "$NODE_CALLS_LOG")"
+assert_contains "$PNPM_CALLS_LOG" 'exec eslint . --cache --cache-location node_modules/.cache/eslint/ --report-unused-disable-directives --max-warnings 0'
+[ -d "$SCOPE_ADAPTER_FIXTURE/web/node_modules/.cache/eslint" ] || fail "web-eslint full did not create cache dir"
+
+# web-eslint scoped mode invokes node once with --format=tsv and lints only scoped files
+: > "$NODE_CALLS_LOG"; : > "$PNPM_CALLS_LOG"
+capture 0 "$TMP_DIR/eslint-scoped.out" env NESSION_GATE_SCOPE_FILE="$SCOPE_FILE" NESSION_GATE_SCOPE_TREE="$SCOPE_TREE" \
+  PATH="$SCOPE_ADAPTER_BIN:$PATH" "$SCOPE_ADAPTER_FIXTURE/gates/checks/web-eslint.sh"
+[ "$(wc -l < "$NODE_CALLS_LOG" | tr -d ' ')" = "1" ] || fail "web-eslint scoped invoked node more than once: $(cat "$NODE_CALLS_LOG")"
+assert_contains "$NODE_CALLS_LOG" '--format=tsv'
+assert_contains "$PNPM_CALLS_LOG" 'exec eslint --report-unused-disable-directives --max-warnings 0 -- src/App.tsx'
+assert_not_contains "$PNPM_CALLS_LOG" '--cache'
+
+# web-typecheck uses local incremental cache and plain --noEmit under CI=true
+: > "$PNPM_CALLS_LOG"
+capture 0 "$TMP_DIR/tsc-local.out" env -u CI PATH="$SCOPE_ADAPTER_BIN:$PATH" \
+  "$SCOPE_ADAPTER_FIXTURE/gates/checks/web-typecheck.sh"
+assert_contains "$PNPM_CALLS_LOG" 'exec tsc --noEmit --incremental --tsBuildInfoFile node_modules/.cache/tsc/tsconfig.tsbuildinfo'
+[ -d "$SCOPE_ADAPTER_FIXTURE/web/node_modules/.cache/tsc" ] || fail "web-typecheck local did not create cache dir"
+: > "$PNPM_CALLS_LOG"
+capture 0 "$TMP_DIR/tsc-ci.out" env CI=true PATH="$SCOPE_ADAPTER_BIN:$PATH" \
+  "$SCOPE_ADAPTER_FIXTURE/gates/checks/web-typecheck.sh"
+assert_contains "$PNPM_CALLS_LOG" 'exec tsc --noEmit'
+assert_not_contains "$PNPM_CALLS_LOG" '--tsBuildInfoFile'
+
+# rust-test-unit, rust-test-integration, rust-coverage each invoke node exactly once with --format=tsv
+for gate_case in \
+  "rust-test-unit.sh|filtered-test --route unit --packages demo,other" \
+  "rust-test-integration.sh|filtered-test --route integration --targets demo:it_one" \
+  "rust-coverage.sh|check-coverage demo"; do
+  script_name="${gate_case%%|*}"
+  expected_cmd="${gate_case#*|}"
+  : > "$NODE_CALLS_LOG"; : > "$SCOPE_CMD_LOG"
+  capture 0 "$TMP_DIR/rust-scope-${script_name}.out" env \
+    NESSION_GATE_SCOPE_FILE="$SCOPE_FILE" NESSION_GATE_SCOPE_TREE="$SCOPE_TREE" \
+    SCOPE_CMD_LOG="$SCOPE_CMD_LOG" PATH="$SCOPE_ADAPTER_BIN:$PATH" \
+    "$SCOPE_ADAPTER_FIXTURE/gates/checks/${script_name}"
+  [ "$(wc -l < "$NODE_CALLS_LOG" | tr -d ' ')" = "1" ] || fail "${script_name} invoked node more than once: $(cat "$NODE_CALLS_LOG")"
+  assert_contains "$NODE_CALLS_LOG" '--format=tsv'
+  assert_contains "$SCOPE_CMD_LOG" "$expected_cmd"
+done
 
 printf 'run-selftest: PASS\n'

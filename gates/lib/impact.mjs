@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { readCatalog, readSuite, matchesPattern } from './catalog.mjs';
+import { createMemoryPolicyTree, readCatalog, readSuite, matchesPattern } from './catalog.mjs';
 
 const objectId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -54,9 +54,9 @@ function records(raw) {
   return decoder.decode(raw.subarray(0, -1)).split('\0');
 }
 
-// Only regular catalog files are materialized. Candidate-controlled archives,
+// Only regular catalog blobs are accepted. Candidate-controlled archives,
 // paths, filters, symlinks and executables never participate in discovery.
-export function withPolicyTree(repo, sha, callback) {
+function loadPolicyTree(repo, sha) {
   requireTrees(repo, [sha]);
   const files = [];
   let totalBytes = 0;
@@ -82,31 +82,52 @@ export function withPolicyTree(repo, sha, callback) {
       const bytes = Number(size);
       totalBytes += bytes;
       if (bytes > 1024 * 1024 || totalBytes > maxBuffer / 2) throw Error('Gate catalog exceeds static size limit');
-      files.push({filename, mode, oid, size: bytes});
+      files.push({directory, id, filename, mode, oid, size: bytes});
     }
   }
-  const bytes = repositoryGit(repo, ['cat-file', '--batch'], files.map(f => f.oid + '\n').join(''));
+  const bytes = files.length
+    ? repositoryGit(repo, ['cat-file', '--batch'], files.map(f => f.oid + '\n').join(''))
+    : Buffer.alloc(0);
+  const checks = new Map();
+  const suites = new Map();
+  let offset = 0;
+  for (const file of files) {
+    const end = bytes.indexOf(10, offset);
+    if (end < 0 || bytes.toString('latin1', offset, end) !== file.oid + ' blob ' + file.size) {
+      throw Error('Incomplete Git policy object');
+    }
+    const next = end + 1 + file.size;
+    if (bytes[next] !== 10) throw Error('Incomplete Git policy content');
+    const body = bytes.subarray(end + 1, next);
+    const hash = createHash(file.oid.length === 40 ? 'sha1' : 'sha256');
+    if (hash.update('blob ' + file.size + '\0').update(body).digest('hex') !== file.oid) {
+      throw Error('Catalog blob does not match its object ID');
+    }
+    file.body = body;
+    if (file.directory === 'checks') checks.set(file.id, { filename: file.filename, mode: file.mode, oid: file.oid, size: file.size, body });
+    else suites.set(file.id, { filename: file.filename, mode: file.mode, oid: file.oid, size: file.size, body });
+    offset = next + 1;
+  }
+  if (offset !== bytes.length) throw Error('Unexpected policy object data');
+  return { policyTree: createMemoryPolicyTree({ checks, suites }), files };
+}
+
+export function readPolicyTree(repo, sha) {
+  return loadPolicyTree(repo, sha).policyTree;
+}
+
+export function withPolicyTree(repo, sha, callback, { inMemory = false } = {}) {
+  const { policyTree, files } = loadPolicyTree(repo, sha);
+  if (inMemory) {
+    return callback(policyTree);
+  }
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nession-impact-'));
   try {
     for (const dir of ['gates/checks', 'gates/suites']) fs.mkdirSync(path.join(root, dir), {recursive:true});
-    let offset = 0;
     for (const file of files) {
-      const end = bytes.indexOf(10, offset);
-      if (end < 0 || bytes.toString('latin1', offset, end) !== file.oid + ' blob ' + file.size) {
-        throw Error('Incomplete Git policy object');
-      }
-      const next = end + 1 + file.size;
-      if (bytes[next] !== 10) throw Error('Incomplete Git policy content');
-      const body = bytes.subarray(end + 1, next);
-      const hash = createHash(file.oid.length === 40 ? 'sha1' : 'sha256');
-      if (hash.update('blob ' + file.size + '\0').update(body).digest('hex') !== file.oid) {
-        throw Error('Catalog blob does not match its object ID');
-      }
-      fs.writeFileSync(path.join(root, file.filename), body,
+      fs.writeFileSync(path.join(root, file.filename), file.body,
         {flag: 'wx', mode: file.mode === '100755' ? 0o755 : 0o644});
-      offset = next + 1;
     }
-    if (offset !== bytes.length) throw Error('Unexpected policy object data');
     return callback(root);
   } finally {
     fs.rmSync(root, {recursive: true, force: true});
@@ -165,10 +186,10 @@ export function planFromTree({policyRoot, sourceRoot, policySha, base, head, sui
     paths = null;
   }
   const verifyIntegration = paths?.length === 0 && (emptyIntegration || twoParentCommit(sourceRoot, head));
-  return withPolicyTree(policyRoot, policySha, root => {
-    const catalog = readCatalog(root);
+  return withPolicyTree(policyRoot, policySha, tree => {
+    const catalog = readCatalog(tree);
     const byId = new Map(catalog.gates.map(g => [g.id, g]));
-    const profiles = suites.map(name => ({name, ids: readSuite(root, name)}));
+    const profiles = suites.map(name => ({name, ids: readSuite(tree, name)}));
     const ids = [...new Set([...profiles.flatMap(profile => profile.ids), ...explicitIds])];
     if (!ids.length && explain) ids.push(explain);
     if (!ids.length || (explain && !ids.includes(explain))) throw Error('No matching Gate in candidate profile');
@@ -183,7 +204,7 @@ export function planFromTree({policyRoot, sourceRoot, policySha, base, head, sui
         digest: digest([...new Set(paths)].sort()), pathCount: paths.length},
       suites, explicitIds, decisions, selectedIds: decisions.filter(d => d.decision === 'required').map(d => d.id)};
     return {...plan, planDigest: digest(plan)};
-  });
+  }, { inMemory: true });
 }
 
 export function stagedRange(root) {

@@ -18,6 +18,34 @@ const sharedInputs = [
   'scripts/ci/quality-impact.mjs', 'scripts/ci/quality-execution.mjs', 'scripts/ci/quality-lightweight.sh', 'scripts/ci/quality-plan.mjs','scripts/ci/quality-plan-outputs.mjs', 'scripts/ci/quality-scope.mjs', 'scripts/ci/quality-producers.mjs', 'scripts/ci/quality-atomic-receipts.mjs',
 ];
 
+const MEMORY_POLICY_TREE = Symbol.for('nession.gate.memoryPolicyTree');
+const utf8Decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+export function isMemoryPolicyTree(value) {
+  return Boolean(value && typeof value === 'object' && value[MEMORY_POLICY_TREE] === true);
+}
+
+export function createMemoryPolicyTree({ checks, suites }) {
+  if (!(checks instanceof Map) || !(suites instanceof Map)) {
+    throw new Error('memory policy tree requires checks and suites Maps');
+  }
+  return Object.freeze({
+    [MEMORY_POLICY_TREE]: true,
+    checks,
+    suites,
+  });
+}
+
+function decodePolicyBuffer(body, filename) {
+  const bytes = typeof body === 'string' ? Buffer.byteLength(body, 'utf8') : body?.byteLength;
+  if (typeof bytes !== 'number' || bytes > 1024 * 1024) {
+    throw new Error(`invalid policy file: ${filename}`);
+  }
+  const source = typeof body === 'string' ? body : utf8Decoder.decode(body);
+  if (source.includes('\0')) throw new Error(`NUL in policy file: ${filename}`);
+  return source;
+}
+
 function requireId(id, kind) {
   if (typeof id !== 'string' || !ID.test(id)) throw new Error(`invalid ${kind}: ${JSON.stringify(id)}`);
 }
@@ -41,19 +69,19 @@ function policyText(path, executable = false) {
     const stat = fstatSync(fd);
     if (!stat.isFile() || stat.size > 1024 * 1024) throw new Error(`invalid policy file: ${path}`);
     if (executable && !(stat.mode & 0o111)) throw new Error(`gate is not executable: ${basename(path, '.sh')}`);
-    const source = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(fd));
-    if (source.includes('\0')) throw new Error(`NUL in policy file: ${path}`);
-    return source;
+    return decodePolicyBuffer(readFileSync(fd), path);
   } finally {
     closeSync(fd);
   }
 }
 
-export function readSuite(root, name) {
+export function parseSuite(source, name) {
   requireId(name, 'suite name');
-  const file = join(policyDirectory(root, 'suites'), `${name}.gates`);
+  if (typeof source !== 'string' || source.includes('\0')) {
+    throw new Error(`invalid suite content: ${name}`);
+  }
   const ids = new Set();
-  for (const line of policyText(file).split('\n')) {
+  for (const line of source.split('\n')) {
     const id = line.split('#', 1)[0].trim();
     if (!id) continue;
     requireId(id, `gate id in ${name}`);
@@ -61,6 +89,17 @@ export function readSuite(root, name) {
   }
   if (!ids.size) throw new Error(`empty gate suite: ${name}`);
   return [...ids];
+}
+
+export function readSuite(root, name) {
+  requireId(name, 'suite name');
+  if (isMemoryPolicyTree(root)) {
+    const entry = root.suites.get(name);
+    if (!entry) throw new Error(`unknown gate suite: ${name}`);
+    return parseSuite(decodePolicyBuffer(entry.body, entry.filename ?? `gates/suites/${name}.gates`), name);
+  }
+  const file = join(policyDirectory(root, 'suites'), `${name}.gates`);
+  return parseSuite(policyText(file), name);
 }
 
 export function validatePattern(pattern) {
@@ -202,6 +241,22 @@ export function parseGate(source, id) {
 }
 
 export function readCatalog(root) {
+  if (isMemoryPolicyTree(root)) {
+    const ids = [...root.checks.keys()].sort();
+    if (!ids.length) throw new Error('gate catalog is empty');
+    const gates = ids.map(id => {
+      requireId(id, 'gate id');
+      const entry = root.checks.get(id);
+      if (!entry || entry.mode !== '100755') throw new Error(`gate is not executable: ${id}`);
+      const source = decodePolicyBuffer(entry.body, entry.filename ?? `gates/checks/${id}.sh`);
+      try {
+        return parseGate(source, id);
+      } catch (error) {
+        throw new Error(`gate ${id}: ${error.message}`);
+      }
+    });
+    return { schemaVersion: 1, gates };
+  }
   const directory = policyDirectory(root, 'checks');
   const ids = readdirSync(directory).filter(file => file.endsWith('.sh')).map(file => file.slice(0, -3)).sort();
   if (!ids.length) throw new Error('gate catalog is empty');
@@ -215,6 +270,24 @@ export function readCatalog(root) {
     }
   });
   return { schemaVersion: 1, gates };
+}
+
+export function validateGateIds(root, ids) {
+  if (!Array.isArray(ids) || !ids.length) throw new Error('no gates selected');
+  const directory = policyDirectory(root, 'checks');
+  const validated = [];
+  for (const id of ids) {
+    requireId(id, 'gate id');
+    const file = join(directory, `${id}.sh`);
+    if (!lstatSync(file, { throwIfNoEntry: false })) throw new Error(`unknown gate: ${id}`);
+    const source = policyText(file, true);
+    try {
+      validated.push(parseGate(source, id));
+    } catch (error) {
+      throw new Error(`gate ${id}: ${error.message}`);
+    }
+  }
+  return validated;
 }
 
 // A bounded registration check for ordinary on-disk source files named by
@@ -252,6 +325,10 @@ export function checkRegisteredInputs(root, catalog) {
 
 function main(args) {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+  if (args.length >= 2 && args[0] === '--validate-ids') {
+    validateGateIds(root, args.slice(1));
+    return;
+  }
   const catalog = readCatalog(root);
   if (args.length === 1 && args[0] === '--json') {
     console.log(JSON.stringify(catalog));

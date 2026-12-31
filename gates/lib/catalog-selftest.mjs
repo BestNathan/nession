@@ -3,7 +3,10 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkS
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { checkRegisteredInputs, matchesPattern, readCatalog, readSuite, validatePattern } from './catalog.mjs';
+import {
+  checkRegisteredInputs, createMemoryPolicyTree, isMemoryPolicyTree, matchesPattern,
+  parseSuite, readCatalog, readSuite, validateGateIds, validatePattern,
+} from './catalog.mjs';
 
 function gate(id) {
   return `#!/usr/bin/env bash
@@ -128,4 +131,42 @@ test('strict adapter must register its literal checker and fixture inputs', t =>
   assert.throws(() => checkRegisteredInputs(root, readCatalog(root)), /alpha.*tools\/detector.mjs/);
   writeFileSync(check, source.replace("'path with spaces'", "'tools/**'"));
   checkRegisteredInputs(root, readCatalog(root));
+});
+
+test('in-memory policy trees match disk reads and enforce mode/content guards', t => {
+  const { root } = fixture(t);
+  const diskCatalog = readCatalog(root);
+  const diskSuite = readSuite(root, 'example');
+  const checks = new Map([['alpha', { filename: 'gates/checks/alpha.sh', mode: '100755', body: Buffer.from(gate('alpha')) }]]);
+  const suites = new Map([['example', { filename: 'gates/suites/example.gates', mode: '100644', body: Buffer.from('# fixture\nalpha\n') }]]);
+  const memoryTree = createMemoryPolicyTree({ checks, suites });
+  assert.equal(isMemoryPolicyTree(memoryTree), true);
+  assert.equal(isMemoryPolicyTree(root), false);
+  assert.deepEqual(readCatalog(memoryTree), diskCatalog);
+  assert.deepEqual(readSuite(memoryTree, 'example'), diskSuite);
+  assert.deepEqual(parseSuite('# comment\nalpha\nalpha\n', 'example'), ['alpha']);
+  assert.throws(() => readSuite(memoryTree, 'missing'), /unknown gate suite: missing/);
+  assert.throws(() => readCatalog(createMemoryPolicyTree({
+    checks: new Map([['alpha', { filename: 'gates/checks/alpha.sh', mode: '100644', body: Buffer.from(gate('alpha')) }]]),
+    suites,
+  })), /executable/);
+  assert.throws(() => readCatalog(createMemoryPolicyTree({
+    checks: new Map([['alpha', { filename: 'gates/checks/alpha.sh', mode: '100755', body: Buffer.from(gate('alpha') + '\0') }]]),
+    suites,
+  })), /NUL/);
+  assert.throws(() => readCatalog(createMemoryPolicyTree({ checks: new Map(), suites })), /empty/);
+});
+
+test('validateGateIds validates only requested IDs and rejects invalid ones', t => {
+  const { root, check } = fixture(t);
+  const validated = validateGateIds(root, ['alpha']);
+  assert.equal(validated.length, 1);
+  assert.equal(validated[0].id, 'alpha');
+  assert.throws(() => validateGateIds(root, []), /no gates selected/);
+  assert.throws(() => validateGateIds(root, ['missing']), /unknown gate: missing/);
+  chmodSync(check, 0o644);
+  assert.throws(() => validateGateIds(root, ['alpha']), /executable/);
+  chmodSync(check, 0o755);
+  writeFileSync(check, gate('alpha').replace("GATE_MATCH_MODE='strict'", "GATE_MATCH_MODE='invalid'"));
+  assert.throws(() => validateGateIds(root, ['alpha']), /invalid mode/);
 });

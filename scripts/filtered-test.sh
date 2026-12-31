@@ -3,7 +3,9 @@
 # Preserves cargo test exit code.
 set -o pipefail
 
-export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
+if [ "${CI:-}" = "true" ] && [ -z "${CARGO_INCREMENTAL:-}" ]; then
+    export CARGO_INCREMENTAL=0
+fi
 
 RED='\033[0;31m'
 YELLOW='\033[1;33m'

@@ -11,7 +11,7 @@
 //   files always fail closed to `mode: "full"` with an explicit reason.
 //
 // CLI:
-//   node gates/lib/scope.mjs resolve --gate <gate-id> [--repo-root <dir>]
+//   node gates/lib/scope.mjs resolve --gate <gate-id> [--repo-root <dir>] [--format=json|tsv]
 //   node gates/lib/scope.mjs plan --base <sha> --head <sha> [--source-root <dir>] [--output <file>] [--force-full]
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -345,10 +345,10 @@ export function resolveGateScope(gateId, verified) {
   }
 
   if (gateId === 'web-eslint') {
-    if (!web || web.eslintMode !== 'scoped') {
-      return { ...base, mode: 'full', reason: web?.eslintReason ?? 'missing-web-scope', empty: false, files: [], summary: 'full' };
+    if (!web || web.eslintMode !== 'scoped' || !Array.isArray(web.eslintFiles)) {
+      return { ...base, mode: 'full', reason: web?.eslintReason ?? web?.reason ?? 'missing-web-scope', empty: false, files: [], summary: 'full' };
     }
-    const files = web.eslintFiles ?? [];
+    const files = web.eslintFiles;
     return {
       ...base,
       mode: 'scoped',
@@ -426,8 +426,53 @@ export function resolveGateScope(gateId, verified) {
   return { ...base, mode: 'full', reason: 'unscoped-gate', empty: false, summary: 'full' };
 }
 
+const TSV_UNSAFE = /[\t\r\n]/;
+
+function sanitizeTsvScalar(value) {
+  return String(value ?? '').replace(/[\t\r\n]+/g, ' ');
+}
+
+export function formatScopeTsv(resolved) {
+  const listFields = [
+    ['package', resolved.packages ?? []],
+    ['target', resolved.targets ?? []],
+    ['file', resolved.files ?? []],
+    ['coverage_include', resolved.coverageInclude ?? []],
+    ['spec', resolved.specs ?? []],
+  ];
+  for (const [, items] of listFields) {
+    if (items.some(item => TSV_UNSAFE.test(String(item ?? '')))) {
+      return [
+        'mode\tfull',
+        'reason\ttsv-unsafe-path',
+        'empty\tfalse',
+        'scopeDigest\t',
+        'summary\tfull',
+      ].join('\n') + '\n';
+    }
+  }
+  const lines = [
+    `mode\t${sanitizeTsvScalar(resolved.mode)}`,
+    `reason\t${sanitizeTsvScalar(resolved.reason)}`,
+    `empty\t${resolved.empty ? 'true' : 'false'}`,
+    `scopeDigest\t${sanitizeTsvScalar(resolved.scopeDigest ?? '')}`,
+    `summary\t${sanitizeTsvScalar(resolved.summary)}`,
+  ];
+  for (const [key, items] of listFields) {
+    for (const item of items) {
+      lines.push(`${key}\t${item}`);
+    }
+  }
+  return lines.join('\n') + '\n';
+}
+
 function readHead(repoRoot) {
   try {
+    const top = execFileSync('git', ['-C', repoRoot, 'rev-parse', '--show-toplevel'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim();
+    if (fs.realpathSync(top) !== fs.realpathSync(repoRoot)) return null;
     return execFileSync('git', ['-C', repoRoot, 'rev-parse', '--verify', 'HEAD^{commit}'], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -443,15 +488,35 @@ function parseArg(args, name) {
   return args[idx + 1] ?? null;
 }
 
+function parseFormat(args) {
+  let format = 'json';
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg.startsWith('--format=')) {
+      format = arg.slice('--format='.length);
+    } else if (arg === '--format') {
+      if (i + 1 >= args.length) throw new Error('missing value for --format');
+      format = args[++i];
+    }
+  }
+  if (format !== 'json' && format !== 'tsv') {
+    throw new Error(`unsupported --format: ${format} (expected json or tsv)`);
+  }
+  return format;
+}
+
 function main() {
   const [cmd, ...args] = process.argv.slice(2);
   if (cmd === 'resolve') {
     const gateId = parseArg(args, '--gate');
     const repoRoot = parseArg(args, '--repo-root') ?? process.cwd();
-    if (!gateId) throw new Error('usage: scope.mjs resolve --gate <gate-id> [--repo-root <dir>]');
+    const format = parseFormat(args);
+    if (!gateId) throw new Error('usage: scope.mjs resolve --gate <gate-id> [--repo-root <dir>] [--format=json|tsv]');
     const forceFullEnv = process.env.NESSION_GATE_SCOPE_MODE;
     const scopeFile = process.env.NESSION_GATE_SCOPE_FILE;
-    const expectedHead = readHead(repoRoot);
+    const gitHead = readHead(repoRoot);
+    const stagedTree = process.env.NESSION_GATE_SCOPE_TREE;
+    const expectedHead = gitHead ?? (/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(stagedTree ?? '') ? stagedTree : null);
     let raw = null;
     if (forceFullEnv !== 'full' && scopeFile) {
       try {
@@ -465,7 +530,11 @@ function main() {
       console.error(`[scope] fail-closed to full for ${gateId}: ${verified.reason}`);
     }
     const resolved = resolveGateScope(gateId, verified);
-    process.stdout.write(JSON.stringify(resolved) + '\n');
+    if (format === 'tsv') {
+      process.stdout.write(formatScopeTsv(resolved));
+    } else {
+      process.stdout.write(JSON.stringify(resolved) + '\n');
+    }
     return;
   }
 
