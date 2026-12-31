@@ -117,6 +117,7 @@ impl WebSocketServer {
             nession_mcp::canonical::CanonicalOwnerCatalog::builtin()
                 .context("the built-in canonical owner-contract inventory is invalid")?,
             None,
+            None,
         )
         .await
     }
@@ -131,6 +132,7 @@ impl WebSocketServer {
             nession_mcp::canonical::CanonicalOwnerCatalog::builtin()
                 .context("the built-in canonical owner-contract inventory is invalid")?,
             Some(telemetry),
+            None,
         )
         .await
     }
@@ -167,12 +169,35 @@ impl WebSocketServer {
         Self::with_canonical(config, Some(db), canonical).await
     }
 
+    /// Construct with an explicit approved owner-contract inventory (`#4825`)
+    /// and an explicit AGY master key (`#5866`).
+    ///
+    /// Integration tests that build an in-memory `:memory:` Server without
+    /// durable `$NESSION_HOME/server` state pass an isolated in-memory key here
+    /// instead of resolving the host home or weakening `#4597`'s fail-closed
+    /// Test Runtime guard.
+    pub async fn with_owner_contracts_and_agy_master_key(
+        config: ServerConfig,
+        db: Arc<Database>,
+        owner_contracts: &str,
+        agy_master_key: Arc<crate::agy_accounts::AgyMasterKey>,
+    ) -> anyhow::Result<Self> {
+        let canonical = nession_mcp::canonical::CanonicalOwnerCatalog::builtin()
+            .context("the built-in canonical owner-contract inventory is invalid")?
+            .with_additional_json(owner_contracts)
+            .map_err(|error| {
+                anyhow::anyhow!("the supplied owner-contract inventory is invalid: {error}")
+            })?;
+        Self::with_canonical_and_telemetry(config, Some(db), canonical, None, Some(agy_master_key))
+            .await
+    }
+
     async fn with_canonical(
         config: ServerConfig,
         db: Option<Arc<Database>>,
         canonical: nession_mcp::canonical::CanonicalOwnerCatalog,
     ) -> anyhow::Result<Self> {
-        Self::with_canonical_and_telemetry(config, db, canonical, None).await
+        Self::with_canonical_and_telemetry(config, db, canonical, None, None).await
     }
 
     async fn with_canonical_and_telemetry(
@@ -180,6 +205,7 @@ impl WebSocketServer {
         db: Option<Arc<Database>>,
         canonical: nession_mcp::canonical::CanonicalOwnerCatalog,
         injected_telemetry: Option<nession_telemetry::Telemetry>,
+        agy_master_key: Option<Arc<crate::agy_accounts::AgyMasterKey>>,
     ) -> anyhow::Result<Self> {
         // The bind is the exposed boundary: validate the effective config here
         // as well as in `runtime::run`, so a caller that constructs the
@@ -285,9 +311,15 @@ impl WebSocketServer {
         let web_client_registry = Arc::new(WebClientRegistry::new());
 
         let env_service = EnvService::new(Arc::clone(&db));
-        let agy_accounts = Arc::new(crate::agy_accounts::AgyAccountService::open_default(
-            Arc::clone(&db),
-        )?);
+        let agy_accounts = match agy_master_key {
+            Some(key) => Arc::new(crate::agy_accounts::AgyAccountService::new(
+                Arc::clone(&db),
+                key,
+            )),
+            None => Arc::new(crate::agy_accounts::AgyAccountService::open_default(
+                Arc::clone(&db),
+            )?),
+        };
 
         // Import legacy filesystem env files into the DB on first run.
         // The DB is authoritative from this point forward, but filesystem
