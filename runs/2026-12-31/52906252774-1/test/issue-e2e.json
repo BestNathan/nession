@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_run",
+  "target_sha": "a1b47f0346408ba093af0da5c06047f7005b54e5",
+  "run_id": 52906252774,
+  "run_attempt": 1,
+  "plan_digest": "276799dfb138e788a6565fda481b9bbc021bcceece49c2f9fa7920c7992a47e3",
+  "artifact_digest": "sha256:954eed26a168216a9043270e099afbd7586195f99f6647f7864290218787f2ce",
+  "results": [
+    {
+      "id": "sidebar-session-attention",
+      "result": "Pass",
+      "discovered": 4,
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 144
+    }
+  ]
+}
