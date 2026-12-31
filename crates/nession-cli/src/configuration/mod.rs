@@ -666,6 +666,62 @@ pub const AGENT_FIELDS: &[FieldSpec] = &[
         key: "telemetry.cardinality_limit",
         kind: FieldKind::OptionalUsizeNonZero,
     },
+    FieldSpec {
+        key: "memory.enabled",
+        kind: FieldKind::Bool,
+    },
+    FieldSpec {
+        key: "memory.agent_id",
+        kind: FieldKind::String,
+    },
+    FieldSpec {
+        key: "memory.allowlisted_repos",
+        kind: FieldKind::StringList,
+    },
+    FieldSpec {
+        key: "memory.allowlisted_scopes",
+        kind: FieldKind::StringList,
+    },
+    FieldSpec {
+        key: "memory.include_unattributed_home",
+        kind: FieldKind::Bool,
+    },
+    FieldSpec {
+        key: "memory.include_ephemeral_tmp",
+        kind: FieldKind::Bool,
+    },
+    FieldSpec {
+        key: "memory.strip_telemetry",
+        kind: FieldKind::Bool,
+    },
+    FieldSpec {
+        key: "memory.strip_encrypted_content",
+        kind: FieldKind::Bool,
+    },
+    FieldSpec {
+        key: "memory.segment_max_bytes",
+        kind: FieldKind::UsizeNonZero,
+    },
+    FieldSpec {
+        key: "memory.batch_interval_secs",
+        kind: FieldKind::U64,
+    },
+    FieldSpec {
+        key: "memory.s3_enabled",
+        kind: FieldKind::Bool,
+    },
+    FieldSpec {
+        key: "memory.shard_policy.repo_prefix",
+        kind: FieldKind::String,
+    },
+    FieldSpec {
+        key: "memory.shard_policy.soft_warn_bytes",
+        kind: FieldKind::U64,
+    },
+    FieldSpec {
+        key: "memory.shard_policy.hard_rollover_bytes",
+        kind: FieldKind::U64,
+    },
 ];
 
 /// Every editable `ServerConfig` field.
@@ -1474,6 +1530,7 @@ mod tests {
                 && *key != "git"
                 && *key != "chrome"
                 && *key != "telemetry"
+                && *key != "memory"
         }) {
             assert!(
                 AGENT_FIELDS.iter().any(|field| field.key == key),
@@ -1600,6 +1657,28 @@ mod tests {
             .expect("agent telemetry table");
         for key in agent_telemetry.keys() {
             let dotted = format!("telemetry.{key}");
+            assert!(
+                AGENT_FIELDS.iter().any(|field| field.key == dotted),
+                "AgentConfig field '{dotted}' is missing from AGENT_FIELDS"
+            );
+        }
+        let agent_memory = agent_table
+            .get("memory")
+            .and_then(toml::Value::as_table)
+            .expect("agent memory table");
+        for key in agent_memory.keys().filter(|key| *key != "shard_policy") {
+            let dotted = format!("memory.{key}");
+            assert!(
+                AGENT_FIELDS.iter().any(|field| field.key == dotted),
+                "AgentConfig field '{dotted}' is missing from AGENT_FIELDS"
+            );
+        }
+        let agent_memory_shard = agent_memory
+            .get("shard_policy")
+            .and_then(toml::Value::as_table)
+            .expect("agent memory.shard_policy table");
+        for key in agent_memory_shard.keys() {
+            let dotted = format!("memory.shard_policy.{key}");
             assert!(
                 AGENT_FIELDS.iter().any(|field| field.key == dotted),
                 "AgentConfig field '{dotted}' is missing from AGENT_FIELDS"

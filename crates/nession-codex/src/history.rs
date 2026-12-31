@@ -74,9 +74,40 @@ fn open_root(path: &Path) -> Result<OwnedFd, Refusal> {
     Ok(dir)
 }
 
+enum RolloutReader {
+    Plain(BufReader<File>),
+    Zstd(BufReader<zstd::stream::read::Decoder<'static, BufReader<File>>>),
+}
+
+impl RolloutReader {
+    fn open(file: File, compressed_zstd: bool) -> Result<Self, Refusal> {
+        if compressed_zstd {
+            let decoder =
+                zstd::stream::read::Decoder::new(file).map_err(|_| Refusal::BackendError)?;
+            Ok(Self::Zstd(BufReader::new(decoder)))
+        } else {
+            Ok(Self::Plain(BufReader::new(file)))
+        }
+    }
+
+    fn read_bounded_line(&mut self, limit: u64, line: &mut Vec<u8>) -> std::io::Result<usize> {
+        match self {
+            Self::Plain(reader) => reader.take(limit).read_until(b'\n', line),
+            Self::Zstd(reader) => reader.take(limit).read_until(b'\n', line),
+        }
+    }
+
+    fn plain_file_mut(&mut self) -> Option<&mut File> {
+        match self {
+            Self::Plain(reader) => Some(reader.get_mut()),
+            Self::Zstd(_) => None,
+        }
+    }
+}
+
 struct Rollout {
     summary: ConversationSummary,
-    records: BufReader<File>,
+    records: RolloutReader,
     header_bytes: usize,
     header_line: Vec<u8>,
     file_bytes: u64,
@@ -90,11 +121,10 @@ fn timestamp(value: &Value) -> Option<DateTime<Utc>> {
     field(value, "timestamp")?.parse().ok()
 }
 
-fn record(reader: &mut BufReader<File>, line: &mut Vec<u8>) -> Result<Option<Value>, Refusal> {
+fn record(reader: &mut RolloutReader, line: &mut Vec<u8>) -> Result<Option<Value>, Refusal> {
     line.clear();
     let read = reader
-        .take(RECORD_LIMIT + 1)
-        .read_until(b'\n', line)
+        .read_bounded_line(RECORD_LIMIT + 1, line)
         .map_err(|_| Refusal::BackendError)?;
     if read == 0 {
         return Ok(None);
@@ -112,6 +142,7 @@ fn rollout(
     name: &std::ffi::CStr,
     scope: &HistoryScope,
     id: &str,
+    compressed_zstd: bool,
 ) -> Result<Rollout, Refusal> {
     let fd = openat(
         dir,
@@ -125,7 +156,7 @@ fn rollout(
     if !metadata.is_file() || metadata.uid() != rustix::process::geteuid().as_raw() {
         return Err(Refusal::Forbidden);
     }
-    let mut records = BufReader::new(file);
+    let mut records = RolloutReader::open(file, compressed_zstd)?;
     let mut line = Vec::new();
     let header = record(&mut records, &mut line)?.ok_or(Refusal::BackendError)?;
     let meta = header.get("payload").ok_or(Refusal::BackendError)?;
@@ -155,14 +186,17 @@ fn rollout(
     })
 }
 
-fn rollout_id(name: &std::ffi::CStr) -> Option<&str> {
-    let stem = name
-        .to_str()
-        .ok()?
-        .strip_prefix("rollout-")?
-        .strip_suffix(".jsonl")?;
+fn rollout_id(name: &std::ffi::CStr) -> Option<(&str, bool)> {
+    let text = name.to_str().ok()?.strip_prefix("rollout-")?;
+    let (stem, compressed_zstd) = if let Some(s) = text.strip_suffix(".jsonl.zst") {
+        (s, true)
+    } else if let Some(s) = text.strip_suffix(".jsonl") {
+        (s, false)
+    } else {
+        return None;
+    };
     let id = stem.get(stem.len().checked_sub(36)?..)?;
-    (Uuid::parse_str(id).ok()?.hyphenated().to_string() == id).then_some(id)
+    (Uuid::parse_str(id).ok()?.hyphenated().to_string() == id).then_some((id, compressed_zstd))
 }
 
 struct Scan<'a> {
@@ -197,7 +231,7 @@ impl Scan<'_> {
                 }
                 continue;
             }
-            let Some(id) = rollout_id(name) else {
+            let Some((id, compressed_zstd)) = rollout_id(name) else {
                 if entry.file_type() == FileType::Symlink
                     || name.to_bytes().starts_with(b"rollout-")
                 {
@@ -208,7 +242,7 @@ impl Scan<'_> {
             if self.target.is_some_and(|target| id != target) {
                 continue;
             }
-            match rollout(directory, name, self.scope, id) {
+            match rollout(directory, name, self.scope, id, compressed_zstd) {
                 Ok(item) => {
                     if self.target.is_some() {
                         if self.selected.replace(item).is_some() {
@@ -454,13 +488,14 @@ pub fn verify_rollout_and_tail(
                     storage_scope_id: String::new(),
                 },
                 id_candidate,
+                false,
             )
             .ok()?;
 
             // Read bounded tail only (never scan full transcript).
             let mut activity = nession_coding_agent::RuntimeActivity::Unknown;
             let mut active_turn_ref = None;
-            let file = rollout.records.get_mut();
+            let file = rollout.records.plain_file_mut()?;
             if let Ok(meta) = file.metadata() {
                 let len = meta.len();
                 let header_len = u64::try_from(rollout.header_bytes).unwrap_or(0);
@@ -550,9 +585,9 @@ enum RolloutLine {
     Parsed(Value),
 }
 
-fn read_rollout_line(reader: &mut BufReader<File>, line: &mut Vec<u8>) -> RolloutLine {
+fn read_rollout_line(reader: &mut RolloutReader, line: &mut Vec<u8>) -> RolloutLine {
     line.clear();
-    let read = match reader.take(RECORD_LIMIT + 1).read_until(b'\n', line) {
+    let read = match reader.read_bounded_line(RECORD_LIMIT + 1, line) {
         Ok(n) => n,
         Err(_) => return RolloutLine::Malformed,
     };
@@ -1596,5 +1631,75 @@ mod tests {
             read_canonical_messages(&root, &target).err(),
             Some(Refusal::BackendError)
         );
+    }
+
+    #[test]
+    fn discovers_and_reads_zstd_compressed_rollouts_in_active_and_archived_dirs() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().canonicalize().unwrap();
+        let sessions = root.join("sessions/2026/12/15");
+        let archived = root.join("archived_sessions");
+        fs::create_dir_all(&sessions).unwrap();
+        fs::create_dir_all(&archived).unwrap();
+
+        let first_zst = zstd::stream::encode_all(contents(FIRST).as_bytes(), 3).unwrap();
+        let second_zst = zstd::stream::encode_all(contents(SECOND).as_bytes(), 3).unwrap();
+        fs::write(
+            sessions.join(format!("rollout-2026-12-15T12-00-00-{FIRST}.jsonl.zst")),
+            first_zst,
+        )
+        .unwrap();
+        fs::write(
+            archived.join(format!("rollout-2026-12-15T13-00-00-{SECOND}.jsonl.zst")),
+            second_zst,
+        )
+        .unwrap();
+
+        let inventory = conversations(&root, &scope()).unwrap();
+        assert_eq!(inventory.completeness, Completeness::Complete);
+        assert_eq!(inventory.items.len(), 2);
+
+        for id in [FIRST, SECOND] {
+            let conv = ConversationRef {
+                scope: scope(),
+                provider_conversation_id: id.into(),
+            };
+            let legacy = messages(&root, &conv).unwrap();
+            assert_eq!(legacy.completeness, Completeness::Complete);
+            assert_eq!(legacy.items.len(), 3);
+            let canonical = read_canonical_messages(&root, &conv).unwrap();
+            assert_eq!(
+                canonical.coverage.source_completeness,
+                Completeness::Complete
+            );
+            assert!(!canonical.items.is_empty());
+        }
+    }
+
+    #[test]
+    fn rejects_symlinked_zstd_rollout() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().canonicalize().unwrap();
+        let outside = root.join("outside.jsonl.zst");
+        let encoded = zstd::stream::encode_all(contents(FIRST).as_bytes(), 3).unwrap();
+        fs::write(&outside, encoded).unwrap();
+
+        let store = root.join("scope");
+        let sessions = store.join("sessions");
+        fs::create_dir_all(&sessions).unwrap();
+        symlink(
+            &outside,
+            sessions.join(format!("rollout-2026-12-15T12-00-00-{FIRST}.jsonl.zst")),
+        )
+        .unwrap();
+
+        let target = ConversationRef {
+            scope: scope(),
+            provider_conversation_id: FIRST.into(),
+        };
+        assert_eq!(messages(&store, &target).err(), Some(Refusal::Forbidden));
+        let inventory = conversations(&store, &scope()).unwrap();
+        assert!(inventory.items.is_empty());
+        assert_eq!(inventory.completeness, Completeness::Partial);
     }
 }
