@@ -19,6 +19,9 @@ pub const MAX_ALLOWED_DOMAINS: usize = 128;
 pub const MAX_DOMAIN_LEN: usize = 253;
 pub const OWNED_TAB_LIMIT: usize = 8;
 pub const OWNED_TAB_TTL_MS: i64 = 15 * 60 * 1000;
+/// Bridge protocol version shared between the Agent native messaging host and
+/// the paired Chrome extension (#5818). Increment on any breaking bridge change.
+pub const BRIDGE_PROTOCOL_VERSION: u32 = 2;
 
 const MAX_DOMAIN_INPUT_LEN: usize = 2048;
 
@@ -40,7 +43,7 @@ const FORBIDDEN_PREFIXES: &[&str] = &[
 ];
 
 /// Remote-control capabilities and optional domain allowlist reported by an
-/// attached external Chrome extension (#5767).
+/// attached external Chrome extension (#5767, #5818).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ExternalRemoteControlCapabilities {
     pub supported: bool,
@@ -49,9 +52,33 @@ pub struct ExternalRemoteControlCapabilities {
     pub default_profile: bool,
     pub domain_allowlist_enabled: bool,
     pub allowed_domains: Vec<String>,
+    pub bridge_protocol_version: Option<u32>,
+    pub compatible_nession: Option<String>,
+    pub extension_version: Option<String>,
+    pub agent_version: Option<String>,
 }
 
 impl ExternalRemoteControlCapabilities {
+    pub fn expected_agent_version(&self) -> &str {
+        self.agent_version
+            .as_deref()
+            .unwrap_or(env!("CARGO_PKG_VERSION"))
+    }
+
+    pub fn is_protocol_compatible(&self) -> bool {
+        self.bridge_protocol_version == Some(BRIDGE_PROTOCOL_VERSION)
+            && self.compatible_nession.as_deref() == Some(self.expected_agent_version())
+    }
+
+    pub fn has_explicit_version_mismatch(&self) -> bool {
+        self.bridge_protocol_version
+            .is_some_and(|v| v != BRIDGE_PROTOCOL_VERSION)
+            || self
+                .compatible_nession
+                .as_deref()
+                .is_some_and(|v| v != self.expected_agent_version())
+    }
+
     pub fn readiness(&self, connected: bool, paired: bool) -> ChromeRemoteReadiness {
         if !paired {
             return ChromeRemoteReadiness::Unpaired;
@@ -60,7 +87,14 @@ impl ExternalRemoteControlCapabilities {
             return ChromeRemoteReadiness::Offline;
         }
         if !self.supported {
-            return ChromeRemoteReadiness::Unsupported;
+            return if self.has_explicit_version_mismatch() {
+                ChromeRemoteReadiness::UpgradeRequired
+            } else {
+                ChromeRemoteReadiness::Unsupported
+            };
+        }
+        if !self.is_protocol_compatible() {
+            return ChromeRemoteReadiness::UpgradeRequired;
         }
         if !self.chrome_permissions_ready {
             return ChromeRemoteReadiness::LocalSetupRequired;
@@ -433,6 +467,10 @@ mod tests {
             default_profile: false,
             domain_allowlist_enabled: false,
             allowed_domains: Vec::new(),
+            bridge_protocol_version: Some(BRIDGE_PROTOCOL_VERSION),
+            compatible_nession: Some("1.9.0".into()),
+            extension_version: Some("1.9.0".into()),
+            agent_version: Some("1.9.0".into()),
         };
         assert_eq!(
             off.check_url_allowed("https://anything.example/path?q=1")
@@ -458,7 +496,7 @@ mod tests {
         let empty_on = ExternalRemoteControlCapabilities {
             domain_allowlist_enabled: true,
             allowed_domains: Vec::new(),
-            ..off
+            ..off.clone()
         };
         assert_eq!(
             empty_on
@@ -487,6 +525,74 @@ mod tests {
                 .unwrap_err()
                 .message,
             "chrome_domain_not_allowed"
+        );
+    }
+
+    #[test]
+    fn readiness_fails_closed_on_protocol_or_version_mismatch_5818() {
+        let base = ExternalRemoteControlCapabilities {
+            supported: true,
+            opt_in_enabled: true,
+            chrome_permissions_ready: true,
+            default_profile: true,
+            domain_allowlist_enabled: false,
+            allowed_domains: Vec::new(),
+            bridge_protocol_version: Some(BRIDGE_PROTOCOL_VERSION),
+            compatible_nession: Some("1.9.0".into()),
+            extension_version: Some("1.9.0".into()),
+            agent_version: Some("1.9.0".into()),
+        };
+        assert_eq!(base.readiness(true, true), ChromeRemoteReadiness::Ready);
+
+        // Legacy v1.8.0 extension omits protocol/version metadata entirely.
+        let legacy = ExternalRemoteControlCapabilities {
+            bridge_protocol_version: None,
+            compatible_nession: None,
+            extension_version: None,
+            ..base.clone()
+        };
+        assert_eq!(
+            legacy.readiness(true, true),
+            ChromeRemoteReadiness::UpgradeRequired
+        );
+
+        // Outdated or future bridge protocol fails closed.
+        for bad_proto in [Some(1), Some(BRIDGE_PROTOCOL_VERSION + 1)] {
+            let mismatched = ExternalRemoteControlCapabilities {
+                bridge_protocol_version: bad_proto,
+                ..base.clone()
+            };
+            assert_eq!(
+                mismatched.readiness(true, true),
+                ChromeRemoteReadiness::UpgradeRequired
+            );
+        }
+
+        // Mismatched compatible_nession fails closed.
+        let stale_version = ExternalRemoteControlCapabilities {
+            compatible_nession: Some("1.8.0".into()),
+            extension_version: Some("1.8.0".into()),
+            ..base
+        };
+        assert_eq!(
+            stale_version.readiness(true, true),
+            ChromeRemoteReadiness::UpgradeRequired
+        );
+
+        // Unconfigured default remains Unsupported.
+        assert_eq!(
+            ExternalRemoteControlCapabilities::default().readiness(true, true),
+            ChromeRemoteReadiness::Unsupported
+        );
+
+        // Offline/unpaired take precedence.
+        assert_eq!(
+            stale_version.readiness(false, true),
+            ChromeRemoteReadiness::Offline
+        );
+        assert_eq!(
+            stale_version.readiness(false, false),
+            ChromeRemoteReadiness::Unpaired
         );
     }
 }

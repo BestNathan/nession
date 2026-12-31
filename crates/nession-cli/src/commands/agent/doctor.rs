@@ -7,6 +7,10 @@
 //!
 //! Never creates tokens, modifies config files, or starts background processes.
 
+use crate::commands::chrome::managed::{
+    inspect_default_managed_chrome_extension, ChromeExtensionCompatStatus,
+    ChromeExtensionDiagnostics,
+};
 use crate::configuration::{self, ConfigSelection, ConfigTarget};
 use crate::lifecycle::{discovery, pid_file};
 use anyhow::Result;
@@ -57,6 +61,7 @@ pub struct AgentDoctorReport {
     pub host: HostDiagnostics,
     pub erofs_fuse: ErofsFuseDiagnostics,
     pub erofs_cache: ErofsCacheDiagnostics,
+    pub chrome_extension: ChromeExtensionDiagnostics,
 }
 
 /// Classify a Server `McpToolsListResponse` for `agent_id`, explicitly
@@ -228,6 +233,10 @@ pub async fn run(pid_file_path: Option<String>, config: Option<String>, json: bo
     let host = inspect_host_readonly();
     let erofs_fuse = probe_default_erofs_fuse();
     let erofs_cache = inspect_erofs_cache_readonly(&agent_config);
+    let expected_chrome_version = release_version
+        .as_deref()
+        .unwrap_or(env!("CARGO_PKG_VERSION"));
+    let chrome_extension = inspect_default_managed_chrome_extension(expected_chrome_version);
 
     let mut report = AgentDoctorReport {
         process_status,
@@ -263,6 +272,7 @@ pub async fn run(pid_file_path: Option<String>, config: Option<String>, json: bo
         host,
         erofs_fuse,
         erofs_cache,
+        chrome_extension,
     };
 
     if !agent_config.server_url.trim().is_empty() {
@@ -479,6 +489,35 @@ pub fn format_doctor_text(report: &AgentDoctorReport) -> String {
     if let Some(ref remediation) = cache.remediation {
         let _ = writeln!(out, "  remediation: {remediation}");
     }
+    let chrome = &report.chrome_extension;
+    let _ = writeln!(
+        out,
+        "Chrome extension: {}",
+        match chrome.status {
+            ChromeExtensionCompatStatus::NotInstalled => "not installed".to_string(),
+            ChromeExtensionCompatStatus::Compatible => format!(
+                "compatible (ext {}, Nession {})",
+                chrome.extension_version.as_deref().unwrap_or("unknown"),
+                chrome.compatible_nession.as_deref().unwrap_or("unknown")
+            ),
+            ChromeExtensionCompatStatus::Mismatch => format!(
+                "mismatch (ext {}, requires Nession {}, current {})",
+                chrome.extension_version.as_deref().unwrap_or("unknown"),
+                chrome.compatible_nession.as_deref().unwrap_or("unknown"),
+                chrome.expected_nession_version
+            ),
+            ChromeExtensionCompatStatus::Unreadable => "unreadable".to_string(),
+        }
+    );
+    if matches!(
+        chrome.status,
+        ChromeExtensionCompatStatus::Mismatch | ChromeExtensionCompatStatus::Unreadable
+    ) {
+        let _ = writeln!(out, "  Warning: {}", chrome.detail);
+        if let Some(ref remediation) = chrome.remediation {
+            let _ = writeln!(out, "  Remediation: {remediation}");
+        }
+    }
     out
 }
 
@@ -601,6 +640,15 @@ mod tests {
             },
             erofs_fuse,
             erofs_cache,
+            chrome_extension: ChromeExtensionDiagnostics {
+                status: ChromeExtensionCompatStatus::NotInstalled,
+                expected_nession_version: "1.6.0".to_string(),
+                extension_version: None,
+                compatible_nession: None,
+                load_path: None,
+                detail: "Managed Chrome extension is not installed.".to_string(),
+                remediation: None,
+            },
         }
     }
 
@@ -737,5 +785,62 @@ mod tests {
         assert!(!temp.path().join("nested").exists());
         assert!(!diag.exists);
         assert_eq!(diag.status, ErofsCacheStatus::NotCreatedCreatable);
+    }
+
+    #[test]
+    fn doctor_text_and_json_report_chrome_extension_mismatch_warning_5818() {
+        let mut report = base_report(
+            ErofsFuseDiagnostics::unsupported_platform("macos"),
+            ready_cache(),
+        );
+        assert!(format_doctor_text(&report).contains("Chrome extension: not installed"));
+
+        report.chrome_extension = ChromeExtensionDiagnostics {
+            status: ChromeExtensionCompatStatus::Compatible,
+            expected_nession_version: "1.9.0".to_string(),
+            extension_version: Some("1.9.0".to_string()),
+            compatible_nession: Some("1.9.0".to_string()),
+            load_path: Some("/tmp/chrome/current".to_string()),
+            detail: "Managed Chrome extension 1.9.0 targets Nession 1.9.0.".to_string(),
+            remediation: None,
+        };
+        let ok_text = format_doctor_text(&report);
+        assert!(
+            ok_text.contains("Chrome extension: compatible (ext 1.9.0, Nession 1.9.0)"),
+            "{ok_text}"
+        );
+        assert!(!ok_text.contains("nession chrome upgrade"), "{ok_text}");
+
+        report.chrome_extension = ChromeExtensionDiagnostics {
+            status: ChromeExtensionCompatStatus::Mismatch,
+            expected_nession_version: "1.9.0".to_string(),
+            extension_version: Some("1.8.0".to_string()),
+            compatible_nession: Some("1.8.0".to_string()),
+            load_path: Some("/tmp/chrome/current".to_string()),
+            detail: "Managed Chrome extension 1.8.0 requires Nession 1.8.0, but current CLI/Agent is 1.9.0.".to_string(),
+            remediation: Some(
+                crate::commands::chrome::managed::CHROME_UPGRADE_REMEDIATION.to_string(),
+            ),
+        };
+        let mismatch_text = format_doctor_text(&report);
+        assert!(
+            mismatch_text.contains("Chrome extension: mismatch"),
+            "{mismatch_text}"
+        );
+        assert!(
+            mismatch_text.contains("nession chrome upgrade"),
+            "{mismatch_text}"
+        );
+        assert!(
+            mismatch_text.contains("chrome://extensions"),
+            "{mismatch_text}"
+        );
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(json["chrome_extension"]["status"], "mismatch");
+        assert_eq!(json["chrome_extension"]["compatible_nession"], "1.8.0");
+        assert_eq!(
+            json["chrome_extension"]["expected_nession_version"],
+            "1.9.0"
+        );
     }
 }

@@ -48,6 +48,12 @@ pub(crate) enum Request {
         domain_allowlist_enabled: bool,
         #[serde(default)]
         allowed_domains: Vec<String>,
+        #[serde(default)]
+        bridge_protocol_version: Option<u32>,
+        #[serde(default)]
+        compatible_nession: Option<String>,
+        #[serde(default)]
+        extension_version: Option<String>,
     },
     Inventory {
         generation: Uuid,
@@ -62,6 +68,12 @@ pub(crate) enum Request {
         domain_allowlist_enabled: Option<bool>,
         #[serde(default)]
         allowed_domains: Option<Vec<String>>,
+        #[serde(default)]
+        bridge_protocol_version: Option<u32>,
+        #[serde(default)]
+        compatible_nession: Option<String>,
+        #[serde(default)]
+        extension_version: Option<String>,
     },
     Unpair {
         generation: Uuid,
@@ -111,14 +123,31 @@ pub(crate) enum Reply {
     Status {
         agent_id: String,
         agent_name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_version: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bridge_protocol_version: Option<u32>,
     },
     Paired {
         credential: String,
     },
     Attached {
         generation: Uuid,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_version: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bridge_protocol_version: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        compatible: Option<bool>,
     },
-    Ack {},
+    Ack {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_version: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bridge_protocol_version: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        compatible: Option<bool>,
+    },
     Denied {},
     Command {
         call_id: Uuid,
@@ -170,17 +199,23 @@ impl Request {
                 expected_agent_id,
                 credential,
                 allowed_domains,
+                compatible_nession,
+                extension_version,
                 ..
             } => {
                 !profile_id.is_nil()
                     && label(expected_agent_id, 128)
                     && secret(credential)
                     && nession_chrome::auth::normalize_allowed_domains(allowed_domains).is_ok()
+                    && compatible_nession.as_deref().is_none_or(|v| label(v, 64))
+                    && extension_version.as_deref().is_none_or(|v| label(v, 64))
             }
             Self::Inventory {
                 generation,
                 tabs,
                 allowed_domains,
+                compatible_nession,
+                extension_version,
                 ..
             } => {
                 let mut seen = HashSet::new();
@@ -189,6 +224,8 @@ impl Request {
                     .is_none_or(|d| nession_chrome::auth::normalize_allowed_domains(d).is_ok());
                 !generation.is_nil()
                     && domains_ok
+                    && compatible_nession.as_deref().is_none_or(|v| label(v, 64))
+                    && extension_version.as_deref().is_none_or(|v| label(v, 64))
                     && tabs.len() <= TAB_LIMIT
                     && tabs.iter().all(|tab| {
                         !tab.local_id.is_nil()
@@ -217,11 +254,12 @@ impl Request {
                 Reply::Status {
                     agent_id,
                     agent_name,
+                    ..
                 },
             ) => label(agent_id, 128) && label(agent_name, 128),
             (Self::Pair { .. }, Reply::Paired { credential }) => secret(credential),
-            (Self::Attach { .. }, Reply::Attached { generation }) => !generation.is_nil(),
-            (Self::Inventory { .. } | Self::Unpair { .. }, Reply::Ack {}) => true,
+            (Self::Attach { .. }, Reply::Attached { generation, .. }) => !generation.is_nil(),
+            (Self::Inventory { .. } | Self::Unpair { .. }, Reply::Ack { .. }) => true,
             _ => false,
         }
     }
@@ -456,14 +494,17 @@ pub fn bridge(args: Vec<std::ffi::OsString>) -> io::Result<()> {
                         break;
                     };
                     match &reply {
-                        Reply::Attached { generation: attached } => {
+                        Reply::Attached {
+                            generation: attached,
+                            ..
+                        } => {
                             generation = Some(*attached);
                             pending_control = None;
                         }
                         Reply::Command { .. } => {
                             // Reverse command from Agent to extension; does not consume control state.
                         }
-                        Reply::Ack {} => {
+                        Reply::Ack { .. } => {
                             if matches!(pending_control, Some(PendingControl::Unpair)) {
                                 generation = None;
                             }
@@ -525,6 +566,7 @@ pub async fn agent_status(path: &Path) -> io::Result<(String, String)> {
             Reply::Status {
                 agent_id,
                 agent_name,
+                ..
             } => Ok((agent_id, agent_name)),
             _ => Err(rejected()),
         }

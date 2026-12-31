@@ -1,5 +1,5 @@
 mod install;
-mod managed;
+pub(crate) mod managed;
 mod pair;
 pub mod remote;
 mod rollback;

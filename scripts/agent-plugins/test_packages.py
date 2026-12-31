@@ -707,11 +707,14 @@ class ProductPackages(unittest.TestCase):
             dist.mkdir()
             manifest = json.loads((chrome_bundle.EXTENSION / "manifest.json").read_text())
             identity = json.loads((ROOT / "crates/nession-chrome-bridge/assets/identities.json").read_text())
-            manifest.update(key=identity["release"]["public_key"],
-                            version=json.loads((chrome_bundle.EXTENSION / "package.json").read_text())["version"])
+            ext_version = chrome_bundle.mv3_extension_version(version)
+            manifest.update(key=identity["release"]["public_key"], version=ext_version)
             for name in chrome_bundle.FILES:
                 (dist / name).write_text(json.dumps(manifest) if name == "manifest.json" else name)
             chrome_bundle.pack(directory, dist, source, version)
+            chrome_receipt = json.loads((directory / chrome_bundle.RECEIPT).read_text())
+            self.assertEqual(chrome_receipt["extension_version"], ext_version)
+            self.assertNotEqual(chrome_receipt["extension_version"], "0.1.0")
             native = {}
             for name in sorted(names - plugins):
                 data = name.encode()
@@ -823,6 +826,38 @@ class ProductPackages(unittest.TestCase):
                 publish(str(remote), str(remote), project({**receipt, "version": "0.0.0"}, targets))
             with self.assertRaisesRegex(ValueError, "conflict"):
                 publish(str(remote), str(remote), {**current_files, "README.md": b"wrong"})
+
+    def test_chrome_bundle_enforces_release_aligned_mv3_version(self):
+        import chrome_bundle
+
+        source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+        self.assertEqual(chrome_bundle.mv3_extension_version("1.9.0"), "1.9.0")
+        self.assertEqual(chrome_bundle.mv3_extension_version("1.9.0-rc.1"), "1.9.0")
+        for bad in ["0.1", "1.9.0.1", "1.70000.0", "not-a-version"]:
+            with self.assertRaises(ValueError):
+                chrome_bundle.mv3_extension_version(bad)
+
+        identity = json.loads((ROOT / "crates/nession-chrome-bridge/assets/identities.json").read_text())
+        manifest = json.loads((chrome_bundle.EXTENSION / "manifest.json").read_text())
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp) / "assets"
+            dist = Path(temp) / "dist"
+            dist.mkdir()
+            # Valid release-aligned manifest succeeds.
+            good_manifest = {**manifest, "key": identity["release"]["public_key"], "version": "1.9.0"}
+            for name in chrome_bundle.FILES:
+                (dist / name).write_text(json.dumps(good_manifest) if name == "manifest.json" else name)
+            chrome_bundle.pack(directory, dist, source, "1.9.0")
+            chrome_bundle.verify(directory, source, "1.9.0")
+            receipt = json.loads((directory / chrome_bundle.RECEIPT).read_text())
+            self.assertEqual(receipt["extension_version"], "1.9.0")
+            self.assertEqual(receipt["compatible_nession"], "1.9.0")
+
+            # Hardcoded 0.1.0 manifest must be rejected for release 1.9.0.
+            bad_manifest = {**manifest, "key": identity["release"]["public_key"], "version": "0.1.0"}
+            (dist / "manifest.json").write_text(json.dumps(bad_manifest))
+            with self.assertRaisesRegex(ValueError, "wrong Chrome release identity"):
+                chrome_bundle.pack(Path(temp) / "bad", dist, source, "1.9.0")
 
 
 if __name__ == "__main__":

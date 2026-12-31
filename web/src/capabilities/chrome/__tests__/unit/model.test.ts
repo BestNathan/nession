@@ -167,6 +167,11 @@ describe('chrome capability model', () => {
     expect(allowedLifecycleOperations(ext)).toEqual(['disconnect']);
     expect(classifyChromeOutcome('permission_denied').clearFrame).toBe(true);
     expect(classifyChromeOutcome('stale').clearFrame).toBe(false);
+    const upgradeRequired = classifyChromeOutcome('unsupported', 'chrome_extension_upgrade_required');
+    expect(upgradeRequired.category).toBe('unsupported');
+    expect(upgradeRequired.title).toContain('upgrade required');
+    expect(upgradeRequired.detail).toContain('nession chrome upgrade');
+    expect(upgradeRequired.detail).toContain('chrome://extensions');
     expect(formatLeaseHolder(humanLease({ holder_kind: 'agent', holder_id: 'claude' }), 'human-1')).toContain('AI agent');
     expect(normalizeNavigateUrl('example.com')).toBe('https://example.com');
     expect(normalizeNavigateUrl('   ')).toBeNull();

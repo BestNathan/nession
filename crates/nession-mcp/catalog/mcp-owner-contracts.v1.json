@@ -4590,8 +4590,14 @@
                 ]
               },
               "ChromeRemoteControlView": {
-                "description": "Projected remote-control capability and optional domain allowlist summary for one\nexternal Chrome profile (#5767).",
+                "description": "Projected remote-control capability and optional domain allowlist summary for one\nexternal Chrome profile (#5767, #5818).",
                 "properties": {
+                  "agent_version": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
                   "allowed_domains": {
                     "default": [],
                     "items": {
@@ -4599,8 +4605,22 @@
                     },
                     "type": "array"
                   },
+                  "bridge_protocol_version": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
                   "chrome_permissions_ready": {
                     "type": "boolean"
+                  },
+                  "compatible_nession": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   },
                   "default_profile": {
                     "type": "boolean"
@@ -4608,6 +4628,20 @@
                   "domain_allowlist_enabled": {
                     "default": false,
                     "type": "boolean"
+                  },
+                  "expected_bridge_protocol_version": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "extension_version": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   },
                   "opt_in_enabled": {
                     "type": "boolean"
@@ -4635,11 +4669,12 @@
                 "type": "object"
               },
               "ChromeRemoteReadiness": {
-                "description": "Effective remote browser-control readiness for an external Chrome profile (#5767).",
+                "description": "Effective remote browser-control readiness for an external Chrome profile (#5767, #5818).",
                 "enum": [
                   "ready",
                   "local_setup_required",
                   "manual_only",
+                  "upgrade_required",
                   "offline",
                   "unpaired",
                   "unsupported"
@@ -5032,8 +5067,14 @@
                 ]
               },
               "ChromeRemoteControlView": {
-                "description": "Projected remote-control capability and optional domain allowlist summary for one\nexternal Chrome profile (#5767).",
+                "description": "Projected remote-control capability and optional domain allowlist summary for one\nexternal Chrome profile (#5767, #5818).",
                 "properties": {
+                  "agent_version": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
                   "allowed_domains": {
                     "default": [],
                     "items": {
@@ -5041,8 +5082,22 @@
                     },
                     "type": "array"
                   },
+                  "bridge_protocol_version": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
                   "chrome_permissions_ready": {
                     "type": "boolean"
+                  },
+                  "compatible_nession": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   },
                   "default_profile": {
                     "type": "boolean"
@@ -5050,6 +5105,20 @@
                   "domain_allowlist_enabled": {
                     "default": false,
                     "type": "boolean"
+                  },
+                  "expected_bridge_protocol_version": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "extension_version": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   },
                   "opt_in_enabled": {
                     "type": "boolean"
@@ -5077,11 +5146,12 @@
                 "type": "object"
               },
               "ChromeRemoteReadiness": {
-                "description": "Effective remote browser-control readiness for an external Chrome profile (#5767).",
+                "description": "Effective remote browser-control readiness for an external Chrome profile (#5767, #5818).",
                 "enum": [
                   "ready",
                   "local_setup_required",
                   "manual_only",
+                  "upgrade_required",
                   "offline",
                   "unpaired",
                   "unsupported"
@@ -5515,8 +5585,14 @@
                 ]
               },
               "ChromeRemoteControlView": {
-                "description": "Projected remote-control capability and optional domain allowlist summary for one\nexternal Chrome profile (#5767).",
+                "description": "Projected remote-control capability and optional domain allowlist summary for one\nexternal Chrome profile (#5767, #5818).",
                 "properties": {
+                  "agent_version": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
                   "allowed_domains": {
                     "default": [],
                     "items": {
@@ -5524,8 +5600,22 @@
                     },
                     "type": "array"
                   },
+                  "bridge_protocol_version": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
                   "chrome_permissions_ready": {
                     "type": "boolean"
+                  },
+                  "compatible_nession": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   },
                   "default_profile": {
                     "type": "boolean"
@@ -5533,6 +5623,20 @@
                   "domain_allowlist_enabled": {
                     "default": false,
                     "type": "boolean"
+                  },
+                  "expected_bridge_protocol_version": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "extension_version": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   },
                   "opt_in_enabled": {
                     "type": "boolean"
@@ -5560,11 +5664,12 @@
                 "type": "object"
               },
               "ChromeRemoteReadiness": {
-                "description": "Effective remote browser-control readiness for an external Chrome profile (#5767).",
+                "description": "Effective remote browser-control readiness for an external Chrome profile (#5767, #5818).",
                 "enum": [
                   "ready",
                   "local_setup_required",
                   "manual_only",
+                  "upgrade_required",
                   "offline",
                   "unpaired",
                   "unsupported"
@@ -5919,8 +6024,14 @@
                 ]
               },
               "ChromeRemoteControlView": {
-                "description": "Projected remote-control capability and optional domain allowlist summary for one\nexternal Chrome profile (#5767).",
+                "description": "Projected remote-control capability and optional domain allowlist summary for one\nexternal Chrome profile (#5767, #5818).",
                 "properties": {
+                  "agent_version": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
                   "allowed_domains": {
                     "default": [],
                     "items": {
@@ -5928,8 +6039,22 @@
                     },
                     "type": "array"
                   },
+                  "bridge_protocol_version": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
                   "chrome_permissions_ready": {
                     "type": "boolean"
+                  },
+                  "compatible_nession": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   },
                   "default_profile": {
                     "type": "boolean"
@@ -5937,6 +6062,20 @@
                   "domain_allowlist_enabled": {
                     "default": false,
                     "type": "boolean"
+                  },
+                  "expected_bridge_protocol_version": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "extension_version": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   },
                   "opt_in_enabled": {
                     "type": "boolean"
@@ -5964,11 +6103,12 @@
                 "type": "object"
               },
               "ChromeRemoteReadiness": {
-                "description": "Effective remote browser-control readiness for an external Chrome profile (#5767).",
+                "description": "Effective remote browser-control readiness for an external Chrome profile (#5767, #5818).",
                 "enum": [
                   "ready",
                   "local_setup_required",
                   "manual_only",
+                  "upgrade_required",
                   "offline",
                   "unpaired",
                   "unsupported"
@@ -6323,8 +6463,14 @@
                 ]
               },
               "ChromeRemoteControlView": {
-                "description": "Projected remote-control capability and optional domain allowlist summary for one\nexternal Chrome profile (#5767).",
+                "description": "Projected remote-control capability and optional domain allowlist summary for one\nexternal Chrome profile (#5767, #5818).",
                 "properties": {
+                  "agent_version": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
                   "allowed_domains": {
                     "default": [],
                     "items": {
@@ -6332,8 +6478,22 @@
                     },
                     "type": "array"
                   },
+                  "bridge_protocol_version": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
                   "chrome_permissions_ready": {
                     "type": "boolean"
+                  },
+                  "compatible_nession": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   },
                   "default_profile": {
                     "type": "boolean"
@@ -6341,6 +6501,20 @@
                   "domain_allowlist_enabled": {
                     "default": false,
                     "type": "boolean"
+                  },
+                  "expected_bridge_protocol_version": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "extension_version": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   },
                   "opt_in_enabled": {
                     "type": "boolean"
@@ -6368,11 +6542,12 @@
                 "type": "object"
               },
               "ChromeRemoteReadiness": {
-                "description": "Effective remote browser-control readiness for an external Chrome profile (#5767).",
+                "description": "Effective remote browser-control readiness for an external Chrome profile (#5767, #5818).",
                 "enum": [
                   "ready",
                   "local_setup_required",
                   "manual_only",
+                  "upgrade_required",
                   "offline",
                   "unpaired",
                   "unsupported"
@@ -6808,8 +6983,14 @@
                 ]
               },
               "ChromeRemoteControlView": {
-                "description": "Projected remote-control capability and optional domain allowlist summary for one\nexternal Chrome profile (#5767).",
+                "description": "Projected remote-control capability and optional domain allowlist summary for one\nexternal Chrome profile (#5767, #5818).",
                 "properties": {
+                  "agent_version": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
                   "allowed_domains": {
                     "default": [],
                     "items": {
@@ -6817,8 +6998,22 @@
                     },
                     "type": "array"
                   },
+                  "bridge_protocol_version": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
                   "chrome_permissions_ready": {
                     "type": "boolean"
+                  },
+                  "compatible_nession": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   },
                   "default_profile": {
                     "type": "boolean"
@@ -6826,6 +7021,20 @@
                   "domain_allowlist_enabled": {
                     "default": false,
                     "type": "boolean"
+                  },
+                  "expected_bridge_protocol_version": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "extension_version": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   },
                   "opt_in_enabled": {
                     "type": "boolean"
@@ -6853,11 +7062,12 @@
                 "type": "object"
               },
               "ChromeRemoteReadiness": {
-                "description": "Effective remote browser-control readiness for an external Chrome profile (#5767).",
+                "description": "Effective remote browser-control readiness for an external Chrome profile (#5767, #5818).",
                 "enum": [
                   "ready",
                   "local_setup_required",
                   "manual_only",
+                  "upgrade_required",
                   "offline",
                   "unpaired",
                   "unsupported"
@@ -10086,8 +10296,14 @@
                 "type": "string"
               },
               "ChromeRemoteControlView": {
-                "description": "Projected remote-control capability and optional domain allowlist summary for one\nexternal Chrome profile (#5767).",
+                "description": "Projected remote-control capability and optional domain allowlist summary for one\nexternal Chrome profile (#5767, #5818).",
                 "properties": {
+                  "agent_version": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
                   "allowed_domains": {
                     "default": [],
                     "items": {
@@ -10095,8 +10311,22 @@
                     },
                     "type": "array"
                   },
+                  "bridge_protocol_version": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
                   "chrome_permissions_ready": {
                     "type": "boolean"
+                  },
+                  "compatible_nession": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   },
                   "default_profile": {
                     "type": "boolean"
@@ -10104,6 +10334,20 @@
                   "domain_allowlist_enabled": {
                     "default": false,
                     "type": "boolean"
+                  },
+                  "expected_bridge_protocol_version": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "extension_version": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   },
                   "opt_in_enabled": {
                     "type": "boolean"
@@ -10131,11 +10375,12 @@
                 "type": "object"
               },
               "ChromeRemoteReadiness": {
-                "description": "Effective remote browser-control readiness for an external Chrome profile (#5767).",
+                "description": "Effective remote browser-control readiness for an external Chrome profile (#5767, #5818).",
                 "enum": [
                   "ready",
                   "local_setup_required",
                   "manual_only",
+                  "upgrade_required",
                   "offline",
                   "unpaired",
                   "unsupported"

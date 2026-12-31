@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use nession_chrome::adapter::{ExternalCommandBridge, ExternalTabCommand, ExternalTabReply};
-use nession_chrome::auth::ExternalRemoteControlCapabilities;
+use nession_chrome::auth::{ExternalRemoteControlCapabilities, BRIDGE_PROTOCOL_VERSION};
 use nession_chrome::manager::{Attachment, AuthorizedTab, ChromeManager, Fault};
 use nession_chrome::model::{ChromeOutcomeCode, ChromeTabAccess, ChromeTabOwnership};
 use nix::unistd::Uid;
@@ -361,6 +361,8 @@ impl Service {
             Request::Status {} => Reply::Status {
                 agent_id: self.manager.agent_id().into(),
                 agent_name: self.name.clone(),
+                agent_version: Some(env!("CARGO_PKG_VERSION").into()),
+                bridge_protocol_version: Some(BRIDGE_PROTOCOL_VERSION),
             },
             Request::Approve {} if active.is_none() => Reply::Approval {
                 nonce: self.auth.lock().await.pairings.approve(),
@@ -395,6 +397,9 @@ impl Service {
                 default_profile,
                 domain_allowlist_enabled,
                 allowed_domains,
+                bridge_protocol_version,
+                compatible_nession,
+                extension_version,
             } if active.is_none() => {
                 let mut auth = self.auth.lock().await;
                 if !auth
@@ -421,19 +426,22 @@ impl Service {
                 else {
                     return Reply::Denied {};
                 };
+                let caps = ExternalRemoteControlCapabilities {
+                    supported: remote_control_supported,
+                    opt_in_enabled: remote_control_enabled,
+                    chrome_permissions_ready,
+                    default_profile,
+                    domain_allowlist_enabled,
+                    allowed_domains: normalized_domains,
+                    bridge_protocol_version,
+                    compatible_nession,
+                    extension_version,
+                    agent_version: Some(env!("CARGO_PKG_VERSION").into()),
+                };
+                let compatible = caps.is_protocol_compatible();
                 if self
                     .manager
-                    .update_external_capabilities(
-                        &attachment,
-                        ExternalRemoteControlCapabilities {
-                            supported: remote_control_supported,
-                            opt_in_enabled: remote_control_enabled,
-                            chrome_permissions_ready,
-                            default_profile,
-                            domain_allowlist_enabled,
-                            allowed_domains: normalized_domains,
-                        },
-                    )
+                    .update_external_capabilities(&attachment, caps)
                     .await
                     .is_err()
                 {
@@ -450,7 +458,12 @@ impl Service {
                     attachment,
                     cmd_rx,
                 });
-                Reply::Attached { generation }
+                Reply::Attached {
+                    generation,
+                    agent_version: Some(env!("CARGO_PKG_VERSION").into()),
+                    bridge_protocol_version: Some(BRIDGE_PROTOCOL_VERSION),
+                    compatible: Some(compatible),
+                }
             }
             Request::Inventory {
                 generation,
@@ -460,6 +473,9 @@ impl Service {
                 default_profile,
                 domain_allowlist_enabled,
                 allowed_domains,
+                bridge_protocol_version,
+                compatible_nession,
+                extension_version,
             } => {
                 let Some(lease) = same_generation(active.as_ref(), generation) else {
                     return Reply::Denied {};
@@ -489,13 +505,17 @@ impl Service {
                     }
                     None => None,
                 };
+                let mut compatible = None;
                 if remote_control_enabled.is_some()
                     || chrome_permissions_ready.is_some()
                     || default_profile.is_some()
                     || domain_allowlist_enabled.is_some()
                     || normalized_domains.is_some()
+                    || bridge_protocol_version.is_some()
+                    || compatible_nession.is_some()
+                    || extension_version.is_some()
                 {
-                    let _ = self
+                    if let Ok(ok) = self
                         .manager
                         .patch_external_capabilities(
                             &lease.attachment,
@@ -504,8 +524,14 @@ impl Service {
                             default_profile,
                             domain_allowlist_enabled,
                             normalized_domains,
+                            bridge_protocol_version,
+                            compatible_nession,
+                            extension_version,
                         )
-                        .await;
+                        .await
+                    {
+                        compatible = Some(ok);
+                    }
                 }
                 let authorized = tabs
                     .into_iter()
@@ -528,7 +554,11 @@ impl Service {
                     .await
                     .is_ok()
                 {
-                    Reply::Ack {}
+                    Reply::Ack {
+                        agent_version: Some(env!("CARGO_PKG_VERSION").into()),
+                        bridge_protocol_version: Some(BRIDGE_PROTOCOL_VERSION),
+                        compatible,
+                    }
                 } else {
                     auth.active.remove(&lease.profile);
                     self.withdraw(&lease.attachment).await;
@@ -551,7 +581,11 @@ impl Service {
                 auth.active.remove(&lease.profile);
                 self.withdraw(&lease.attachment).await;
                 *active = None;
-                Reply::Ack {}
+                Reply::Ack {
+                    agent_version: Some(env!("CARGO_PKG_VERSION").into()),
+                    bridge_protocol_version: Some(BRIDGE_PROTOCOL_VERSION),
+                    compatible: None,
+                }
             }
             _ => Reply::Denied {},
         }
@@ -616,6 +650,9 @@ mod tests {
                     default_profile: None,
                     domain_allowlist_enabled: None,
                     allowed_domains: None,
+                    bridge_protocol_version: None,
+                    compatible_nession: None,
+                    extension_version: None,
                 }
             )
             .await,
@@ -646,6 +683,9 @@ mod tests {
             default_profile: false,
             domain_allowlist_enabled: false,
             allowed_domains: Vec::new(),
+            bridge_protocol_version: None,
+            compatible_nession: None,
+            extension_version: None,
         };
         assert!(matches!(
             request(&mut second, attach(Uuid::new_v4(), "fixture-agent")).await,
@@ -655,8 +695,9 @@ mod tests {
             request(&mut second, attach(profile, "wrong-agent")).await,
             Reply::Denied {}
         ));
-        let Reply::Attached { generation: old } =
-            request(&mut first, attach(profile, "fixture-agent")).await
+        let Reply::Attached {
+            generation: old, ..
+        } = request(&mut first, attach(profile, "fixture-agent")).await
         else {
             panic!("attachment failed")
         };
@@ -673,10 +714,13 @@ mod tests {
             default_profile: None,
             domain_allowlist_enabled: None,
             allowed_domains: None,
+            bridge_protocol_version: None,
+            compatible_nession: None,
+            extension_version: None,
         };
         assert!(matches!(
             request(&mut first, inventory).await,
-            Reply::Ack {}
+            Reply::Ack { .. }
         ));
         let first_instance = manager.list().await.pop().unwrap();
         assert_eq!(first_instance.shared_tabs.len(), 1);
@@ -701,6 +745,7 @@ mod tests {
         };
         let Reply::Attached {
             generation: other_generation,
+            ..
         } = request(
             &mut other,
             Request::Attach {
@@ -713,6 +758,9 @@ mod tests {
                 default_profile: false,
                 domain_allowlist_enabled: false,
                 allowed_domains: Vec::new(),
+                bridge_protocol_version: None,
+                compatible_nession: None,
+                extension_version: None,
             },
         )
         .await
@@ -736,10 +784,13 @@ mod tests {
                     default_profile: None,
                     domain_allowlist_enabled: None,
                     allowed_domains: None,
+                    bridge_protocol_version: None,
+                    compatible_nession: None,
+                    extension_version: None,
                 },
             )
             .await,
-            Reply::Ack {}
+            Reply::Ack { .. }
         ));
         let instances = manager.list().await;
         assert_eq!(instances.len(), 2);
@@ -753,8 +804,9 @@ mod tests {
             other_instance.shared_tabs[0].origin,
             "https://other.fixture.invalid"
         );
-        let Reply::Attached { generation: new } =
-            request(&mut second, attach(profile, "fixture-agent")).await
+        let Reply::Attached {
+            generation: new, ..
+        } = request(&mut second, attach(profile, "fixture-agent")).await
         else {
             panic!("replacement failed")
         };
@@ -771,7 +823,7 @@ mod tests {
         ));
         assert!(matches!(
             request(&mut second, Request::Unpair { generation: new }).await,
-            Reply::Ack {}
+            Reply::Ack { .. }
         ));
         assert!(matches!(
             request(&mut first, attach(profile, "fixture-agent")).await,
@@ -826,7 +878,7 @@ mod tests {
         else {
             panic!("pairing failed")
         };
-        let Reply::Attached { generation } = request(
+        let Reply::Attached { generation, .. } = request(
             &mut peer,
             Request::Attach {
                 profile_id: profile,
@@ -838,6 +890,9 @@ mod tests {
                 default_profile: false,
                 domain_allowlist_enabled: false,
                 allowed_domains: Vec::new(),
+                bridge_protocol_version: None,
+                compatible_nession: None,
+                extension_version: None,
             },
         )
         .await
@@ -861,10 +916,13 @@ mod tests {
                     default_profile: None,
                     domain_allowlist_enabled: None,
                     allowed_domains: None,
+                    bridge_protocol_version: None,
+                    compatible_nession: None,
+                    extension_version: None,
                 },
             )
             .await,
-            Reply::Ack {}
+            Reply::Ack { .. }
         ));
         let inst = manager.list().await.pop().unwrap();
         let chrome_id = inst.chrome_id;
@@ -959,10 +1017,17 @@ mod tests {
             default_profile: false,
             domain_allowlist_enabled: true,
             allowed_domains: vec!["https://*.bad.example".into()],
+            bridge_protocol_version: Some(BRIDGE_PROTOCOL_VERSION),
+            compatible_nession: Some(env!("CARGO_PKG_VERSION").into()),
+            extension_version: Some(env!("CARGO_PKG_VERSION").into()),
         };
         assert!(!bad_attach.valid());
 
-        let Reply::Attached { generation } = request(
+        let Reply::Attached {
+            generation,
+            compatible,
+            ..
+        } = request(
             &mut peer,
             Request::Attach {
                 profile_id: profile,
@@ -974,15 +1039,23 @@ mod tests {
                 default_profile: true,
                 domain_allowlist_enabled: true,
                 allowed_domains: vec!["GitHub.COM".into(), "https://docs.example/guide".into()],
+                bridge_protocol_version: Some(BRIDGE_PROTOCOL_VERSION),
+                compatible_nession: Some(env!("CARGO_PKG_VERSION").into()),
+                extension_version: Some(env!("CARGO_PKG_VERSION").into()),
             },
         )
         .await
         else {
             panic!("attach failed")
         };
+        assert_eq!(compatible, Some(true));
 
         let inst = manager.list().await.pop().unwrap();
         let rc = inst.remote_control.expect("remote_control present");
+        assert_eq!(
+            rc.readiness,
+            nession_chrome::model::ChromeRemoteReadiness::Ready
+        );
         assert!(rc.domain_allowlist_enabled);
         assert_eq!(rc.allowed_domains, vec!["github.com", "docs.example"]);
 
@@ -997,18 +1070,160 @@ mod tests {
                     default_profile: Some(false),
                     domain_allowlist_enabled: Some(false),
                     allowed_domains: Some(vec!["example.org".into()]),
+                    bridge_protocol_version: Some(BRIDGE_PROTOCOL_VERSION),
+                    compatible_nession: Some(env!("CARGO_PKG_VERSION").into()),
+                    extension_version: Some(env!("CARGO_PKG_VERSION").into()),
                 },
             )
             .await,
-            Reply::Ack {}
+            Reply::Ack {
+                compatible: Some(true),
+                ..
+            }
         ));
         let (status, _) = manager
             .auth_status(&inst.chrome_id, Some(&generation.to_string()))
             .await
             .unwrap();
+        assert_eq!(
+            status.readiness,
+            nession_chrome::model::ChromeRemoteReadiness::Ready
+        );
         assert!(!status.default_profile);
         assert!(!status.domain_allowlist_enabled);
         assert_eq!(status.allowed_domains, vec!["example.org"]);
+        endpoint.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn incompatible_extension_handshake_never_projects_ready_5818() {
+        use nession_chrome::model::ChromeRemoteReadiness;
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        fs::set_permissions(&root, Permissions::from_mode(0o700)).unwrap();
+        let socket = root.join("agent-compat.sock");
+        let manager = ChromeManager::open(
+            "fixture-agent".into(),
+            ExtensionContext::new("chrome", root),
+            None,
+        )
+        .await
+        .unwrap();
+        let endpoint = Endpoint::start(&socket, Arc::clone(&manager), Some("Fixture Agent"))
+            .await
+            .unwrap();
+        let mut peer = local::connect(&socket).await.unwrap();
+        let profile = Uuid::new_v4();
+        let nonce = local::approve(&socket).await.unwrap();
+
+        let Reply::Status {
+            agent_version,
+            bridge_protocol_version,
+            ..
+        } = request(&mut peer, Request::Status {}).await
+        else {
+            panic!("status failed")
+        };
+        assert_eq!(agent_version.as_deref(), Some(env!("CARGO_PKG_VERSION")));
+        assert_eq!(bridge_protocol_version, Some(BRIDGE_PROTOCOL_VERSION));
+
+        let Reply::Paired { credential } = request(
+            &mut peer,
+            Request::Pair {
+                profile_id: profile,
+                expected_agent_id: "fixture-agent".into(),
+                nonce,
+                alias: "Legacy Browser".into(),
+            },
+        )
+        .await
+        else {
+            panic!("pairing failed")
+        };
+
+        // Simulate v1.8.0 extension omitting bridge_protocol_version and compatible_nession.
+        let Reply::Attached {
+            generation,
+            compatible,
+            bridge_protocol_version,
+            agent_version,
+        } = request(
+            &mut peer,
+            Request::Attach {
+                profile_id: profile,
+                expected_agent_id: "fixture-agent".into(),
+                credential: credential.clone(),
+                remote_control_supported: true,
+                remote_control_enabled: true,
+                chrome_permissions_ready: true,
+                default_profile: true,
+                domain_allowlist_enabled: false,
+                allowed_domains: Vec::new(),
+                bridge_protocol_version: None,
+                compatible_nession: None,
+                extension_version: None,
+            },
+        )
+        .await
+        else {
+            panic!("legacy attach failed")
+        };
+        assert_eq!(compatible, Some(false));
+        assert_eq!(bridge_protocol_version, Some(BRIDGE_PROTOCOL_VERSION));
+        assert_eq!(agent_version.as_deref(), Some(env!("CARGO_PKG_VERSION")));
+
+        let inst = manager.list().await.pop().unwrap();
+        let rc = inst.remote_control.expect("remote_control present");
+        assert_eq!(rc.readiness, ChromeRemoteReadiness::UpgradeRequired);
+        let (status, _) = manager
+            .auth_status(&inst.chrome_id, Some(&generation.to_string()))
+            .await
+            .unwrap();
+        assert_eq!(status.readiness, ChromeRemoteReadiness::UpgradeRequired);
+        assert_eq!(
+            status.expected_bridge_protocol_version,
+            Some(BRIDGE_PROTOCOL_VERSION)
+        );
+        let err = manager
+            .tab_open(
+                &inst.chrome_id,
+                &generation.to_string(),
+                "https://github.com/BestNathan/nession",
+                false,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ChromeOutcomeCode::Unsupported);
+        assert_eq!(err.message, "chrome_extension_upgrade_required");
+
+        // Explicit version mismatch on Inventory stays UpgradeRequired.
+        let Reply::Ack { compatible, .. } = request(
+            &mut peer,
+            Request::Inventory {
+                generation,
+                tabs: Vec::new(),
+                remote_control_enabled: Some(true),
+                chrome_permissions_ready: Some(true),
+                default_profile: Some(true),
+                domain_allowlist_enabled: Some(false),
+                allowed_domains: Some(Vec::new()),
+                bridge_protocol_version: Some(BRIDGE_PROTOCOL_VERSION),
+                compatible_nession: Some("1.8.0".into()),
+                extension_version: Some("1.8.0".into()),
+            },
+        )
+        .await
+        else {
+            panic!("inventory failed")
+        };
+        assert_eq!(compatible, Some(false));
+        let (status, _) = manager
+            .auth_status(&inst.chrome_id, Some(&generation.to_string()))
+            .await
+            .unwrap();
+        assert_eq!(status.readiness, ChromeRemoteReadiness::UpgradeRequired);
+        assert_eq!(status.compatible_nession.as_deref(), Some("1.8.0"));
         endpoint.shutdown().await;
     }
 }
