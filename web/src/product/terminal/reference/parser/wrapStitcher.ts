@@ -34,10 +34,14 @@ interface StitchedPiece {
   readonly sourceOffset: number;
 }
 
-const PROMPT_PREFIX_RE = /^(?:[$%❯#>]\s|[\w.-]+@[\w.-]+[:\s].*[$%#]\s)/;
+const PROMPT_PREFIX_RE =
+  /^(?:[$%❯#>]\s|[\w.-]+@[\w.-]+[:\s].*[$%#❯>]\s|(?:bash|sh|zsh|fish|dash|ash|ksh)(?:-[\d.]+)?[$%#]\s|\([^)]+\)\s*[$%#❯>]\s)/;
+const NEW_TOKEN_PREFIX_RE = /^(?:(?:https?|file):\/\/|~\/|\.{1,2}\/|[A-Za-z]:[\\/])/;
 const HORIZONTAL_DIVIDER_RE = /^[\s┌┐└┘├┤┬┴┼─━═╭╮╰╯]+$/;
 const UNFINISHED_URL_RE = /(?:https?|file):\/\/\S+$/i;
+const UNFINISHED_URL_BREAK_RE = /(?:https?|file):\/\/\S*[/?&=_-]$/i;
 const UNFINISHED_PATH_RE = /(?:~\/|\.{0,2}\/|\/|[A-Za-z]:[\\/])?(?:[A-Za-z0-9_@+.()[\]\u3400-\u9fff-]+[\\/])+[A-Za-z0-9_@+.()[\]\u3400-\u9fff:-]*$/;
+const UNFINISHED_SLASH_PATH_RE = /(?:~\/|\.{0,2}\/|\/|[A-Za-z]:[\\/])?(?:[A-Za-z0-9_@+.()[\]\u3400-\u9fff-]+[\\/])+$/;
 const SPLIT_BEFORE_SLASH_TAIL_RE = /(?:~\/|\.{0,2}\/|\/)?[A-Za-z0-9_@+.()[\]\u3400-\u9fff-]+(?:[\\/][A-Za-z0-9_@+.()[\]\u3400-\u9fff-]+)*$/;
 const SPLIT_LOCATION_CONT_RE = /^:\d{1,7}(?::\d{1,7})?(?:\b|$)/;
 const SPLIT_SLASH_CONT_RE = /^\/[A-Za-z0-9_@+.()[\]\u3400-\u9fff:-]/;
@@ -107,10 +111,13 @@ function parseRowGutter(line: ObservedLogicalLine): RowGutter {
 }
 
 function hasStrongContinuationBreak(prevTrimmed: string, nextTrimmed: string): boolean {
-  if (UNFINISHED_URL_RE.test(prevTrimmed) && !COMPLETED_URL_RE.test(prevTrimmed)) {
+  if (UNFINISHED_URL_BREAK_RE.test(prevTrimmed)) {
     return true;
   }
-  if (UNFINISHED_PATH_RE.test(prevTrimmed)) {
+  if (UNFINISHED_URL_RE.test(prevTrimmed) && !COMPLETED_URL_RE.test(prevTrimmed) && /^[/?&#]/.test(nextTrimmed)) {
+    return true;
+  }
+  if (UNFINISHED_SLASH_PATH_RE.test(prevTrimmed)) {
     return true;
   }
   if (SPLIT_BEFORE_SLASH_TAIL_RE.test(prevTrimmed) && SPLIT_SLASH_CONT_RE.test(nextTrimmed)) {
@@ -250,7 +257,7 @@ function isValidContinuation(
   if (HORIZONTAL_DIVIDER_RE.test(prevTrimmed) || HORIZONTAL_DIVIDER_RE.test(nextTrimmed)) {
     return false;
   }
-  if (PROMPT_PREFIX_RE.test(nextTrimmed) || !hasMatchingGutter(prev, next, prevTrimmed, nextTrimmed)) {
+  if (PROMPT_PREFIX_RE.test(nextTrimmed) || NEW_TOKEN_PREFIX_RE.test(nextTrimmed) || !hasMatchingGutter(prev, next, prevTrimmed, nextTrimmed)) {
     return false;
   }
   const tail = extractContinuationTail(prevTrimmed, nextTrimmed, alreadyInContinuation);

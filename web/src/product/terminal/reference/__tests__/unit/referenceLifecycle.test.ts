@@ -242,6 +242,43 @@ describe('ReferencePresentationController lifecycle', () => {
 
     controller.dispose();
   });
+
+  it('merges peer capabilities confirming during hover delay and while Picker is open', () => {
+    vi.useFakeTimers();
+    try {
+      const store = new SessionReferenceStore(makeScope());
+      store.upsertConfirmed(makeDiscovery('claude-code', '~/.claude/settings.json', 'shared:claude'), '~/.claude/settings.json', true);
+      const rawHit = store.findHit(makeLine('~/.claude/settings.json'), 1)!;
+      const controller = new ReferencePresentationController(store, { hoverEnterMs: 300 });
+
+      controller.scheduleHoverOpen({
+        ...rawHit,
+        anchorRect: { left: 10, top: 20, right: 180, bottom: 36, width: 170, height: 16 },
+      });
+
+      // Second peer confirms on the same occurrence during the 300ms hover delay.
+      store.upsertConfirmed(makeDiscovery('files', '~/.claude/settings.json', 'shared:claude'), '~/.claude/settings.json', true);
+
+      vi.advanceTimersByTime(300);
+      expect(controller.snapshot.phase).toBe('picker');
+      expect(controller.resolveCurrent()!.matches.map((m) => m.capabilityId).sort()).toEqual([
+        'claude-code',
+        'files',
+      ]);
+
+      // Third peer confirms while Picker is already open.
+      store.upsertConfirmed(makeDiscovery('docs', '~/.claude/settings.json', 'shared:claude'), '~/.claude/settings.json', true);
+      expect(controller.resolveCurrent()!.matches.map((m) => m.capabilityId).sort()).toEqual([
+        'claude-code',
+        'docs',
+        'files',
+      ]);
+
+      controller.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('VerificationScheduler bounds, replay, priority, and abort', () => {

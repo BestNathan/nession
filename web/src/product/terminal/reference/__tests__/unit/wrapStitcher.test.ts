@@ -184,4 +184,40 @@ describe('TUI hard-wrap continuation stitcher (SC-02, #5828 SC-04)', () => {
     ];
     expect(stitchWrappedCandidates(prose)).toEqual([]);
   });
+
+  it('does not stitch complete standalone paths with subsequent shell prompts or paths', () => {
+    const withBashPrompt = [
+      makeRow(1, ' ~/.claude/settings.json', 80),
+      makeRow(2, 'bash-5.2$ printf "%s\\n" "__DONE__"', 80),
+    ];
+    expect(stitchWrappedCandidates(withBashPrompt)).toEqual([]);
+    const parsedBash = parseObservedLines(withBashPrompt);
+    const homePaths = parsedBash.filter((c) => c.kind === 'path');
+    expect(homePaths).toHaveLength(1);
+    expect((homePaths[0]!.hints as PathCandidateHints).normalizedPath).toBe('~/.claude/settings.json');
+
+    const withUserHostPrompt = [
+      makeRow(1, ' ~/.claude/settings.json', 80),
+      makeRow(2, 'runner@host:~$ echo ok', 80),
+    ];
+    expect(stitchWrappedCandidates(withUserHostPrompt)).toEqual([]);
+
+    const withOtherPath = [
+      makeRow(1, ' ~/.claude/settings.json', 80),
+      makeRow(2, 'src/other.ts', 80),
+    ];
+    expect(stitchWrappedCandidates(withOtherPath)).toEqual([]);
+
+    const consecutiveDotRelative = [
+      makeRow(1, '  web/src/components/Foo.tsx', 80),
+      makeRow(2, '  ./src/bar.ts', 80),
+    ];
+    expect(stitchWrappedCandidates(consecutiveDotRelative)).toEqual([]);
+
+    const consecutiveHome = [
+      makeRow(1, '  web/src/components/Foo.tsx', 80),
+      makeRow(2, '  ~/docs/readme.md', 80),
+    ];
+    expect(stitchWrappedCandidates(consecutiveHome)).toEqual([]);
+  });
 });

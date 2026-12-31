@@ -99,6 +99,24 @@ function rectsForHit(hit: ReferenceHitResult): readonly TerminalClientRect[] {
     : [hit.anchorRect];
 }
 
+function mergeAllowedMatchIds(
+  base: readonly string[],
+  live: readonly string[] | undefined,
+): readonly string[] {
+  if (!live || live.length === 0) {
+    return base;
+  }
+  const seen = new Set(base);
+  const merged = [...base];
+  for (const id of live) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      merged.push(id);
+    }
+  }
+  return merged;
+}
+
 /**
  * Shared state machine for Hover Range Highlight (0ms), Hover Picker/View (300ms),
  * and Capsule References Peek (#4877/#5793).
@@ -275,6 +293,12 @@ export class ReferencePresentationController {
 
   openPickerFromHit(hit: ReferenceHitResult, surface: ReferenceSurface, pinned = true): void {
     this.clearTimers();
+    const liveRef = this.store.get(hit.reference.id);
+    const liveOcc = liveRef?.occurrences.find((o) => o.id === hit.occurrence.id);
+    const allowedMatchIds = mergeAllowedMatchIds(
+      hit.matches.map((m) => m.id),
+      liveOcc?.matchIds,
+    );
     const rects = surface === 'hover' ? rectsForHit(hit) : [];
     const anchorRect = rects.length > 0 ? unionRects(rects, hit.anchorRect) : hit.anchorRect;
     this.setState({
@@ -283,7 +307,7 @@ export class ReferencePresentationController {
       referenceId: hit.reference.id,
       occurrenceId: hit.occurrence.id,
       selectedMatchId: null,
-      allowedMatchIds: hit.matches.map((m) => m.id),
+      allowedMatchIds,
       anchorRect,
       pinned,
       hoveredReferenceId: surface === 'hover' ? hit.reference.id : null,
@@ -421,6 +445,20 @@ export class ReferencePresentationController {
           : {}),
       });
       return;
+    }
+    if (this.state.allowedMatchIds) {
+      const liveMatchIds = resolved.occurrence?.matchIds;
+      const mergedAllowed = mergeAllowedMatchIds(this.state.allowedMatchIds, liveMatchIds);
+      if (mergedAllowed.length !== this.state.allowedMatchIds.length) {
+        this.setState({
+          ...this.state,
+          allowedMatchIds: mergedAllowed,
+          ...(hoverInvalid
+            ? { hoveredReferenceId: null, hoveredOccurrenceId: null, highlightRects: [] }
+            : {}),
+        });
+        return;
+      }
     }
     if (hoverInvalid) {
       this.setState({
