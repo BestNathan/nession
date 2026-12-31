@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "kind": "e2e_failure_admission_observation",
+  "source": {
+    "repository": "BestNathan/nession",
+    "workflow_path": ".github/workflows/e2e-full-regression.yml",
+    "event": "workflow_dispatch",
+    "branch": "main",
+    "conclusion": "failure",
+    "run_id": 52995437482,
+    "run_attempt": 1,
+    "target_sha": "5aa37bac5fee69e0683077070f351a5c99432848",
+    "completed_at": "2026-12-31T16:37:30Z",
+    "acceptance_record_path": "runs/5aa37bac5fee69e0683077070f351a5c99432848/full-regression/52995437482-1.json"
+  },
+  "artifact": {
+    "id": 18343409508,
+    "digest": "sha256:796ef0fc65d17e0bdd17b2bd10f654e67d6b00808580fa19e14164fcebc71172"
+  },
+  "fingerprint": "e2e1:2c3a312f6870475dd09936c90bdd77cec541eb2ca825704b8e6b0b73c77ed503",
+  "classification": "candidate_test_failure",
+  "observed_at": "2026-12-31T16:37:30Z",
+  "result_ids": [
+    "mcp-apps-readonly-workspace"
+  ],
+  "acceptance_record_path": "runs/5aa37bac5fee69e0683077070f351a5c99432848/full-regression/52995437482-1.json",
+  "failure_signatures": [
+    {
+      "test_id": "mcp-apps-readonly-workspace",
+      "kind": "assertion_failed",
+      "actionable": true,
+      "signature": {
+        "assertion_code": "playwright_unexpected",
+        "stable_frame": "mcp-apps-readonly-workspace.spec.ts:32:37",
+        "affected_invariant": "mcp-apps-readonly-workspace",
+        "environment_specific": false
+      }
+    }
+  ]
+}

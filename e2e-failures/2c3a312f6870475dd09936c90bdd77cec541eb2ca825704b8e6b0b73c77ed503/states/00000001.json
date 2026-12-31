@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "kind": "e2e_failure_admission_state",
+  "fingerprint": "e2e1:2c3a312f6870475dd09936c90bdd77cec541eb2ca825704b8e6b0b73c77ed503",
+  "version": 1,
+  "epoch": 1,
+  "status": "claimed",
+  "analysis_id": "2c3a312f6870475dd09936c90bdd77cec541eb2ca825704b8e6b0b73c77ed503:1",
+  "lease_expires_at": "2026-12-31T16:52:49.985Z",
+  "dispatch_intent": {
+    "id": "2c3a312f6870475dd09936c90bdd77cec541eb2ca825704b8e6b0b73c77ed503:1",
+    "status": "pending"
+  },
+  "bug_issue": null,
+  "first_source": {
+    "run_id": 52995437482,
+    "run_attempt": 1,
+    "target_sha": "5aa37bac5fee69e0683077070f351a5c99432848"
+  },
+  "latest_observation": {
+    "run_id": 52995437482,
+    "run_attempt": 1,
+    "target_sha": "5aa37bac5fee69e0683077070f351a5c99432848"
+  },
+  "prior_bug_issue": null
+}
