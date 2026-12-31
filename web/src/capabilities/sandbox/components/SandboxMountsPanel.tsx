@@ -14,6 +14,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
+  DialogBody,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -231,9 +232,11 @@ function ReleaseConfirmDialog({
         }
       }}
     >
-      <DialogContent data-testid="sandbox-mount-release-dialog">
+      <DialogContent size="compact" data-testid="sandbox-mount-release-dialog">
         <DialogHeader>
           <DialogTitle>Release manual mount?</DialogTitle>
+        </DialogHeader>
+        <DialogBody className="flex flex-col gap-[var(--nession-shell-space-3)]">
           <DialogDescription>
             {item && item.consumer_count > 1
               ? `This releases only this Session's manual lease. ${
@@ -241,8 +244,8 @@ function ReleaseConfirmDialog({
                 } other active consumer(s) share the physical mount and will remain mounted.`
               : 'This releases this Session’s manual lease and unmounts the physical EROFS mount if no other consumers remain. Cached image bytes stay available.'}
           </DialogDescription>
-        </DialogHeader>
-        {error && <OperationError>{error}</OperationError>}
+          {error && <OperationError>{error}</OperationError>}
+        </DialogBody>
         <DialogFooter>
           <Button type="button" variant="outline" onClick={() => onClose()}>
             Cancel

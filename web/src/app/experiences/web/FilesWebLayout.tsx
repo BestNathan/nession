@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import {
   FileBrowser,
   FileViewer,
@@ -27,6 +27,7 @@ export function FilesWebLayout({ ctx }: { ctx: WorkspaceContext }) {
     [ctx.session?.session_id, ctx.agent, ctx.fileOps],
   );
   const resetKey = useMemo(() => [source.id, ctx.fileOps], [source.id, ctx.fileOps]);
+  const [focusedDirectory, setFocusedDirectory] = useState('');
   const guard = useFilesWebSwitchGuard(resetKey);
   const { requestFile } = guard;
 
@@ -39,12 +40,16 @@ export function FilesWebLayout({ ctx }: { ctx: WorkspaceContext }) {
       column: target.column,
     });
   }, [requestFile, source.id]);
+  const openDirectoryTarget = useCallback((target: WebFilesFocusTarget) => {
+    setFocusedDirectory(target.path);
+  }, []);
   const handoffError = useFilesWebFocusHandoff({
     focus: ctx.focus,
     fileOps: source.fileOps,
     sessionId: ctx.session?.session_id,
     onFocusConsumed: ctx.onFocusConsumed,
     onOpenFile: openFocusTarget,
+    onOpenDirectory: openDirectoryTarget,
   });
 
 
@@ -52,7 +57,7 @@ export function FilesWebLayout({ ctx }: { ctx: WorkspaceContext }) {
     return (
       <div
         data-testid="file-source-unavailable"
-        className={cn('flex h-full items-center justify-center px-6 text-center text-muted-foreground', chromeSansRole('secondary'))}
+        className={cn('flex h-full items-center justify-center px-[length:var(--nession-shell-space-5)] text-center text-muted-foreground', chromeSansRole('secondary'))}
       >
         {source.reason}
       </div>
@@ -64,7 +69,7 @@ export function FilesWebLayout({ ctx }: { ctx: WorkspaceContext }) {
       {handoffError ? (
         <p
           data-testid="files-web-handoff-error"
-          className={cn('border-b border-border/40 px-3 py-2 text-destructive', chromeSansRole('secondary'))}
+          className={cn('border-b border-border/40 px-[length:var(--nession-shell-space-3)] py-[length:var(--nession-shell-space-2)] text-destructive', chromeSansRole('secondary'))}
           role="status"
         >
           {handoffError}
@@ -83,6 +88,7 @@ export function FilesWebLayout({ ctx }: { ctx: WorkspaceContext }) {
         navigation={
           <FileBrowser
             fileOps={source.fileOps}
+            initialPath={focusedDirectory}
             selectedPath={guard.selected?.ref.path ?? null}
             onFileClick={(entry: FileEntry) => {
               const ref = makeFileRef(source, entry.path);

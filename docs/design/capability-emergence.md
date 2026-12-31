@@ -198,33 +198,50 @@ The product contract is:
 - transitions preserve context instead of asking the user to reselect the same repo, worktree, file, task, or Session;
 - Web and App may render different densities while preserving the same meaning.
 
-## Terminal References discovery and disclosure (#4877)
+## Terminal References discovery and disclosure (#4877, #5828)
 
 Terminal References replace direct click/tap-to-open links (#3187) with a
 discovery-first, capability-contributed model that keeps Terminal calm and
 preserves PTY mouse reporting:
 
 - **Resting surface:** zero persistent badges, chips, or ambient launchers.
+- **Verified discovery (#5828):** only explicit `file://` URIs and OSC 8
+  hyperlinks are immediately confirmed. Every other filesystem path candidate —
+  including absolute POSIX/Windows paths such as `/api/v1/sessions`,
+  `/v2/manifests`, `/mcp`, and `/ws` — must pass cached existence verification
+  in the active Session's coordinate-unified filesystem space before being
+  highlighted or offered in the Picker.
 - **Web entry:** passive pointer hover on a discovered span immediately
   (`0ms`) renders a pure visual, `pointer-events-none` range highlight across
   every physical row covered by the matched span (including multi-line wrapped
-  URLs/paths and location suffixes, #5793), then after `300ms` opens the
-  Nession-owned Picker listing **all** eligible matching capabilities (including
-  a single match — never auto-skipping). The highlight stays visible while the
+  URLs/paths, CJK rows, tmux/TUI wraps up to 8 rows, and location suffixes,
+  #5793/#5828), then after `300ms` opens the Nession-owned Picker listing
+  **all** eligible matching capabilities (including a single match — never
+  auto-skipping). The Hover Popover anchors to the matched span's union
+  bounding box (never occluding wrapped link text), measures its actual rendered
+  size for tight attachment and reflow on `picker -> view`, and respects the
+  bottom Context Capsule safe-area inset. The highlight stays visible while the
   Picker or pinned Reference View is open and clears immediately on unpinned
   leave, dismiss, Escape, scroll, resize, or buffer invalidation. Direct click,
   double-click, or drag on terminal text never navigates.
+- **File vs Directory semantics (#5828):** verified filesystem matches
+  explicitly distinguish `File` and `Directory` with distinct icons, labels,
+  previews, and actions (code snippet + `Open file` at `:line:col` for files;
+  cached child-entry summary + `Open folder` navigating `FileBrowser` for
+  directories).
 - **Unified Web & App entry:** existing Context Capsule `+ → References` Peek
   reads the same Session-scoped `SessionReferenceStore`, listing `Visible` then
   bounded `Recent` deduplicated references (`List → Picker → View`). App never
   takes over Terminal tap or long-press gestures.
-- **Ownership boundary:** Nession owns anchor/popover/Peek chrome, capability
-  selector, Back, close, Escape, ErrorBoundary, lazy `resolve()`, and action
-  validation. Contributing capabilities own local view content and explicit
-  actions (Files exact source/line/column; URL allowlisted `http`/`https`;
-  Claude Code configuration scope & section, environment **key names only**).
+- **Ownership boundary:** `@nession/file-linkify` owns standalone lexical file
+  & directory recognition and coordinate-unified resolution. Nession owns
+  anchor/popover/Peek chrome, capability selector, Back, close, Escape,
+  ErrorBoundary, lazy `resolve()`, and action validation. Contributing
+  capabilities own local view content and explicit actions (Files exact
+  source/line/column or directory focus; URL allowlisted `http`/`https`; Claude
+  Code configuration scope & section, environment **key names only**).
 - **Deepening:** no automatic Workspace navigation; explicit actions carry the
-  selected resource/location context into Workspace (`CapabilityFocus`).
+  selected resource/kind/location context into Workspace (`CapabilityFocus`).
 
 ## Context-preserving deepening
 

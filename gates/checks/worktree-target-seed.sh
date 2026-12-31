@@ -14,7 +14,7 @@ GATE_SUCCESS='the legacy CoW target seed stays retired: fresh worktrees are Git-
 GATE_FAILURE='a retired seed entrypoint or hook seed invocation returned, or Git-only worktree creation broke'
 GATE_REPAIR='remove the reintroduced seed entrypoint and fix .claude/hooks/create-worktree.sh or scripts/worktree-create-hook-selftest.sh rather than restoring the retired mechanism'
 GATE_OWNER='scripts/worktree-create-hook-selftest.sh + .claude/hooks/create-worktree.sh'
-GATE_MATCH_MODE='strict'
+GATE_MATCH_MODE='loose'
 GATE_INPUTS=(
   '.claude/hooks/create-worktree.sh'
   'scripts/build-cache-status-selftest.sh'

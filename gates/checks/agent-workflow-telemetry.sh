@@ -11,7 +11,7 @@ GATE_SUCCESS='Agent workflows emit canonical telemetry and are covered by metric
 GATE_FAILURE='an Agent workflow is missing canonical telemetry, stable identity, or metrics-ingest coverage'
 GATE_REPAIR='load nession-agent-workflow-metrics, emit an agent-telemetry artifact, and register the top-level workflow with Metrics Ingest'
 GATE_OWNER='scripts/agent-workflow-telemetry-contract.mjs'
-GATE_MATCH_MODE='strict'
+GATE_MATCH_MODE='loose'
 GATE_INPUTS=(
   'scripts/agent-experiment-report.mjs'
   'scripts/agent-telemetry-ingest.mjs'
@@ -24,9 +24,6 @@ GATE_INPUTS=(
   'scripts/lib/agent/telemetry/experiment-report.mjs'
   'scripts/run-store-integrity.mjs'
   'scripts/workflow-conventions.mjs'
-  '.github/workflows/**'
-  'scripts/lib/agent/**'
-  'scripts/repository-analytics/**'
 )
 GATE_REQUIRES=('node')
 

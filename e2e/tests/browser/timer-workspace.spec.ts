@@ -43,8 +43,55 @@ test.describe('Web 1180', () => {
   test('SC-02 / 5771 SC-08: create dialog selects multi-execution type, omits model/account_ref, validates and handles conflict', async ({ page }) => {
     await openWebTimers(page);
     await page.getByTestId('timer-create-button').click();
-    await expect(page.getByTestId('timer-dialog')).toBeVisible();
+    const timerDialog = page.getByTestId('timer-dialog');
+    await expect(timerDialog).toBeVisible();
+    await expect(timerDialog).toHaveAttribute('data-size', 'wide');
     await expect(page.getByTestId('timer-draft-executor-type')).toHaveValue('worker_execution');
+
+    // Verify viewport gutter, DialogBody horizontal padding, fixed header/footer, and scroll (#5831)
+    for (const vp of [{ width: 390, height: 844 }, { width: 844, height: 390 }]) {
+      await page.setViewportSize(vp);
+      await expect
+        .poll(() =>
+          timerDialog.evaluate((el) => el.getAnimations().every((a) => a.playState !== 'running')),
+        )
+        .toBe(true);
+      const metrics = await timerDialog.evaluate((el) => {
+        const rect = el.getBoundingClientRect();
+        const header = el.querySelector('[data-slot="dialog-header"]') as HTMLElement;
+        const body = el.querySelector('[data-slot="dialog-body"]') as HTMLElement;
+        const footer = el.querySelector('[data-slot="dialog-footer"]') as HTMLElement;
+        const bodyStyle = getComputedStyle(body);
+        const headerBefore = header.getBoundingClientRect().top;
+        const footerBefore = footer.getBoundingClientRect().bottom;
+        body.scrollTop = body.scrollHeight;
+        return {
+          left: rect.left,
+          rightGap: window.innerWidth - rect.right,
+          top: rect.top,
+          bottomGap: window.innerHeight - rect.bottom,
+          padLeft: parseFloat(bodyStyle.paddingLeft),
+          padRight: parseFloat(bodyStyle.paddingRight),
+          scrollHeight: body.scrollHeight,
+          clientHeight: body.clientHeight,
+          scrollTop: body.scrollTop,
+          headerDelta: Math.abs(header.getBoundingClientRect().top - headerBefore),
+          footerDelta: Math.abs(footer.getBoundingClientRect().bottom - footerBefore),
+        };
+      });
+      expect(metrics.left).toBeGreaterThanOrEqual(15);
+      expect(metrics.rightGap).toBeGreaterThanOrEqual(15);
+      expect(metrics.top).toBeGreaterThanOrEqual(15);
+      expect(metrics.bottomGap).toBeGreaterThanOrEqual(15);
+      expect(metrics.padLeft).toBeGreaterThanOrEqual(16);
+      expect(metrics.padRight).toBeGreaterThanOrEqual(16);
+      expect(metrics.headerDelta).toBeLessThanOrEqual(1);
+      expect(metrics.footerDelta).toBeLessThanOrEqual(1);
+      if (metrics.scrollHeight > metrics.clientHeight + 1) {
+        expect(metrics.scrollTop).toBeGreaterThan(0);
+      }
+    }
+    await page.setViewportSize({ width: 1180, height: 900 });
     await expect(page.getByTestId('timer-draft-model')).toHaveCount(0);
     await expect(page.getByTestId('timer-draft-sandbox')).toHaveCount(0);
 

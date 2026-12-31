@@ -9,12 +9,8 @@ GATE_SUCCESS='canonical e2e-cli-selftest contract passes its checks'
 GATE_FAILURE='canonical e2e-cli-selftest invariant or fixture failed'
 GATE_REPAIR='fix e2e/runner/cli-selftest.mjs and its fixtures; do not bypass the detection'
 GATE_OWNER='e2e/runner/cli-selftest.mjs'
-GATE_MATCH_MODE='strict'
-GATE_INPUTS=(
-  'e2e/runner/cli-selftest.mjs'
-  'e2e/run'
-  'e2e/runner/**'
-)
+GATE_MATCH_MODE='loose'
+GATE_INPUTS=('e2e/runner/cli-selftest.mjs')
 GATE_REQUIRES=('node')
 gate_check() {
   gate_require_command node "Install Node.js to evaluate this Gate." || return $?

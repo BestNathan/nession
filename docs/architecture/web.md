@@ -219,52 +219,76 @@ a Product Model concept, so the move is not free and is not made here.
 Claude Code's own contribution — its presence state and its Workspace view —
 does live with the capability, at `capabilities/claude-code/contribution.tsx`.
 
-### Terminal Reference discovery (#4877, #5793)
+### Terminal Reference discovery (#4877, #5793, #5828)
 
+- **`web/packages/file-linkify/` (`@nession/file-linkify`)**: standalone,
+  zero-dependency, React-free, DOM-free, xterm-free file & directory link
+  recognition and resolution package modeled after `linkify-it`. Owns the
+  pluggable rule engine (`FileLinkifier`, `registerRule()`/`addExtension()`),
+  structured trace/quoted/flag/Windows/CJK/directory/space-fallback extractors,
+  `displayWidthOf()` East Asian column width calculation, lexical noise
+  filtering, and the coordinate-unified `resolveFileLink()` resolver (`fsRoot`
+  inference unifying Agent root-relative CWD with absolute `workspaceRoot`,
+  `worktreeRoot`/`.git`, `homeDir`, macOS `/tmp`↔`/private/tmp` &
+  `/var`↔`/private/var` aliases, `git diff` `a/`/`b/` stripping, bounded
+  package/crate prefix fallback, `#3414` root isolation, and first-class
+  `entryKind: 'file' | 'directory'` classification).
 - **`platform/terminal-runtime/`**: React-free, business-neutral
   `TerminalContentObserver` (100ms batching, 4ms cooperative slice budget,
   16KiB logical-line cap, visible-first scanning, stable `logicalLineId` and
-  `revision`, buffer-generation invalidation, bounded `readLogicalWindow`, and
-  `spanClientRects` projection), passive `hitTestPoint` and per-row
-  `spanClientRects` in `XtermMetrics.ts`/`XtermEmulator.ts` (skipping empty
-  wide-char wrap padding cells without synthetic spaces), and passive OSC 8
-  parser observation accepting both `http(s)://` and `file://` with overlap
-  replacement, text-overwrite eviction, and resize/clear/CSI `2J`/`3J`
-  invalidation while keeping xterm's default `linkHandler.activate` disabled.
+  `revision`, buffer-generation invalidation, bounded `readLogicalRange` /
+  `readLogicalWindow`, and `spanClientRects` projection), passive `hitTestPoint`
+  and per-row `spanClientRects` in `XtermMetrics.ts`/`XtermEmulator.ts`
+  (carrying single-row `displayWidth` and skipping empty wide-char wrap
+  padding cells without synthetic spaces), and passive OSC 8 parser observation
+  accepting both `http(s)://` and `file://` with overlap replacement,
+  text-overwrite eviction, and resize/clear/CSI `2J`/`3J` invalidation while
+  keeping xterm's default `linkHandler.activate` disabled.
 - **`product/terminal/reference/`**: canonical React-free, DOM-free,
   linear-time `parser/` subsystem (`osc8Detector`, `linkify-it` strict
-  `uriDetector` + plain `file:///` decoder, `linkSuffixParser`, boundary-aware
-  `localPathDetector`, bounded TUI hard-wrap `wrapStitcher` with per-row
-  `ContentSpanSegment[]`, and tier-first `arbitrateCandidates`).
-  `product/terminal/workspaceFileLinks.ts` delegates to `parser/` so no
-  duplicate file-path regex remains. `TerminalReferenceRegistry` (namespaced
-  view IDs, zero core Claude/Git special cases), `VerificationScheduler`
-  (dedup, concurrency <= 2, TTLs, cancellation, replay-cache-only guard),
-  `SessionReferenceStore` (scoped, bounded 200/30min, revision eviction on
-  line overwrites, cached Capsule snapshot, no-op emit suppression),
-  `TerminalReferenceEngine` (fault-isolated, cached `hitTest`),
+  `uriDetector` + plain `file:///` decoder, thin adapters delegating
+  `localPathDetector`/`linkSuffixParser`/`pathNormalize`/`fileUri` to
+  `@nession/file-linkify`, bounded display-width-aware TUI/tmux hard-wrap
+  `wrapStitcher` supporting up to 8 rows / 16 KiB with col-0/hanging/bullet
+  indent tolerance and narrow inner wrap widths, and tier-first
+  `arbitrateCandidates`). `product/terminal/workspaceFileLinks.ts` delegates to
+  `parser/` so no duplicate file-path regex remains. `TerminalReferenceRegistry`
+  (namespaced view IDs, zero core Claude/Git special cases),
+  `VerificationScheduler` (dedup, concurrency <= 2, TTLs, cancellation,
+  replay-cache-only guard), `SessionReferenceStore` (scoped, bounded 200/30min,
+  revision eviction on line overwrites, stitched superseding of truncated
+  single-row fragments, cached Capsule snapshot, no-op emit suppression),
+  `TerminalReferenceEngine` (fault-isolated, neighbor-window streaming stitch
+  scanning with window-signature `hitTest` caching and union `anchorRect`),
   `ReferencePresentationController` (0ms hover highlight + 300ms Picker),
   built-in `url` contribution (`http`/`https` allowlist), deterministic `#4899`
   issue fixture factory (no live GitHub provider), and shared host UI
-  (`TerminalReferenceHighlightOverlay`, `ReferencePicker`, `ReferenceViewHost`,
-  `ReferenceErrorBoundary`, `TerminalReferenceHoverPopover`,
-  `TerminalReferencesPeek`).
+  (`TerminalReferenceHighlightOverlay`, `ReferencePicker` with File vs
+  Directory icons/badges, `ReferenceViewHost`, `ReferenceErrorBoundary`,
+  `TerminalReferenceHoverPopover` with `useLayoutEffect`+`ResizeObserver`
+  measured placement and bottom Capsule clearance, `TerminalReferencesPeek`).
 - **`capabilities/{files,claude-code}/`**: peer contributions exported via
-  capability `index.ts`. `filesReferenceContribution` gates ambiguous bare
-  filenames and unverified relative paths through `VerificationScheduler` with
-  a bounded per-scope parent-directory `listDir` cache (zero network calls on
-  replay). `capabilities/files/model/terminalFileReference.ts` is the canonical
-  owner of `#3187`/`#3414`/`#5793` source/CWD resolution, `git diff` `a/`/`b/`
-  fallback, `~/` home-root resolution, and bounded workspace-root fallback
-  (re-exported by `app/workspace/terminalFileReference.ts`). Claude Code
-  exposes configuration scope/section previews (env **key names only**) and
-  deep-links into `Configuration` + file + focused section on both Web and App.
+  capability `index.ts`. `filesReferenceContribution` gates **all** non-explicit
+  path candidates — including absolute POSIX/Windows paths like
+  `/api/v1/sessions`, `/v2/manifests`, `/mcp`, `/ws` — through
+  `VerificationScheduler` with a bounded per-scope positive/negative `listDir`
+  and `getCwd` cache (zero network calls on replay). Only explicit `file://`
+  URIs and OSC 8 `file://` hyperlinks publish immediately.
+  `capabilities/files/model/terminalFileReference.ts` delegates to
+  `@nession/file-linkify`'s `resolveFileLink()`. `FilesReferenceView` and
+  Web/App focus handoffs (`useFilesWebFocusHandoff`, `FilesWebLayout`,
+  `useExplorerFileBrowser`, `useAppFilesFocusHandoff`) support both files
+  (snippet preview + `Open file` at `:line:col`) and directories (cached child
+  entry summary + `Open folder` navigating `FileBrowser` without error).
+  Claude Code exposes configuration scope/section previews (env **key names
+  only**) and deep-links into `Configuration` + file + focused section on both
+  Web and App.
 - **`app/`**: `useTerminalReferenceRuntime` composes one Session-scoped
-  runtime (passing Project `workspaceRoot` when bound) shared by
-  `TerminalViewport` (passive Web hover + `pointer-events-none`
-  `TerminalReferenceHighlightOverlay`) and Capsule `+ -> References` Peek
-  (`referencesProjection.tsx`). Direct click/tap link navigation is removed
-  from `TerminalViewport`.
+  runtime (passing Project `workspaceRoot` when bound and forwarding
+  `entryKind`) shared by `TerminalViewport` (passive Web hover +
+  `pointer-events-none` `TerminalReferenceHighlightOverlay`) and Capsule
+  `+ -> References` Peek (`referencesProjection.tsx`). Direct click/tap link
+  navigation is removed from `TerminalViewport`.
 
 `shared/markdown/` is `shared` — and that is now structural rather than a table
 entry. Its consumers are `capabilities/files` *and* `languageId`, and a `shared`

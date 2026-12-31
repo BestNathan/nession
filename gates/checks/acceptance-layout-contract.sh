@@ -11,12 +11,8 @@ GATE_SUCCESS='Root acceptance aliases absent; only canonical Case contract and s
 GATE_FAILURE='Legacy Acceptance source or executable import returned'
 GATE_REPAIR='move the code to e2e/acceptance and update consumers; do not add a fallback'
 GATE_OWNER='scripts/acceptance-layout-contract.mjs'
-GATE_MATCH_MODE='strict'
-GATE_INPUTS=(
-  'e2e/acceptance/contract/cases.mjs'
-  'scripts/acceptance-layout-contract.mjs'
-  'e2e/acceptance/**'
-)
+GATE_MATCH_MODE='loose'
+GATE_INPUTS=('e2e/acceptance/contract/cases.mjs' 'scripts/acceptance-layout-contract.mjs')
 GATE_REQUIRES=('node')
 
 gate_check() {

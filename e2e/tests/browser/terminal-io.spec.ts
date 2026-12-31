@@ -1828,33 +1828,23 @@ test.describe('Terminal file references', () => {
     await expect(page.getByTestId('terminal-surface')).toBeVisible();
   });
 
-  // #3414: a shell at the filesystem root reports CWD `/`, which is not the
-  // source-relative root `''`. A reference that also exists under the source
-  // root must resolve to the absolute path, and when that absolute target does
-  // not exist the reference fails rather than opening the lookalike.
+  // #3414 / #5828 SC-02: from filesystem root `/`, a relative reference that
+  // only exists in the source root must never confirm/highlight/open the lookalike.
   test('Web: a relative reference from the filesystem root never falls back into the source root', async ({ page }) => {
     test.skip(!process.env.CI, 'real stack available in CI only');
     const runtime = { server_port: E2E_SERVER_PORT, home: E2E_RUN_DIR };
     seedTerminalFiles(runtime.home);
     await openFileLinkShell(page, expect, runtime, 'e2e-3414-web');
     await runFileLinkCommand(page, expect, 'cd /');
-    // `src/deep/target.py` exists in the source root. The pre-#3414 join
-    // resolved this reference there; the correct join asks the filesystem
-    // root's `/src/deep/target.py`, which does not exist.
     await printFileReference(page, expect, 'src/deep/target.py:3');
-    // #4877 SC-05/SC-10: Files Reference View resolves the root-CWD reference,
-    // reports the missing absolute path honestly, and blocks navigation (no
-    // fallback into the source root's lookalike file).
-    await activateFileReference(page, 'src/deep/target.py:3', { expect, expectBlocked: true });
-    const error = page.getByTestId('reference-files-error');
-    await expect(error).toBeVisible();
-    await expect(error).toContainText('/src/deep/target.py');
-    await expect(error).toContainText('moved or deleted');
-    await expect(page.getByTestId('reference-files-open')).toBeDisabled();
+    const point = await fileReferencePoint(page, 'src/deep/target.py:3');
+    await page.mouse.move(point.x + 2, point.y);
+    await page.waitForTimeout(500);
+    await expect(page.getByTestId('terminal-reference-highlight-overlay')).toHaveCount(0);
+    await expect(page.getByTestId('terminal-reference-popover')).toHaveCount(0);
     const editor = await readFileEditor(page);
     expect(editor.count).toBe(0);
     expect(String(editor.text ?? '')).not.toContain('target-line-');
-    await page.getByTestId('terminal-reference-close').click();
     await expect(page.getByTestId('terminal-surface')).toBeVisible();
   });
 
@@ -2028,6 +2018,9 @@ test.describe('Terminal file references', () => {
     }
 
     await resetMouseAndAlt();
+    // Clear leftover base64 installer rows restored after alt-screen exit so
+    // the printed reference is not fused with trailing characters on the row.
+    await runFileLinkCommand(page, expect, "printf '\\033[2J\\033[H'");
     await printFileReference(page, expect, '~/.claude/settings.json');
     const refPt = await fileReferencePoint(page, '~/.claude/settings.json');
     await startPtyProbe(page, 'mouse-sgr');
@@ -2101,6 +2094,31 @@ test.describe('Terminal file references', () => {
     // Hover Picker resolves the complete stitched URL, not the truncated first row.
     const popover = page.getByTestId('terminal-reference-popover');
     await expect(popover).toBeVisible({ timeout: 10_000 });
+
+    // #5828 SC-05: popover never occludes wrapped highlight segments and clears bottom Capsule inset.
+    const geometry = await page.evaluate(() => {
+      const pop = document.querySelector('[data-testid="terminal-reference-popover"]')?.getBoundingClientRect();
+      const segs = Array.from(document.querySelectorAll('[data-testid="terminal-reference-highlight-segment"]'))
+        .map((el) => el.getBoundingClientRect());
+      const viewport = document.querySelector('[data-terminal-viewport]');
+      const vpRect = viewport?.getBoundingClientRect();
+      const bottomInset = viewport ? Number.parseFloat(getComputedStyle(viewport).paddingBottom) || 0 : 0;
+      if (!pop || segs.length === 0 || !vpRect) {
+        return null;
+      }
+      const overlapsSegment = segs.some(
+        (s) => pop.left < s.right && pop.right > s.left && pop.top < s.bottom && pop.bottom > s.top,
+      );
+      return {
+        overlapsSegment,
+        popBottom: pop.bottom,
+        safeBottom: vpRect.bottom - bottomInset,
+      };
+    });
+    expect(geometry).not.toBeNull();
+    expect(geometry!.overlapsSegment).toBe(false);
+    expect(geometry!.popBottom).toBeLessThanOrEqual(geometry!.safeBottom);
+
     await popover.getByTestId('terminal-reference-option-url').click();
     await expect(popover.getByTestId('reference-view-url')).toContainText(fullUrl);
     await expect(segments).toHaveCount(2);

@@ -3,6 +3,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
+  DialogBody,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -254,7 +255,7 @@ export function ImagePullDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent data-testid="image-pull-dialog">
+      <DialogContent size="standard" data-testid="image-pull-dialog">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-[var(--nession-rhythm-inline)]">
             <Download aria-hidden="true" />
@@ -266,7 +267,7 @@ export function ImagePullDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="flex flex-col gap-[var(--nession-shell-space-3)]">
+        <DialogBody className="flex flex-col gap-[var(--nession-shell-space-3)]">
           <PullInputFields
             reference={pull.reference}
             platform={pull.platform}
@@ -291,7 +292,7 @@ export function ImagePullDialog({
             <PullProgressCard operation={pull.operation} mountAfterPull={pull.mountAfterPull} />
           )}
           {pull.error && <OperationError testId="image-pull-error">{pull.error}</OperationError>}
-        </div>
+        </DialogBody>
 
         <DialogFooter>
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>

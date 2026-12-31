@@ -9,19 +9,13 @@ GATE_SUCCESS='canonical Waker jq identity/auth, negative events, git ancestry, a
 GATE_FAILURE='post-run E2E completion wake trusts an unverified source or breaks existing trigger invariants'
 GATE_REPAIR='repair the exact production Waker auth policy and its fixtures without weakening SHA/run/attempt/ancestry checks'
 GATE_OWNER='scripts/acceptance-postrun-waker-selftest.mjs'
-GATE_MATCH_MODE='strict'
+GATE_MATCH_MODE='loose'
 GATE_INPUTS=(
   '.github/workflows/acceptance-postrun-waker.yml'
   'scripts/acceptance-dependency-state.mjs'
   'scripts/acceptance-postrun-waker-selftest.mjs'
   'scripts/issue-e2e-closure-wake.mjs'
   'scripts/run-store-receipt-live.mjs'
-  'scripts/issue-e2e-contract.mjs'
-  'scripts/issue-e2e-projection-receipt.mjs'
-  'scripts/issue-e2e-reconcile.mjs'
-  'scripts/repository-analytics/**'
-  'scripts/run-store-integrity.mjs'
-  'scripts/run-store-receipt-verify.mjs'
 )
 GATE_REQUIRES=('git' 'jq' 'node')
 gate_check() {

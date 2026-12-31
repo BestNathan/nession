@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 23,
-    "entries": 2456,
+    "entries": 2457,
     "references": 1552,
     "unresolved": 0
   },
@@ -11200,6 +11200,11 @@
     },
     {
       "file": "web/src/app/workspace/__tests__/integration/filesApp.test.tsx",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
+      "file": "web/src/app/workspace/__tests__/integration/workspaceMasterDetail.test.tsx",
       "owner": "web vitest",
       "disposition": "web-unit"
     },
@@ -26978,7 +26983,7 @@
     },
     {
       "file": "web/src/product/terminal/reference/__tests__/unit/referenceEngine.test.ts",
-      "line": 291,
+      "line": 386,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "pure-unit",

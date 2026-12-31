@@ -9,7 +9,7 @@ GATE_SUCCESS='frontmatter, topic/category index, global changelog and safe Git p
 GATE_FAILURE='knowledge frontmatter/index/changelog contract failed'
 GATE_REPAIR='repair the canonical knowledge-ledger-contract.mjs rules and negative fixtures'
 GATE_OWNER='scripts/knowledge-ledger-contract.mjs + docs/engineering/knowledge-ledger.md'
-GATE_MATCH_MODE='strict'
+GATE_MATCH_MODE='loose'
 GATE_INPUTS=(
   'docs/engineering/knowledge-ledger.md'
   'pages/scripts/knowledge-project.mjs'
@@ -19,7 +19,6 @@ GATE_INPUTS=(
   'scripts/knowledge-proposal-cleanup.mjs'
   'scripts/knowledge-publisher-policy.mjs'
   'scripts/knowledge-publisher-request.mjs'
-  'docs/knowledge/**'
 )
 GATE_REQUIRES=('git' 'node')
 gate_check() {

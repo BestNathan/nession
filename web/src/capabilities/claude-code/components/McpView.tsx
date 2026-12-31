@@ -231,20 +231,20 @@ function ProbeSection({
         <DetailNote>{probe.error ?? 'The server did not answer a discovery request.'}</DetailNote>
       ) : null}
       {probe.tools.length > 0 ? (
-        <div className="flex flex-col gap-2" data-testid="claude-code-mcp-tools">
+        <div className="flex flex-col gap-[var(--nession-shell-space-2)]" data-testid="claude-code-mcp-tools">
           {probe.tools.map((tool) =>
             onOpenTool ? (
               <button
                 key={tool.name}
                 type="button"
                 className={cn(
-                  'flex min-h-11 w-full min-w-0 items-center justify-between gap-2 rounded-[var(--nession-radius-control)] px-2 py-1.5 text-left transition-colors',
+                  'flex min-h-[length:var(--nession-control-md)] w-full min-w-0 items-center justify-between gap-[var(--nession-shell-space-2)] rounded-[var(--nession-radius-control)] px-[var(--nession-shell-space-2)] py-[var(--nession-rhythm-field-stack)] text-left transition-colors',
                   'hover:bg-accent hover:text-accent-foreground focus-visible:outline-solid focus-visible:outline-[length:var(--nession-focus-ring-width)] focus-visible:outline-ring focus-visible:outline-offset-[calc(-1*var(--nession-focus-ring-offset))]',
                 )}
                 onClick={() => onOpenTool(tool)}
                 data-testid="claude-code-mcp-tool-open"
               >
-                <span className="flex min-w-0 flex-col gap-1">
+                <span className="flex min-w-0 flex-col gap-[var(--nession-shell-space-1)]">
                   <span className={cn('min-w-0 truncate', chromeSansRole('secondary'))}>
                     {tool.name}
                   </span>
@@ -254,10 +254,10 @@ function ProbeSection({
                     </span>
                   ) : null}
                 </span>
-                <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                <ChevronRight className="size-[length:var(--nession-icon-md)] shrink-0 text-muted-foreground" aria-hidden />
               </button>
             ) : (
-              <div key={tool.name} className="flex min-w-0 flex-col gap-1">
+              <div key={tool.name} className="flex min-w-0 flex-col gap-[var(--nession-shell-space-1)]">
                 <p className={cn('min-w-0', chromeSansRole('secondary'))}>{tool.name}</p>
                 {tool.description ? (
                   <p className={cn('text-muted-foreground', chromeSansRole('caption'))}>
@@ -271,7 +271,7 @@ function ProbeSection({
                     </summary>
                     <pre
                       className={cn(
-                        'mt-1 max-h-48 overflow-auto rounded-[var(--nession-radius-control)] bg-muted p-2',
+                        'mt-[var(--nession-shell-space-1)] max-h-[calc(var(--nession-shell-space-5)*8)] overflow-auto rounded-[var(--nession-radius-control)] bg-muted p-[var(--nession-shell-space-2)]',
                         chromeMonoRole('code'),
                       )}
                     >
@@ -337,13 +337,13 @@ function ServerRow({
       aria-current={selected ? 'true' : undefined}
       onClick={onSelect}
       className={cn(
-        'flex w-full min-w-0 flex-col gap-1 rounded-[var(--nession-radius-control)] px-2 py-1.5 text-left transition-colors',
-        touch && 'min-h-11',
+        'flex w-full min-w-0 flex-col gap-[var(--nession-shell-space-1)] rounded-[var(--nession-radius-control)] px-[var(--nession-shell-space-2)] py-[var(--nession-rhythm-field-stack)] text-left transition-colors',
+        touch && 'min-h-[length:var(--nession-control-md)]',
         'hover:bg-accent hover:text-accent-foreground focus-visible:outline-solid focus-visible:outline-[length:var(--nession-focus-ring-width)] focus-visible:outline-ring focus-visible:outline-offset-[calc(-1*var(--nession-focus-ring-offset))]',
         selected && 'bg-accent text-accent-foreground',
       )}
     >
-      <span className="flex min-w-0 items-center justify-between gap-2">
+      <span className="flex min-w-0 items-center justify-between gap-[var(--nession-shell-space-2)]">
         <span className={cn('truncate', chromeSansRole('secondary'))}>{entry.name}</span>
         <Badge variant={entryTone(entry)}>{SCOPE_LABEL[entry.scope]}</Badge>
       </span>
@@ -361,7 +361,7 @@ function SourceList({ mcp }: { mcp: McpState }) {
     return null;
   }
   return (
-    <div className="flex flex-col gap-1 px-2 py-2" data-testid="claude-code-mcp-sources">
+    <div className="flex flex-col gap-[var(--nession-shell-space-1)] px-[var(--nession-shell-space-2)] py-[var(--nession-shell-space-2)]" data-testid="claude-code-mcp-sources">
       {notable.map((source) => (
         <p key={source.id} className={cn('text-muted-foreground', chromeSansRole('caption'))}>
           {source.id}: {source.state}
@@ -386,12 +386,12 @@ function ServerList({
   const servers = mcp.inventory?.servers ?? [];
   const effective = servers.filter((entry) => entry.effective).length;
   return (
-    <div className="flex min-h-0 flex-col">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex flex-wrap items-center justify-between gap-[var(--nession-shell-space-2)] border-b px-[var(--nession-shell-space-3)] py-[var(--nession-shell-space-2)]">
         <p className={cn('text-muted-foreground', chromeSansRole('caption'))}>
           {servers.length} configured · {effective} effective
         </p>
-        <div className="flex flex-wrap items-center gap-1">
+        <div className="flex flex-wrap items-center gap-[var(--nession-shell-space-1)]">
           <Button
             type="button"
             size="sm"
@@ -399,19 +399,19 @@ function ServerList({
             data-testid="claude-code-mcp-add"
             onClick={onAdd}
           >
-            <Plus className="size-3.5" /> Add server
+            <Plus className="size-[length:var(--nession-icon-sm)]" /> Add server
           </Button>
         </div>
       </div>
-      <WorkspaceBoundedScrollport className="p-1" data-testid="claude-code-mcp-list">
+      <WorkspaceBoundedScrollport className="p-[var(--nession-shell-space-1)]" data-testid="claude-code-mcp-list">
         {servers.length === 0 ? (
-          <div className="p-3">
+          <div className="p-[var(--nession-shell-space-3)]">
             <DetailEmpty>
               No MCP servers are configured for this Session's Claude user.
             </DetailEmpty>
           </div>
         ) : (
-          <div className="flex flex-col gap-0.5">
+          <div className="flex flex-col gap-[var(--nession-rhythm-fact-stack)]">
             {servers.map((entry) => (
               <ServerRow
                 key={entryKey(entry)}
@@ -456,7 +456,7 @@ function EntryActions({
         onClick={onInspect}
         disabled={busy}
       >
-        <Wrench className="size-3.5" /> Inspect tools
+        <Wrench className="size-[length:var(--nession-icon-sm)]" /> Inspect tools
       </Button>
       {canEdit ? (
         <>
@@ -467,7 +467,7 @@ function EntryActions({
             aria-label={`Edit ${name}`}
             onClick={onEdit}
           >
-            <Pencil className="size-4" />
+            <Pencil className="size-[length:var(--nession-icon-md)]" />
           </Button>
           <Button
             type="button"
@@ -476,7 +476,7 @@ function EntryActions({
             aria-label={`Remove ${name}`}
             onClick={onRemove}
           >
-            <Trash2 className="size-4" />
+            <Trash2 className="size-[length:var(--nession-icon-md)]" />
           </Button>
         </>
       ) : null}
@@ -555,18 +555,18 @@ function ServerDetail({
   return (
     <WorkspaceBoundedScrollport
       data-testid="claude-code-mcp-detail"
-      className="p-4"
+      className="p-[var(--nession-shell-space-4)]"
     >
       {isApp && showBack ? (
         <Button
           type="button"
           variant="ghost"
           size="sm"
-          className="mb-2"
+          className="mb-[var(--nession-shell-space-2)]"
           data-testid="claude-code-mcp-back"
           onClick={onBack}
         >
-          <ChevronLeft className="size-4" /> MCP servers
+          <ChevronLeft className="size-[length:var(--nession-icon-md)]" /> MCP servers
         </Button>
       ) : null}
       <DetailSurface>
@@ -725,7 +725,7 @@ function IdentitySection({
         </FormField>
         {editor.scope === 'project' ? (
           <FormField label="Shared file">
-            <label className="flex min-h-8 items-start gap-2">
+            <label className="flex min-h-[length:var(--nession-control-md)] items-start gap-[var(--nession-shell-space-2)]">
               <input
                 type="checkbox"
                 checked={editor.projectConfirmed}
@@ -807,7 +807,7 @@ function ConnectionSection({
         />
       </FormField>
       {editing ? (
-        <label className="flex items-center gap-2">
+        <label className="flex items-center gap-[var(--nession-shell-space-2)]">
           <input
             type="checkbox"
             checked={editor.replaceArgs}
@@ -832,7 +832,7 @@ function PairCheckbox({
   onChange: (checked: boolean) => void;
 }) {
   return (
-    <label className="flex items-center gap-2">
+    <label className="flex items-center gap-[var(--nession-shell-space-2)]">
       <input type="checkbox" checked={checked} onChange={(event) => onChange(event.target.checked)} />
       <span className={cn('text-muted-foreground', chromeSansRole('caption'))}>{label}</span>
     </label>
@@ -875,7 +875,7 @@ function PairsSection({
           placeholder="Authorization: Bearer ${TOKEN}"
         />
       </FormField>
-      <div className="flex flex-col gap-1">
+      <div className="flex flex-col gap-[var(--nession-shell-space-1)]">
         <PairCheckbox
           checked={editor.replaceEnv}
           label="Replace all environment variables"
@@ -933,7 +933,7 @@ function EntryEditor({
         <DialogHeader>
           <DialogTitle>{editing ? 'Edit MCP server' : 'Add MCP server'}</DialogTitle>
         </DialogHeader>
-        <DialogBody className="flex flex-col gap-4 overflow-y-auto">
+        <DialogBody className="flex flex-col gap-[var(--nession-shell-space-4)] overflow-y-auto">
           <OperationLead>
             {editing
               ? 'Only this scope is changed; other scopes and unrelated entries are preserved. Secret values are never read back — leave a value blank to keep it.'
@@ -999,14 +999,14 @@ function RemoveDialog({
         <DialogHeader>
           <DialogTitle>Remove {entry.name}?</DialogTitle>
         </DialogHeader>
-        <DialogBody className="flex flex-col gap-3">
+        <DialogBody className="flex flex-col gap-[var(--nession-shell-space-3)]">
           <OperationLead>
             This removes the {SCOPE_LABEL[entry.scope].toLowerCase()}-scope definition
             through Claude's CLI. It does not stop a server a running session already
             connected to, and it cannot be undone from here.
           </OperationLead>
           {entry.scope === 'project' ? (
-            <label className="flex items-start gap-2">
+            <label className="flex items-start gap-[var(--nession-shell-space-2)]">
               <input
                 type="checkbox"
                 checked={confirmedProject}
@@ -1064,7 +1064,7 @@ function ProbeConsentDialog({
         <DialogHeader>
           <DialogTitle>Start {entry.name} for inspection?</DialogTitle>
         </DialogHeader>
-        <DialogBody className="flex flex-col gap-3">
+        <DialogBody className="flex flex-col gap-[var(--nession-shell-space-3)]">
           <OperationLead>
             This stdio server is a local process. Inspecting its Tools starts that
             process with the entry's command, arguments and environment, completes a
@@ -1207,11 +1207,11 @@ function PreflightSection({
           ) : null}
         </DetailFacts>
       ) : null}
-      <div className="flex flex-col gap-1">
+      <div className="flex flex-col gap-[var(--nession-shell-space-1)]">
         {(preflight?.prerequisites ?? []).map((prerequisite) => (
           <div
             key={prerequisite.id}
-            className="flex min-w-0 flex-col gap-0.5"
+            className="flex min-w-0 flex-col gap-[var(--nession-rhythm-fact-stack)]"
             data-testid={`claude-code-mcp-prerequisite-${prerequisite.id}`}
             data-state={prerequisite.state}
           >
@@ -1374,7 +1374,7 @@ function ConnectDialog({
         <DialogHeader>
           <DialogTitle>Connect Nession MCP</DialogTitle>
         </DialogHeader>
-        <DialogBody className="flex flex-col gap-4 overflow-y-auto">
+        <DialogBody className="flex flex-col gap-[var(--nession-shell-space-4)] overflow-y-auto">
           <OperationLead>
             Registers the Nession MCP endpoint in this Session's Claude configuration.
             This does not enable MCP on the endpoint, mint a token or restart Claude.
@@ -1464,18 +1464,18 @@ function McpHeader({
   onConnect: () => void;
 }) {
   return (
-    <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
-      <div className="flex min-w-0 items-center gap-2">
+    <div className="flex shrink-0 flex-wrap items-center justify-between gap-[var(--nession-shell-space-2)] border-b px-[var(--nession-shell-space-3)] py-[var(--nession-shell-space-2)]">
+      <div className="flex min-w-0 items-center gap-[var(--nession-shell-space-2)]">
         {isApp && hasSelection && showSelectionBack ? (
           <Button type="button" variant="ghost" size="sm" onClick={mcp.clearSelection}>
-            <ChevronLeft className="size-4" /> Back
+            <ChevronLeft className="size-[length:var(--nession-icon-md)]" /> Back
           </Button>
         ) : null}
         <p className={cn('min-w-0 truncate', chromeSansRole('secondary'))}>
           MCP servers for this Session
         </p>
       </div>
-      <div className="flex flex-wrap items-center gap-1">
+      <div className="flex flex-wrap items-center gap-[var(--nession-shell-space-1)]">
         <Button
           type="button"
           size="sm"
@@ -1484,7 +1484,7 @@ function McpHeader({
           disabled={mcp.loading}
           aria-label="Reload MCP configuration"
         >
-          <RefreshCw className={cn('size-3.5', mcp.loading && 'animate-spin')} />
+          <RefreshCw className={cn('size-[length:var(--nession-icon-sm)]', mcp.loading && 'animate-spin')} />
         </Button>
         <Button
           type="button"
@@ -1492,7 +1492,7 @@ function McpHeader({
           data-testid="claude-code-mcp-connect"
           onClick={onConnect}
         >
-          <PlugZap className="size-3.5" /> Connect Nession MCP
+          <PlugZap className="size-[length:var(--nession-icon-sm)]" /> Connect Nession MCP
         </Button>
       </div>
     </div>
@@ -1524,14 +1524,14 @@ function McpBody({
 }) {
   if (mcp.loading) {
     return (
-      <p className={cn('p-4 text-muted-foreground', chromeSansRole('secondary'))}>
+      <p className={cn('p-[var(--nession-shell-space-4)] text-muted-foreground', chromeSansRole('secondary'))}>
         Reading Claude MCP configuration…
       </p>
     );
   }
   if (mcp.error && !mcp.inventory) {
     return (
-      <div className="flex flex-col items-start gap-2 p-4">
+      <div className="flex flex-col items-start gap-[var(--nession-shell-space-2)] p-[var(--nession-shell-space-4)]">
         <p className={cn('text-destructive', chromeSansRole('body'))} role="alert">
           {mcp.error}
         </p>
@@ -1545,7 +1545,7 @@ function McpBody({
     <div className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[minmax(15rem,20rem)_minmax(0,1fr)]">
       <aside
         className={cn(
-          'min-h-0 border-b md:border-b-0 md:border-r',
+          'flex min-h-0 flex-col overflow-hidden border-b md:border-b-0 md:border-r',
           isApp && selectedEntry && 'hidden',
         )}
       >
@@ -1565,12 +1565,12 @@ function McpBody({
             onInspect={onInspect}
           />
         ) : (
-          <div className="p-4">
+          <WorkspaceBoundedScrollport data-testid="claude-code-mcp-empty" className="p-[var(--nession-shell-space-4)]">
             <DetailEmpty>
               Select an MCP server to inspect its source, precedence and capabilities.
             </DetailEmpty>
             <SourceList mcp={mcp} />
-          </div>
+          </WorkspaceBoundedScrollport>
         )}
       </main>
     </div>
@@ -1632,7 +1632,7 @@ export function McpView({
 
   if (!mcp.sessionKey) {
     return (
-      <div className="p-6" data-testid="claude-code-mcp">
+      <div className="p-[var(--nession-shell-space-5)]" data-testid="claude-code-mcp">
         <DetailEmpty>Select an Agent and Session to inspect Claude MCP servers.</DetailEmpty>
       </div>
     );

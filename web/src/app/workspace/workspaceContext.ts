@@ -35,6 +35,8 @@ export interface CapabilityFocus {
   capabilityId: CapabilityId;
   /** The item within the capability, if the user had picked one. */
   resourceId?: string;
+  /** File vs directory kind when focusing Files (#5828 SC-06). */
+  entryKind?: 'file' | 'directory';
   /** 1-based line when opening a file from the Terminal (#1175). */
   line?: number;
   /** 1-based column when the Terminal reference carried one (#3187). */

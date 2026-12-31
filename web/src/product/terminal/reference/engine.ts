@@ -1,9 +1,11 @@
 import type {
   ObservedLogicalLine,
+  TerminalClientRect,
   TerminalContentChange,
 } from '@/platform/terminal-runtime/emulator';
 import type { TerminalContentObserver } from '@/platform/terminal-runtime/TerminalContentObserver';
 import { parseObservedLine, parseObservedLines } from './commonRecognizers';
+import { MAX_STITCH_ROWS } from './parser/constants';
 import { TerminalReferenceRegistry } from './registry';
 import { SessionReferenceStore, type StoreHitResult } from './store';
 import {
@@ -34,9 +36,51 @@ interface ScannedLineEntry {
   readonly revision: number;
   readonly contextRevision: number;
   readonly origin: 'live' | 'replay';
+  readonly windowSignature: string;
 }
 
 const MAX_SCANNED_LINE_CACHE = 2000;
+const STITCH_NEIGHBOR_RADIUS = MAX_STITCH_ROWS - 1;
+
+function buildWindowSignature(lines: readonly ObservedLogicalLine[]): string {
+  return [...lines]
+    .sort((a, b) => a.startBufferLine - b.startBufferLine)
+    .map((line) => `${line.logicalLineId}@${line.revision}`)
+    .join('|');
+}
+
+/**
+ * Compute the union bounding box across visible highlight rectangles so
+ * downward popovers sit below the last wrapped segment and upward flips sit
+ * above the first wrapped segment (#5828 SC-05).
+ */
+export function unionClientRects(
+  rects: readonly TerminalClientRect[],
+  fallback: TerminalClientRect,
+): TerminalClientRect {
+  if (rects.length === 0) {
+    return fallback;
+  }
+  let left = rects[0]!.left;
+  let top = rects[0]!.top;
+  let right = rects[0]!.right;
+  let bottom = rects[0]!.bottom;
+  for (let i = 1; i < rects.length; i += 1) {
+    const r = rects[i]!;
+    if (r.left < left) { left = r.left; }
+    if (r.top < top) { top = r.top; }
+    if (r.right > right) { right = r.right; }
+    if (r.bottom > bottom) { bottom = r.bottom; }
+  }
+  return {
+    left,
+    top,
+    right,
+    bottom,
+    width: Math.max(0, right - left),
+    height: Math.max(0, bottom - top),
+  };
+}
 
 function nowMs(): number {
   return typeof performance !== 'undefined' && typeof performance.now === 'function'
@@ -217,8 +261,46 @@ export class TerminalReferenceEngine {
       reflowed,
     );
     if (change.changedLines.length > 0) {
-      this.scanLines(change.changedLines, change.origin, 'visible');
+      const expanded = this.expandStitchWindow(change.changedLines);
+      this.scanLines(expanded, change.origin, 'visible');
     }
+  }
+
+  private expandStitchWindow(changedLines: readonly ObservedLogicalLine[]): readonly ObservedLogicalLine[] {
+    if (!this.observer) {
+      return changedLines;
+    }
+    const visibleChanged = changedLines.filter((line) => line.visible);
+    if (visibleChanged.length === 0) {
+      return changedLines;
+    }
+    let minStart = visibleChanged[0]!.startBufferLine;
+    let maxEnd = visibleChanged[0]!.endBufferLine;
+    for (const line of visibleChanged) {
+      if (line.startBufferLine < minStart) { minStart = line.startBufferLine; }
+      if (line.endBufferLine > maxEnd) { maxEnd = line.endBufferLine; }
+    }
+    const rangeStart = Math.max(1, minStart - STITCH_NEIGHBOR_RADIUS);
+    const rangeEnd = maxEnd + STITCH_NEIGHBOR_RADIUS;
+    const neighborLines = this.observer.readLogicalRange
+      ? this.observer.readLogicalRange(rangeStart, rangeEnd)
+      : this.observer.readLogicalWindow
+        ? this.observer.readLogicalWindow(
+            Math.floor((minStart + maxEnd) / 2),
+            STITCH_NEIGHBOR_RADIUS + Math.ceil((maxEnd - minStart) / 2),
+          )
+        : [];
+    if (neighborLines.length === 0) {
+      return changedLines;
+    }
+    const merged = new Map<string, ObservedLogicalLine>();
+    for (const line of neighborLines) {
+      merged.set(line.logicalLineId, line);
+    }
+    for (const line of changedLines) {
+      merged.set(line.logicalLineId, line);
+    }
+    return [...merged.values()];
   }
 
   /**
@@ -266,16 +348,18 @@ export class TerminalReferenceEngine {
     if (!hit || hit.offset < 0) {
       return null;
     }
+    const windowLines =
+      this.observer?.readLogicalWindow?.(hit.line.startBufferLine, STITCH_NEIGHBOR_RADIUS) ?? [hit.line];
+    const windowSig = buildWindowSignature(windowLines);
     const cached = this.scannedLines.get(lineCacheKey(hit.line));
     const alreadyScanned =
       cached !== undefined &&
       cached.revision === hit.line.revision &&
       cached.contextRevision === this.scope.contextRevision &&
-      cached.origin === 'live';
+      cached.origin === 'live' &&
+      cached.windowSignature === windowSig;
 
     if (!alreadyScanned) {
-      const windowLines =
-        this.observer?.readLogicalWindow?.(hit.line.startBufferLine, 3) ?? [hit.line];
       this.evictRevisionsForLines(windowLines);
       const context = this.buildContext('live');
       const eligible = this.eligibleContributions(context);
@@ -288,9 +372,10 @@ export class TerminalReferenceEngine {
     }
     const rects = this.observer?.spanClientRects?.(stored.occurrence.span);
     const highlightRects = rects && rects.length > 0 ? rects : [hit.anchorRect];
+    const anchorRect = unionClientRects(highlightRects, hit.anchorRect);
     return {
       ...stored,
-      anchorRect: hit.anchorRect,
+      anchorRect,
       highlightRects,
     };
   }
@@ -323,16 +408,26 @@ export class TerminalReferenceEngine {
     }
   }
 
-  private recordScannedLine(line: ObservedLogicalLine, origin: 'live' | 'replay'): void {
+  private recordScannedLine(
+    line: ObservedLogicalLine,
+    origin: 'live' | 'replay',
+    windowSignature: string,
+  ): void {
     const key = lineCacheKey(line);
     const prev = this.scannedLines.get(key);
-    const mergedOrigin = prev && prev.revision === line.revision && prev.contextRevision === this.scope.contextRevision && prev.origin === 'live'
-      ? 'live'
-      : origin;
+    const mergedOrigin =
+      prev &&
+      prev.revision === line.revision &&
+      prev.contextRevision === this.scope.contextRevision &&
+      prev.origin === 'live' &&
+      prev.windowSignature === windowSignature
+        ? 'live'
+        : origin;
     this.scannedLines.set(key, {
       revision: line.revision,
       contextRevision: this.scope.contextRevision,
       origin: mergedOrigin,
+      windowSignature,
     });
     if (this.scannedLines.size > MAX_SCANNED_LINE_CACHE) {
       const dropCount = this.scannedLines.size - Math.floor(MAX_SCANNED_LINE_CACHE / 2);
@@ -400,8 +495,9 @@ export class TerminalReferenceEngine {
         });
       }
     }
+    const windowSig = buildWindowSignature(lines);
     for (const line of lines) {
-      this.recordScannedLine(line, context.origin);
+      this.recordScannedLine(line, context.origin, windowSig);
     }
   }
 
@@ -433,7 +529,7 @@ export class TerminalReferenceEngine {
         });
       }
     }
-    this.recordScannedLine(line, context.origin);
+    this.recordScannedLine(line, context.origin, buildWindowSignature([line]));
   }
 
   private collectCandidateMatches(params: {

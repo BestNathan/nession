@@ -52,7 +52,12 @@ function mcpConfig(mcpTarget: string) {
     }
     return {
       root: path.resolve(__dirname, 'src/app/mcp-apps', mcpTarget),
-      resolve: { alias: { '@': path.resolve(__dirname, 'src') } },
+      resolve: {
+        alias: {
+          '@': path.resolve(__dirname, 'src'),
+          '@nession/file-linkify': path.resolve(__dirname, './packages/file-linkify/src/index.ts'),
+        },
+      },
       plugins: [tailwindcss(), react(), viteSingleFile()],
       build: { outDir: path.resolve(__dirname, 'dist-mcp', mcpTarget), emptyOutDir: true },
     }
@@ -92,6 +97,7 @@ export default defineConfig(({ mode }) => {
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),
+      '@nession/file-linkify': path.resolve(__dirname, './packages/file-linkify/src/index.ts'),
     },
   },
   server: {
@@ -139,7 +145,10 @@ export default defineConfig(({ mode }) => {
         extends: true,
         test: {
           name: 'unit',
-          include: ['src/**/__tests__/unit/**/*.test.{ts,tsx}'],
+          include: [
+            'src/**/__tests__/unit/**/*.test.{ts,tsx}',
+            'packages/**/__tests__/**/*.test.ts',
+          ],
           environment: 'node',
           css: false,
         },
@@ -157,7 +166,9 @@ export default defineConfig(({ mode }) => {
     ],
     coverage: {
       provider: 'v8',
-      reporter: ['text', 'html', 'json-summary'],
+      reporter: process.env.CI === 'true'
+        ? ['text', 'json-summary']
+        : ['text', 'html', 'json-summary'],
       thresholds: {
         lines: 80,
         functions: 72,

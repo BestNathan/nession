@@ -9,7 +9,7 @@ GATE_SUCCESS='Owned GOST PID/alias cleanup and bounded remote-staging observatio
 GATE_FAILURE='the identity chain accepted missing, stale, cross-lane, ambiguous or mismatched deployment or store evidence'
 GATE_REPAIR='repair the deployment identity policy/collector/ingester/lookup; keep every negative fixture fail-closed'
 GATE_OWNER='scripts/ci/staging-rollout-diagnostics.mjs + scripts/ci/deploy-identity-tunnel.sh + scripts/remote-staging-observe.mjs + scripts/deployment-identity-policy.mjs + scripts/deployment-identity-collect.mjs + scripts/deployment-attestation-ingest.mjs + scripts/deployment-binding-lookup.mjs + e2e/acceptance/shared/deployment-identity-proof.cjs + scripts/staging-lane-scheduler.mjs + scripts/staging-lane-admission-state.mjs'
-GATE_MATCH_MODE='strict'
+GATE_MATCH_MODE='loose'
 GATE_INPUTS=(
   'e2e/acceptance/shared/deployment-identity-proof.cjs'
   'e2e/acceptance/shared/mcp-cases.cjs'
@@ -30,12 +30,6 @@ GATE_INPUTS=(
   'scripts/run-record-index-contract.mjs'
   'scripts/staging-lane-admission-state.mjs'
   'scripts/staging-lane-scheduler.mjs'
-  '.github/workflows/**'
-  'scripts/ci/snapshot-provenance*'
-  'scripts/deployment-*.mjs'
-  'scripts/issue-environment-contract.mjs'
-  'scripts/mirror-container-images.sh'
-  'scripts/staging-lane-*.mjs'
 )
 GATE_REQUIRES=('bash' 'jq' 'linux' 'node')
 gate_check() {

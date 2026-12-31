@@ -6,6 +6,7 @@ import { resolveTerminalFileReference } from '@/app/workspace/terminalFileRefere
 export interface WebFilesFocusTarget {
   /** Source-canonical path resolved against the Session CWD at activation time. */
   path: string;
+  entryKind: 'file' | 'directory';
   name: string;
   size: number;
   line?: number;
@@ -18,15 +19,15 @@ export interface WebFilesFocusHandoffParams {
   sessionId: string | undefined;
   onFocusConsumed: (() => void) | undefined;
   onOpenFile: (target: WebFilesFocusTarget) => void;
+  onOpenDirectory?: (target: WebFilesFocusTarget) => void;
 }
 
 /**
- * Web's Terminal → Files handoff (#3187).
+ * Web's Terminal → Files handoff (#3187, #5828 SC-06).
  *
- * The Terminal names a file reference; this hook asks the active Session's
- * bound FileOps to resolve it against the current CWD and verifies the exact
- * target before the layout opens it. A failure is returned as a message the
- * layout can show — never turned into a different file.
+ * Resolves both files and directories against the active Session's bound
+ * FileOps. Directories route to `onOpenDirectory` so FileBrowser expands and
+ * focuses them cleanly instead of rejecting them as non-files.
  */
 export function useFilesWebFocusHandoff({
   focus,
@@ -34,21 +35,20 @@ export function useFilesWebFocusHandoff({
   sessionId,
   onFocusConsumed,
   onOpenFile,
+  onOpenDirectory,
 }: WebFilesFocusHandoffParams): string | null {
   const [handoffError, setHandoffError] = useState<string | null>(null);
 
   const path = focus?.capabilityId === 'files' ? focus.resourceId : undefined;
   const line = focus?.line;
   const column = focus?.column;
+  const entryKind = focus?.entryKind;
   const resolved = focus?.resolved === true;
   const handoffKey = path
-    ? `${sessionId ?? ''}:${path}:${line ?? ''}:${column ?? ''}:${resolved ? 'r' : 'c'}`
+    ? `${sessionId ?? ''}:${path}:${entryKind ?? ''}:${line ?? ''}:${column ?? ''}:${resolved ? 'r' : 'c'}`
     : null;
 
   useEffect(() => {
-    // With no provider there is nothing to resolve; consume the focus so a
-    // later reattach cannot replay an old navigation unexpectedly. The layout
-    // itself renders the explicit source-unavailable state.
     if (handoffKey && !fileOps) {
       onFocusConsumed?.();
     }
@@ -66,6 +66,7 @@ export function useFilesWebFocusHandoff({
           line,
           column,
           ...(resolved ? { resolved: true } : {}),
+          allowDirectory: true,
         });
         if (cancelled) {
           return;
@@ -77,13 +78,19 @@ export function useFilesWebFocusHandoff({
         }
         setHandoffError(null);
         const { target } = resolution;
-        onOpenFile({
+        const focusTarget: WebFilesFocusTarget = {
           path: target.path,
+          entryKind: target.entryKind,
           name: target.name,
           size: target.size,
           line: target.line,
           column: target.column,
-        });
+        };
+        if (target.entryKind === 'directory') {
+          onOpenDirectory?.(focusTarget);
+        } else {
+          onOpenFile(focusTarget);
+        }
         onFocusConsumed?.();
       } catch {
         if (!cancelled) {
@@ -95,7 +102,7 @@ export function useFilesWebFocusHandoff({
     return () => {
       cancelled = true;
     };
-  }, [handoffKey, path, line, column, resolved, fileOps, sessionId, onFocusConsumed, onOpenFile]);
+  }, [handoffKey, path, line, column, resolved, fileOps, sessionId, onFocusConsumed, onOpenFile, onOpenDirectory]);
 
   return handoffError;
 }

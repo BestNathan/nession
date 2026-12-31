@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { WorkspaceBoundedScrollport } from '@/components/ui/workspace-scrollport';
 import type {
   WorkspaceContext,
   WorkspaceDepthControl,
@@ -108,7 +109,7 @@ function SandboxContextNotice({
     );
   }
   return (
-    <div data-testid="sandbox-context-error" className="flex flex-col gap-2">
+    <div data-testid="sandbox-context-error" className="flex flex-col gap-[var(--nession-shell-space-2)]">
       <p className={cn(chromeSansRole('secondary'), 'text-destructive')}>
         {error ?? 'The Sandbox context is unavailable'}
       </p>
@@ -122,6 +123,16 @@ function SandboxContextNotice({
         </Button>
       </div>
     </div>
+  );
+}
+
+function wrapWebScroll(experience: 'web' | 'app', node: ReactNode) {
+  return experience === 'web' ? (
+    <WorkspaceBoundedScrollport data-testid="sandbox-web-scroll" viewportClassName="min-w-0">
+      {node}
+    </WorkspaceBoundedScrollport>
+  ) : (
+    node
   );
 }
 
@@ -151,17 +162,19 @@ function SandboxContent({
     context?.catalog.probe_generation ?? '',
   );
 
+  const wrap = (node: ReactNode) => wrapWebScroll(ctx.experience, node);
+
   if (sandbox.loading || sandbox.error || !context) {
-    return (
+    return wrap(
       <SandboxContextNotice
         loading={sandbox.loading}
         error={sandbox.error}
         onRetry={onRetry}
-      />
+      />,
     );
   }
   if (transitions.confirming) {
-    return (
+    return wrap(
       <SandboxConfirmView
         draft={draft.draft}
         busy={transitions.busy}
@@ -173,18 +186,18 @@ function SandboxContent({
           }
         }}
         onCancel={transitions.cancelConfirm}
-      />
+      />,
     );
   }
   if (activeSection === 'images') {
     return <SandboxImagesPanel experience={ctx.experience} sessionId={sessionId} />;
   }
   if (activeSection === 'workspaces') {
-    return (
+    return wrap(
       <SandboxWorkspacesPanel
         sessionId={sessionId}
         agentLabel={ctx.agent ? agentDisplayName(ctx.agent) : 'This Session’s Agent'}
-      />
+      />,
     );
   }
   if (context.status === 'inside') {
@@ -201,7 +214,7 @@ function SandboxContent({
         />
       );
     }
-    return (
+    return wrap(
       <SandboxInsideOverview
         context={context}
         policy={context.effective_policy}
@@ -209,11 +222,11 @@ function SandboxContent({
         onReturnToNative={transitions.returnToNative}
         onFocusPane={transitions.focusPane}
         onPolicyChange={onPolicyChange}
-      />
+      />,
     );
   }
   if (!context.enterable) {
-    return <SandboxUnavailableView context={context} />;
+    return wrap(<SandboxUnavailableView context={context} />);
   }
   const composerProps = {
     context,
@@ -237,7 +250,7 @@ function SandboxContent({
   if (activeSection === 'policies') {
     return <SandboxPolicyPanels {...composerProps} />;
   }
-  return <SandboxOverview {...composerProps} />;
+  return wrap(<SandboxOverview {...composerProps} />);
 }
 
 /**
@@ -299,17 +312,17 @@ export function SandboxWorkspace({
          Web keeps its existing pane treatment. */
       data-workspace-surface={ctx.experience === 'app' ? 'primary' : undefined}
       className={cn(
-        'flex min-w-0 flex-col gap-3',
-        ctx.experience === 'app' ? 'bg-card p-3' : 'h-full min-h-0 p-4',
+        'flex min-w-0 flex-col gap-[var(--nession-shell-space-3)]',
+        ctx.experience === 'app' ? 'bg-card p-[var(--nession-shell-space-3)]' : 'h-full min-h-0 p-[var(--nession-shell-space-4)]',
       )}
     >
       <div
         className={cn(
-          'flex min-w-0 gap-2',
+          'flex min-w-0 gap-[var(--nession-shell-space-2)]',
           ctx.experience === 'web' ? 'items-center justify-between' : 'flex-col',
         )}
       >
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 items-center gap-[var(--nession-shell-space-2)]">
           <span
             data-testid="sandbox-session-name"
             className={cn(chromeSansRole('caption'), 'min-w-0 truncate text-muted-foreground')}

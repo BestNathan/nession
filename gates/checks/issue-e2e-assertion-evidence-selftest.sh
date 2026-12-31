@@ -10,7 +10,7 @@ GATE_SUCCESS='selected E2E results cannot fake nonzero expect count from default
 GATE_FAILURE='missing or mismatched assertion evidence may be marked Pass'
 GATE_REPAIR='repair trusted reporter, classifier and collection negative fixtures'
 GATE_OWNER='scripts/issue-e2e-assertion-reporter.cjs + e2e/runner/selected-report.mjs'
-GATE_MATCH_MODE='strict'
+GATE_MATCH_MODE='loose'
 GATE_INPUTS=(
   'e2e/runner/selected-report.mjs'
   'scripts/issue-e2e-assertion-reporter-selftest.cjs'

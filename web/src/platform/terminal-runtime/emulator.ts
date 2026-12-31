@@ -104,6 +104,7 @@ export interface ObservedLogicalLine {
   readonly osc8Spans: readonly TerminalOsc8Span[];
   readonly visible: boolean;
   readonly cols?: number;
+  readonly displayWidth?: number;
 }
 
 /** Passive hit-test answer for a viewport client coordinate (#4877). */
@@ -203,6 +204,7 @@ export interface TerminalEmulator {
     readonly endBufferLine: number;
     readonly text: string;
     readonly osc8Spans: readonly TerminalOsc8Span[];
+    readonly displayWidth?: number;
   } | null;
   bufferGeneration?(): number;
   hitTestPoint?(clientX: number, clientY: number): TerminalPointHit | null;

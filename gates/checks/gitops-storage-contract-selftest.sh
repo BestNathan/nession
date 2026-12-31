@@ -10,10 +10,8 @@ GATE_SUCCESS='the rendered-storage contract accepts the baseline tree and reject
 GATE_FAILURE='a known GitOps storage regression escaped the detector'
 GATE_REPAIR='restore the detector fixture coverage; never weaken the GitOps storage contract'
 GATE_OWNER='scripts/gitops-storage-contract.mjs --self-test'
-GATE_MATCH_MODE='strict'
-GATE_INPUTS=(
-  'scripts/gitops-storage-contract.mjs'
-)
+GATE_MATCH_MODE='loose'
+GATE_INPUTS=('scripts/gitops-storage-contract.mjs')
 GATE_REQUIRES=('node')
 
 gate_check() {

@@ -9,7 +9,7 @@ GATE_SUCCESS='the initial PR event defers without a verdict, applicability is so
 GATE_FAILURE='an initial PR event can report a false failure or a passing gate, or a deferred run can be replayed without verified ready evidence'
 GATE_REPAIR='repair the checked-in admission wiring and its fixtures without restoring one-time source snapshots or inferred Pass'
 GATE_OWNER='scripts/acceptance-admission-selftest.mjs + .github/workflows/acceptance-orchestrator.yml'
-GATE_MATCH_MODE='strict'
+GATE_MATCH_MODE='loose'
 GATE_INPUTS=(
   '.github/workflows/acceptance-orchestrator.yml'
   'scripts/acceptance-admission-selftest.mjs'

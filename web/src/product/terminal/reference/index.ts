@@ -16,5 +16,9 @@ export { ReferenceErrorBoundary } from './components/ReferenceErrorBoundary';
 export { ReferencePicker } from './components/ReferencePicker';
 export { ReferenceViewHost } from './components/ReferenceViewHost';
 export { TerminalReferenceHighlightOverlay } from './components/TerminalReferenceHighlightOverlay';
+export {
+  computeMeasuredPopoverPosition,
+  type MeasuredPopoverPlacement,
+} from './popoverPosition';
 export { TerminalReferenceHoverPopover } from './components/TerminalReferenceHoverPopover';
 export { TerminalReferencesPeek } from './components/TerminalReferencesPeek';

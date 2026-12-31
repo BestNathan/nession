@@ -14,6 +14,7 @@ GATE_OWNER='web/tsconfig.json + Web TypeScript source'
 GATE_MATCH_MODE='strict'
 GATE_INPUTS=(
   'web/src/**'
+  'web/packages/**'
   'web/public/**'
   'web/package.json'
   'web/package-lock.json' 'web/pnpm-lock.yaml'

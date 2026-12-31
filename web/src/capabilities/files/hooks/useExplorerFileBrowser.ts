@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState, type ChangeEvent, type MutableRefObject } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type MutableRefObject } from 'react';
 import { toast } from 'sonner';
 
 import type { FileOps, FileEntry } from '@/capabilities/files';
@@ -65,6 +65,14 @@ function useExplorerFileBrowserNavigation(
   const [currentPath, setCurrentPath] = useState(initialPath);
   const [loading, setLoading] = useState(false);
   const [cwdLoading, setCwdLoading] = useState(false);
+  const prevInitialPathRef = useRef(initialPath);
+
+  useEffect(() => {
+    if (prevInitialPathRef.current !== initialPath) {
+      prevInitialPathRef.current = initialPath;
+      setCurrentPath(initialPath);
+    }
+  }, [initialPath]);
 
   const segments = currentPath ? currentPath.split('/').filter(Boolean) : [];
   const parentDisabled = segments.length === 0;
@@ -314,6 +322,13 @@ export function useExplorerFileBrowser({
   const dialogs = useFileBrowserDialogs();
 
   const [revealPath, setRevealPath] = useState(initialPath);
+  const prevRevealInitialRef = useRef(initialPath);
+  useEffect(() => {
+    if (prevRevealInitialRef.current !== initialPath) {
+      prevRevealInitialRef.current = initialPath;
+      setRevealPath(initialPath);
+    }
+  }, [initialPath]);
   const provider = useMemo(() => createLangAwareFileSystemProvider(fileOps), [fileOps]);
 
   const navigation = useExplorerFileBrowserNavigation(initialPath, onGetTerminalPwd, storeRef);

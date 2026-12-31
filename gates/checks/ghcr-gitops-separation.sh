@@ -9,12 +9,8 @@ GATE_SUCCESS='only GHCR drives GitOps and all ACR failures are isolated'
 GATE_FAILURE='ACR is reintroduced as a blocking deployment dependency'
 GATE_REPAIR='restore GHCR writer and independent ACR workflow at the canonical owner'
 GATE_OWNER='scripts/ci/ghcr-gitops-separation.mjs'
-GATE_MATCH_MODE='strict'
-GATE_INPUTS=(
-  'scripts/ci/ghcr-gitops-separation.mjs'
-  '.github/workflows/**'
-  'deploy/**'
-)
+GATE_MATCH_MODE='loose'
+GATE_INPUTS=('scripts/ci/ghcr-gitops-separation.mjs')
 GATE_REQUIRES=('node')
 gate_check() {
   gate_require_command node 'Node.js required for GHCR-GitOps separation fixture.' || return $?

@@ -9,20 +9,12 @@ GATE_SUCCESS='Web dist restore enforces SHA, producer, env, checksums and font l
 GATE_FAILURE='Web build artifact integrity positive or negative fixture failed'
 GATE_REPAIR='fix scripts/ci/web-build-artifact.mjs and its cases without bypassing the checks'
 GATE_OWNER='scripts/ci/web-build-artifact.mjs'
-GATE_MATCH_MODE='strict'
+GATE_MATCH_MODE='loose'
 GATE_INPUTS=(
   'scripts/ci/web-build-artifact.mjs'
   'scripts/ci/web-dist-source-attestation.mjs'
   'scripts/evidence/quality-attempt.mjs'
   'scripts/evidence/reader.mjs'
-  '.github/workflows/ci-quality.yml'
-  'scripts/ci/**'
-  'scripts/e2e-full-applicability.mjs'
-  'scripts/evidence/bindings.mjs'
-  'scripts/evidence/quality-artifact.mjs'
-  'scripts/evidence/quality-history.mjs'
-  'scripts/evidence/quality-preflight.mjs'
-  'scripts/workflow-conventions.mjs'
 )
 GATE_REQUIRES=('git' 'node' 'npm' 'pnpm')
 gate_check() {

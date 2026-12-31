@@ -73,14 +73,14 @@ function FileDropZone({
         onDragLeave={() => setDragOver(false)}
         onDrop={handleDrop}
         className={cn(
-          'flex w-full flex-col items-center justify-center gap-1 rounded-[var(--nession-radius-control)] border-2 border-dashed px-4 py-8 text-center transition-colors',
+          'flex w-full flex-col items-center justify-center gap-[var(--nession-shell-space-1)] rounded-[var(--nession-radius-control)] border-2 border-dashed px-[var(--nession-shell-space-4)] py-[calc(var(--nession-shell-space-4)*2)] text-center transition-colors',
           dragOver ? 'border-primary bg-primary/5' : 'border-border hover:bg-accent/40',
           disabled && 'pointer-events-none opacity-50',
         )}
       >
         {file ? (
           <>
-            <FileText className="w-5 h-5 text-muted-foreground" />
+            <FileText className="size-[length:var(--nession-rhythm-section-stack)] text-muted-foreground" />
             <span className={cn('max-w-full truncate', chromeSansRole('secondary'))}>{file.name}</span>
             <span className={cn('text-muted-foreground', chromeSansRole('metadata'))}>
               {(file.size / 1024).toFixed(1)} KB
@@ -88,7 +88,7 @@ function FileDropZone({
           </>
         ) : (
           <>
-            <Upload className="w-5 h-5 text-muted-foreground" />
+            <Upload className="size-[length:var(--nession-rhythm-section-stack)] text-muted-foreground" />
             <span className={chromeSansRole('secondary')}>Click to select or drag & drop</span>
             <span className={cn('text-muted-foreground', chromeSansRole('metadata'))}>.env or text files</span>
           </>
@@ -124,7 +124,7 @@ function LocationFields({
   const onlineAgents = agents.filter((a) => a.status === 'online');
   return (
     <>
-      <div className="flex flex-col gap-2">
+      <div className="flex flex-col gap-[var(--nession-shell-space-2)]">
         <Label>Location</Label>
         <Select
           value={source}
@@ -141,7 +141,7 @@ function LocationFields({
         </Select>
       </div>
       {source === 'agent' ? (
-        <div className="flex flex-col gap-2">
+        <div className="flex flex-col gap-[var(--nession-shell-space-2)]">
           <Label>Agent</Label>
           <Select
             value={agentId}
@@ -369,11 +369,11 @@ export function EnvImportDialog({ isOpen, onClose, agents, onImported }: EnvImpo
 
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && close()}>
-      <DialogContent className="max-w-md" data-testid="env-import-dialog">
+      <DialogContent size="compact" data-testid="env-import-dialog">
         <DialogHeader>
           <DialogTitle>Import .env file</DialogTitle>
         </DialogHeader>
-        <DialogBody className="flex flex-col gap-4">
+        <DialogBody className="flex flex-col gap-[var(--nession-shell-space-4)]">
           <PhaseBody
             phase={phase}
             file={file}

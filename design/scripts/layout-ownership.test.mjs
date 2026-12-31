@@ -517,6 +517,173 @@ test('scroll coverage parsing keeps one route contract per declared variant', ()
   assert.equal(entries[1].routes[0].mode, 'document');
 });
 
+test('DialogContent forbids viewport/padding overrides (#5831)', () => {
+  for (const cls of ['max-w-2xl', 'sm:max-w-3xl', 'max-h-full', 'p-4', 'px-6', 'py-2']) {
+    const source = [
+      'export function Bad() {',
+      '  return (',
+      `    <DialogContent className="${cls}">`,
+      '      <DialogHeader><DialogTitle>Hi</DialogTitle></DialogHeader>',
+      '      <DialogBody>Content</DialogBody>',
+      '    </DialogContent>',
+      '  );',
+      '}',
+    ].join('\n');
+    assert.deepEqual(
+      rules(scanLayoutSource(source, 'web/src/capabilities/bad/Bad.tsx')),
+      ['no-dialog-viewport-override'],
+      cls,
+    );
+  }
+
+  const good = [
+    'export function Good() {',
+    '  return (',
+    '    <DialogContent size="xl">',
+    '      <DialogHeader><DialogTitle>Hi</DialogTitle></DialogHeader>',
+    '      <DialogBody className="p-4">Content</DialogBody>',
+    '    </DialogContent>',
+    '  );',
+    '}',
+  ].join('\n');
+  assert.deepEqual(scanLayoutSource(good, 'web/src/capabilities/good/Good.tsx'), []);
+
+  const goodSheet = [
+    'export function Sheet() {',
+    '  return (',
+    '    <DialogContent variant="sheet" data-experience="app">',
+    '      <DialogHeader><DialogTitle>Sheet</DialogTitle></DialogHeader>',
+    '      <DialogBody>Items</DialogBody>',
+    '    </DialogContent>',
+    '  );',
+    '}',
+  ].join('\n');
+  assert.deepEqual(scanLayoutSource(goodSheet, 'web/src/app/good/Sheet.tsx'), []);
+});
+
+test('DialogContent requires DialogBody for non-header/footer content (#5831)', () => {
+  for (const body of ['<p>Raw</p>', '<div>Box</div>', '<OperationLead>Lead</OperationLead>', '<ExternalBody />']) {
+    const bad = [
+      'export function Bad() {',
+      '  return (',
+      '    <DialogContent size="compact">',
+      '      <DialogHeader><DialogTitle>Title</DialogTitle></DialogHeader>',
+      `      ${body}`,
+      '      <DialogFooter><button type="button">OK</button></DialogFooter>',
+      '    </DialogContent>',
+      '  );',
+      '}',
+    ].join('\n');
+    assert.deepEqual(
+      rules(scanLayoutSource(bad, 'web/src/capabilities/bad/Bad.tsx')),
+      ['no-unwrapped-dialog-content'],
+      body,
+    );
+  }
+
+  const confirmOnly = [
+    'export function Confirm() {',
+    '  return (',
+    '    <DialogContent size="compact">',
+    '      <DialogHeader>',
+    '        <DialogTitle>Delete?</DialogTitle>',
+    '        <DialogDescription>Cannot be undone.</DialogDescription>',
+    '      </DialogHeader>',
+    '      <DialogFooter><button type="button">Delete</button></DialogFooter>',
+    '    </DialogContent>',
+    '  );',
+    '}',
+  ].join('\n');
+  assert.deepEqual(scanLayoutSource(confirmOnly, 'web/src/capabilities/good/Confirm.tsx'), []);
+
+  const fullscreen = [
+    'export function Full() {',
+    '  return (',
+    '    <DialogContent variant="fullscreen">',
+    '      <div>Full page content</div>',
+    '    </DialogContent>',
+    '  );',
+    '}',
+  ].join('\n');
+  assert.deepEqual(scanLayoutSource(fullscreen, 'web/src/app/good/Full.tsx'), []);
+
+  const delegated = [
+    'function Inner({ label }: { label: string }) { return <DialogBody>{label}</DialogBody>; }',
+    'export function Good() {',
+    '  return (',
+    '    <DialogContent size="standard">',
+    '      <DialogHeader><DialogTitle>Hi</DialogTitle></DialogHeader>',
+    '      <Inner label="Hi" />',
+    '    </DialogContent>',
+    '  );',
+    '}',
+  ].join('\n');
+  assert.deepEqual(scanLayoutSource(delegated, 'web/src/capabilities/good/Delegated.tsx'), []);
+});
+
+test('DialogContent forbids unbounded forms outside DialogBody (#5831)', () => {
+  const bad = [
+    'export function Bad() {',
+    '  return (',
+    '    <DialogContent size="standard">',
+    '      <DialogHeader><DialogTitle>Form</DialogTitle></DialogHeader>',
+    '      <form className="flex flex-col">',
+    '        <DialogBody>Fields</DialogBody>',
+    '        <DialogFooter><button type="submit">Save</button></DialogFooter>',
+    '      </form>',
+    '    </DialogContent>',
+    '  );',
+    '}',
+  ].join('\n');
+  assert.deepEqual(
+    rules(scanLayoutSource(bad, 'web/src/capabilities/bad/Bad.tsx')),
+    ['no-unbounded-dialog-form'],
+  );
+
+  const goodDialogForm = [
+    'export function GoodForm() {',
+    '  return (',
+    '    <DialogContent size="standard">',
+    '      <DialogHeader><DialogTitle>Form</DialogTitle></DialogHeader>',
+    '      <DialogForm>',
+    '        <DialogBody>Fields</DialogBody>',
+    '        <DialogFooter><button type="submit">Save</button></DialogFooter>',
+    '      </DialogForm>',
+    '    </DialogContent>',
+    '  );',
+    '}',
+  ].join('\n');
+  assert.deepEqual(scanLayoutSource(goodDialogForm, 'web/src/capabilities/good/GoodForm.tsx'), []);
+
+  const goodBoundedForm = [
+    'export function GoodBounded() {',
+    '  return (',
+    '    <DialogContent size="standard">',
+    '      <DialogHeader><DialogTitle>Form</DialogTitle></DialogHeader>',
+    '      <form className="flex min-h-0 flex-1 flex-col">',
+    '        <DialogBody>Fields</DialogBody>',
+    '        <DialogFooter><button type="submit">Save</button></DialogFooter>',
+    '      </form>',
+    '    </DialogContent>',
+    '  );',
+    '}',
+  ].join('\n');
+  assert.deepEqual(scanLayoutSource(goodBoundedForm, 'web/src/capabilities/good/GoodBounded.tsx'), []);
+
+  const goodInnerForm = [
+    'export function GoodInner() {',
+    '  return (',
+    '    <DialogContent size="standard">',
+    '      <DialogHeader><DialogTitle>Form</DialogTitle></DialogHeader>',
+    '      <DialogBody><form id="x">Fields</form></DialogBody>',
+    '      <DialogFooter><button type="submit" form="x">Save</button></DialogFooter>',
+    '    </DialogContent>',
+    '  );',
+    '}',
+  ].join('\n');
+  assert.deepEqual(scanLayoutSource(goodInnerForm, 'web/src/capabilities/good/GoodInner.tsx'), []);
+});
+
 test('the committed tree satisfies layout ownership', () => {
   assert.deepEqual(scanRepository(), []);
 });

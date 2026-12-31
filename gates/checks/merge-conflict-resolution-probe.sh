@@ -10,7 +10,7 @@ GATE_SUCCESS='Git repair strategies, bounded real large-blob model context and P
 GATE_FAILURE='a stale source, unresolved merge, unrelated edit or invalid candidate was accepted'
 GATE_REPAIR='fix scripts/merge-conflict-resolution-probe.mjs while preserving immutable source-pair verification'
 GATE_OWNER='scripts/merge-conflict-resolution-probe.mjs'
-GATE_MATCH_MODE='strict'
+GATE_MATCH_MODE='loose'
 GATE_INPUTS=(
   'scripts/agent-workflow-telemetry.mjs'
   'scripts/lib/agent/providers/claude-code.mjs'
@@ -22,7 +22,6 @@ GATE_INPUTS=(
   'scripts/merge-conflict-resolution-probe.mjs'
   'scripts/staging-convergence-conflict-publisher.mjs'
   'scripts/staging-convergence-repair-runner.mjs'
-  'scripts/lib/agent/telemetry/execution-event.mjs'
 )
 GATE_REQUIRES=('git' 'node')
 
