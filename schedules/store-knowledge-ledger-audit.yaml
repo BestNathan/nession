@@ -3,7 +3,7 @@ name: store-knowledge-ledger-audit
 description: Periodic read-only knowledge ledger integrity audit on main
 enabled: true
 schedule:
-  cron: "41 */6 * * *"
+  cron: "6/15 * * * *"
   timezone: UTC
 target:
   type: workflow_dispatch

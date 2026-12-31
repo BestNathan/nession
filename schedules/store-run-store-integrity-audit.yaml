@@ -3,7 +3,7 @@ name: store-run-store-integrity-audit
 description: Daily trusted-main Run Store integrity audit
 enabled: true
 schedule:
-  cron: "23 5 * * *"
+  cron: "5/15 * * * *"
   timezone: UTC
 target:
   type: repository_dispatch
