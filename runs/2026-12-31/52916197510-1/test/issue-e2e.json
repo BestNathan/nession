@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_run",
+  "target_sha": "9ddfa8c53646c8c799a1faf9bbbab6f8952ca2bc",
+  "run_id": 52916197510,
+  "run_attempt": 1,
+  "plan_digest": "367bd12378ba466d26cdb524c39fe68dda043c3090627c019f093613ce95957c",
+  "artifact_digest": "sha256:7383d4a224059aa07496838d7cd8d3215112d503c8e97672720a9f9a9622d1fb",
+  "results": [
+    {
+      "id": "ai-resources-workspace",
+      "result": "Pass",
+      "discovered": 3,
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 41
+    },
+    {
+      "id": "fixture-app",
+      "result": "Pass",
+      "discovered": 26,
+      "passed": 26,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 308
+    },
+    {
+      "id": "fixture-workspace",
+      "result": "Pass",
+      "discovered": 11,
+      "passed": 11,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 122
+    },
+    {
+      "id": "sandbox-workspace-capability",
+      "result": "Pass",
+      "discovered": 21,
+      "passed": 21,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 280
+    },
+    {
+      "id": "timer-workspace",
+      "result": "Pass",
+      "discovered": 6,
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 77
+    },
+    {
+      "id": "ui-contract-assertions",
+      "result": "Pass",
+      "discovered": 30,
+      "passed": 30,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 146
+    },
+    {
+      "id": "ui-contract-web",
+      "result": "Pass",
+      "discovered": 65,
+      "passed": 65,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 795
+    }
+  ]
+}
