@@ -21,6 +21,7 @@ import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { digest, repositoryGit } from './impact.mjs';
 import {
+  formatScopeTsv,
   planExecutionScopes,
   resolveGateScope,
   verifyExecutionScopes,
@@ -710,4 +711,135 @@ test('scope-e2e: trusted planFromRevisions with relative ../source matches ordin
   assert.equal(scopeReport.scopeDigest, reconstructed.scopeDigest);
   assert.equal(scopeReport.reportDigest, reconstructed.reportDigest);
   assert.deepEqual(scopeReport, reconstructed);
+});
+
+test('scope: formatScopeTsv and --format=tsv emit single-shot TSV and fail closed on unsafe chars', () => {
+  const full = resolveGateScope('web-eslint', verifyExecutionScopes(null, { expectedHead: SHA_B }));
+  assert.equal(
+    formatScopeTsv(full),
+    'mode\tfull\nreason\tno-scope-file\nempty\tfalse\nscopeDigest\t\nsummary\tfull\n',
+  );
+
+  const scoped = {
+    gateId: 'rust-test-integration',
+    head: SHA_B,
+    scopeDigest: 'c'.repeat(64),
+    mode: 'scoped',
+    reason: 'impact\twith\ncontrol',
+    empty: false,
+    packages: ['nession-common', 'nession-server'],
+    targets: ['nession-server:integration'],
+    files: ['src/with space.tsx'],
+    coverageInclude: ['src/with space.ts'],
+    specs: ['login'],
+    summary: 'targets:1',
+  };
+  assert.equal(
+    formatScopeTsv(scoped),
+    [
+      'mode\tscoped',
+      'reason\timpact with control',
+      'empty\tfalse',
+      `scopeDigest\t${'c'.repeat(64)}`,
+      'summary\ttargets:1',
+      'package\tnession-common',
+      'package\tnession-server',
+      'target\tnession-server:integration',
+      'file\tsrc/with space.tsx',
+      'coverage_include\tsrc/with space.ts',
+      'spec\tlogin',
+      '',
+    ].join('\n'),
+  );
+
+  for (const unsafe of ['src/bad\tfile.ts', 'src/bad\nfile.ts', 'src/bad\rfile.ts']) {
+    assert.equal(
+      formatScopeTsv({ ...scoped, files: [unsafe] }),
+      'mode\tfull\nreason\ttsv-unsafe-path\nempty\tfalse\nscopeDigest\t\nsummary\tfull\n',
+    );
+  }
+});
+
+test('scope: resolveGateScope web-eslint fails closed when eslintFiles is null', () => {
+  const scope = {
+    schemaVersion: 1,
+    kind: 'nession.gate-scope.v1',
+    base: SHA_A,
+    head: SHA_B,
+    mode: 'scoped',
+    reason: 'impact-scoped',
+    diffStatus: 'verified',
+    changedPathsCount: 1,
+    domains: {
+      rust: { mode: 'full', reason: 'test' },
+      web: { mode: 'full', reason: 'deleted-web-source:web/src/Gone.tsx', eslintMode: 'scoped', eslintReason: 'no-eslint-files', eslintFiles: null },
+      e2e: { mode: 'full', reason: 'test' },
+    },
+  };
+  const sealed = { ...scope, scopeDigest: digest(scope) };
+  const resolved = resolveGateScope('web-eslint', verifyExecutionScopes(JSON.stringify(sealed), { expectedHead: SHA_B }));
+  assert.equal(resolved.mode, 'full');
+  assert.equal(resolved.empty, false);
+  assert.deepEqual(resolved.files, []);
+});
+
+test('scope: CLI --format=tsv supports non-git NESSION_GATE_SCOPE_TREE and ignores it inside a real Git repo', () => {
+  const tmp = makeTempDir('nession-scope-cli-');
+  const nonGit = path.join(tmp, 'snapshot');
+  const gitRepo = path.join(tmp, 'git-repo');
+  const scopeFile = path.join(tmp, 'scope.json');
+  const scopeScript = path.join(REPO_ROOT, 'gates/lib/scope.mjs');
+  try {
+    writeFiles(nonGit, { 'web/src/App.tsx': 'export const ok = true;\n' });
+    const scope = planExecutionScopes({
+      sourceRoot: nonGit,
+      base: SHA_A,
+      head: SHA_B,
+      paths: ['web/src/App.tsx'],
+    });
+    fs.writeFileSync(scopeFile, JSON.stringify(scope));
+
+    const runCli = (repoRoot, args, extraEnv = {}) => execFileSync(
+      process.execPath,
+      [scopeScript, 'resolve', '--gate', 'web-eslint', '--repo-root', repoRoot, ...args],
+      {
+        encoding: 'utf8',
+        env: { ...process.env, NESSION_GATE_SCOPE_FILE: scopeFile, ...extraEnv },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    );
+
+    const tsvEq = runCli(nonGit, ['--format=tsv'], { NESSION_GATE_SCOPE_TREE: SHA_B });
+    assert.match(tsvEq, /^mode\tscoped\n/);
+    assert.match(tsvEq, /\nfile\tsrc\/App\.tsx\n/);
+    const tsvSpace = runCli(nonGit, ['--format', 'tsv'], { NESSION_GATE_SCOPE_TREE: SHA_B });
+    assert.equal(tsvSpace, tsvEq);
+
+    // Missing or wrong NESSION_GATE_SCOPE_TREE fails closed in non-git snapshot.
+    assert.match(runCli(nonGit, ['--format=tsv'], { NESSION_GATE_SCOPE_TREE: '' }), /^mode\tfull\nreason\thead-mismatch\n/);
+    assert.match(runCli(nonGit, ['--format=tsv'], { NESSION_GATE_SCOPE_TREE: SHA_A }), /^mode\tfull\nreason\thead-mismatch\n/);
+
+    // Invalid format exits with status 2.
+    assert.throws(
+      () => runCli(nonGit, ['--format=xml'], { NESSION_GATE_SCOPE_TREE: SHA_B }),
+      (error) => error.status === 2,
+    );
+
+    // Inside a real Git repo, real HEAD always wins over NESSION_GATE_SCOPE_TREE.
+    fs.mkdirSync(gitRepo, { recursive: true });
+    writeFiles(gitRepo, { 'README.md': 'test\n' });
+    const gitEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: os.devNull };
+    const g = (...args) => execFileSync('git', ['-C', gitRepo, ...args], { env: gitEnv, encoding: 'utf8' }).trim();
+    g('init', '-q');
+    g('config', 'user.name', 'Test');
+    g('config', 'user.email', 'test@example.invalid');
+    g('add', '.');
+    g('commit', '-qm', 'init');
+    const realHead = g('rev-parse', 'HEAD');
+    assert.notEqual(realHead, SHA_B);
+    const repoResult = runCli(gitRepo, ['--format=tsv'], { NESSION_GATE_SCOPE_TREE: SHA_B });
+    assert.match(repoResult, /^mode\tfull\nreason\thead-mismatch\n/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

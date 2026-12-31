@@ -41,16 +41,18 @@ gate_check() {
   local scope_mode="full" scope_reason="no-scope" scope_empty="false" scope_digest="" scope_summary="full"
   local -a lint_files=()
   if command -v node >/dev/null 2>&1; then
-    local scope_json scope_meta
-    scope_json="$(node "${GATE_DIR}/../lib/scope.mjs" resolve --gate "$GATE_ID" --repo-root "$PWD")" || return $?
-    scope_meta="$(node -e 'const s=JSON.parse(process.argv[1]); console.log([s.mode,s.reason,String(!!s.empty),s.scopeDigest||"",s.summary||""].join("\t"));' "$scope_json")" || return $?
-    IFS=$'\t' read -r scope_mode scope_reason scope_empty scope_digest scope_summary <<< "$scope_meta"
-    if [ "$scope_mode" = "scoped" ] && [ "$scope_empty" != "true" ]; then
-      local file
-      while IFS= read -r file; do
-        [ -n "$file" ] && lint_files[${#lint_files[@]}]="$file"
-      done < <(node -e 'const s=JSON.parse(process.argv[1]); for (const f of s.files||[]) console.log(f);' "$scope_json")
-    fi
+    local scope_tsv scope_key scope_val
+    scope_tsv="$(node "${GATE_DIR}/../lib/scope.mjs" resolve --gate "$GATE_ID" --repo-root "$PWD" --format=tsv)" || return $?
+    while IFS=$'\t' read -r scope_key scope_val || [ -n "$scope_key" ]; do
+      case "$scope_key" in
+        mode) scope_mode="$scope_val" ;;
+        reason) scope_reason="$scope_val" ;;
+        empty) scope_empty="$scope_val" ;;
+        scopeDigest) scope_digest="$scope_val" ;;
+        summary) scope_summary="$scope_val" ;;
+        file) [ -n "$scope_val" ] && lint_files[${#lint_files[@]}]="$scope_val" ;;
+      esac
+    done <<< "$scope_tsv"
   fi
   if [ "$scope_mode" = "scoped" ]; then
     if [ "$scope_empty" = "true" ] || [ "${#lint_files[@]}" -eq 0 ]; then
@@ -62,7 +64,8 @@ gate_check() {
       return 0
     fi
   else
-    if (cd web && pnpm exec eslint . --report-unused-disable-directives --max-warnings 0); then
+    mkdir -p web/node_modules/.cache/eslint
+    if (cd web && pnpm exec eslint . --cache --cache-location node_modules/.cache/eslint/ --report-unused-disable-directives --max-warnings 0); then
       return 0
     fi
   fi

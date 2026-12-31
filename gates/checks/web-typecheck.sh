@@ -35,8 +35,15 @@ GATE_REQUIRES=('node' 'npm' 'pnpm' 'web-deps')
 gate_check() {
   gate_require_command pnpm "Install Node/pnpm tooling and rerun the gate." || return $?
   gate_require_path "./web/node_modules" 'Run `pnpm --filter ./web --fail-if-no-match install --frozen-lockfile` before this gate.' || return $?
-  if (cd web && pnpm exec tsc --noEmit); then
-    return 0
+  if [ "${CI:-}" = "true" ]; then
+    if (cd web && pnpm exec tsc --noEmit); then
+      return 0
+    fi
+  else
+    mkdir -p web/node_modules/.cache/tsc
+    if (cd web && pnpm exec tsc --noEmit --incremental --tsBuildInfoFile node_modules/.cache/tsc/tsconfig.tsbuildinfo); then
+      return 0
+    fi
   fi
   gate_invariant_failure "$GATE_FAILURE" "$GATE_REPAIR"
 }

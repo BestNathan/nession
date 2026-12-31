@@ -96,10 +96,15 @@ test('immutable Git policy and exact NUL paths survive partial staging, deletes 
     {cwd:dir,env,encoding:'utf8',stdio:['ignore','pipe','pipe']});
   const options = ['--suite','fixture','--base',base,'--head',head];
   // The source repository is distinct from the executable's trusted checkout.
-  const parsed = JSON.parse(run([...options,'--candidate']));
+  const isolatedTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-impact-tmp-'));
+  t.after(() => fs.rmSync(isolatedTmp, {recursive: true, force: true}));
+  const runIsolated = (args) => execFileSync(process.execPath, [path.join(root,'gates/impact'),...args],
+    {cwd:dir,env:{...env, TMPDIR: isolatedTmp},encoding:'utf8',stdio:['ignore','pipe','pipe']});
+  const parsed = JSON.parse(runIsolated([...options,'--candidate']));
   assert.deepEqual(parsed.decisions[0].matchedPaths, [before]);
   assert.equal(parsed.diff.pathCount, 2);
-  assert.deepEqual(JSON.parse(run([...options,'--candidate'])), parsed);
+  assert.deepEqual(JSON.parse(runIsolated([...options,'--candidate'])), parsed);
+  assert.deepEqual(fs.readdirSync(isolatedTmp).filter(n => n.startsWith('nession-impact-')), []);
   assert.throws(() => run(['--suite','fixture','--candidate','--base','invalid','--head',head]));
   assert.equal(JSON.parse(run(['--staged','--suite','fixture'])).policySha, head);
   git('add', gatePath);

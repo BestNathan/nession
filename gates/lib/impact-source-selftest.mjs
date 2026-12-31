@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { changedPaths, planFromTree, withPolicyTree } from './impact.mjs';
+import { readCatalog, readSuite } from './catalog.mjs';
+import { changedPaths, planFromTree, readPolicyTree, withPolicyTree } from './impact.mjs';
 
 const modulePath = new URL('./impact.mjs', import.meta.url).href;
 const catalogPath = fileURLToPath(new URL('../checks/rust-format.sh', import.meta.url));
@@ -82,4 +83,60 @@ test('an empty two-parent source keeps full verification without caller classifi
   const options = { policyRoot: repo.root, sourceRoot: repo.root, policySha: base, base, suites: ['fixture'] };
   assert.equal(planFromTree({ ...options, head: branch }).decisions[0].reason, 'verified-empty');
   assert.equal(planFromTree({ ...options, head: merge }).decisions[0].reason, 'empty-integration-policy');
+});
+
+test('in-memory policy tree matches disk materialization and writes no temp files', t => {
+  const repo = repository(t);
+  const diskCatalog = withPolicyTree(repo.root, repo.initialTree, root => ({
+    catalog: readCatalog(root),
+    suite: readSuite(root, 'fixture'),
+  }));
+  const memCatalog = withPolicyTree(repo.root, repo.initialTree, tree => ({
+    catalog: readCatalog(tree),
+    suite: readSuite(tree, 'fixture'),
+  }), { inMemory: true });
+  assert.deepEqual(memCatalog, diskCatalog);
+  const directTree = readPolicyTree(repo.root, repo.initialTree);
+  assert.deepEqual(readCatalog(directTree), diskCatalog.catalog);
+  assert.deepEqual(readSuite(directTree, 'fixture'), diskCatalog.suite);
+
+  const isolatedTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'impact-no-disk-'));
+  t.after(() => fs.rmSync(isolatedTmp, { recursive: true, force: true }));
+  const script = `import fs from 'node:fs';
+    import os from 'node:os';
+    import { planFromTree, withPolicyTree } from ${JSON.stringify(modulePath)};
+    const [repoRoot, sha] = process.argv.slice(1);
+    const before = fs.readdirSync(os.tmpdir()).filter(n => n.startsWith('nession-impact-'));
+    const plan = planFromTree({ policyRoot: repoRoot, sourceRoot: repoRoot, policySha: sha, base: sha, head: sha, suites: ['fixture'] });
+    withPolicyTree(repoRoot, sha, () => {}, { inMemory: true });
+    const after = fs.readdirSync(os.tmpdir()).filter(n => n.startsWith('nession-impact-'));
+    console.log(JSON.stringify({ before, after, planDigest: plan.planDigest }));`;
+  const origMkdtemp = `import fs from 'node:fs';
+    import { planFromTree, withPolicyTree } from ${JSON.stringify(modulePath)};
+    const [repoRoot, sha] = process.argv.slice(1);
+    let mkdtempCalls = 0;
+    const real = fs.mkdtempSync;
+    fs.mkdtempSync = (...args) => { mkdtempCalls++; return real(...args); };
+    const plan = planFromTree({ policyRoot: repoRoot, sourceRoot: repoRoot, policySha: sha, base: sha, head: sha, suites: ['fixture'] });
+    withPolicyTree(repoRoot, sha, () => {}, { inMemory: true });
+    console.log(JSON.stringify({ mkdtempCalls, planDigest: plan.planDigest }));`;
+  const out = JSON.parse(invoke(repo.root, origMkdtemp, [repo.root, repo.initialTree], { TMPDIR: isolatedTmp }));
+  assert.equal(out.mkdtempCalls, 0, 'in-memory policy tree must not create temp directories');
+  assert.match(out.planDigest, /^[a-f0-9]{64}$/);
+  const leaked = JSON.parse(invoke(repo.root, script, [repo.root, repo.initialTree], { TMPDIR: isolatedTmp }));
+  assert.deepEqual(leaked.before, []);
+  assert.deepEqual(leaked.after, []);
+  assert.equal(leaked.planDigest, out.planDigest);
+
+  // Fail-closed guards remain identical in inMemory mode.
+  const blob = repo.git('rev-parse', repo.initialTree + ':gates/suites/fixture.gates');
+  assert.throws(() => withPolicyTree(repo.root, blob, () => {}, { inMemory: true }));
+  fs.symlinkSync('rust-format.sh', path.join(repo.root, 'gates/checks/alias.sh'));
+  repo.git('add', '.');
+  assert.throws(() => withPolicyTree(repo.root, repo.git('write-tree'), () => {}, { inMemory: true }), /catalog entry/);
+  repo.git('rm', '-q', '--cached', 'gates/checks/alias.sh');
+  fs.rmSync(path.join(repo.root, 'gates/checks/alias.sh'));
+  fs.chmodSync(path.join(repo.root, 'gates/checks/rust-format.sh'), 0o644);
+  repo.git('add', 'gates/checks/rust-format.sh');
+  assert.throws(() => withPolicyTree(repo.root, repo.git('write-tree'), tree => readCatalog(tree), { inMemory: true }), /executable/);
 });

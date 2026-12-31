@@ -22,7 +22,7 @@ const env = {
 for (const key of Object.keys(env)) {
   if (key.startsWith('GIT_') && !key.startsWith('GIT_CONFIG_')) delete env[key];
   if (key.startsWith('NESSION_PRE_COMMIT') || key === 'NESSION_INDEX_TREE') delete env[key];
-  if (key === 'CARGO_INCREMENTAL') delete env[key];
+  if (['CARGO_INCREMENTAL', 'CI', 'NESSION_GATE_SCOPE_FILE', 'NESSION_GATE_SCOPE_TREE', 'NESSION_GATE_SCOPE_MODE'].includes(key)) delete env[key];
 }
 const git = (...args) => execFileSync('git', args, {cwd: repo, env, encoding: 'utf8'}).trim();
 const write = (relative, value) => {
@@ -99,7 +99,7 @@ appendFileSync(process.env.GATE_ROUTER_CAPTURE, JSON.stringify({ ids: process.ar
   marker: readFileSync('fixture-marker','utf8'), targetMarker,
   cargoIncremental: process.env.CARGO_INCREMENTAL ?? null,
   rustcWrapper: process.env.RUSTC_WRAPPER ?? null,
-  scopeFile, scopeContent, scopeModeEnv: process.env.NESSION_GATE_SCOPE_MODE ?? null }) + '\\n');
+  scopeFile, scopeContent, scopeTree: process.env.NESSION_GATE_SCOPE_TREE ?? null, scopeModeEnv: process.env.NESSION_GATE_SCOPE_MODE ?? null }) + '\\n');
 if (!isWorkspace && process.env.FIXTURE_FAIL_CONTENT) {
   process.exit(Number(process.env.FIXTURE_FAIL_CONTENT));
 }
@@ -165,19 +165,19 @@ if (!isWorkspace && process.env.FIXTURE_FAIL_CONTENT) {
   assert.equal(directPush.runs[0].cwd, realRepo);
   assert.equal(directPush.runs[0].cargoIncremental, null, 'workspace gate should not force CARGO_INCREMENTAL');
   assert.equal(directPush.runs[1].cwd, realRepo, 'content Gates must run directly in current worktree');
-  assert.equal(directPush.runs[1].cargoIncremental, '0', 'pre-push content Gates must default CARGO_INCREMENTAL=0');
+  assert.equal(directPush.runs[1].cargoIncremental, null, 'local pre-push must preserve incremental Cargo compilation');
   assert.equal(directPush.runs[1].targetMarker, 'incremental-target-ok', 'pre-push must reuse existing target/ build outputs');
   const pushClones = fs.readdirSync(hookTmp).filter(name => name.startsWith('nession-push-'));
   assert.deepEqual(pushClones, [], 'pre-push must not create temporary clone directories');
 
-  // Explicit caller CARGO_INCREMENTAL=1 override and CI RUSTC_WRAPPER="" stay preserved.
+  // Explicit caller CARGO_INCREMENTAL overrides and CI default + RUSTC_WRAPPER="" stay preserved.
   const explicitInc = hook('pre-push', pushLine(base, rust, 'HEAD'), {CARGO_INCREMENTAL: '1'});
   selected(explicitInc, ['dev-workspace-push', 'rust-clippy', 'rust-test-unit']);
   assert.equal(explicitInc.runs[1].cargoIncremental, '1', 'pre-push must respect explicit caller CARGO_INCREMENTAL=1');
   const ciWrapper = hook('pre-push', pushLine(base, rust, 'HEAD'), {CI: 'true', RUSTC_WRAPPER: ''});
   selected(ciWrapper, ['dev-workspace-push', 'rust-clippy', 'rust-test-unit']);
   assert.equal(ciWrapper.runs[1].rustcWrapper, '', 'pre-push must leave CI RUSTC_WRAPPER="" unchanged');
-  assert.equal(ciWrapper.runs[1].cargoIncremental, '0', 'pre-push defaults CARGO_INCREMENTAL=0 even with empty RUSTC_WRAPPER');
+  assert.equal(ciWrapper.runs[1].cargoIncremental, '0', 'CI pre-push defaults CARGO_INCREMENTAL=0 even with empty RUSTC_WRAPPER');
 
   // Gate failure propagates exit 1 cleanly when the worktree remains clean.
   const failedContent = hook('pre-push', pushLine(base, rust, 'HEAD'), {FIXTURE_FAIL_CONTENT: '1'});
@@ -267,7 +267,7 @@ if (!isWorkspace && process.env.FIXTURE_FAIL_CONTENT) {
   const linkedPush = hook('pre-push', pushLine(base, rust, 'refs/heads/fix/linked-direct'), {}, linked);
   selected(linkedPush, ['dev-workspace-push', 'rust-clippy', 'rust-test-unit']);
   assert.equal(linkedPush.runs[1].cwd, fs.realpathSync(linked));
-  assert.equal(linkedPush.runs[1].cargoIncremental, '0', 'linked worktree pre-push must default CARGO_INCREMENTAL=0');
+  assert.equal(linkedPush.runs[1].cargoIncremental, null, 'local linked worktree pre-push must preserve incremental Cargo compilation');
   assert.equal(linkedPush.runs[1].targetMarker, 'linked-target-ok');
   git('worktree', 'remove', '--force', linked);
 
@@ -369,7 +369,7 @@ if (!isWorkspace && process.env.FIXTURE_FAIL_CONTENT) {
   assert.equal(unverifiedRun?.scopeContent?.mode, 'full');
   assert.equal(unverifiedRun?.scopeContent?.reason, 'unverified-diff');
 
-  console.log('Hook routing passed for clean-worktree direct execution, target reuse, non-HEAD/multi-source/deletion rejection, concurrent mutations, stacked branch, NUL paths, scope binding and suite mutations');
+  verifyPreCommitScopeAndCargo(base, rust); console.log('Hook routing passed for clean-worktree direct execution, target reuse, non-HEAD/multi-source/deletion rejection, concurrent mutations, stacked branch, NUL paths, scope binding and suite mutations');
 } finally {
   fs.rmSync(temp, {recursive:true, force:true});
 }
@@ -377,3 +377,39 @@ if (!isWorkspace && process.env.FIXTURE_FAIL_CONTENT) {
 execFileSync(process.execPath, [path.join(root, 'scripts/gate-staged-snapshot-selftest.mjs')], {
   cwd: root, env, stdio: 'inherit', timeout: 180000,
 });
+
+function verifyPreCommitScopeAndCargo(base, rust) {
+  // #5836 SC-04: explicit local 0 and CI override 1 overrides remain honored.
+  git('reset', '--hard', rust);
+  const explicitZero = hook('pre-push', pushLine(base, rust, 'HEAD'), {CARGO_INCREMENTAL: '0'});
+  selected(explicitZero, ['dev-workspace-push', 'rust-clippy', 'rust-test-unit']);
+  assert.equal(explicitZero.runs[1].cargoIncremental, '0', 'pre-push must respect explicit caller CARGO_INCREMENTAL=0');
+  const ciOverride = hook('pre-push', pushLine(base, rust, 'HEAD'), {CI: 'true', CARGO_INCREMENTAL: '1'});
+  selected(ciOverride, ['dev-workspace-push', 'rust-clippy', 'rust-test-unit']);
+  assert.equal(ciOverride.runs[1].cargoIncremental, '1', 'CI pre-push must respect explicit caller CARGO_INCREMENTAL=1');
+
+  // #5836 SC-01: pre-commit passes a sealed NESSION_GATE_SCOPE_FILE + NESSION_GATE_SCOPE_TREE
+  // bound to the pinned staged tree so web-eslint scopes to staged changed files.
+  git('reset', '--hard', base);
+  write('web/src/App.tsx', 'export default 42;\n');
+  git('add', 'web/src/App.tsx');
+  const stagedTree = git('write-tree');
+  const scopedCommit = hook('pre-commit');
+  selected(scopedCommit, ['dev-workspace-commit', 'web-eslint']);
+  const commitContent = scopedCommit.runs.find(r => !r.ids.includes('dev-workspace-commit'));
+  assert.ok(commitContent?.scopeFile, 'pre-commit must pass NESSION_GATE_SCOPE_FILE');
+  assert.equal(commitContent.scopeTree, stagedTree, 'pre-commit must pass NESSION_GATE_SCOPE_TREE matching write-tree');
+  assert.equal(commitContent.scopeContent?.kind, 'nession.gate-scope.v1');
+  assert.equal(commitContent.scopeContent?.head, stagedTree);
+  assert.equal(commitContent.scopeContent?.mode, 'scoped');
+  assert.equal(commitContent.scopeContent?.domains?.web?.eslintMode, 'scoped');
+  assert.ok(commitContent.scopeContent?.domains?.web?.eslintFiles?.includes('src/App.tsx'));
+  assert.match(commitContent.scopeContent?.scopeDigest ?? '', /^[a-f0-9]{64}$/);
+  assert.equal(fs.existsSync(commitContent.scopeFile), false, 'temp scope file must be cleaned up after pre-commit');
+
+  const fullCommit = hook('pre-commit', '', { NESSION_GATE_SCOPE_MODE: 'full' });
+  selected(fullCommit, ['dev-workspace-commit', 'web-eslint']);
+  const fullCommitContent = fullCommit.runs.find(r => !r.ids.includes('dev-workspace-commit'));
+  assert.equal(fullCommitContent?.scopeContent?.mode, 'full');
+  assert.equal(fullCommitContent?.scopeContent?.reason, 'env-override-full');
+}

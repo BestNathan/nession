@@ -51,11 +51,22 @@ gate_check() {
   gate_require_path "./scripts/rust-test-route.mjs" "Restore scripts/rust-test-route.mjs." || return $?
   gate_require_path "./scripts/filtered-test.sh" "Restore scripts/filtered-test.sh." || return $?
   source "${GATE_DIR}/../../scripts/repository-health-gate.sh"
-  export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
-  local scope_json scope_meta scope_mode scope_reason scope_empty scope_digest scope_summary pkg_csv target_csv
-  scope_json="$(node "${GATE_DIR}/../lib/scope.mjs" resolve --gate "$GATE_ID" --repo-root "$PWD")" || return $?
-  scope_meta="$(node -e 'const s=JSON.parse(process.argv[1]); console.log([s.mode,s.reason,String(!!s.empty),s.scopeDigest||"",s.summary||"",(s.packages||[]).join(","),(s.targets||[]).join(",")].join("\t"));' "$scope_json")" || return $?
-  IFS=$'\t' read -r scope_mode scope_reason scope_empty scope_digest scope_summary pkg_csv target_csv <<< "$scope_meta"
+  if [ "${CI:-}" = "true" ] && [ -z "${CARGO_INCREMENTAL:-}" ]; then
+    export CARGO_INCREMENTAL=0
+  fi
+  local scope_tsv scope_key scope_val scope_mode="full" scope_reason="no-scope" scope_empty="false" scope_digest="" scope_summary="full" pkg_csv="" target_csv=""
+  scope_tsv="$(node "${GATE_DIR}/../lib/scope.mjs" resolve --gate "$GATE_ID" --repo-root "$PWD" --format=tsv)" || return $?
+  while IFS=$'\t' read -r scope_key scope_val || [ -n "$scope_key" ]; do
+    case "$scope_key" in
+      mode) scope_mode="$scope_val" ;;
+      reason) scope_reason="$scope_val" ;;
+      empty) scope_empty="$scope_val" ;;
+      scopeDigest) scope_digest="$scope_val" ;;
+      summary) scope_summary="$scope_val" ;;
+      package) [ -n "$scope_val" ] && pkg_csv="${pkg_csv:+${pkg_csv},}${scope_val}" ;;
+      target) [ -n "$scope_val" ] && target_csv="${target_csv:+${target_csv},}${scope_val}" ;;
+    esac
+  done <<< "$scope_tsv"
   export NESSION_HEALTH_EXECUTION_SCOPE="$scope_mode"
   export NESSION_HEALTH_SCOPE_DIGEST="$scope_digest"
   export NESSION_HEALTH_SCOPE_SUMMARY="$scope_summary"

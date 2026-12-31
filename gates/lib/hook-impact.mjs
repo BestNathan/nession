@@ -38,6 +38,8 @@ function cleanHookEnv({keepIndex = false} = {}) {
   }
   delete env.NESSION_PRE_COMMIT_STAGED;
   delete env.NESSION_INDEX_TREE;
+  delete env.NESSION_GATE_SCOPE_FILE;
+  delete env.NESSION_GATE_SCOPE_TREE;
   return env;
 }
 
@@ -58,7 +60,7 @@ function staged() {
   if (process.env.NESSION_INDEX_TREE && process.env.NESSION_INDEX_TREE !== head) {
     throw Error('Git index changed after the hook pinned its source; retry the commit');
   }
-  const {selectedIds} = plan(base, head);
+  const {decisions, selectedIds, diff} = plan(base, head);
   const workspaceStatus = run(root, [workspaceGate], cleanHookEnv({keepIndex: true}));
   if (workspaceStatus !== 0) return workspaceStatus;
 
@@ -69,7 +71,45 @@ function staged() {
     verifyCleanWorktree('commit', phase);
   };
   verify('pre-check');
-  const result = run(root, contentIds, {...process.env, NESSION_PRE_COMMIT_STAGED: '1', NESSION_INDEX_TREE: head});
+  let result = 0;
+  if (contentIds.length) {
+    let scopePaths = null;
+    let scopeDiffStatus = 'unverified';
+    if (diff.status === 'verified') {
+      try {
+        scopePaths = changedPaths(root, base, head);
+        scopeDiffStatus = 'verified';
+      } catch {
+        scopePaths = null;
+        scopeDiffStatus = 'unverified';
+      }
+    }
+    const scopeEmptyIntegration = decisions.some(d => d.reason === 'empty-integration-policy');
+    const executionScopes = planExecutionScopes({
+      sourceRoot: root,
+      base,
+      head,
+      paths: scopePaths,
+      diffStatus: scopeDiffStatus,
+      emptyIntegration: scopeEmptyIntegration,
+      forceFull: process.env.NESSION_GATE_SCOPE_MODE === 'full',
+      forceReason: process.env.NESSION_GATE_SCOPE_MODE === 'full' ? 'env-override-full' : null,
+    });
+    const scopeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nession-gate-scope-'));
+    const scopeFile = path.join(scopeDir, 'scope.json');
+    try {
+      fs.writeFileSync(scopeFile, JSON.stringify(executionScopes) + '\n', {mode: 0o600});
+      result = run(root, contentIds, {
+        ...process.env,
+        NESSION_PRE_COMMIT_STAGED: '1',
+        NESSION_INDEX_TREE: head,
+        NESSION_GATE_SCOPE_FILE: scopeFile,
+        NESSION_GATE_SCOPE_TREE: head,
+      });
+    } finally {
+      fs.rmSync(scopeDir, {recursive: true, force: true});
+    }
+  }
   verify('post-check');
   return result;
 }
@@ -248,7 +288,9 @@ function pushed() {
         ', reason=' + executionScopes.reason + ')');
       const contentEnv = cleanHookEnv();
       if (!contentEnv.CARGO_INCREMENTAL) delete contentEnv.CARGO_INCREMENTAL;
-      contentEnv.CARGO_INCREMENTAL ??= '0';
+      if (contentEnv.CI === 'true') {
+        contentEnv.CARGO_INCREMENTAL ??= '0';
+      }
       contentEnv.NESSION_GATE_SCOPE_FILE = scopeFile;
       status = run(root, contentIds, contentEnv);
     } finally {
