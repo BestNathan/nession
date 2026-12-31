@@ -4339,6 +4339,7 @@ mod tests {
     fn project(_db: &Database, id: &str, digest: Option<&str>) -> crate::db::ProjectRow {
         crate::db::ProjectRow {
             project_id: id.to_string(),
+            revision: 1,
             name: "Fixture".to_string(),
             description: None,
             source: None,

@@ -21,8 +21,8 @@ pub mod worker;
 
 use anyhow::{Context, Result};
 use entities::{
-    agents, env_files, project_locations, projects, quick_commands, session_env_bindings,
-    session_managed_context, session_project_bindings, sessions,
+    agents, env_files, project_idempotency_keys, project_locations, projects, quick_commands,
+    session_env_bindings, session_managed_context, session_project_bindings, sessions,
 };
 pub use images::{ImageGrantRow, ImageLeaseRow, ImageRow, ImageStatusCounts};
 use migration::Migrator;
@@ -265,6 +265,7 @@ const MANAGED_PREPARING_GRACE_SECS: i64 = 600;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectRow {
     pub project_id: String,
+    pub revision: i64,
     pub name: String,
     pub description: Option<String>,
     pub source: Option<ProjectSource>,
@@ -273,6 +274,76 @@ pub struct ProjectRow {
     pub image_digest: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+/// Bounded maximum rows retained in `project_idempotency_keys` (#5820).
+pub const PROJECT_IDEMPOTENCY_LEDGER_MAX_ROWS: usize = 4096;
+
+/// Outcome of an idempotent Project creation (`#5820`).
+pub enum ProjectCreateDbOutcome {
+    Created(ProjectRow),
+    Replayed(nession_protocol::contracts::project::v1::Project),
+    IdempotencyMismatch,
+}
+
+/// Update plan computed inside a CAS transaction on an existing Project (`#5820`).
+pub struct ProjectUpdatePlan {
+    pub name: String,
+    pub description: Option<String>,
+    pub source: Option<ProjectSource>,
+    pub session_defaults: Option<ProjectSessionDefaults>,
+    pub image_digest: Option<String>,
+    /// `None` preserves existing `project_locations` and `projects.locations_json` untouched.
+    /// `Some(locs)` replaces all locations (legacy whole-replace mode only).
+    pub replace_locations: Option<Vec<ProjectLocation>>,
+    pub updated_at: i64,
+}
+
+/// Outcome of a CAS-guarded Project update (`#5820`).
+pub enum ProjectUpdateDbOutcome {
+    Updated(Box<ProjectRow>),
+    NotFound,
+    RevisionMismatch {
+        current_revision: u64,
+    },
+    Rejected {
+        kind: &'static str,
+        reason: Option<&'static str>,
+        message: String,
+    },
+}
+
+/// Outcome of a CAS + idempotent Project Location creation (`#5820`).
+pub enum LocationCreateDbOutcome {
+    Created {
+        location: ProjectLocation,
+        revision: u64,
+    },
+    Replayed {
+        location: ProjectLocation,
+        revision: u64,
+    },
+    IdempotencyMismatch,
+    ProjectNotFound,
+    RevisionMismatch {
+        current_revision: u64,
+    },
+    TooManyLocations,
+    DuplicateLocation,
+}
+
+/// Outcome of a CAS-guarded Project Location update (`#5820`).
+pub enum LocationUpdateDbOutcome {
+    Updated {
+        location: Box<ProjectLocation>,
+        revision: u64,
+    },
+    ProjectNotFound,
+    LocationNotFound,
+    RevisionMismatch {
+        current_revision: u64,
+    },
+    DuplicateLocation,
 }
 
 impl Database {
@@ -1707,6 +1778,7 @@ impl Database {
             .context("failed to begin project insert")?;
         let model = projects::ActiveModel {
             project_id: Set(row.project_id.clone()),
+            revision: Set(std::cmp::max(row.revision, 1)),
             name: Set(row.name.clone()),
             description: Set(row.description.clone()),
             source_json: Set(encode_optional_project_json(
@@ -1732,6 +1804,101 @@ impl Database {
             .await
             .context("failed to commit project insert")?;
         Ok(())
+    }
+
+    /// Prune `project_idempotency_keys` to keep at most `PROJECT_IDEMPOTENCY_LEDGER_MAX_ROWS`
+    /// newest entries (ordered by `created_at DESC`).
+    async fn prune_project_idempotency_keys_on(conn: &impl ConnectionTrait) -> Result<()> {
+        let sql = format!(
+            "DELETE FROM project_idempotency_keys
+             WHERE rowid NOT IN (
+                 SELECT rowid FROM project_idempotency_keys
+                 ORDER BY created_at DESC, rowid DESC
+                 LIMIT {PROJECT_IDEMPOTENCY_LEDGER_MAX_ROWS}
+             )"
+        );
+        conn.execute_unprepared(&sql)
+            .await
+            .context("failed to prune project idempotency ledger")?;
+        Ok(())
+    }
+
+    /// Atomically create a Project with optional `(scope, operation, request_id)` idempotency (#5820).
+    pub async fn create_project_idempotent(
+        &self,
+        scope: &str,
+        request_id: Option<&str>,
+        payload_hash: Option<&str>,
+        row: &ProjectRow,
+        response_for_ledger: Option<&nession_protocol::contracts::project::v1::Project>,
+    ) -> Result<ProjectCreateDbOutcome> {
+        let txn = begin_immediate_transaction(&self.conn, "create project idempotent").await?;
+        if let (Some(req_id), Some(hash)) = (request_id, payload_hash) {
+            if let Some(existing) = project_idempotency_keys::Entity::find_by_id((
+                scope.to_owned(),
+                "server.project.create".to_owned(),
+                req_id.to_owned(),
+            ))
+            .one(&txn)
+            .await
+            .context("failed to query project create idempotency key")?
+            {
+                if existing.payload_hash != hash {
+                    return Ok(ProjectCreateDbOutcome::IdempotencyMismatch);
+                }
+                let project = serde_json::from_str(&existing.response_json)
+                    .context("failed to decode replayed project response")?;
+                return Ok(ProjectCreateDbOutcome::Replayed(project));
+            }
+        }
+        let mut row = row.clone();
+        row.revision = std::cmp::max(row.revision, 1);
+        let model = projects::ActiveModel {
+            project_id: Set(row.project_id.clone()),
+            revision: Set(row.revision),
+            name: Set(row.name.clone()),
+            description: Set(row.description.clone()),
+            source_json: Set(encode_optional_project_json(
+                row.source.as_ref(),
+                "project source",
+            )?),
+            locations_json: Set(serde_json::to_string(&row.locations)
+                .context("failed to encode project locations")?),
+            session_defaults_json: Set(encode_optional_project_json(
+                row.session_defaults.as_ref(),
+                "project session defaults",
+            )?),
+            image_digest: Set(row.image_digest.clone()),
+            created_at: Set(row.created_at),
+            updated_at: Set(row.updated_at),
+        };
+        projects::Entity::insert(model)
+            .exec(&txn)
+            .await
+            .context("failed to insert project")?;
+        Self::replace_project_locations_on(&txn, &row.project_id, &row.locations).await?;
+        if let (Some(req_id), Some(hash), Some(proj)) =
+            (request_id, payload_hash, response_for_ledger)
+        {
+            let response_json = serde_json::to_string(proj)
+                .context("failed to encode project idempotency response")?;
+            project_idempotency_keys::Entity::insert(project_idempotency_keys::ActiveModel {
+                scope: Set(scope.to_owned()),
+                operation: Set("server.project.create".to_owned()),
+                request_id: Set(req_id.to_owned()),
+                payload_hash: Set(hash.to_owned()),
+                response_json: Set(response_json),
+                created_at: Set(row.created_at),
+            })
+            .exec(&txn)
+            .await
+            .context("failed to insert project create idempotency key")?;
+            Self::prune_project_idempotency_keys_on(&txn).await?;
+        }
+        txn.commit()
+            .await
+            .context("failed to commit idempotent project create")?;
+        Ok(ProjectCreateDbOutcome::Created(row))
     }
 
     /// List every Project, oldest first. Identity order breaks timestamp ties.
@@ -1773,47 +1940,114 @@ impl Database {
         }
     }
 
-    /// Replace one Project's mutable fields.
+    /// Replace one Project's mutable fields (legacy DAO helper; increments revision).
     pub async fn update_project(&self, row: &ProjectRow) -> Result<Option<ProjectRow>> {
-        let txn = self
-            .conn
-            .begin()
-            .await
-            .context("failed to begin project update")?;
-        let Some(existing) = projects::Entity::find_by_id(row.project_id.clone())
+        let replacement = row.clone();
+        match self
+            .update_project_cas(&row.project_id, None, move |_current| {
+                Ok(ProjectUpdatePlan {
+                    name: replacement.name.clone(),
+                    description: replacement.description.clone(),
+                    source: replacement.source.clone(),
+                    session_defaults: replacement.session_defaults.clone(),
+                    image_digest: replacement.image_digest.clone(),
+                    replace_locations: Some(replacement.locations.clone()),
+                    updated_at: replacement.updated_at,
+                })
+            })
+            .await?
+        {
+            ProjectUpdateDbOutcome::Updated(updated) => Ok(Some(*updated)),
+            ProjectUpdateDbOutcome::NotFound
+            | ProjectUpdateDbOutcome::RevisionMismatch { .. }
+            | ProjectUpdateDbOutcome::Rejected { .. } => Ok(None),
+        }
+    }
+
+    /// Update one Project inside a `BEGIN IMMEDIATE` transaction with optional
+    /// optimistic-concurrency CAS (`expected_revision`) (#5820).
+    ///
+    /// When the returned [`ProjectUpdatePlan::replace_locations`] is `None`,
+    /// `project_locations` and `projects.locations_json` are left strictly
+    /// untouched.
+    pub async fn update_project_cas<F>(
+        &self,
+        project_id: &str,
+        expected_revision: Option<u64>,
+        apply: F,
+    ) -> Result<ProjectUpdateDbOutcome>
+    where
+        F: FnOnce(
+            &ProjectRow,
+        ) -> std::result::Result<
+            ProjectUpdatePlan,
+            (&'static str, Option<&'static str>, String),
+        >,
+    {
+        let txn = begin_immediate_transaction(&self.conn, "update project cas").await?;
+        let Some(existing) = projects::Entity::find_by_id(project_id.to_owned())
             .one(&txn)
             .await
             .context("failed to load project for update")?
         else {
-            return Ok(None);
+            return Ok(ProjectUpdateDbOutcome::NotFound);
         };
+        let current_revision = u64::try_from(std::cmp::max(existing.revision, 1)).unwrap_or(1);
+        if let Some(expected) = expected_revision {
+            if expected != current_revision {
+                return Ok(ProjectUpdateDbOutcome::RevisionMismatch { current_revision });
+            }
+        }
+        let existing_locations = Self::list_project_locations_on(&txn, project_id).await?;
+        let mut current = project_row_from_model(existing.clone())?;
+        if !existing_locations.is_empty() {
+            current.locations = existing_locations;
+        }
+        let plan = match apply(&current) {
+            Ok(plan) => plan,
+            Err((kind, reason, message)) => {
+                return Ok(ProjectUpdateDbOutcome::Rejected {
+                    kind,
+                    reason,
+                    message,
+                });
+            }
+        };
+        let next_revision = std::cmp::max(existing.revision, 1).saturating_add(1);
         let mut model: projects::ActiveModel = existing.into();
-        model.name = Set(row.name.clone());
-        model.description = Set(row.description.clone());
+        model.revision = Set(next_revision);
+        model.name = Set(plan.name);
+        model.description = Set(plan.description);
         model.source_json = Set(encode_optional_project_json(
-            row.source.as_ref(),
+            plan.source.as_ref(),
             "project source",
         )?);
-        model.locations_json =
-            Set(serde_json::to_string(&row.locations)
-                .context("failed to encode project locations")?);
+        if let Some(ref locs) = plan.replace_locations {
+            model.locations_json =
+                Set(serde_json::to_string(locs).context("failed to encode project locations")?);
+        }
         model.session_defaults_json = Set(encode_optional_project_json(
-            row.session_defaults.as_ref(),
+            plan.session_defaults.as_ref(),
             "project session defaults",
         )?);
-        model.image_digest = Set(row.image_digest.clone());
-        model.updated_at = Set(row.updated_at);
+        model.image_digest = Set(plan.image_digest);
+        model.updated_at = Set(plan.updated_at);
         let updated = model
             .update(&txn)
             .await
             .context("failed to update project")?;
-        Self::replace_project_locations_on(&txn, &row.project_id, &row.locations).await?;
+        let resulting_locations = if let Some(locs) = plan.replace_locations {
+            Self::replace_project_locations_on(&txn, project_id, &locs).await?;
+            locs
+        } else {
+            current.locations
+        };
         txn.commit()
             .await
             .context("failed to commit project update")?;
         let mut project = project_row_from_model(updated)?;
-        project.locations = row.locations.clone();
-        Ok(Some(project))
+        project.locations = resulting_locations;
+        Ok(ProjectUpdateDbOutcome::Updated(Box::new(project)))
     }
 
     // ── Unified Project Locations (#5787) ─────────────────────────────
@@ -1846,16 +2080,23 @@ impl Database {
         Ok(())
     }
 
-    pub async fn list_project_locations(&self, project_id: &str) -> Result<Vec<ProjectLocation>> {
+    async fn list_project_locations_on(
+        conn: &impl ConnectionTrait,
+        project_id: &str,
+    ) -> Result<Vec<ProjectLocation>> {
         let rows = project_locations::Entity::find()
             .filter(project_locations::Column::ProjectId.eq(project_id))
             .order_by_desc(project_locations::Column::IsDefault)
             .order_by_asc(project_locations::Column::CreatedAt)
             .order_by_asc(project_locations::Column::LocationId)
-            .all(&self.conn)
+            .all(conn)
             .await
             .context("failed to list project locations")?;
         rows.into_iter().map(location_from_model).collect()
+    }
+
+    pub async fn list_project_locations(&self, project_id: &str) -> Result<Vec<ProjectLocation>> {
+        Self::list_project_locations_on(&self.conn, project_id).await
     }
 
     pub async fn get_project_location(
@@ -1872,11 +2113,7 @@ impl Database {
     }
 
     pub async fn insert_project_location(&self, loc: &ProjectLocation) -> Result<()> {
-        let txn = self
-            .conn
-            .begin()
-            .await
-            .context("failed to begin location insert")?;
+        let txn = begin_immediate_transaction(&self.conn, "insert project location").await?;
         if loc.is_default {
             project_locations::Entity::update_many()
                 .col_expr(project_locations::Column::IsDefault, Expr::value(false))
@@ -1886,34 +2123,184 @@ impl Database {
                 .context("failed to clear previous default location")?;
         }
         Self::insert_project_location_on(&txn, loc).await?;
-        Self::sync_project_locations_json_on(&txn, &loc.project_id).await?;
+        Self::sync_project_locations_json_and_bump_revision_on(
+            &txn,
+            &loc.project_id,
+            i64::try_from(loc.updated_at).unwrap_or(0),
+        )
+        .await?;
         txn.commit()
             .await
             .context("failed to commit location insert")?;
         Ok(())
     }
 
+    /// Atomically create a Project Location with idempotency replay checked BEFORE
+    /// CAS revision verification (#5820), so retrying a timed-out create with the
+    /// original `expected_revision` replays cleanly even after `projects.revision`
+    /// has already incremented.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_project_location_cas_idempotent(
+        &self,
+        scope: &str,
+        project_id: &str,
+        expected_revision: Option<u64>,
+        request_id: Option<&str>,
+        payload_hash: Option<&str>,
+        loc: &ProjectLocation,
+    ) -> Result<LocationCreateDbOutcome> {
+        #[derive(serde::Serialize, serde::Deserialize)]
+        struct LedgerEntry {
+            location: ProjectLocation,
+            revision: u64,
+        }
+
+        let txn = begin_immediate_transaction(&self.conn, "create project location cas idempotent")
+            .await?;
+        // 1. Check idempotency ledger BEFORE revision CAS so replays succeed
+        // even after the original create bumped `projects.revision`.
+        if let (Some(req_id), Some(hash)) = (request_id, payload_hash) {
+            if let Some(existing) = project_idempotency_keys::Entity::find_by_id((
+                scope.to_owned(),
+                "server.project.location.create".to_owned(),
+                req_id.to_owned(),
+            ))
+            .one(&txn)
+            .await
+            .context("failed to query location create idempotency key")?
+            {
+                if existing.payload_hash != hash {
+                    return Ok(LocationCreateDbOutcome::IdempotencyMismatch);
+                }
+                let entry: LedgerEntry = serde_json::from_str(&existing.response_json)
+                    .context("failed to decode replayed location response")?;
+                return Ok(LocationCreateDbOutcome::Replayed {
+                    location: entry.location,
+                    revision: entry.revision,
+                });
+            }
+        }
+        // 2. Verify Project exists and check CAS revision.
+        let Some(project) = projects::Entity::find_by_id(project_id.to_owned())
+            .one(&txn)
+            .await
+            .context("failed to load project for location create")?
+        else {
+            return Ok(LocationCreateDbOutcome::ProjectNotFound);
+        };
+        let current_revision = u64::try_from(std::cmp::max(project.revision, 1)).unwrap_or(1);
+        if let Some(expected) = expected_revision {
+            if expected != current_revision {
+                return Ok(LocationCreateDbOutcome::RevisionMismatch { current_revision });
+            }
+        }
+        // 3. Enforce location limit and uniqueness.
+        let existing_locs = Self::list_project_locations_on(&txn, project_id).await?;
+        if existing_locs.len() >= nession_protocol::contracts::project::v1::PROJECT_LOCATION_LIMIT {
+            return Ok(LocationCreateDbOutcome::TooManyLocations);
+        }
+        if has_duplicate_location_kind(&existing_locs, &loc.kind, None) {
+            return Ok(LocationCreateDbOutcome::DuplicateLocation);
+        }
+        // 4. Atomic single-default switch + insert + locations mirror + revision bump.
+        if loc.is_default {
+            project_locations::Entity::update_many()
+                .col_expr(project_locations::Column::IsDefault, Expr::value(false))
+                .filter(project_locations::Column::ProjectId.eq(project_id))
+                .exec(&txn)
+                .await
+                .context("failed to clear previous default location")?;
+        }
+        Self::insert_project_location_on(&txn, loc).await?;
+        let new_revision = Self::sync_project_locations_json_and_bump_revision_on(
+            &txn,
+            project_id,
+            i64::try_from(loc.updated_at).unwrap_or(0),
+        )
+        .await?;
+        if let (Some(req_id), Some(hash)) = (request_id, payload_hash) {
+            let response_json = serde_json::to_string(&LedgerEntry {
+                location: loc.clone(),
+                revision: new_revision,
+            })
+            .context("failed to encode location idempotency response")?;
+            project_idempotency_keys::Entity::insert(project_idempotency_keys::ActiveModel {
+                scope: Set(scope.to_owned()),
+                operation: Set("server.project.location.create".to_owned()),
+                request_id: Set(req_id.to_owned()),
+                payload_hash: Set(hash.to_owned()),
+                response_json: Set(response_json),
+                created_at: Set(i64::try_from(loc.created_at).unwrap_or(0)),
+            })
+            .exec(&txn)
+            .await
+            .context("failed to insert location create idempotency key")?;
+            Self::prune_project_idempotency_keys_on(&txn).await?;
+        }
+        txn.commit()
+            .await
+            .context("failed to commit idempotent location create")?;
+        Ok(LocationCreateDbOutcome::Created {
+            location: loc.clone(),
+            revision: new_revision,
+        })
+    }
+
     pub async fn update_project_location(
         &self,
         loc: &ProjectLocation,
     ) -> Result<Option<ProjectLocation>> {
-        let txn = self
-            .conn
-            .begin()
+        match self
+            .update_project_location_cas(&loc.project_id, &loc.location_id, None, loc)
+            .await?
+        {
+            LocationUpdateDbOutcome::Updated { location, .. } => Ok(Some(*location)),
+            LocationUpdateDbOutcome::ProjectNotFound
+            | LocationUpdateDbOutcome::LocationNotFound
+            | LocationUpdateDbOutcome::RevisionMismatch { .. }
+            | LocationUpdateDbOutcome::DuplicateLocation => Ok(None),
+        }
+    }
+
+    /// Atomically update a Project Location with optional CAS revision check,
+    /// duplicate check against siblings, single-default switch, and revision bump (#5820).
+    pub async fn update_project_location_cas(
+        &self,
+        project_id: &str,
+        location_id: &str,
+        expected_revision: Option<u64>,
+        loc: &ProjectLocation,
+    ) -> Result<LocationUpdateDbOutcome> {
+        let txn = begin_immediate_transaction(&self.conn, "update project location cas").await?;
+        let Some(project) = projects::Entity::find_by_id(project_id.to_owned())
+            .one(&txn)
             .await
-            .context("failed to begin location update")?;
-        let Some(existing) = project_locations::Entity::find_by_id(loc.location_id.clone())
-            .filter(project_locations::Column::ProjectId.eq(&loc.project_id))
+            .context("failed to load project for location update")?
+        else {
+            return Ok(LocationUpdateDbOutcome::ProjectNotFound);
+        };
+        let current_revision = u64::try_from(std::cmp::max(project.revision, 1)).unwrap_or(1);
+        if let Some(expected) = expected_revision {
+            if expected != current_revision {
+                return Ok(LocationUpdateDbOutcome::RevisionMismatch { current_revision });
+            }
+        }
+        let Some(existing) = project_locations::Entity::find_by_id(location_id.to_owned())
+            .filter(project_locations::Column::ProjectId.eq(project_id))
             .one(&txn)
             .await
             .context("failed to load location for update")?
         else {
-            return Ok(None);
+            return Ok(LocationUpdateDbOutcome::LocationNotFound);
         };
+        let siblings = Self::list_project_locations_on(&txn, project_id).await?;
+        if has_duplicate_location_kind(&siblings, &loc.kind, Some(location_id)) {
+            return Ok(LocationUpdateDbOutcome::DuplicateLocation);
+        }
         if loc.is_default {
             project_locations::Entity::update_many()
                 .col_expr(project_locations::Column::IsDefault, Expr::value(false))
-                .filter(project_locations::Column::ProjectId.eq(&loc.project_id))
+                .filter(project_locations::Column::ProjectId.eq(project_id))
                 .exec(&txn)
                 .await
                 .context("failed to clear previous default location")?;
@@ -1924,11 +2311,19 @@ impl Database {
             .update(&txn)
             .await
             .context("failed to update project location")?;
-        Self::sync_project_locations_json_on(&txn, &loc.project_id).await?;
+        let new_revision = Self::sync_project_locations_json_and_bump_revision_on(
+            &txn,
+            project_id,
+            i64::try_from(loc.updated_at).unwrap_or(0),
+        )
+        .await?;
         txn.commit()
             .await
             .context("failed to commit location update")?;
-        Ok(Some(location_from_model(updated)?))
+        Ok(LocationUpdateDbOutcome::Updated {
+            location: Box::new(location_from_model(updated)?),
+            revision: new_revision,
+        })
     }
 
     pub async fn delete_project_location(
@@ -1936,28 +2331,28 @@ impl Database {
         project_id: &str,
         location_id: &str,
     ) -> Result<bool> {
-        let txn = self
-            .conn
-            .begin()
-            .await
-            .context("failed to begin location delete")?;
+        let txn = begin_immediate_transaction(&self.conn, "delete project location").await?;
         let res = project_locations::Entity::delete_many()
             .filter(project_locations::Column::ProjectId.eq(project_id))
             .filter(project_locations::Column::LocationId.eq(location_id))
             .exec(&txn)
             .await
             .context("failed to delete project location")?;
-        Self::sync_project_locations_json_on(&txn, project_id).await?;
+        if res.rows_affected > 0 {
+            let now = chrono::Utc::now().timestamp();
+            Self::sync_project_locations_json_and_bump_revision_on(&txn, project_id, now).await?;
+        }
         txn.commit()
             .await
             .context("failed to commit location delete")?;
         Ok(res.rows_affected > 0)
     }
 
-    async fn sync_project_locations_json_on(
+    async fn sync_project_locations_json_and_bump_revision_on(
         conn: &impl ConnectionTrait,
         project_id: &str,
-    ) -> Result<()> {
+        updated_at: i64,
+    ) -> Result<u64> {
         let rows = project_locations::Entity::find()
             .filter(project_locations::Column::ProjectId.eq(project_id))
             .order_by_desc(project_locations::Column::IsDefault)
@@ -1974,11 +2369,22 @@ impl Database {
             serde_json::to_string(&locs).context("failed to encode project locations mirror")?;
         projects::Entity::update_many()
             .col_expr(projects::Column::LocationsJson, Expr::value(json))
+            .col_expr(
+                projects::Column::Revision,
+                Expr::col(projects::Column::Revision).add(1),
+            )
+            .col_expr(projects::Column::UpdatedAt, Expr::value(updated_at))
             .filter(projects::Column::ProjectId.eq(project_id))
             .exec(conn)
             .await
-            .context("failed to sync project locations_json")?;
-        Ok(())
+            .context("failed to sync project locations_json and bump revision")?;
+        let rev = projects::Entity::find_by_id(project_id.to_owned())
+            .one(conn)
+            .await
+            .context("failed to read bumped project revision")?
+            .map(|p| u64::try_from(std::cmp::max(p.revision, 1)).unwrap_or(1))
+            .unwrap_or(1);
+        Ok(rev)
     }
 
     /// List active Session bindings referencing `location_id` (#5787).
@@ -2248,6 +2654,43 @@ fn encode_optional_project_json<T: serde::Serialize>(
         .transpose()
 }
 
+fn has_duplicate_location_kind(
+    existing: &[ProjectLocation],
+    candidate: &LocationKind,
+    exclude_location_id: Option<&str>,
+) -> bool {
+    existing.iter().any(|loc| {
+        if exclude_location_id.is_some_and(|ex| ex == loc.location_id) {
+            return false;
+        }
+        match (&loc.kind, candidate) {
+            (
+                LocationKind::Existing {
+                    agent_id: a1,
+                    path: p1,
+                },
+                LocationKind::Existing {
+                    agent_id: a2,
+                    path: p2,
+                },
+            ) => a1 == a2 && p1 == p2,
+            (
+                LocationKind::Managed {
+                    agent_id: a1,
+                    workspace_id: w1,
+                    ..
+                },
+                LocationKind::Managed {
+                    agent_id: a2,
+                    workspace_id: w2,
+                    ..
+                },
+            ) => a1 == a2 && w1 == w2,
+            _ => false,
+        }
+    })
+}
+
 fn project_row_from_model(model: projects::Model) -> Result<ProjectRow> {
     let project_id = model.project_id;
     let source = model
@@ -2292,6 +2735,7 @@ fn project_row_from_model(model: projects::Model) -> Result<ProjectRow> {
         .transpose()?;
     Ok(ProjectRow {
         project_id,
+        revision: std::cmp::max(model.revision, 1),
         name: model.name,
         description: model.description,
         source,
@@ -3016,6 +3460,7 @@ mod tests {
     fn project_row(id: &str) -> ProjectRow {
         ProjectRow {
             project_id: id.to_owned(),
+            revision: 1,
             name: "Nession".to_owned(),
             description: Some("work".to_owned()),
             source: Some(ProjectSource {

@@ -1033,6 +1033,10 @@ async fn modern_stateless_requests_need_no_initialize_and_advertise_tools() {
             "nession_server_list_agents",
             "nession_server_project_list",
             "nession_server_project_get",
+            "nession_server_project_create",
+            "nession_server_project_update",
+            "nession_server_project_location_upsert",
+            "nession_server_project_location_observe",
             "nession_server_project_session_list",
             "nession_session_create",
             "nession_server_project_session_create",
@@ -1284,7 +1288,7 @@ async fn every_successful_tool_call_returns_declared_structured_content() {
         .as_array()
         .expect("tools")
         .clone();
-    assert_eq!(tools.len(), 25);
+    assert_eq!(tools.len(), 29);
     let calls = [
         ("nession_server_list_agents", json!({})),
         ("nession_server_project_list", json!({})),
@@ -1672,7 +1676,7 @@ async fn the_legacy_initialize_lifecycle_still_works() {
             .as_array()
             .expect("tools")
             .len(),
-        25
+        29
     );
 
     let call = request(
@@ -2154,7 +2158,7 @@ async fn the_official_client_negotiates_modern_protocol_without_initialize() {
     assert_eq!(info.protocol_version, ProtocolVersion::V_2026_07_28);
 
     let tools = running.list_tools(None).await.expect("tools/list");
-    assert_eq!(tools.tools.len(), 25);
+    assert_eq!(tools.tools.len(), 29);
 
     let result = running
         .call_tool(CallToolRequestParams::new("nession_server_list_agents"))
@@ -2189,7 +2193,7 @@ async fn the_official_client_keeps_the_legacy_lifecycle() {
     );
 
     let tools = running.list_tools(None).await.expect("tools/list");
-    assert_eq!(tools.tools.len(), 25);
+    assert_eq!(tools.tools.len(), 29);
     let result = running
         .call_tool(
             CallToolRequestParams::new("nession_session_create").with_arguments(
@@ -2773,7 +2777,7 @@ async fn legacy_session_receives_list_changed_immediately_after_initialize() {
         .expect("channel open");
 
     let listed = client.list_tools(None).await.expect("tools/list");
-    assert_eq!(listed.tools.len(), 26);
+    assert_eq!(listed.tools.len(), 30);
     assert_eq!(
         listed
             .meta

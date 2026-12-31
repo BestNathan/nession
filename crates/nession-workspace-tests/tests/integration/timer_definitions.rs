@@ -363,6 +363,7 @@ async fn timer_sc02_two_agents_multi_location_and_capability_fail_closed() -> an
 
     h.db.insert_project(&ProjectRow {
         project_id: "proj-multi".into(),
+        revision: 1,
         name: "Multi".into(),
         description: None,
         source: None,

@@ -28,13 +28,17 @@ MCP client ── Streamable HTTP /mcp ──▶ nession-mcp
 
 ## Tools
 
-The baseline catalog has nineteen Tools:
+The baseline catalog has twenty-nine Tools (28 active + 1 deprecated alias):
 
 | Semantic owner | Tool | Operation |
 |---|---|---|
 | Server | `nession_server_list_agents` | `server.agent.list` (registry discovery) |
-| Server | `nession_server_project_list` | `server.project.list` (Project discovery) |
-| Server | `nession_server_project_get` | `server.project.get` (canonical declaration) |
+| Server | `nession_server_project_list` | `server.project.list` (Project discovery including `revision`) |
+| Server | `nession_server_project_get` | `server.project.get` (canonical declaration including `revision` and unified `locations[]`) |
+| Server | `nession_server_project_create` | `server.project.create` (non-destructive create with UUID `request_id` idempotency, #5820) |
+| Server | `nession_server_project_update` | `server.project.update` (non-destructive partial metadata patch with `expected_revision` CAS; never touches `locations[]`, #5820) |
+| Server | `nession_server_project_location_upsert` | `server.project.location.create` / `.update` (unified Existing/Managed Location upsert with `expected_revision` CAS, create `request_id` idempotency, atomic `is_default`, zero host path on Managed, #5820) |
+| Server | `nession_server_project_location_observe` | `server.project.location.observe` (read-only live Agent observation with `agent_offline` degradation and zero host path leakage on Managed, #5820) |
 | Server | `nession_server_project_session_list` | `server.session.list` filtered by current Project association |
 | Server | `nession_session_create` | `server.session.create` with Project validation and association |
 | Server | `nession_server_env_list` | `server.env.list` (Server and online-Agent file metadata) |
@@ -295,8 +299,12 @@ its semantic backend use:
 | Tool owner | Successful reply type | Schema source |
 |---|---|---|
 | Server discovery | `WebAgentsListResponse` | Protocol contract |
-| Server Project discovery | `ProjectListOutput` + `ProjectSummary` | Tool module |
-| Server Project detail | `Project` | Protocol contract |
+| Server Project discovery | `ProjectListOutput` + `ProjectSummary` (with `revision`) | Tool module |
+| Server Project detail | `Project` (with `revision`) | Protocol contract |
+| Server Project create | `ProjectCreateOutput` | Tool module (#5820, connector-safe normalized schema) |
+| Server Project update | `ProjectUpdateOutput` | Tool module (#5820, connector-safe normalized schema) |
+| Server Project Location upsert | `ProjectLocationUpsertOutput` | Tool module (#5820, connector-safe normalized schema) |
+| Server Project Location observe | `ProjectLocationObservation` | Protocol contract (#5820, connector-safe normalized schema) |
 | Server Project Session list | `ProjectSessionListOutput` + `ProjectSessionSummary` | Tool module |
 | Server Project Session create | `ProjectSessionCreatedOutput` | Tool module |
 | Server ENV | `ClientEnvListResponsePayload` / `ClientEnvGetResponsePayload` / `ClientEnvWriteResponsePayload` / `ClientEnvDeleteResponsePayload` | Protocol contract |
@@ -490,6 +498,56 @@ MCP never exposes Project association set/unset/move/convert operations. The
 Web's `server.session.project.set` remains their only owner; the MCP list
 projections simply observe its current result.
 
+### Non-Destructive Project and Unified Location Maintenance (#5820)
+
+Four baseline Server-owned Tools expose non-destructive Project and unified
+Location lifecycle maintenance over the existing `server_routes!` handlers:
+
+- **`nession_server_project_create`** (`server.project.create`): creates a
+  Project with Server-minted `project-<uuid>` and `revision: 1`, requiring a
+  caller UUID `request_id` backed by the bounded `project_idempotency_keys`
+  ledger (4096 rows, keyed by `(scope, operation, request_id)` + SHA-256 hash
+  of normalized fields). Matching replays return `replayed: true` without
+  creating duplicates; differing payloads fail closed with `conflict` /
+  `idempotency_payload_mismatch`.
+- **`nession_server_project_update`** (`server.project.update` patch mode):
+  guarded partial metadata patch requiring `project_id` + `expected_revision`.
+  Deliberately excludes `locations[]` so metadata edits never wipe Locations;
+  omitted fields preserve, explicit `null` clears nullable fields, empty
+  patches fail with `empty_patch`, and stale revisions fail with `conflict` /
+  `project_revision_mismatch` + `current_revision`.
+- **`nession_server_project_location_upsert`** (`server.project.location.create`
+  / `.update`): creates (when `location_id` is omitted, requiring UUID
+  `request_id`) or updates (when `location_id` is provided) one unified
+  `existing` or `managed` Location under `expected_revision` CAS. On create,
+  idempotency replay is checked before revision CAS so retries succeed cleanly
+  even after `projects.revision` already incremented. Setting `is_default: true`
+  atomically clears `is_default` on sibling Locations inside the same
+  `BEGIN IMMEDIATE` transaction. Duplicate `(agent_id, path)` or
+  `(agent_id, workspace_id)` fails with `conflict` / `duplicate_location`.
+  Managed Locations strictly reject `path`, `host_path`, or `cache_path` with
+  `invalid_argument` / `host_path_forbidden` and never expose physical host
+  cache paths.
+- **`nession_server_project_location_observe`**
+  (`server.project.location.observe`): read-only live Agent observation
+  returning `availability`, Git topology/worktrees with `bound_session_ids[]`,
+  or Managed telemetry (zero host path leakage), degrading cleanly to
+  `availability: "agent_offline"` when the owning Agent is offline.
+
+Project and Location mutations increment the monotonic `projects.revision`
+column (migration `m026_project_revision_and_idempotency`) atomically inside
+`BEGIN IMMEDIATE` transactions. Referenced ENV profile names (`*.env`), Agents,
+and EROFS image digests remain strictly link-only: missing/offline references
+emit non-fatal `warnings[]` without reading ENV secrets or mutating external
+stores. All four Tools emit `#5819` connector-safe schemas (zero unresolved
+`$defs`/`$ref`, zero `const`, zero `oneOf`/nested `anyOf`, uniform nullable
+encoding, `additionalProperties: false` on every object, full parameter docs
+and valid examples) via `crates/nession-mcp/src/tools/project_schema.rs`.
+
+**Strict non-destructive boundary:** Project deletion (`server.project.delete`)
+and Location deletion/removal (`server.project.location.delete`) are
+intentionally **not** exposed over MCP and remain Web/CLI-only.
+
 ## Session Metadata access (#4007)
 
 Session Metadata is Agent-owned work context (`#2789`). MCP adds an access
@@ -574,8 +632,13 @@ crates/nession-mcp/src/
 └── tools/
     ├── mod.rs             # module declarations + baseline registration ONLY
     ├── nession_server_list_agents.rs
+    ├── project_schema.rs      # #5819 connector-safe schema normalizer & validators for #5820 tools
     ├── nession_server_project_list.rs
     ├── nession_server_project_get.rs
+    ├── nession_server_project_create.rs
+    ├── nession_server_project_update.rs
+    ├── nession_server_project_location_upsert.rs
+    ├── nession_server_project_location_observe.rs
     ├── nession_server_project_session_list.rs
     ├── nession_session_create.rs
     ├── nession_agent_list_sessions.rs
@@ -1452,6 +1515,8 @@ serialized in the same order as the standard flags.
 | agent_list_sessions | true | false | false | Named Agent report and read-only metadata join, `server_session_list_v1.rs`, `server/mcp.rs`; see observation boundary below |
 | agent_session_capture | true | false | false | Agent `session/capture/mod.rs` reads existing identity, observes pane and renders one grid |
 | server_project_list, server_project_get | true | false | false | Server Project registry reads |
+| server_project_location_observe | true | false | false | Read-only live Agent observation for one unified Location (`server.project.location.observe`), #5820 |
+| server_project_create, server_project_update, server_project_location_upsert | false | false | false | Non-destructive Project/Location creates & patches with revision CAS and UUID idempotency, #5820 |
 | server_env_list, server_env_get | true | false | false | Server ENV store reads |
 | server_session_env_binding_get | true | false | false | Server desired and observed binding read |
 | server_image_list | true | false | false | Image catalog list or inspect, no pull |

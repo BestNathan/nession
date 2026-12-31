@@ -83,6 +83,26 @@ impl UnitRequest for ProjectGetPayload {
     type Reply = ProjectGetResponsePayload;
 }
 
+impl UnitRequest for nession_protocol::contracts::project::v1::ProjectCreatePayload {
+    type Reply = nession_protocol::contracts::project::v1::ProjectCreateResponsePayload;
+}
+
+impl UnitRequest for nession_protocol::contracts::project::v1::ProjectUpdatePayload {
+    type Reply = nession_protocol::contracts::project::v1::ProjectUpdateResponsePayload;
+}
+
+impl UnitRequest for nession_protocol::contracts::project::v1::ProjectLocationCreatePayload {
+    type Reply = nession_protocol::contracts::project::v1::ProjectLocationCreateResponsePayload;
+}
+
+impl UnitRequest for nession_protocol::contracts::project::v1::ProjectLocationUpdatePayload {
+    type Reply = nession_protocol::contracts::project::v1::ProjectLocationUpdateResponsePayload;
+}
+
+impl UnitRequest for nession_protocol::contracts::project::v1::ProjectLocationObservePayload {
+    type Reply = nession_protocol::contracts::project::v1::ProjectLocationObserveResponsePayload;
+}
+
 impl UnitRequest for ClientEnvListPayload {
     type Reply = ClientEnvListResponsePayload;
 }
@@ -547,6 +567,62 @@ impl ClientConnection {
         payload: ProjectGetPayload,
     ) -> Result<ProjectGetResponsePayload, ClientError> {
         self.request(proto_msg(wire::SERVER_PROJECT_GET, payload))
+            .await
+    }
+
+    /// `server.project.create` — create a new Project declaration (#5820).
+    pub async fn project_create(
+        &mut self,
+        payload: nession_protocol::contracts::project::v1::ProjectCreatePayload,
+    ) -> Result<nession_protocol::contracts::project::v1::ProjectCreateResponsePayload, ClientError>
+    {
+        self.request(proto_msg(wire::SERVER_PROJECT_CREATE, payload))
+            .await
+    }
+
+    /// `server.project.update` — update or partially patch a Project declaration (#5820).
+    pub async fn project_update(
+        &mut self,
+        payload: nession_protocol::contracts::project::v1::ProjectUpdatePayload,
+    ) -> Result<nession_protocol::contracts::project::v1::ProjectUpdateResponsePayload, ClientError>
+    {
+        self.request(proto_msg(wire::SERVER_PROJECT_UPDATE, payload))
+            .await
+    }
+
+    /// `server.project.location.create` — create a unified Project Location (#5820).
+    pub async fn project_location_create(
+        &mut self,
+        payload: nession_protocol::contracts::project::v1::ProjectLocationCreatePayload,
+    ) -> Result<
+        nession_protocol::contracts::project::v1::ProjectLocationCreateResponsePayload,
+        ClientError,
+    > {
+        self.request(proto_msg(wire::SERVER_PROJECT_LOCATION_CREATE, payload))
+            .await
+    }
+
+    /// `server.project.location.update` — update a unified Project Location (#5820).
+    pub async fn project_location_update(
+        &mut self,
+        payload: nession_protocol::contracts::project::v1::ProjectLocationUpdatePayload,
+    ) -> Result<
+        nession_protocol::contracts::project::v1::ProjectLocationUpdateResponsePayload,
+        ClientError,
+    > {
+        self.request(proto_msg(wire::SERVER_PROJECT_LOCATION_UPDATE, payload))
+            .await
+    }
+
+    /// `server.project.location.observe` — live observation for a unified Project Location (#5820).
+    pub async fn project_location_observe(
+        &mut self,
+        payload: nession_protocol::contracts::project::v1::ProjectLocationObservePayload,
+    ) -> Result<
+        nession_protocol::contracts::project::v1::ProjectLocationObserveResponsePayload,
+        ClientError,
+    > {
+        self.request(proto_msg(wire::SERVER_PROJECT_LOCATION_OBSERVE, payload))
             .await
     }
 

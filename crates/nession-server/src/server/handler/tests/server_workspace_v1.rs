@@ -156,6 +156,7 @@ async fn workspace_list_names_the_sessions_project_location_as_unobserved() {
     register_session(&h, "a1:s1").await;
     h.db.insert_project(&crate::db::ProjectRow {
         project_id: "project-1".to_string(),
+        revision: 1,
         name: "Fixtures".to_string(),
         description: None,
         source: None,

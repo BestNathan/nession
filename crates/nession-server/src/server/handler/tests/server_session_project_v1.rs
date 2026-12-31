@@ -14,6 +14,7 @@ const OTHER_PROJECT_ID: &str = "project-123e4567-e89b-42d3-a456-426614174001";
 async fn seed_project(h: &ConnectionHandler, project_id: &str) {
     h.db.insert_project(&ProjectRow {
         project_id: project_id.to_string(),
+        revision: 1,
         name: "Fixtures".to_string(),
         description: None,
         source: None,

@@ -21,6 +21,30 @@
       "since": "1.0.0"
     },
     {
+      "name": "nession_server_project_create",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.9.0"
+    },
+    {
+      "name": "nession_server_project_update",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.9.0"
+    },
+    {
+      "name": "nession_server_project_location_upsert",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.9.0"
+    },
+    {
+      "name": "nession_server_project_location_observe",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.9.0"
+    },
+    {
       "name": "nession_server_project_session_list",
       "owner": "baseline",
       "status": "active",

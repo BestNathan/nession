@@ -36,6 +36,7 @@ async fn managed_deps(workspace_digest: Option<&str>) -> TestDeps {
     deps.db
         .insert_project(&crate::db::ProjectRow {
             project_id: PROJECT.to_string(),
+            revision: 1,
             name: "Managed".to_string(),
             description: None,
             source: None,
@@ -724,6 +725,7 @@ async fn a_manifest_create_mints_reachable_object_grants_and_records_the_binding
     deps.db
         .insert_project(&crate::db::ProjectRow {
             project_id: PROJECT.to_string(),
+            revision: 1,
             name: "Managed Manifest".to_string(),
             description: None,
             source: None,

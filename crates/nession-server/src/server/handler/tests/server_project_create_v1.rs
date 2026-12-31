@@ -183,3 +183,66 @@ async fn project_create_rejects_a_malformed_payload() {
         .unwrap()
         .contains("Malformed project payload"));
 }
+
+#[tokio::test]
+async fn project_create_request_id_is_idempotent_and_rejects_mismatch() {
+    let mut h = test_handler("tok").await;
+    authenticate(&mut h).await;
+
+    let req_id = "11111111-1111-4111-8111-111111111111";
+    let first = create(
+        &mut h,
+        json!({
+            "request_id": req_id,
+            "name": "Idempotent Project",
+            "session_defaults": { "env_profile_ids": ["missing.env"] },
+            "locations": [{ "agent_id": "offline-a", "path": "/srv/idem" }]
+        }),
+    )
+    .await;
+    assert_eq!(first["success"], true, "{first}");
+    assert_eq!(first["replayed"], false);
+    assert_eq!(first["project"]["revision"], 1);
+    assert!(
+        !first["warnings"].as_array().unwrap().is_empty(),
+        "expected non-fatal warnings for offline agent / missing env: {first}"
+    );
+    let first_id = first["project"]["project_id"].as_str().unwrap().to_string();
+
+    // Replay with identical normalized payload (trimmed whitespace).
+    let replay = create(
+        &mut h,
+        json!({
+            "request_id": req_id,
+            "name": "  Idempotent Project  ",
+            "session_defaults": { "env_profile_ids": ["missing.env"] },
+            "locations": [{ "agent_id": "offline-a", "path": "/srv/idem" }]
+        }),
+    )
+    .await;
+    assert_eq!(replay["success"], true, "{replay}");
+    assert_eq!(replay["replayed"], true);
+    assert_eq!(replay["project"]["project_id"], first_id);
+
+    // Reusing request_id with differing payload fails closed.
+    let mismatch = create(
+        &mut h,
+        json!({
+            "request_id": req_id,
+            "name": "Different Project"
+        }),
+    )
+    .await;
+    assert_eq!(mismatch["success"], false, "{mismatch}");
+    assert_eq!(mismatch["error_kind"], "conflict");
+    assert_eq!(mismatch["reason"], "idempotency_payload_mismatch");
+
+    // Only one Project row exists in DB.
+    let list = parse_reply(
+        h.handle_message(proto_msg("server.project.list", json!({})))
+            .await
+            .unwrap(),
+    )["payload"]
+        .clone();
+    assert_eq!(list["projects"].as_array().unwrap().len(), 1);
+}

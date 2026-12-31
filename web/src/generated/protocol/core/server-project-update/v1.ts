@@ -21,13 +21,47 @@ export const VERSION = 1;
 
 // ── Shapes ──
 
-export type ProjectUpdatePayload = { project_id: string, name: string, description?: string | null, source?: ProjectSource | null, locations: Array<ProjectLocationInput>, session_defaults?: ProjectSessionDefaults | null, image_digest?: string | null, };
-export type ProjectUpdateResponsePayload = { success: boolean, project?: Project | null, error?: string | null, error_kind?: string | null, };
+export type ProjectUpdatePayload = { project_id: string, name?: string | null, description?: string | null, source?: ProjectSource | null, locations?: Array<ProjectLocationInput> | null, session_defaults?: ProjectSessionDefaults | null, image_digest?: string | null, 
+/**
+ * Optional optimistic-concurrency precondition read from `Project.revision` (#5820).
+ */
+expected_revision?: number | null, 
+/**
+ * Optional partial metadata patch (cannot be combined with legacy whole-replace fields; never touches `locations`).
+ */
+patch?: ProjectPatch | null, };
+export type ProjectUpdateResponsePayload = { success: boolean, project?: Project | null, error?: string | null, error_kind?: string | null, reason?: string | null, current_revision?: number | null, warnings?: Array<string>, };
+export type ProjectPatch = { 
+/**
+ * Replacement Project name (1..=120 chars, no control chars); omitted preserves.
+ */
+name?: string | null, 
+/**
+ * Omitted preserves, explicit `null` clears, a string replaces (<=2000 chars).
+ */
+description?: string | null | null, 
+/**
+ * Omitted preserves, explicit `null` clears, a value replaces.
+ */
+source?: ProjectSource | null | null, 
+/**
+ * Omitted preserves, explicit `null` clears, a value replaces.
+ */
+session_defaults?: ProjectSessionDefaults | null | null, 
+/**
+ * Omitted preserves, explicit `null` clears, a digest replaces.
+ */
+image_digest?: string | null | null, };
 export type Project = { 
 /**
  * Stable Server-minted identity (`project-<uuid>`).
  */
 project_id: string, 
+/**
+ * Monotonic Server-owned optimistic-concurrency revision (starts at 1,
+ * incremented atomically on every Project or Project Location mutation).
+ */
+revision?: number, 
 /**
  * Human-readable Project name.
  */
@@ -201,8 +235,16 @@ target?: string | null, };
 // ── Operations ──
 
 /** The payload a caller sends. */
-export type ProjectUpdateCall = { project_id: string, name: string, description?: string | null, source?: ProjectSource | null, locations: Array<ProjectLocationInput>, session_defaults?: ProjectSessionDefaults | null, image_digest?: string | null, };
+export type ProjectUpdateCall = { project_id: string, name?: string | null, description?: string | null, source?: ProjectSource | null, locations?: Array<ProjectLocationInput> | null, session_defaults?: ProjectSessionDefaults | null, image_digest?: string | null, 
+/**
+ * Optional optimistic-concurrency precondition read from `Project.revision` (#5820).
+ */
+expected_revision?: number | null, 
+/**
+ * Optional partial metadata patch (cannot be combined with legacy whole-replace fields; never touches `locations`).
+ */
+patch?: ProjectPatch | null, };
 
 /** The payload the provider answers with. */
-export type ProjectUpdateReply = { success: boolean, project?: Project | null, error?: string | null, error_kind?: string | null, };
+export type ProjectUpdateReply = { success: boolean, project?: Project | null, error?: string | null, error_kind?: string | null, reason?: string | null, current_revision?: number | null, warnings?: Array<string>, };
 

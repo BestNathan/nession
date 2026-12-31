@@ -171,6 +171,7 @@ fn source_locations_defaults_and_digest_round_trip() {
             sandbox_policy_ref: Some("sandbox/default".to_string()),
         }),
         image_digest: Some(format!("sha256:{}", "a".repeat(64))),
+        request_id: None,
     };
 
     let normalized = validate_project_draft(
@@ -196,6 +197,7 @@ fn source_locations_defaults_and_digest_round_trip() {
     );
     let project = Project {
         project_id: "project-123e4567-e89b-42d3-a456-426614174000".to_string(),
+        revision: 1,
         name: normalized.name,
         description: normalized.description,
         source: normalized.source,
@@ -299,4 +301,72 @@ fn invalid_paths_agents_and_digests_are_rejected() {
     assert!(is_valid_project_id(
         "project-123e4567-e89b-42d3-a456-426614174000"
     ));
+}
+
+#[test]
+fn project_patch_distinguishes_omitted_null_and_value_and_rejects_locations() {
+    let empty: ProjectPatch = serde_json::from_value(serde_json::json!({})).unwrap();
+    assert!(empty.is_empty());
+
+    let patch: ProjectPatch = serde_json::from_value(serde_json::json!({
+        "name": "Renamed",
+        "description": null,
+        "image_digest": format!("sha256:{}", "f".repeat(64))
+    }))
+    .unwrap();
+    assert!(!patch.is_empty());
+    assert_eq!(patch.name.as_deref(), Some("Renamed"));
+    assert_eq!(patch.description, Some(None));
+    assert!(patch.source.is_none());
+    assert!(patch.session_defaults.is_none());
+    assert_eq!(
+        patch.image_digest,
+        Some(Some(format!("sha256:{}", "f".repeat(64))))
+    );
+
+    // `locations` is strictly forbidden inside ProjectPatch.
+    assert!(
+        serde_json::from_value::<ProjectPatch>(serde_json::json!({ "locations": [] })).is_err()
+    );
+
+    // Missing `revision` defaults to 1 for backward compatibility.
+    let legacy: Project = serde_json::from_value(serde_json::json!({
+        "project_id": "project-123e4567-e89b-42d3-a456-426614174000",
+        "name": "Legacy",
+        "locations": [],
+        "created_at": 1,
+        "updated_at": 2
+    }))
+    .unwrap();
+    assert_eq!(legacy.revision, 1);
+}
+
+#[test]
+fn env_filename_validator_rejects_traversal_and_non_env_suffix() {
+    assert!(is_valid_env_filename("base.env"));
+    assert!(is_valid_env_filename("prod-us.env"));
+    for bad in [
+        "",
+        ".env",
+        "base",
+        "../base.env",
+        "dir/base.env",
+        "a\\b.env",
+        "a b.env",
+    ] {
+        assert!(!is_valid_env_filename(bad), "should reject {bad:?}");
+    }
+    assert!(validate_project_draft(
+        "P",
+        None,
+        None,
+        &[],
+        Some(&ProjectSessionDefaults {
+            shell: None,
+            env_profile_ids: vec!["../secret.env".to_string()],
+            sandbox_policy_ref: None,
+        }),
+        None,
+    )
+    .is_err());
 }

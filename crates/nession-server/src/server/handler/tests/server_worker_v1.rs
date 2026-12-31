@@ -80,6 +80,7 @@ async fn seed_project(
     let now = chrono::Utc::now().timestamp();
     let row = crate::db::ProjectRow {
         project_id: project_id.to_string(),
+        revision: 1,
         name: "nession".to_string(),
         description: None,
         source: None,
