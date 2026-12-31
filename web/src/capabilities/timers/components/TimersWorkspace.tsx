@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { cn } from '@/shared/lib/utils';
 import { chromeSansRole } from '@/shared/typography/chromeRoles';
 import type { WorkspaceContext, WorkspaceDepthControl } from '@/app/workspace/workspaceContext';
@@ -118,22 +118,49 @@ function TimerWebDialog({
 }) {
   return (
     <Dialog open onOpenChange={(open) => { if (!open) { onLeave(); } }}>
-      <DialogContent data-testid="timer-dialog" className="flex max-h-full max-w-2xl flex-col overflow-hidden">
+      <DialogContent
+        size={screen === 'confirm-delete' ? 'compact' : 'wide'}
+        data-testid="timer-dialog"
+      >
         <DialogHeader><DialogTitle>{screenTitle(screen)}</DialogTitle></DialogHeader>
         {screen === 'confirm-delete' && summary ? (
-          <ConfirmDeleteBody summary={summary} isApp={false} mutating={mutating} onCancel={onLeave} onConfirm={onConfirmDelete} />
+          <>
+            <DialogBody data-testid="timer-delete-confirm">
+              <p className={cn('text-foreground', chromeSansRole('caption'))}>
+                Delete <strong>{summary.timer.name}</strong>? The Server will commit a durable deletion tombstone and advance epoch.
+              </p>
+            </DialogBody>
+            <DialogFooter>
+              <Button type="button" variant="outline" size="sm" onClick={() => onLeave()}>Cancel</Button>
+              <Button type="button" variant="destructive" size="sm" disabled={mutating} data-testid="timer-confirm-delete-button" onClick={() => onConfirmDelete()}>
+                Delete Timer
+              </Button>
+            </DialogFooter>
+          </>
         ) : (
-          <TimerForm
-            initialDraft={initialDraft}
-            agents={agents}
-            workers={workers}
-            isEdit={screen === 'edit'}
-            isApp={false}
-            submitting={mutating}
-            serverError={formError}
-            onSubmit={onSubmit}
-            onCancel={onLeave}
-          />
+          <>
+            <DialogBody data-testid="timer-form-scroll-body">
+              <TimerForm
+                formId="timer-dialog-form"
+                hideFooter
+                initialDraft={initialDraft}
+                agents={agents}
+                workers={workers}
+                isEdit={screen === 'edit'}
+                isApp={false}
+                submitting={mutating}
+                serverError={formError}
+                onSubmit={onSubmit}
+                onCancel={onLeave}
+              />
+            </DialogBody>
+            <DialogFooter data-testid="timer-form-footer">
+              <Button type="button" variant="outline" size="sm" onClick={() => onLeave()}>Cancel</Button>
+              <Button type="submit" form="timer-dialog-form" size="sm" disabled={mutating} data-testid="timer-form-submit">
+                {mutating ? 'Saving…' : screen === 'edit' ? 'Save changes' : 'Create Timer'}
+              </Button>
+            </DialogFooter>
+          </>
         )}
       </DialogContent>
     </Dialog>

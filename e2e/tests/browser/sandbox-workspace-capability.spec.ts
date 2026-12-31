@@ -257,6 +257,22 @@ test.describe('Web 1180', () => {
 
     await page.getByTestId('sandbox-mount-add').click();
     const dialog = page.getByTestId('sandbox-image-select-dialog');
+    await expect(dialog).toHaveAttribute('data-size', 'xl');
+    const dialogMetrics = await dialog.evaluate((el) => {
+      const rect = el.getBoundingClientRect();
+      const body = el.querySelector('[data-slot="dialog-body"]') as HTMLElement;
+      const bodyStyle = getComputedStyle(body);
+      return {
+        left: rect.left,
+        rightGap: window.innerWidth - rect.right,
+        padLeft: parseFloat(bodyStyle.paddingLeft),
+        padRight: parseFloat(bodyStyle.paddingRight),
+      };
+    });
+    expect(dialogMetrics.left).toBeGreaterThanOrEqual(15);
+    expect(dialogMetrics.rightGap).toBeGreaterThanOrEqual(15);
+    expect(dialogMetrics.padLeft).toBeGreaterThanOrEqual(16);
+    expect(dialogMetrics.padRight).toBeGreaterThanOrEqual(16);
     await dialog.getByTestId('sandbox-image-row').first().click();
     await dialog.getByTestId('sandbox-mount-target').fill('/opt/rust');
     await dialog.getByTestId('sandbox-image-select-submit').click();
@@ -546,6 +562,44 @@ test.describe('Web 1180', () => {
     await expect(page.getByTestId('sandbox-existing-panes')).toBeVisible();
     await page.getByTestId('sandbox-focus-existing-%2').click();
     await expect(page.getByTestId('sandbox-inside')).toBeVisible();
+  });
+
+  test('Web Sandbox Overview, Images and Workspaces scroll via WorkspaceBoundedScrollport (#5831)', async ({ page }) => {
+    await page.setViewportSize({ width: 1180, height: 500 });
+    await openWebSandbox(page);
+    const overviewScroll = page.getByTestId('sandbox-web-scroll');
+    await expect(overviewScroll).toHaveAttribute('data-workspace-scrollport', 'bounded');
+    const overviewMetrics = await overviewScroll.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+      return {
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+        scrollTop: el.scrollTop,
+      };
+    });
+    if (overviewMetrics.scrollHeight > overviewMetrics.clientHeight + 1) {
+      expect(overviewMetrics.scrollTop).toBeGreaterThan(0);
+    }
+
+    await openSection(page, 'images');
+    const imagesScroll = page.getByTestId('sandbox-images');
+    await expect(imagesScroll).toHaveAttribute('data-workspace-scrollport', 'bounded');
+    const imagesMetrics = await imagesScroll.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+      return {
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+        scrollTop: el.scrollTop,
+      };
+    });
+    if (imagesMetrics.scrollHeight > imagesMetrics.clientHeight + 1) {
+      expect(imagesMetrics.scrollTop).toBeGreaterThan(0);
+    }
+
+    await openSection(page, 'workspaces');
+    const workspacesScroll = page.getByTestId('sandbox-web-scroll');
+    await expect(workspacesScroll).toHaveAttribute('data-workspace-scrollport', 'bounded');
+    await expect(page.getByTestId('sandbox-workspaces')).toBeVisible();
   });
 });
 

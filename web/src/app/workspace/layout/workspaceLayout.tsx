@@ -148,17 +148,20 @@ export function WorkspaceMasterDetail({
   return (
     <div
       data-workspace-layout={WORKSPACE_LAYOUT.masterDetail}
-      className={cn('h-full min-h-0 overflow-hidden', className)}
+      className={cn('flex h-full min-h-0 flex-1 flex-col overflow-hidden', className)}
       {...props}
     >
-      <div className="grid h-full min-h-0 grid-cols-[var(--nession-workspace-tree-width)_minmax(0,1fr)] overflow-hidden">
+      <div className="grid min-h-0 flex-1 grid-cols-[var(--nession-workspace-tree-width)_minmax(0,1fr)] overflow-hidden">
         <div
           data-workspace-layout-part="navigation"
-          className="min-h-0 overflow-hidden bg-workspace-navigation"
+          className="flex min-h-0 flex-col overflow-hidden bg-workspace-navigation"
         >
           {navigation}
         </div>
-        <div data-workspace-layout-part="content" className="min-h-0 overflow-hidden">
+        <div
+          data-workspace-layout-part="content"
+          className="flex min-h-0 flex-col overflow-hidden"
+        >
           {children}
         </div>
       </div>

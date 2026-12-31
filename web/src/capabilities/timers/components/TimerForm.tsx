@@ -21,6 +21,8 @@ export interface TimerFormProps {
   isApp: boolean;
   submitting: boolean;
   serverError: string | null;
+  formId?: string;
+  hideFooter?: boolean;
   onSubmit: (draft: TimerDraft) => Promise<void>;
   onCancel: () => void;
 }
@@ -439,6 +441,8 @@ export function TimerForm({
   isApp,
   submitting,
   serverError,
+  formId,
+  hideFooter = false,
   onSubmit,
   onCancel,
 }: TimerFormProps) {
@@ -462,8 +466,60 @@ export function TimerForm({
     await onSubmit(draft);
   };
 
+  const fields = (
+    <>
+      <TimerFormBasicsAndSchedule draft={draft} update={update} />
+
+      <section className="flex flex-col gap-[var(--nession-shell-space-2)]">
+        <h3 className={cn('text-foreground', chromeSansRole('secondary'))}>Execution</h3>
+        <Field label="Execution type">
+          <select
+            data-testid="timer-draft-executor-type"
+            className={SELECT_CLS}
+            value={draft.executionType}
+            onChange={(e) => update('executionType', e.target.value as TimerExecutionType)}
+          >
+            <option value="worker_execution">Worker Execution (worker_execution v1)</option>
+            <option value="session_submit_execution">Session Submit Execution (session_submit_execution v1)</option>
+          </select>
+        </Field>
+
+        {draft.executionType === 'worker_execution' ? (
+          <WorkerExecutionFields draft={draft} workers={workers} agents={agents} update={update} />
+        ) : (
+          <SessionSubmitExecutionFields draft={draft} agents={agents} update={update} />
+        )}
+      </section>
+
+      <TimerPolicySection draft={draft} update={update} />
+
+      {errorMessage ? (
+        <p role="alert" data-testid="timer-form-error" className={cn('text-destructive', chromeSansRole('caption'))}>
+          {errorMessage}
+        </p>
+      ) : null}
+    </>
+  );
+
+  if (hideFooter) {
+    return (
+      <form
+        id={formId}
+        data-testid="timer-form"
+        noValidate
+        onSubmit={(event) => {
+          void handleFormSubmit(event);
+        }}
+        className="flex flex-col gap-[var(--nession-shell-space-4)]"
+      >
+        {fields}
+      </form>
+    );
+  }
+
   return (
     <form
+      id={formId}
       data-testid="timer-form"
       noValidate
       onSubmit={(event) => {
@@ -475,36 +531,7 @@ export function TimerForm({
         data-testid="timer-form-scroll-body"
         className="flex min-h-0 flex-1 flex-col gap-[var(--nession-shell-space-4)] overflow-y-auto p-[var(--nession-shell-space-1)]"
       >
-        <TimerFormBasicsAndSchedule draft={draft} update={update} />
-
-        <section className="flex flex-col gap-[var(--nession-shell-space-2)]">
-          <h3 className={cn('text-foreground', chromeSansRole('secondary'))}>Execution</h3>
-          <Field label="Execution type">
-            <select
-              data-testid="timer-draft-executor-type"
-              className={SELECT_CLS}
-              value={draft.executionType}
-              onChange={(e) => update('executionType', e.target.value as TimerExecutionType)}
-            >
-              <option value="worker_execution">Worker Execution (worker_execution v1)</option>
-              <option value="session_submit_execution">Session Submit Execution (session_submit_execution v1)</option>
-            </select>
-          </Field>
-
-          {draft.executionType === 'worker_execution' ? (
-            <WorkerExecutionFields draft={draft} workers={workers} agents={agents} update={update} />
-          ) : (
-            <SessionSubmitExecutionFields draft={draft} agents={agents} update={update} />
-          )}
-        </section>
-
-        <TimerPolicySection draft={draft} update={update} />
-
-        {errorMessage ? (
-          <p role="alert" data-testid="timer-form-error" className={cn('text-destructive', chromeSansRole('caption'))}>
-            {errorMessage}
-          </p>
-        ) : null}
+        {fields}
       </div>
 
       <div

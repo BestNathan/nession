@@ -269,6 +269,7 @@
   --nession-overlay-compact-max-width: 30rem;
   --nession-overlay-standard-max-width: 40rem;
   --nession-overlay-wide-max-width: 45rem;
+  --nession-overlay-xl-max-width: 52rem;
   --nession-overlay-viewport-max-width: calc(100% - 2rem);
   --nession-overlay-viewport-max-height: calc(100dvh - 2rem);
   --nession-overlay-choice-max-width: 30rem;

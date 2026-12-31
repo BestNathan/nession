@@ -3,6 +3,7 @@ import { Check, Copy, HardDrive, Loader2, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
+  DialogBody,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -43,44 +44,46 @@ function MountSuccessView({
   onClose: () => void;
 }) {
   return (
-    <div
-      data-testid="session-image-mount-success"
-      className="flex flex-col gap-[var(--nession-shell-space-3)]"
-    >
-      <div className="flex flex-col gap-[var(--nession-shell-space-2)] rounded-[var(--nession-radius-control)] border border-border bg-muted/40 p-[var(--nession-shell-space-3)]">
-        <div className={cn('text-muted-foreground', chromeSansRole('caption'))}>
-          Agent-local read-only path
+    <>
+      <DialogBody
+        data-testid="session-image-mount-success"
+        className="flex flex-col gap-[var(--nession-shell-space-3)]"
+      >
+        <div className="flex flex-col gap-[var(--nession-shell-space-2)] rounded-[var(--nession-radius-control)] border border-border bg-muted/40 p-[var(--nession-shell-space-3)]">
+          <div className={cn('text-muted-foreground', chromeSansRole('caption'))}>
+            Agent-local read-only path
+          </div>
+          <div className="flex items-center justify-between gap-[var(--nession-rhythm-inline)]">
+            <code
+              data-testid="session-image-mount-path"
+              className={cn('break-all text-foreground', chromeMonoRole('code'))}
+            >
+              {result.access_path}
+            </code>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="session-image-mount-copy"
+              onClick={() => onCopy()}
+            >
+              {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+              {copied ? 'Copied' : 'Copy'}
+            </Button>
+          </div>
+          <div className={cn('text-muted-foreground', chromeSansRole('caption'))}>
+            Physical mount:{' '}
+            <span className={chromeMonoRole('code')}>{shortDigest(result.mount_digest)}</span> ·
+            Temporary lease (released explicitly or when this Session ends)
+          </div>
         </div>
-        <div className="flex items-center justify-between gap-[var(--nession-rhythm-inline)]">
-          <code
-            data-testid="session-image-mount-path"
-            className={cn('break-all text-foreground', chromeMonoRole('code'))}
-          >
-            {result.access_path}
-          </code>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            data-testid="session-image-mount-copy"
-            onClick={() => onCopy()}
-          >
-            {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
-            {copied ? 'Copied' : 'Copy'}
-          </Button>
-        </div>
-        <div className={cn('text-muted-foreground', chromeSansRole('caption'))}>
-          Physical mount:{' '}
-          <span className={chromeMonoRole('code')}>{shortDigest(result.mount_digest)}</span> ·
-          Temporary lease (released explicitly or when this Session ends)
-        </div>
-      </div>
+      </DialogBody>
       <DialogFooter>
         <Button type="button" onClick={() => onClose()}>
           Done
         </Button>
       </DialogFooter>
-    </div>
+    </>
   );
 }
 
@@ -176,33 +179,35 @@ function MountFormView({
   onSubmit: () => void;
 }) {
   return (
-    <div className="flex flex-col gap-[var(--nession-shell-space-3)]">
-      <ImageSelectField
-        entries={entries}
-        loadingList={loadingList}
-        selectedDigest={selectedDigest}
-        onDigestChange={onDigestChange}
-      />
-      <div className="flex flex-col gap-[var(--nession-shell-space-1)]">
-        <label
-          htmlFor="session-mount-alias-input"
-          className={cn('text-foreground', chromeSansRole('secondary'))}
-        >
-          Optional alias (safe single name under Session mounts directory)
-        </label>
-        <Input
-          id="session-mount-alias-input"
-          data-testid="session-mount-alias-input"
-          placeholder="Default: canonical read-only mount path"
-          value={alias}
-          onChange={(e) => onAliasChange(e.target.value)}
+    <>
+      <DialogBody className="flex flex-col gap-[var(--nession-shell-space-3)]">
+        <ImageSelectField
+          entries={entries}
+          loadingList={loadingList}
+          selectedDigest={selectedDigest}
+          onDigestChange={onDigestChange}
         />
-        <p className={cn('text-muted-foreground', chromeSansRole('caption'))}>
-          Native host mount is read-only and does not provide namespace isolation or modify
-          PATH/ENV.
-        </p>
-      </div>
-      {error && <OperationError testId="session-mount-error">{error}</OperationError>}
+        <div className="flex flex-col gap-[var(--nession-shell-space-1)]">
+          <label
+            htmlFor="session-mount-alias-input"
+            className={cn('text-foreground', chromeSansRole('secondary'))}
+          >
+            Optional alias (safe single name under Session mounts directory)
+          </label>
+          <Input
+            id="session-mount-alias-input"
+            data-testid="session-mount-alias-input"
+            placeholder="Default: canonical read-only mount path"
+            value={alias}
+            onChange={(e) => onAliasChange(e.target.value)}
+          />
+          <p className={cn('text-muted-foreground', chromeSansRole('caption'))}>
+            Native host mount is read-only and does not provide namespace isolation or modify
+            PATH/ENV.
+          </p>
+        </div>
+        {error && <OperationError testId="session-mount-error">{error}</OperationError>}
+      </DialogBody>
       <DialogFooter>
         <Button type="button" variant="outline" disabled={submitting} onClick={() => onCancel()}>
           Cancel
@@ -228,7 +233,7 @@ function MountFormView({
           )}
         </Button>
       </DialogFooter>
-    </div>
+    </>
   );
 }
 
@@ -354,7 +359,7 @@ export function SessionImageMountDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent data-testid="session-image-mount-dialog">
+      <DialogContent size="standard" data-testid="session-image-mount-dialog">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-[var(--nession-rhythm-inline)]">
             <HardDrive aria-hidden="true" />
