@@ -52,13 +52,15 @@ Treat `tools/list` as the sole authority for available Tools and schemas.
 ## Discover Tools — schemas are authoritative
 
 `tools/list` returns every advertised Tool with both `inputSchema` and
-`outputSchema`. Argument objects are closed (`additionalProperties: false`);
-unlisted keys fail with `invalid_argument`.
+`outputSchema`, normalized into a strict connector-safe subset (all `$ref` /
+`$defs` expanded inline, zero `const` or `oneOf`, uniform nullable `anyOf`,
+documented properties, and closed `additionalProperties: false` on every input
+object). Unlisted keys fail with `invalid_argument`.
 
 Do not rely on static Tool counts or memorized lists. Discover baseline Tools
 (`nession_server_*`, `nession_session_create`, `nession_agent_*`) and any
-Extension-contributed Tools (such as Coding Agent, Claude, AGY, or Chrome
-Tools) directly from `tools/list`.
+Extension-contributed Tools (such as Coding Agent, Claude, or Chrome Tools)
+directly from `tools/list`.
 
 ## Catalog revisions, fingerprints, and deprecation hints
 
@@ -75,12 +77,13 @@ Tools and Skills belong to one immutable catalog generation:
   set changes) advances the revision; Session creation or Agent reconnects do
   not.
 - Deprecated compatibility aliases (such as
-  `nession_server_project_session_create`) remain listed for their compatibility
-  window with `_meta["nession/deprecation"]` and a `[DEPRECATED ...]`
-  description prefix, route through the exact canonical resolver without
-  bypassing authorization or scope, and return `_meta["nession/hints"]` plus a
-  readable `[DEPRECATION NOTICE]` text block while keeping `structuredContent`
-  pure business data.
+  `nession_server_project_session_create`, scheduled for removal in `1.11.0`)
+  remain listed for their compatibility window with
+  `_meta["nession/deprecation"]` and a `[DEPRECATED ...]` description prefix,
+  route through the exact canonical resolver without bypassing authorization or
+  scope, and return `_meta["nession/hints"]` plus a readable
+  `[DEPRECATION NOTICE]` text block while keeping `structuredContent` pure
+  business data.
 - Re-read `tools/list` across long sessions rather than caching indefinitely.
 
 ## Published product Skills
@@ -108,10 +111,12 @@ Agent-embedded):
   `structuredContent` conforming to `outputSchema` (plus native text/image
   blocks where defined, such as terminal captures or Chrome screenshots).
 - **Business refusal**: `isError: true` with no `structuredContent`.
-- **Tool error**: `isError: true` with JSON body:
+- **Tool error**: `isError: true` with JSON body (always carrying lowercase
+  `kind`, bounded `reason`, and actionable `message`; note some external
+  wrappers may flatten MCP error codes, so read the JSON text payload):
 
 ```json
-{"error":{"kind":"unavailable","message":"one caller-facing sentence"}}
+{"error":{"kind":"unavailable","reason":"unavailable","message":"one caller-facing sentence"}}
 ```
 
 Stable error kinds: `invalid_argument`, `not_found`, `unavailable`,

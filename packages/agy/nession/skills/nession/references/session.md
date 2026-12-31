@@ -47,7 +47,9 @@ require an explicit `agent_id`:
 
 Mount operations (`nession_agent_mounts`, `nession_agent_mount`,
 `nession_agent_unmount`) follow the same explicit `agent_id` ownership model;
-check their advertised schemas before use.
+`nession_agent_mount` accepts either a Server catalog `image_digest` or a
+direct public OCI `image_ref` resolved via explicit registry or Agent
+`[erofs.registry] default_registry`. Check their advertised schemas before use.
 
 ### Reading `nession_agent_list_sessions` accurately
 

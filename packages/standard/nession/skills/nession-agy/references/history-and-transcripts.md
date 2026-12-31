@@ -19,7 +19,8 @@ description: Observable contract for AGY conversation history, Standard vs Full 
 
 - **Standard vs Full**: `transcript.jsonl` (`Standard`, which may contain
   `truncated_fields`) and `transcript_full.jsonl` (`Full`) are distinct
-  sources and are never auto-concatenated. `nession_agy_get_conversation`
+  sources and are never auto-concatenated. `nession_coding_agent_get_conversation`
+  (with `provider_id = "agy"`)
   prefers `Full` when present, falls back to `Standard`, and reports
   `source_transcript`.
 - **Completeness**: neither the presence of `transcript_full.jsonl` nor clean

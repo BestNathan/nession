@@ -6,5 +6,5 @@
   "description": "Use Nession product Skills without bundled MCP or App configuration. Associate manually with your own Nession Custom MCP App in ChatGPT Web or another compatible host.",
   "homepage": "https://github.com/BestNathan/nession",
   "name": "nession-skills",
-  "version": "1.9.0"
+  "version": "1.10.0"
 }

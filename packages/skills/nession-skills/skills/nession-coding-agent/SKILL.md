@@ -47,7 +47,10 @@ Read provider-specific Skills only when operating genuine provider differences:
    times out.
 4. **Submit, cancel, or exit**: address `nession_coding_agent_submit`,
    `nession_coding_agent_cancel`, and `nession_coding_agent_exit` with the
-   verified Session incarnation, runtime instance, provider, and conversation.
+   verified Session incarnation, runtime instance, provider, and conversation
+   (for `nession_coding_agent_exit`, pass `expected_conversation_ref` whenever
+   the runtime is bound — omitting it on a bound runtime returns `conflict`;
+   omit only when the runtime is unbound).
    Handle `unsupported` directly if the active provider adapter cannot perform
    an operation.
 4b. **Inspect and respond to permissions**:

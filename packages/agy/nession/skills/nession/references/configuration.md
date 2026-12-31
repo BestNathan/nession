@@ -90,6 +90,10 @@ Required keys in a hand-written file: `server_url`, `auth_token`.
 | `default_working_dir` / `file_root` | `$HOME` / follows working dir | Default cwd and P2P file root |
 | `tmux_socket_path` | `$NESSION_TMUX_SOCKET` or `<tmp>/nession-<uid>/tmux.sock` | Keep path short (< 103 bytes) |
 | `erofs.storage_dir` | `$NESSION_HOME/erofs` | Must be absolute with no `..` |
+| `erofs.registry.default_registry` | `"server"` | `"server"` (LAN Server `/v2/`) or `host[:port][/prefix]` (e.g. `"ghcr.io/bestnathan"`) |
+| `erofs.registry.insecure_registries` | `[]` | Explicit opt-in `host[:port]` entries permitted to use plaintext HTTP (HTTPS enforced by default) |
+| `erofs.registry.redirect_hosts` | `["pkg-containers.githubusercontent.com"]` | Authoritative Blob CDN redirect allowlist (`host[:port]`, no scheme/wildcard) |
+| `erofs.registry.allowed_registries` | `[]` | Optional lockdown allowlist (`"server"` and/or `host[:port][/prefix]`); empty allows compliant HTTPS public OCI v2 registries |
 | `memory_threshold_percent` | `90` | `100` disables admission check |
 | `terminal_cols` | `96` | Authoritative pane creation width `[20, 400]` |
 | `sandbox.enabled` | `true` | `false` refuses explicit Sandbox policies; Native Sessions unaffected |
@@ -136,4 +140,5 @@ Startup refuses invalid state rather than falling back silently:
 - `[mcp] enabled = true` with an empty token, `/probe` path, or zero
   timeout/concurrency.
 - Relative or `..`-containing `erofs.storage_dir`.
+- Invalid `erofs.registry.*` entries (schemes, userinfo, wildcards, or empty hosts); plaintext non-loopback HTTP not listed in `insecure_registries`.
 - Advertised URLs without `ws://`/`wss://`, without host, or carrying userinfo.

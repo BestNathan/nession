@@ -7,24 +7,40 @@ description: Product capability boundaries for Nession's AGY integration — sup
 
 ## Supported MCP Tools
 
-1. `nession_agy_status` — Session-scoped runtime availability, probed CLI
-   capabilities, process liveness, activity, and fail-closed Hook binding.
-2. `nession_agy_accounts` — Agent-local bounded non-secret account listing,
-   explicit enrollment, reconciliation, and removal (`in_use` removal refused;
-   never exposes tokens or raw filesystem paths).
-3. `nession_agy_list_conversations` — Native conversation index with explicit
-   `complete | partial | unsupported | unknown` completeness.
-4. `nession_agy_get_conversation` — Paginated semantic messages for one
-   explicitly addressed full `conversation_id`, with source transcript
+No standalone AGY-prefixed MCP Tools are advertised in the live catalog.
+Local user-owned AGY account management uses host/CLI configuration. All AGY
+observation, control, permission, and history operations use the shared
+provider-neutral `nession_coding_agent_*` MCP Tools with `provider_id = "agy"`:
+
+1. `nession_coding_agent_list_providers` — Confirm `"agy"` provider
+   availability on the target Agent.
+2. `nession_coding_agent_status` — Session-scoped runtime availability,
+   activity, `binding_reason`, process liveness, and fail-closed binding.
+3. `nession_coding_agent_enter` — Start or resume a managed AGY runtime
+   (`control_transport = "managed_pty"` default, or explicit `"native_acp"`).
+4. `nession_coding_agent_submit` / `nession_coding_agent_cancel` /
+   `nession_coding_agent_exit` — Guarded turn submission, cancellation, and
+   safe exit preserving the Session shell.
+5. `nession_coding_agent_permissions` /
+   `nession_coding_agent_permission_respond` — Observe and explicitly respond
+   to pending tool permission requests.
+6. `nession_coding_agent_list_conversations` — Native conversation index for
+   the authorized storage scope with explicit completeness.
+7. `nession_coding_agent_get_conversation` — Paginated semantic messages for
+   one explicitly addressed `conversation_ref`, with source transcript
    provenance and stale-cursor detection.
 
 ## Explicitly excluded / out of scope
 
-- **No OAuth, login, or token-export Tools**: native OAuth and token refresh
-  remain exclusively AGY-owned. Local account roots live under
-  `$NESSION_HOME/agent/plugins/agy/accounts/<alias>/`. Nession never launches
-  OAuth, exports tokens, rewrites `HOME`, wraps `agy`, or replicates
-  credentials across Agents.
+- **No custom OAuth client or exposed tokens**: native OAuth and token refresh
+  remain exclusively AGY-owned. Nession orchestrates official
+  `agy login --no-browser` inside a disposable `0700` temp `HOME` and stores
+  AES-256-GCM encrypted opaque native token bundles in the Server library
+  (`m027_agy_accounts`). Raw token bytes, hashes, nonces, ciphertexts, and OAuth
+  codes never leave Server↔Agent internal paths or appear in Web/App/MCP
+  outputs. Host `$HOME` is never rewritten, so `~/.gemini/config/` and host user
+  skills stay shared across accounts; switching while another account has live
+  AGY processes fails closed with `agy_account_host_conflict`.
 - **No daemon environment fallback**: if a Session's `PATH` or `HOME` cannot be
   observed, queries report `unobservable` instead of reading the Agent daemon's
   environment.
