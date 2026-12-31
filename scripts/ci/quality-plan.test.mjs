@@ -8,7 +8,7 @@ import {promisify} from 'node:util';
 import test from 'node:test';
 import {atomicQualityPlan,planFromRevisions,qualityJobOutputs} from './quality-plan.mjs';
 import {verifyPlannerExercise} from './quality-plan-qualification.mjs';
-import {compareBundles,inspectBundle} from './quality-plan-bundle.mjs';
+import {APPROVED_GATE_MIGRATIONS,compareBundles,evaluateGateMigration,inspectBundle} from './quality-plan-bundle.mjs';
 import {qualityProfiles} from './quality-scope.mjs';
 import {digest,repositoryGit} from '../../gates/lib/impact.mjs';
 import {producerScope} from './quality-producers.mjs';
@@ -1686,4 +1686,174 @@ test('planFromRevisions attaches sealed executionScopes and forces full on workf
   assert.equal(wfPlan.executionScopes?.mode, 'full');
   assert.equal(wfPlan.executionScopes?.reason, 'quality-dispatch-change');
   assert.equal(wfPlan.scopeDigest, wfPlan.executionScopes?.scopeDigest);
+});
+
+test('APPROVED_GATE_MIGRATIONS and evaluateGateMigration fail closed on unapproved transitions (#5837)', () => {
+  // Unresolved loose Quality Gates must remain excluded from the allowlist.
+  for (const unresolved of ['instruction-contract', 'gitops-host-contract', 'gitops-storage-contract', 'gitops-tls-contract']) {
+    assert.equal(Object.hasOwn(APPROVED_GATE_MIGRATIONS, unresolved), false, unresolved + ' must stay excluded');
+  }
+  const approvedCount = Object.keys(APPROVED_GATE_MIGRATIONS).length;
+  assert.equal(approvedCount, 83, 'expected 5 SC-01 narrowings + 78 SC-02 loose->strict entries');
+
+  // Positive: approved loose -> strict with non-empty GATE_INPUTS.
+  assert.deepEqual(
+    evaluateGateMigration(
+      { id: 'task-runner-selftest', mode: 'loose', inputs: ['scripts/task-runner.mjs'] },
+      { id: 'task-runner-selftest', mode: 'strict', inputs: ['scripts/task-runner.mjs'] },
+    ),
+    [],
+  );
+
+  // Positive: approved SC-01 narrowing with all required replacement inputs.
+  const tmuxMigration = APPROVED_GATE_MIGRATIONS['tmux-socket-isolation-selftest'];
+  assert.deepEqual(
+    evaluateGateMigration(
+      { id: 'tmux-socket-isolation-selftest', mode: 'strict', inputs: [...tmuxMigration.removeInputs, 'scripts/check-tmux-socket.mjs'] },
+      { id: 'tmux-socket-isolation-selftest', mode: 'strict', inputs: [...tmuxMigration.requireInputs] },
+    ),
+    [],
+  );
+
+  // Negative: unlisted loose -> strict fails closed.
+  assert.deepEqual(
+    evaluateGateMigration(
+      { id: 'instruction-contract', mode: 'loose', inputs: ['scripts/instruction-contract.mjs'] },
+      { id: 'instruction-contract', mode: 'strict', inputs: ['scripts/instruction-contract.mjs'] },
+    ),
+    [{ id: 'instruction-contract', reason: 'changed-match-mode' }],
+  );
+
+  // Negative: strict -> loose is always rejected even with a synthetic custom allowlist entry.
+  assert.deepEqual(
+    evaluateGateMigration(
+      { id: 'custom-gate', mode: 'strict', inputs: ['a.sh'] },
+      { id: 'custom-gate', mode: 'loose', inputs: ['a.sh'] },
+      { 'custom-gate': { modeTransition: { from: 'strict', to: 'loose' } } },
+    ),
+    [{ id: 'custom-gate', reason: 'changed-match-mode' }],
+  );
+
+  // Negative: approved loose -> strict with empty or whitespace-only inputs fails closed.
+  assert.deepEqual(
+    evaluateGateMigration(
+      { id: 'task-runner-selftest', mode: 'loose', inputs: ['scripts/task-runner.mjs'] },
+      { id: 'task-runner-selftest', mode: 'strict', inputs: [] },
+    ),
+    [
+      { id: 'task-runner-selftest', reason: 'changed-match-mode' },
+      { id: 'task-runner-selftest', reason: 'removed-declared-input', removed: ['scripts/task-runner.mjs'] },
+    ],
+  );
+  assert.deepEqual(
+    evaluateGateMigration(
+      { id: 'task-runner-selftest', mode: 'loose', inputs: [] },
+      { id: 'task-runner-selftest', mode: 'strict', inputs: ['   '] },
+    ),
+    [{ id: 'task-runner-selftest', reason: 'changed-match-mode' }],
+  );
+
+  // Negative: unlisted input removal on an approved SC-02 gate fails closed.
+  assert.deepEqual(
+    evaluateGateMigration(
+      { id: 'task-runner-selftest', mode: 'loose', inputs: ['scripts/task-runner.mjs', 'scripts/extra.mjs'] },
+      { id: 'task-runner-selftest', mode: 'strict', inputs: ['scripts/task-runner.mjs'] },
+    ),
+    [{ id: 'task-runner-selftest', reason: 'removed-declared-input', removed: ['scripts/extra.mjs'] }],
+  );
+
+  // Negative: approved SC-01 removal missing any single required replacement input fails closed.
+  const incompleteInputs = tmuxMigration.requireInputs.filter(item => item !== 'scripts/check-tmux-socket-selftest.sh');
+  assert.deepEqual(
+    evaluateGateMigration(
+      { id: 'tmux-socket-isolation-selftest', mode: 'strict', inputs: [...tmuxMigration.removeInputs, 'scripts/check-tmux-socket.mjs'] },
+      { id: 'tmux-socket-isolation-selftest', mode: 'strict', inputs: incompleteInputs },
+    ),
+    [{
+      id: 'tmux-socket-isolation-selftest',
+      reason: 'removed-declared-input',
+      removed: [...tmuxMigration.removeInputs],
+      missingRequired: ['scripts/check-tmux-socket-selftest.sh'],
+    }],
+  );
+
+  // Negative: unapproved extra removal on an approved SC-01 gate fails closed.
+  assert.deepEqual(
+    evaluateGateMigration(
+      { id: 'tmux-socket-isolation-selftest', mode: 'strict', inputs: [...tmuxMigration.removeInputs, 'scripts/extra.sh'] },
+      { id: 'tmux-socket-isolation-selftest', mode: 'strict', inputs: [...tmuxMigration.requireInputs] },
+    ),
+    [{ id: 'tmux-socket-isolation-selftest', reason: 'removed-declared-input', removed: ['scripts/extra.sh'] }],
+  );
+});
+
+test('compareBundles enforces APPROVED_GATE_MIGRATIONS while preserving capability, Gate, suite and architecture blockers (#5837)', t => {
+  const { source, write, commit } = policyFixture(t);
+  const baseline = commit();
+
+  // 1. Approved loose -> strict passes cleanly.
+  const taskRunnerFile = 'gates/checks/task-runner-selftest.sh';
+  const taskRunnerOrig = fs.readFileSync(path.join(source, taskRunnerFile), 'utf8');
+  write(taskRunnerFile, taskRunnerOrig.replace("GATE_MATCH_MODE='loose'", "GATE_MATCH_MODE='strict'"));
+  assert.deepEqual(compareBundles(source, baseline, commit()).blockers, []);
+
+  // 2. Unlisted loose -> strict (instruction-contract) fails closed with changed-match-mode.
+  write(taskRunnerFile, taskRunnerOrig);
+  const instrFile = 'gates/checks/instruction-contract.sh';
+  const instrOrig = fs.readFileSync(path.join(source, instrFile), 'utf8');
+  write(instrFile, instrOrig.replace("GATE_MATCH_MODE='loose'", "GATE_MATCH_MODE='strict'"));
+  assert.ok(compareBundles(source, baseline, commit()).blockers.some(
+    b => b.id === 'instruction-contract' && b.reason === 'changed-match-mode',
+  ));
+  write(instrFile, instrOrig);
+
+  // 3. Approved SC-01 narrowing with all required replacement inputs passes cleanly.
+  const tmuxFile = 'gates/checks/tmux-socket-isolation-selftest.sh';
+  const tmuxOrig = fs.readFileSync(path.join(source, tmuxFile), 'utf8');
+  const narrowedTmux = tmuxOrig.replace(
+    /GATE_INPUTS=\([\s\S]*?\)/m,
+    "GATE_INPUTS=(\n  'scripts/check-tmux-socket-selftest.sh'\n  'scripts/check-tmux-socket.sh'\n  'scripts/check-tmux-socket.mjs'\n)",
+  );
+  assert.notEqual(narrowedTmux, tmuxOrig);
+  write(tmuxFile, narrowedTmux);
+  assert.deepEqual(compareBundles(source, baseline, commit()).blockers, []);
+
+  // 4. Omitting one required replacement input fails closed with removed-declared-input.
+  write(tmuxFile, narrowedTmux.replace("  'scripts/check-tmux-socket-selftest.sh'\n", ''));
+  assert.ok(compareBundles(source, baseline, commit()).blockers.some(
+    b => b.id === 'tmux-socket-isolation-selftest' && b.reason === 'removed-declared-input',
+  ));
+  write(tmuxFile, tmuxOrig);
+
+  // 5. Removing a capability from an allowlisted Gate STILL fails closed.
+  write(taskRunnerFile, taskRunnerOrig.replace("GATE_REQUIRES=('node')", "GATE_REQUIRES=('bash')"));
+  assert.ok(compareBundles(source, baseline, commit()).blockers.some(
+    b => b.id === 'task-runner-selftest' && b.reason === 'removed-capability',
+  ));
+  write(taskRunnerFile, taskRunnerOrig);
+
+  // 6. Removing an allowlisted Gate from a suite STILL fails closed.
+  const suiteFile = 'gates/suites/quality-tooling.gates';
+  const suiteOrig = fs.readFileSync(path.join(source, suiteFile), 'utf8');
+  write(suiteFile, suiteOrig.replace(/^task-runner-selftest\n/m, ''));
+  assert.ok(compareBundles(source, baseline, commit()).blockers.some(
+    b => b.id === 'task-runner-selftest' && b.reason === 'removed-suite-obligation',
+  ));
+  write(suiteFile, suiteOrig);
+
+  // 7. Removing an allowlisted Gate entirely STILL fails closed.
+  fs.unlinkSync(path.join(source, taskRunnerFile));
+  assert.throws(() => compareBundles(source, baseline, commit()), /unregistered Gate in suite quality-tooling/);
+  write(suiteFile, suiteOrig.replace(/^task-runner-selftest\n/m, ''));
+  assert.ok(compareBundles(source, baseline, commit()).blockers.some(
+    b => b.id === 'task-runner-selftest' && b.reason === 'removed-gate',
+  ));
+  write(suiteFile, suiteOrig);
+  write(taskRunnerFile, taskRunnerOrig);
+  fs.chmodSync(path.join(source, taskRunnerFile), 0o755);
+
+  // 8. gate-architecture violation STILL fails closed alongside an allowlisted migration.
+  write(taskRunnerFile, taskRunnerOrig.replace("GATE_MATCH_MODE='loose'", "GATE_MATCH_MODE='strict'"));
+  write('.github/actions/shadow/action.yml', 'run: bash scripts/ci/chrome-linux-canary/run.sh\n');
+  assert.ok(compareBundles(source, baseline, commit()).blockers.some(b => b.id === 'gate-architecture'));
 });
