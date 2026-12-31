@@ -24,13 +24,21 @@ export const VERSION = 1;
 export type ExitOutcome = "exited" | "pending" | "indeterminate";
 export type ConversationRef = { scope: HistoryScope, provider_conversation_id: string, };
 export type HistoryScope = { agent_id: string, provider_id: string, storage_scope_id: string, };
-export type ExitRequestV1 = { contract_version: number, agent_id: string, session: string, expected_session_instance_id: string, provider_id: string, runtime_instance_id: string, expected_conversation_ref?: ConversationRef | null, operation_request_id: string, };
+export type ExitRequestV1 = { contract_version: number, agent_id: string, session: string, expected_session_instance_id: string, provider_id: string, runtime_instance_id: string, 
+/**
+ * Required when the runtime is bound to a conversation (pass the `conversation_ref` from `nession_coding_agent_status`); omitting it on a bound runtime returns `conflict`. Omit only when unbound.
+ */
+expected_conversation_ref?: ConversationRef | null, operation_request_id: string, };
 export type ExitResponseV1 = { contract_version: number, result: ExitOutcome, };
 
 // ── Operations ──
 
 /** The payload a caller sends. */
-export type ExitRequest = { contract_version: number, agent_id: string, session: string, expected_session_instance_id: string, provider_id: string, runtime_instance_id: string, expected_conversation_ref?: ConversationRef | null, operation_request_id: string, };
+export type ExitRequest = { contract_version: number, agent_id: string, session: string, expected_session_instance_id: string, provider_id: string, runtime_instance_id: string, 
+/**
+ * Required when the runtime is bound to a conversation (pass the `conversation_ref` from `nession_coding_agent_status`); omitting it on a bound runtime returns `conflict`. Omit only when unbound.
+ */
+expected_conversation_ref?: ConversationRef | null, operation_request_id: string, };
 
 /** The payload the provider answers with. */
 export type ExitResponse = { contract_version: number, result: ExitOutcome, };

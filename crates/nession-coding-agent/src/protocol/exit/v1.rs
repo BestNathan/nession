@@ -12,6 +12,7 @@ request!(ExitRequestV1, ExitArguments, {
     expected_session_instance_id: String,
     provider_id: String,
     runtime_instance_id: String,
+    /// Required when the runtime is bound to a conversation (pass the `conversation_ref` from `nession_coding_agent_status`); omitting it on a bound runtime returns `conflict`. Omit only when unbound.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     expected_conversation_ref: Option<ConversationRef>,
     operation_request_id: String,

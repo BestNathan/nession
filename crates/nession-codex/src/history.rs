@@ -220,7 +220,8 @@ impl Scan<'_> {
                         return Err(Refusal::Conflict);
                     }
                 }
-                Err(Refusal::Forbidden) if self.target.is_some() => return Err(Refusal::Forbidden),
+                Err(Refusal::NotFound) if self.target.is_some() => {}
+                Err(err) if self.target.is_some() => return Err(err),
                 Err(_) => self.partial = true,
             }
         }
@@ -331,11 +332,7 @@ pub(crate) fn messages(
         return Err(Refusal::InvalidArgument);
     }
     let scan = scan(root, &conversation.scope, Some(id))?;
-    let mut rollout = scan.selected.ok_or(if scan.partial {
-        Refusal::BackendError
-    } else {
-        Refusal::NotFound
-    })?;
+    let mut rollout = scan.selected.ok_or(Refusal::NotFound)?;
     let mut items = Vec::new();
     let mut offset = rollout.header_bytes;
     let mut turn_id = None;
@@ -643,11 +640,7 @@ pub fn read_canonical_messages_with_limits(
         return Err(Refusal::InvalidArgument);
     }
     let scan = scan(root, &conversation.scope, Some(id))?;
-    let mut rollout = scan.selected.ok_or(if scan.partial {
-        Refusal::BackendError
-    } else {
-        Refusal::NotFound
-    })?;
+    let mut rollout = scan.selected.ok_or(Refusal::NotFound)?;
     let source_generation = stable_source_generation(&rollout.header_line);
     let mut offset = rollout.header_bytes;
     let mut line = Vec::new();
@@ -1544,5 +1537,64 @@ mod tests {
         let inventory = conversations(&store, &scope()).unwrap();
         assert!(inventory.items.is_empty());
         assert_eq!(inventory.completeness, Completeness::Partial);
+    }
+
+    #[test]
+    fn missing_target_returns_not_found_even_when_unrelated_entries_mark_scan_partial() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().canonicalize().unwrap();
+        let outside = root.join("outside.jsonl");
+        fs::write(&outside, contents(FIRST)).unwrap();
+
+        let store = root.join("scope");
+        let sessions = store.join("sessions");
+        let deep = sessions.join("2026/12/15/nested");
+        fs::create_dir_all(&deep).unwrap();
+        // Unrelated entries that set `scan.partial = true`.
+        symlink(&outside, sessions.join("rollout-unrelated-link.jsonl")).unwrap();
+        fs::write(sessions.join("rollout-temp.jsonl.tmp"), "partial").unwrap();
+        fs::write(
+            deep.join(format!("rollout-2026-12-15T12-00-00-{FIRST}.jsonl")),
+            contents(FIRST),
+        )
+        .unwrap();
+
+        // List still truthfully reports partial completeness.
+        let inventory = conversations(&store, &scope()).unwrap();
+        assert_eq!(inventory.completeness, Completeness::Partial);
+
+        // Point lookup for a nonexistent valid UUID must return NotFound, not BackendError.
+        let missing = ConversationRef {
+            scope: scope(),
+            provider_conversation_id: SECOND.into(),
+        };
+        assert_eq!(messages(&store, &missing).err(), Some(Refusal::NotFound));
+        assert_eq!(
+            read_canonical_messages(&store, &missing).err(),
+            Some(Refusal::NotFound)
+        );
+    }
+
+    #[test]
+    fn corrupt_target_rollout_still_returns_backend_error() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().canonicalize().unwrap();
+        let sessions = root.join("sessions/2026/12/15");
+        fs::create_dir_all(&sessions).unwrap();
+        fs::write(
+            sessions.join(format!("rollout-2026-12-15T12-00-00-{FIRST}.jsonl")),
+            "{not-valid-json\n",
+        )
+        .unwrap();
+
+        let target = ConversationRef {
+            scope: scope(),
+            provider_conversation_id: FIRST.into(),
+        };
+        assert_eq!(messages(&root, &target).err(), Some(Refusal::BackendError));
+        assert_eq!(
+            read_canonical_messages(&root, &target).err(),
+            Some(Refusal::BackendError)
+        );
     }
 }

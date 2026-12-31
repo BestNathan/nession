@@ -301,4 +301,13 @@ runCase(
   'invalid `security_exception`',
 );
 
-console.log('mcp-compat-gate-selftest: 10 positive and negative fixtures passed');
+runCase(
+  'stale deprecated removal_version past workspace version',
+  {
+    workspaceVersion: '1.9.0',
+  },
+  1,
+  'stale scheduled `removal_version` 1.8.0 at workspace version 1.9.0',
+);
+
+console.log('mcp-compat-gate-selftest: 11 positive and negative fixtures passed');
