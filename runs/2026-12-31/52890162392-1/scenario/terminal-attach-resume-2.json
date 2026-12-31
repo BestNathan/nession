@@ -1,0 +1,102 @@
+{
+  "schema_version": 1,
+  "kind": "e2e_scenario_observation",
+  "mode": "scenario",
+  "scenario": "terminal-attach-resume",
+  "target_sha": "cbb7868c6ea44c854ce650d6aa7d251d239b05d6",
+  "scenario_revision": "cbb7868c6ea44c854ce650d6aa7d251d239b05d6",
+  "run_id": 52890162392,
+  "run_attempt": 1,
+  "run_index": 2,
+  "status": "Completed",
+  "evaluation": null,
+  "started_at": "2026-12-31T03:01:36.081Z",
+  "finished_at": "2026-12-31T03:01:51.803Z",
+  "config_sha256": "02570e8ea79bef27b3596233d77e63cada084f43a56f2e11df811513f96f8826",
+  "config": {
+    "generated_lines": 240,
+    "samples_max": 12,
+    "transport": "Relay",
+    "reload": true
+  },
+  "observation_count": 3,
+  "observations": [
+    {
+      "at": "2026-12-31T03:01:45.748Z",
+      "stage": "before-reload",
+      "browser": {
+        "mounted": true,
+        "marker_count": 241,
+        "viewport": {
+          "baseY": 212,
+          "viewportY": 212
+        }
+      },
+      "backend": {
+        "marker_count": 240,
+        "sha256": "2e36c151b7546763aa872caa587964b2cf706db2723b7286b8f8a68a5205aafe",
+        "bytes": 9572
+      }
+    },
+    {
+      "at": "2026-12-31T03:01:46.073Z",
+      "stage": "after-reload",
+      "browser": {
+        "mounted": true,
+        "marker_count": 0,
+        "viewport": {
+          "baseY": 0,
+          "viewportY": 0
+        }
+      },
+      "backend": {
+        "marker_count": 240,
+        "sha256": "2e36c151b7546763aa872caa587964b2cf706db2723b7286b8f8a68a5205aafe",
+        "bytes": 9572
+      }
+    },
+    {
+      "at": "2026-12-31T03:01:46.583Z",
+      "stage": "after-reload",
+      "browser": {
+        "mounted": true,
+        "marker_count": 241,
+        "viewport": {
+          "baseY": 212,
+          "viewportY": 212
+        }
+      },
+      "backend": {
+        "marker_count": 240,
+        "sha256": "2e36c151b7546763aa872caa587964b2cf706db2723b7286b8f8a68a5205aafe",
+        "bytes": 9572
+      }
+    }
+  ],
+  "privacy": "whitelisted counters/timestamps/digests only; no terminal bytes",
+  "source": {
+    "repository": "BestNathan/nession",
+    "workflow_id": 378682095,
+    "run_id": 52890162392,
+    "run_attempt": 1,
+    "event": "push",
+    "branch": "main",
+    "target_sha": "cbb7868c6ea44c854ce650d6aa7d251d239b05d6",
+    "conclusion": "success",
+    "source_url": "https://github.com/BestNathan/nession/actions/runs/52890162392",
+    "scenario_tree_sha": "bdabf5e8e31f31a089a93927615d1bb3a3115318",
+    "original_sha256": "9c94b769fd6dcad13f314b2e6915a1095b8f2eeaef5d9ecd2f643120398aadce"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "scenario",
+    "provider": "github-actions-artifact",
+    "artifact_name": "e2e-terminal-scenario-52890162392-1",
+    "sha256": "9c94b769fd6dcad13f314b2e6915a1095b8f2eeaef5d9ecd2f643120398aadce",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 14,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/52890162392",
+    "durability": "time-limited; object archival not configured"
+  },
+  "execution_id": "adaa56a342e9f94fed9ef7651c546104d8609e2db2f61d15e76fddfc729cdd17"
+}
