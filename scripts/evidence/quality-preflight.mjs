@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {digest} from '../../gates/lib/impact.mjs';
 import {verifyQualificationWorkloads} from '../ci/quality-plan-qualification.mjs';
 import {verifyJobArtifact} from '../ci/quality-impact-receipts.mjs';
-import {inspectQualityWorkflowProducerPr} from '../ci/quality-workflow-admission.mjs';
+import {inspectQualityRunnerProducerPr,inspectQualityWorkflowProducerPr,runnerProducer} from '../ci/quality-workflow-admission.mjs';
+import {workflow} from '../ci/quality-impact.mjs';
 import {completedStep,only,successfulJob} from './quality-attempt.mjs';
 import {readQualityArtifact} from './quality-artifact.mjs';
 import {readAttemptJobs} from './reader.mjs';
@@ -76,6 +77,9 @@ export async function automaticWorkflowReceipt(expected,pr,read,readArtifact=rea
   successfulJob(inspect,run);
   completedStep(inspect,'Authenticate observed planner outputs');
   completedStep(inspect,'Preserve authenticated planner exercise');
+  if (expected.requireRunnerContract===true) {
+    completedStep(inspect,'Verify candidate Gate runner contract');
+  }
   const artifact=verifyJobArtifact(artifacts,'quality-planner-qualification-'+id+'-'+run.run_attempt,
     inspect,run,{head:expected.head});
   const {qualificationDigest,...proof}=await readArtifact(artifact,'quality-planner-qualification.json');
@@ -106,33 +110,54 @@ export async function automaticWorkflowReceipt(expected,pr,read,readArtifact=rea
 // The Acceptance reader only admits the same exact workflow objects that the
 // in-run verifier accepts through independent protected qualification.
 export function approveAutomaticallyQualifiedWorkflow(run,read,readArtifact,readMergedPr,preflightRun=()=>undefined) {
-  let qualification;
-  return async ({head,approved,actual,source}) => {
-    if (run.event!=='pull_request') return false;
-    qualification ??= (async()=>{
-      let pr;
-      if (run.pull_requests.length) {
-        const mapping=only(run.pull_requests.filter(item=>item.head?.sha===head),'workflow producer PR identity');
-        pr=await read('pulls/'+mapping.number);
-        assert.equal(pr.number,mapping.number);
-        assert.equal(pr.base.sha,mapping.base.sha);
-      } else {
-        pr=await readMergedPr?.();
+  let prPromise;
+  const qualifications=new Map();
+  return async ({file=workflow,head,approved,actual,source}) => {
+    if (run.event!=='pull_request' || (file!==workflow && file!==runnerProducer)) return false;
+    if (!qualifications.has(file)) {
+      qualifications.set(file,(async()=>{
+        prPromise ??= (async()=>{
+          let pr;
+          if (run.pull_requests.length) {
+            const mapping=only(run.pull_requests.filter(item=>item.head?.sha===head),'workflow producer PR identity');
+            pr=await read('pulls/'+mapping.number);
+            assert.equal(pr.number,mapping.number);
+            assert.equal(pr.base.sha,mapping.base.sha);
+          } else {
+            pr=await readMergedPr?.();
+            if (!pr) return null;
+          }
+          assert.equal(pr.head.sha,head);
+          return pr;
+        })();
+        const pr=await prPromise;
         if (!pr) return null;
-      }
-      assert.equal(pr.head.sha,head);
-      const repo=run.repository.full_name;
-      const prefix='/repos/'+repo+'/';
-      const change=await inspectQualityWorkflowProducerPr(pr,route=>{
-        assert.ok(route.startsWith(prefix),'foreign workflow producer repository');
-        return read(route.slice(prefix.length));
-      });
-      if (!change || !await automaticWorkflowReceipt({repo,head,base:change.exerciseBase,preflightRun:preflightRun()},
-        pr,read,readArtifact)) return null;
-      return change;
-    })();
-    const change=await qualification;
-    if (!change || approved!=='100644 '+change.previousWorkflow) return false;
+        const repo=run.repository.full_name;
+        const prefix='/repos/'+repo+'/';
+        const get=route=>{
+          assert.ok(route.startsWith(prefix),'foreign workflow producer repository');
+          return read(route.slice(prefix.length));
+        };
+        if (file===runnerProducer) {
+          const change=await inspectQualityRunnerProducerPr(pr,get);
+          if (!change || !await automaticWorkflowReceipt(
+            {repo,head,base:change.exerciseBase,preflightRun:preflightRun(),requireRunnerContract:true},
+            pr,read,readArtifact)) return null;
+          return change;
+        }
+        const change=await inspectQualityWorkflowProducerPr(pr,get);
+        if (!change || !await automaticWorkflowReceipt({repo,head,base:change.exerciseBase,preflightRun:preflightRun()},
+          pr,read,readArtifact)) return null;
+        return change;
+      })());
+    }
+    const change=await qualifications.get(file);
+    if (!change) return false;
+    if (file===runnerProducer) {
+      if (approved!=='100755 '+change.previousRunner) return false;
+      return source===change.source && actual==='100755 '+change.runner;
+    }
+    if (approved!=='100644 '+change.previousWorkflow) return false;
     return (source===change.base && actual===approved) ||
       (source===change.source && actual==='100644 '+change.workflow);
   };

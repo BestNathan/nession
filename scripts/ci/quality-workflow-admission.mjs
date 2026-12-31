@@ -8,6 +8,35 @@ import {readReviewedWorkflowAdmission} from './quality-plan-review.mjs';
 const repo='BestNathan/nession';
 const sha=/^[a-f0-9]{40}$/;
 
+export const runnerProducer='gates/run';
+
+export async function inspectQualityRunnerProducerPr(pr,get) {
+  assert.equal(pr.base?.repo?.full_name,repo);
+  assert.equal(pr.head?.repo?.full_name,repo);
+  const base=pr.base.sha, source=pr.head.sha;
+  assert.match(base,sha,'invalid PR base SHA');
+  assert.match(source,sha,'invalid PR source SHA');
+  const read=path=>get('/repos/'+repo+'/'+path);
+  const lookup=qualityProducerObjectLookup(read);
+  const parts=runnerProducer.split('/');
+  const [before,after]=await Promise.all([lookup(base,parts),lookup(source,parts)]);
+  if (before===after) return null;
+  assert.ok(before.startsWith('100755 ') && after.startsWith('100755 '),'expected an executable Gate runner file');
+  if (pr.base.ref==='staging') {
+    const main=await read('branches/main');
+    assert.equal(main.protected,true,'unprotected Main policy branch');
+    assert.match(main.commit?.sha,sha,'invalid protected Main SHA');
+    const approved=await lookup(main.commit.sha,parts);
+    if (after===approved && await hasExactMergeBase(read,base,source)) return null;
+  }
+  assert.equal(pr.base.ref,'main','Quality runner producer changes must target main');
+  const comparison=await read('compare/'+base+'...'+source+'?per_page=1&page=2');
+  const exerciseBase=comparison.merge_base_commit?.sha;
+  assert.match(exerciseBase,sha,'Quality runner preflight has no common base');
+  if (exerciseBase!==base && await lookup(exerciseBase,parts)===after) return null;
+  return {base,source,previousRunner:before.slice(7),runner:after.slice(7),exerciseBase};
+}
+
 export async function inspectQualityWorkflowProducerPr(pr,get) {
   assert.equal(pr.base?.repo?.full_name,repo);
   assert.equal(pr.head?.repo?.full_name,repo);

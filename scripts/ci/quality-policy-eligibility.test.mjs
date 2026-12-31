@@ -267,3 +267,145 @@ test('bindings admit complete additive entries but not altered baselines',t=>{
   write(file,original+'\n// trailing code change\n');
   assert.equal(classify().maintenance,false);
 });
+
+test('inspectQualityRunnerProducerPr authenticates exact executable gates/run transitions only',async ()=>{
+  const {inspectQualityRunnerProducerPr}=await import('./quality-workflow-admission.mjs');
+  const repo={full_name:'BestNathan/nession'};
+  const base='1'.repeat(40), source='2'.repeat(40), common='3'.repeat(40);
+  const oldBlob='a'.repeat(40), newBlob='b'.repeat(40), mainSha='9'.repeat(40);
+  const tree=entries=>({truncated:false,tree:entries});
+  const entry=(p,sha,type='blob',mode='100755')=>({path:p,sha,type,mode});
+  const trees=new Map([
+    [base,tree([entry('gates','d'.repeat(40),'tree','040000')])],
+    [source,tree([entry('gates','e'.repeat(40),'tree','040000')])],
+    [common,tree([entry('gates','d'.repeat(40),'tree','040000')])],
+    [mainSha,tree([entry('gates','e'.repeat(40),'tree','040000')])],
+    ['d'.repeat(40),tree([entry('run',oldBlob,'blob','100755')])],
+    ['e'.repeat(40),tree([entry('run',newBlob,'blob','100755')])],
+  ]);
+  const makeGet=(ancestor=base,protectedMain=true)=>async route=>{
+    if (route.includes('/compare/')) return {merge_base_commit:{sha:ancestor}};
+    if (route.endsWith('/branches/main')) return {protected:protectedMain,commit:{sha:mainSha}};
+    const key=route.slice(route.lastIndexOf('/')+1);
+    return trees.get(key);
+  };
+  const pr={number:5836,base:{repo,sha:base,ref:'main'},head:{repo,sha:source}};
+  assert.deepEqual(await inspectQualityRunnerProducerPr(pr,makeGet()),
+    {base,source,previousRunner:oldBlob,runner:newBlob,exerciseBase:base});
+  assert.equal(await inspectQualityRunnerProducerPr({...pr,head:{repo,sha:base}},makeGet()),null);
+  // Inherited unchanged runner from older merge base returns null.
+  trees.set(common,tree([entry('gates','e'.repeat(40),'tree','040000')]));
+  assert.equal(await inspectQualityRunnerProducerPr(pr,makeGet(common)),null);
+  // Staging adoption of protected Main runner returns null; unapproved staging fails closed.
+  const stagingPr={...pr,base:{...pr.base,ref:'staging'}};
+  assert.equal(await inspectQualityRunnerProducerPr(stagingPr,makeGet(base,true)),null);
+  await assert.rejects(inspectQualityRunnerProducerPr(stagingPr,makeGet(base,false)),/unprotected Main/);
+  // Foreign repo rejected.
+  await assert.rejects(inspectQualityRunnerProducerPr({...pr,head:{...pr.head,repo:{full_name:'evil/fork'}}},makeGet()),
+    /Expected values/);
+  // Non-executable mode rejected.
+  trees.set('e'.repeat(40),tree([entry('run',newBlob,'blob','100644')]));
+  await assert.rejects(inspectQualityRunnerProducerPr(pr,makeGet()),/executable Gate runner/);
+});
+
+test('verifyCandidateRunnerPreflight validates runner changes and rejects common.sh or broken runners',async t=>{
+  const {verifyCandidateRunnerPreflight}=await import('./quality-plan-runner-preflight.mjs');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'runner-preflight-test-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const makeRepo=(name)=>{
+    const repoDir=path.join(dir,name);
+    fs.mkdirSync(path.join(repoDir,'gates/lib'),{recursive:true});
+    fs.mkdirSync(path.join(repoDir,'gates/checks'),{recursive:true});
+    fs.mkdirSync(path.join(repoDir,'gates/suites'),{recursive:true});
+    for (const file of ['gates/run','gates/catalog','gates/lib/common.sh','gates/lib/catalog.mjs','gates/lib/common-selftest.sh']) {
+      fs.copyFileSync(path.join(repository,file),path.join(repoDir,file));
+    }
+    fs.writeFileSync(path.join(repoDir,'gates/run-selftest.sh'),'#!/usr/bin/env bash\nset -euo pipefail\ntest -x "$(dirname "$0")/run"\n',{mode:0o755});
+    fs.writeFileSync(path.join(repoDir,'gates/checks/demo.sh'),[
+      '#!/usr/bin/env bash',
+      'set -euo pipefail',
+      'GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"',
+      'source "${GATE_DIR}/../lib/common.sh"',
+      "GATE_ID='demo'",
+      "GATE_NAME='Demo'",
+      "GATE_COMMAND='true'",
+      "GATE_SUCCESS='ok'",
+      "GATE_FAILURE='fail'",
+      "GATE_REPAIR='fix'",
+      "GATE_OWNER='test'",
+      "GATE_MATCH_MODE='strict'",
+      "GATE_INPUTS=('demo')",
+      "GATE_REQUIRES=('bash')",
+      'gate_check() {',
+      '  true',
+      '}',
+      'gate_main "$@"',
+      '',
+    ].join('\n'),{mode:0o755});
+    fs.writeFileSync(path.join(repoDir,'gates/suites/s.gates'),'demo\n');
+    git(repoDir,'init','-q');
+    git(repoDir,'add','.');
+    git(repoDir,'-c','user.name=Fixture','-c','user.email=fx@example.invalid','commit','-qm','init');
+    return repoDir;
+  };
+  const control=makeRepo('control');
+  const objects=makeRepo('objects');
+  const runnerEntry=(repoDir,file)=>({
+    file,
+    mode:'100755',
+    oid:git(repoDir,'hash-object',file).trim(),
+  });
+  const makeReport=(cDir,oDir)=>({
+    baseline:{
+      revision:git(cDir,'rev-parse','HEAD').trim(),
+      objects:{runner:[runnerEntry(cDir,'gates/run'),runnerEntry(cDir,'gates/lib/common.sh')]},
+    },
+    candidate:{
+      revision:git(oDir,'rev-parse','HEAD').trim(),
+      objects:{runner:[runnerEntry(oDir,'gates/run'),runnerEntry(oDir,'gates/lib/common.sh')]},
+    },
+  });
+  // Unchanged runner passes immediately.
+  assert.equal(verifyCandidateRunnerPreflight(control,objects,makeReport(control,objects)).changed,false);
+
+  // Valid modified gates/run passes both protected and candidate selftests and --validate.
+  const runPath=path.join(objects,'gates/run');
+  const origRun=fs.readFileSync(runPath,'utf8');
+  fs.writeFileSync(runPath,origRun+'\n# harmless runner comment\n',{mode:0o755});
+  git(objects,'add','gates/run');
+  git(objects,'-c','user.name=Fixture','-c','user.email=fx@example.invalid','commit','-qm','valid-runner');
+  assert.equal(verifyCandidateRunnerPreflight(control,objects,makeReport(control,objects)).changed,true);
+
+  // Blob SHA mismatch fails closed.
+  const badReport=makeReport(control,objects);
+  badReport.candidate.objects.runner[0].oid='0'.repeat(40);
+  assert.throws(()=>verifyCandidateRunnerPreflight(control,objects,badReport),/blob SHA mismatch/);
+
+  // Modified gates/lib/common.sh fails closed.
+  const commonPath=path.join(objects,'gates/lib/common.sh');
+  const origCommon=fs.readFileSync(commonPath,'utf8');
+  fs.writeFileSync(commonPath,origCommon+'\n# disallowed\n',{mode:0o755});
+  git(objects,'add','gates/lib/common.sh');
+  git(objects,'-c','user.name=Fixture','-c','user.email=fx@example.invalid','commit','-qm','bad-common');
+  assert.throws(()=>verifyCandidateRunnerPreflight(control,objects,makeReport(control,objects)),
+    /non-runner shared runtime component changed/);
+
+  // Restore common.sh and test broken gates/run syntax fails closed.
+  fs.writeFileSync(commonPath,origCommon,{mode:0o755});
+  fs.writeFileSync(runPath,origRun+'\nif then\n',{mode:0o755});
+  git(objects,'add','gates/lib/common.sh','gates/run');
+  git(objects,'-c','user.name=Fixture','-c','user.email=fx@example.invalid','commit','-qm','syntax-err');
+  assert.throws(()=>verifyCandidateRunnerPreflight(control,objects,makeReport(control,objects)),
+    /syntax check failed/);
+
+  // Valid syntax that fails protected selftest fails closed even if candidate selftest is weakened.
+  fs.writeFileSync(runPath,'#!/usr/bin/env bash\nexit 0\n',{mode:0o755});
+  fs.writeFileSync(path.join(control,'gates/run-selftest.sh'),'#!/usr/bin/env bash\ngrep -Fq "GATES_DIR" "$(dirname "$0")/run"\n',{mode:0o755});
+  fs.writeFileSync(path.join(objects,'gates/run-selftest.sh'),'#!/usr/bin/env bash\nexit 0\n',{mode:0o755});
+  git(control,'add','gates/run-selftest.sh');
+  git(control,'-c','user.name=Fixture','-c','user.email=fx@example.invalid','commit','-qm','strict-selftest');
+  git(objects,'add','gates/run','gates/run-selftest.sh');
+  git(objects,'-c','user.name=Fixture','-c','user.email=fx@example.invalid','commit','-qm','weakened-runner');
+  assert.throws(()=>verifyCandidateRunnerPreflight(control,objects,makeReport(control,objects)),
+    /protected gates\/run-selftest\.sh failed/);
+});
