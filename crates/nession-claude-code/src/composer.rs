@@ -15,10 +15,13 @@
 //!
 //! * the input box is a rounded-border box (`╭─╮ │ ╰─╯`) whose prompt line
 //!   begins `> `;
-//! * an **empty** composer shows either nothing after `> ` or a dimmed hint —
-//!   `Try "<suggestion>"` on a fresh conversation, or another provider hint
-//!   (`Message @…`, `Press up to edit queued messages`, …). Hints are rendered
-//!   with the TUI's dim attribute; typed user text is not;
+//! * an **empty** composer shows either nothing after the prompt glyph
+//!   (`> ` or `❯`, followed by ASCII space or `U+00A0` non-breaking space) or
+//!   a muted hint — `Try "<suggestion>"` on a fresh conversation, or another
+//!   provider hint (`Message @…`, `Press up to edit queued messages`, …).
+//!   Hints are rendered with the TUI's dim attribute, bright-black (`90` /
+//!   `38;5;8`), or muted 256-color gray (`38;5;238..=247`, such as `38;5;240`
+//!   observed on Claude Code v2.1.358); typed user text is not;
 //! * unsent pastes appear as `[Pasted text #N +M lines]` (also `[Image #N]`,
 //!   `[...Truncated text #N]`, `[✦ Team setup guide #N +M lines]`);
 //! * input taller than the box shows `↑ N more above` / `↓ N more below`
@@ -91,8 +94,7 @@ pub fn observe_composer(capture: &[u8]) -> ComposerObservation {
     // provider hint, or unsubmitted user text.
     let Some(prompt_index) = box_lines.iter().position(|line| {
         let body = plain(&content_body(line));
-        let trimmed = body.trim_start();
-        trimmed.starts_with("> ") || trimmed.starts_with('❯') || trimmed.trim_end() == ">"
+        is_prompt_line(body.trim_start())
     }) else {
         return ComposerObservation::NotRecognized;
     };
@@ -124,14 +126,15 @@ pub fn observe_composer(capture: &[u8]) -> ComposerObservation {
 
 /// Whether a prompt text run is a provider hint rather than user input.
 ///
-/// The TUI renders an empty composer's hint dimmed — but when the input is
-/// focused it draws the cursor by **inverting the hint's first character**
-/// (reverse video) and dimming the rest (`invert(hint[0]) + dim(hint[1..])`,
-/// the v2.1.312/2.1.332 TextInput renderer). So a hint run is either entirely
-/// dim/bright-black, or a reverse-video first character followed by
-/// dim/bright-black.
+/// The TUI renders an empty composer's hint dimmed or in a muted gray
+/// foreground (`90`, `38;5;8`, or `38;5;238..=247` — including v2.1.358's
+/// `38;5;240`) — and when the input is focused it draws the cursor by
+/// **inverting the hint's first character** (reverse video) and styling the
+/// rest as a hint (`invert(hint[0]) + hint[1..]`, the v2.1.312/2.1.332
+/// TextInput renderer). So a hint run is either entirely dim/muted-fg, or a
+/// reverse-video first character followed by dim/muted-fg.
 ///
-/// The "at least one dim/bright-black cell" requirement keeps this fail-closed:
+/// The "at least one dim/muted-fg cell" requirement keeps this fail-closed:
 /// a purely reverse-video run (user text selected in vim VISUAL mode, or a lone
 /// cursor-inverted typed character) is **not** a hint and stays dirty. Typed
 /// input uses the default foreground and is neither dim nor reverse.
@@ -139,8 +142,8 @@ fn provider_hint_run(run: &[Cell]) -> bool {
     !run.is_empty()
         && run
             .iter()
-            .all(|cell| cell.dim || cell.bright_black || cell.reverse)
-        && run.iter().any(|cell| cell.dim || cell.bright_black)
+            .all(|cell| cell.dim || cell.muted_fg || cell.reverse)
+        && run.iter().any(|cell| cell.dim || cell.muted_fg)
 }
 
 /// One printable character of a capture line, with the SGR state it was
@@ -149,17 +152,35 @@ fn provider_hint_run(run: &[Cell]) -> bool {
 struct Cell {
     ch: char,
     dim: bool,
-    bright_black: bool,
+    muted_fg: bool,
     reverse: bool,
 }
 
 impl Cell {
     /// Whether this character is rendered as a provider hint rather than user
-    /// text: the TUI's dim attribute, or bright-black foreground. Typed input
-    /// uses the theme's default foreground and is neither.
+    /// text: the TUI's dim attribute, bright-black, or a muted 256-color gray
+    /// foreground. Typed input uses the theme's default foreground and is
+    /// neither.
     fn hint_styled(self) -> bool {
-        self.dim || self.bright_black
+        self.dim || self.muted_fg
     }
+}
+
+/// Whether a 256-color foreground index (`ESC[38;5;<index>m`) is a muted
+/// hint gray rather than normal user text.
+///
+/// - `8`: ANSI bright-black (`#808080`), equivalent to SGR `90`.
+/// - `238..=247`: dark-to-mid slice of the 24-step xterm grayscale ramp
+///   (`#444444`..`#9e9e9e`, RGB 68..=158), covering Claude Code v2.1.358's
+///   observed placeholder color (`240` = `#585858`) and xterm bright-black's
+///   luminance equivalent (`244` = `#808080`).
+///
+/// Stays fail-closed on both ends of the ramp: near-black `232..=237`
+/// (`#080808`..`#3a3a3a`) can be primary dark text on light themes, and
+/// light gray / near-white `248..=255` (`#a8a8a8`..`#eeeeee`) can be primary
+/// light text on dark themes.
+fn is_muted_256_gray(index: u16) -> bool {
+    matches!(index, 8 | 238..=247)
 }
 
 /// The SGR state carried across one line. Only the attributes that separate
@@ -167,7 +188,7 @@ impl Cell {
 #[derive(Debug, Clone, Copy, Default)]
 struct Sgr {
     dim: bool,
-    bright_black: bool,
+    muted_fg: bool,
     reverse: bool,
 }
 
@@ -183,15 +204,21 @@ impl Sgr {
                 22 => self.dim = false,
                 7 => self.reverse = true,
                 27 => self.reverse = false,
-                39 => self.bright_black = false,
-                90 => self.bright_black = true,
-                91..=97 | 30..=37 => self.bright_black = false,
+                39 => self.muted_fg = false,
+                90 => self.muted_fg = true,
+                91..=97 | 30..=37 => self.muted_fg = false,
                 38 if params.get(i + 1) == Some(&5) => {
-                    self.bright_black = params.get(i + 2) == Some(&8);
+                    self.muted_fg = params.get(i + 2).copied().is_some_and(is_muted_256_gray);
                     i += 2;
                 }
                 38 if params.get(i + 1) == Some(&2) => {
-                    self.bright_black = false;
+                    self.muted_fg = false;
+                    i += 4;
+                }
+                48 if params.get(i + 1) == Some(&5) => {
+                    i += 2;
+                }
+                48 if params.get(i + 1) == Some(&2) => {
                     i += 4;
                 }
                 _ => {}
@@ -212,7 +239,7 @@ fn annotate(line: &str) -> Vec<Cell> {
                 cells.push(Cell {
                     ch,
                     dim: sgr.dim,
-                    bright_black: sgr.bright_black,
+                    muted_fg: sgr.muted_fg,
                     reverse: sgr.reverse,
                 });
             }
@@ -357,14 +384,23 @@ fn is_horizontal_rule(line: &[Cell]) -> bool {
     count >= 8
 }
 
+/// Whether a left-trimmed line begins with a Claude composer prompt glyph
+/// (`❯`, or `>` alone / followed by any whitespace including `U+00A0`).
+fn is_prompt_line(trimmed: &str) -> bool {
+    trimmed.starts_with('❯')
+        || trimmed.trim_end() == ">"
+        || trimmed
+            .strip_prefix('>')
+            .is_some_and(|rest| rest.starts_with(char::is_whitespace))
+}
+
 /// The rule-shaped composer: the last prompt-glyph line (`❯` or `>`) bounded by
 /// a horizontal rule above and below. The content between those rules is the
 /// composer (prompt line plus any wrapped/multi-line continuation).
 fn rule_composer(lines: &[Vec<Cell>]) -> Option<Vec<Vec<Cell>>> {
     let prompt = lines.iter().rposition(|line| {
         let plain = plain(line);
-        let trimmed = plain.trim_start();
-        trimmed.starts_with('❯') || trimmed.starts_with("> ") || trimmed.trim_end() == ">"
+        is_prompt_line(plain.trim_start())
     })?;
     let top = lines
         .get(..prompt)?
@@ -780,5 +816,118 @@ mod tests {
             observe_composer(&screen(&lines)),
             ComposerObservation::NotRecognized
         );
+    }
+
+    // Claude Code v2.1.358 renders the clean composer prompt with U+00A0 after
+    // `❯` and 256-color dark gray SGR 38;5;240 for placeholder hints (#5816).
+    #[test]
+    fn v2_1_358_sgr_240_log_error_placeholder_is_ready() {
+        let lines = rule_screen(
+            "\u{1b}[39m❯\u{a0}\u{1b}[38;5;240mTry \"how do I log an error?\"\u{1b}[39m",
+        );
+        assert_eq!(
+            observe_composer(&screen(&lines)),
+            ComposerObservation::Ready
+        );
+    }
+
+    #[test]
+    fn v2_1_358_sgr_240_refactor_placeholder_is_ready() {
+        let lines =
+            rule_screen("\u{1b}[39m❯\u{a0}\u{1b}[38;5;240mTry \"refactor v1.rs\"\u{1b}[39m");
+        assert_eq!(
+            observe_composer(&screen(&lines)),
+            ComposerObservation::Ready
+        );
+    }
+
+    #[test]
+    fn v2_1_358_focused_cursor_with_sgr_240_hint_is_ready() {
+        let lines = rule_screen(
+            "\u{1b}[39m❯\u{a0}\u{1b}[7mT\u{1b}[0m\u{1b}[38;5;240mry \"how do I log an error?\"\u{1b}[39m",
+        );
+        assert_eq!(
+            observe_composer(&screen(&lines)),
+            ComposerObservation::Ready
+        );
+    }
+
+    #[test]
+    fn empty_prompt_with_nbsp_is_ready() {
+        let lines = rule_screen("\u{1b}[39m❯\u{a0}");
+        assert_eq!(
+            observe_composer(&screen(&lines)),
+            ComposerObservation::Ready
+        );
+    }
+
+    #[test]
+    fn sgr_256_index_8_hint_is_ready() {
+        let lines = rule_screen("\u{1b}[39m❯\u{a0}\u{1b}[38;5;8mTry \"fix tests\"\u{1b}[39m");
+        assert_eq!(
+            observe_composer(&screen(&lines)),
+            ComposerObservation::Ready
+        );
+    }
+
+    #[test]
+    fn muted_256_gray_ramp_boundaries_are_fail_closed() {
+        for index in [8, 238, 240, 244, 247] {
+            let prompt = format!("\u{1b}[39m❯\u{a0}\u{1b}[38;5;{index}mTry \"hint\"\u{1b}[39m");
+            assert_eq!(
+                observe_composer(&screen(&rule_screen(&prompt))),
+                ComposerObservation::Ready,
+                "expected 38;5;{index} to be treated as muted hint gray"
+            );
+        }
+        for index in [7, 15, 31, 232, 237, 248, 250, 255] {
+            let prompt = format!("\u{1b}[39m❯\u{a0}\u{1b}[38;5;{index}mdraft_text\u{1b}[39m");
+            assert_eq!(
+                observe_composer(&screen(&rule_screen(&prompt))),
+                ComposerObservation::Dirty("unsubmitted text in the input box"),
+                "expected 38;5;{index} to stay dirty (fail-closed)"
+            );
+        }
+    }
+
+    #[test]
+    fn v2_1_358_default_foreground_draft_is_dirty() {
+        let lines = rule_screen("\u{1b}[39m❯\u{a0}draft_audit_r2");
+        assert_eq!(
+            observe_composer(&screen(&lines)),
+            ComposerObservation::Dirty("unsubmitted text in the input box")
+        );
+    }
+
+    #[test]
+    fn bright_white_256_color_draft_is_dirty() {
+        let lines = rule_screen("\u{1b}[39m❯\u{a0}\u{1b}[38;5;255mdraft_bright\u{1b}[39m");
+        assert_eq!(
+            observe_composer(&screen(&lines)),
+            ComposerObservation::Dirty("unsubmitted text in the input box")
+        );
+    }
+
+    #[test]
+    fn mixed_sgr_240_placeholder_and_default_fg_draft_is_dirty() {
+        let lines = rule_screen(
+            "\u{1b}[39m❯\u{a0}\u{1b}[38;5;240mTry \"how do I log an error?\"\u{1b}[39m draft_audit_r2",
+        );
+        assert_eq!(
+            observe_composer(&screen(&lines)),
+            ComposerObservation::Dirty("unsubmitted text in the input box")
+        );
+    }
+
+    #[test]
+    fn extended_background_params_do_not_style_user_text_as_hint() {
+        for bg in ["\u{1b}[48;5;2m", "\u{1b}[48;5;90m", "\u{1b}[48;2;2;90;8m"] {
+            let prompt = format!("\u{1b}[39m❯\u{a0}{bg}draft_with_bg\u{1b}[0m");
+            assert_eq!(
+                observe_composer(&screen(&rule_screen(&prompt))),
+                ComposerObservation::Dirty("unsubmitted text in the input box"),
+                "background sequence {bg:?} must not trigger hint classification"
+            );
+        }
     }
 }

@@ -451,6 +451,15 @@ check(
 );
 
 check(
+  'Check A: stale deprecation equal to workspace version fails',
+  {
+    workspaceVersion: '1.8.0',
+  },
+  1,
+  'overdue deprecation',
+);
+
+check(
   'Check A: overdue deprecation with valid security_exception passes',
   {
     workspaceVersion: '1.9.0',

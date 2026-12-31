@@ -164,31 +164,32 @@ mod tests {
     }
 
     #[test]
-    fn shipped_skill_mentions_only_advertised_agy_tools() {
-        let mut mentioned_coding_agent = BTreeSet::new();
-        for (path, bytes) in crate::skill_assets::AGY_SKILL_FILES {
-            let text = std::str::from_utf8(bytes).expect("utf-8 skill file");
-            for token in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
-                assert!(
-                    !(token.starts_with("nession_agy_") && token.len() > "nession_agy_".len()),
-                    "skill file {path} mentions unadvertised tool `{token}`; use nession_coding_agent_* with provider_id=\"agy\""
-                );
-                if token.starts_with("nession_coding_agent_")
-                    && token.len() > "nession_coding_agent_".len()
-                {
-                    mentioned_coding_agent.insert(token.to_string());
-                }
-            }
-        }
-        for required in [
+    fn shipped_skill_references_coding_agent_tools_and_no_unadvertised_agy_tools() {
+        let required_coding_agent_tools = [
             "nession_coding_agent_status",
             "nession_coding_agent_enter",
             "nession_coding_agent_list_conversations",
             "nession_coding_agent_get_conversation",
-        ] {
+        ];
+
+        let mut all_text = String::new();
+        for (path, bytes) in crate::skill_assets::AGY_SKILL_FILES {
+            let text = std::str::from_utf8(bytes).expect("utf-8 skill file");
             assert!(
-                mentioned_coding_agent.contains(required),
-                "required unified tool `{required}` is missing from nession-agy skill"
+                !text.contains("nession_agy_"),
+                "skill file {path} must not reference unadvertised AGY-prefixed tools"
+            );
+            assert!(
+                !text.contains("ACP-only"),
+                "skill file {path} must not claim ACP-only native control"
+            );
+            all_text.push_str(text);
+            all_text.push('\n');
+        }
+        for tool in required_coding_agent_tools {
+            assert!(
+                all_text.contains(tool),
+                "advertised provider-neutral tool `{tool}` is missing from nession-agy skill"
             );
         }
     }

@@ -20,7 +20,7 @@ use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
 use crate::digest::{regular_file_digest, verify_file};
 use crate::distribution::http::{
-    DownloadGrant, OpenOutcome, TransferClient, DEFAULT_MAX_OBJECT_BYTES,
+    DownloadGrant, OpenOutcome, TransferClient, UnexpectedHtmlResponse, DEFAULT_MAX_OBJECT_BYTES,
 };
 
 /// How often a streaming transfer refreshes its observable byte count.
@@ -150,7 +150,23 @@ impl TransferEngine {
                 let _ = tokio::fs::remove_file(spec.partial_path).await;
                 anyhow::bail!("image server refused the resume range; retry the download");
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                if let Some(html) = error.downcast_ref::<UnexpectedHtmlResponse>() {
+                    if let Some(expected) = spec.expected_size {
+                        if let Some(actual) = html.content_length {
+                            if actual != expected {
+                                anyhow::bail!(
+                                    "image declares {actual} bytes with unexpected HTML Content-Type `{}` (HTTP {}) but its descriptor claims {expected}; reverse-proxy or ingress routing for /v2/ may have fallen back to the Web SPA",
+                                    html.content_type,
+                                    html.status
+                                );
+                            }
+                        }
+                        anyhow::bail!("{html} (descriptor claims {expected} bytes)");
+                    }
+                }
+                return Err(error);
+            }
         };
         if let Some(total) = total_bytes {
             if let Some(expected) = spec.expected_size {
@@ -602,5 +618,95 @@ mod tests {
         assert!(engine.cached(&digest, &paths.final_path).await.is_some());
         std::fs::write(&paths.final_path, b"tampered").unwrap();
         assert!(engine.cached(&digest, &paths.final_path).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn an_html_spa_fallback_response_fails_closed_with_size_and_routing_diagnostic() {
+        let dir = tempfile::tempdir().unwrap();
+        prepare(dir.path());
+        let expected_digest =
+            "sha256:13da3bb4803fae0a9219a50945bbbc9bbdd68332e7ceb6643d8ffad60bb02cfe";
+        let paths = paths(dir.path(), expected_digest);
+        let html_body = vec![b'x'; 536];
+        let server = Server::run();
+        server.expect(
+            Expectation::matching(request::method_path(
+                "GET",
+                format!("/blobs/{expected_digest}"),
+            ))
+            .times(1)
+            .respond_with(
+                httptest::http::Response::builder()
+                    .status(200)
+                    .header("content-type", "text/html")
+                    .header("content-length", html_body.len())
+                    .body(html_body)
+                    .unwrap(),
+            ),
+        );
+        let grant = grant(&server, expected_digest);
+        let engine = TransferEngine::new().unwrap();
+        let mut request = spec(expected_digest, &grant, &paths);
+        request.expected_size = Some(649);
+        let err = engine
+            .fetch(request, &NoopProgress)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("536"), "{err}");
+        assert!(err.contains("649"), "{err}");
+        assert!(err.contains("text/html"), "{err}");
+        assert!(err.contains("/v2/"), "{err}");
+        assert!(err.contains("SPA"), "{err}");
+        assert!(!paths.final_path.exists());
+        assert!(!paths.partial_path.exists());
+    }
+
+    #[tokio::test]
+    async fn an_html_response_matching_expected_size_still_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        prepare(dir.path());
+        let html_body = b"<!doctype html><html><body>SPA</body></html>".to_vec();
+        let digest = digest_for(&html_body);
+        let paths = paths(dir.path(), &digest);
+        let server = Server::run();
+        server.expect(
+            Expectation::matching(request::method_path("GET", format!("/blobs/{digest}")))
+                .times(2)
+                .respond_with(
+                    httptest::http::Response::builder()
+                        .status(200)
+                        .header("content-type", "text/html; charset=utf-8")
+                        .header("content-length", html_body.len())
+                        .body(html_body.clone())
+                        .unwrap(),
+                ),
+        );
+        let grant = grant(&server, &digest);
+        let engine = TransferEngine::new().unwrap();
+
+        let mut with_expected = spec(&digest, &grant, &paths);
+        with_expected.expected_size = Some(html_body.len() as u64);
+        let err = engine
+            .fetch(with_expected, &NoopProgress)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("text/html"), "{err}");
+        assert!(err.contains("/v2/"), "{err}");
+        assert!(err.contains("SPA"), "{err}");
+        assert!(!paths.final_path.exists());
+        assert!(!paths.partial_path.exists());
+
+        let err_none = engine
+            .fetch(spec(&digest, &grant, &paths), &NoopProgress)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err_none.contains("text/html"), "{err_none}");
+        assert!(err_none.contains("/v2/"), "{err_none}");
+        assert!(err_none.contains("SPA"), "{err_none}");
+        assert!(!paths.final_path.exists());
+        assert!(!paths.partial_path.exists());
     }
 }

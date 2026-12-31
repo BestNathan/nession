@@ -2972,7 +2972,7 @@
         {
           "name": "nession_chrome_stop",
           "provider": "nession-chrome",
-          "description": "Stop a managed Chrome instance.",
+          "description": "Stop a managed Chrome instance. Pass expected_instance_id from nession_chrome_status when the instance is running (omitting it on a running instance returns stale/chrome_instance_generation_changed; omit only when already stopped).",
           "input_schema": {
             "additionalProperties": false,
             "description": "Request to stop a running managed Chrome instance.\n\nExternal instances cannot be stopped (returns `unsupported`).",
@@ -9003,7 +9003,7 @@
         {
           "name": "nession_coding_agent_exit",
           "provider": "nession-coding-agent",
-          "description": "Exit the verified Coding Agent runtime in a Session (<session_name> or <agent_id>:<session_name> matching agent_id) while preserving the Session shell.",
+          "description": "Exit the verified Coding Agent runtime in a Session (<session_name> or <agent_id>:<session_name> matching agent_id) while preserving the Session shell. Pass expected_conversation_ref from nession_coding_agent_status whenever the runtime is bound (omitting it on a bound runtime returns conflict; omit only when unbound).",
           "input_schema": {
             "additionalProperties": false,
             "properties": {

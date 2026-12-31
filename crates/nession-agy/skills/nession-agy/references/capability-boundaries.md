@@ -7,20 +7,28 @@ description: Product capability boundaries for Nession's AGY integration — sup
 
 ## Supported MCP Tools
 
-AGY capabilities are served through the unified `nession_coding_agent_*` Tools with `provider_id = "agy"`:
+No standalone AGY-prefixed MCP Tools are advertised in the live catalog.
+Local user-owned AGY account management uses host/CLI configuration. All AGY
+observation, control, permission, and history operations use the shared
+provider-neutral `nession_coding_agent_*` MCP Tools with `provider_id = "agy"`:
 
-1. `nession_coding_agent_status` — Session-scoped runtime availability, process
-   liveness, activity, and fail-closed Hook binding.
-2. `nession_coding_agent_enter` / `nession_coding_agent_submit` /
-   `nession_coding_agent_cancel` / `nession_coding_agent_exit` — managed runtime
-   lifecycle (`managed_pty` default, or explicit `native_acp`).
-3. `nession_coding_agent_list_conversations` — Native conversation index with
-   explicit `complete | partial | unknown | pending` completeness.
-4. `nession_coding_agent_get_conversation` — Paginated semantic messages for one
-   explicitly addressed `conversation_ref`, with source provenance and
-   stale-cursor detection.
-5. `nession_coding_agent_permissions` / `nession_coding_agent_permission_respond`
-   — Canonical pending tool permission query and explicit operator response.
+1. `nession_coding_agent_list_providers` — Confirm `"agy"` provider
+   availability on the target Agent.
+2. `nession_coding_agent_status` — Session-scoped runtime availability,
+   activity, `binding_reason`, process liveness, and fail-closed binding.
+3. `nession_coding_agent_enter` — Start or resume a managed AGY runtime
+   (`control_transport = "managed_pty"` default, or explicit `"native_acp"`).
+4. `nession_coding_agent_submit` / `nession_coding_agent_cancel` /
+   `nession_coding_agent_exit` — Guarded turn submission, cancellation, and
+   safe exit preserving the Session shell.
+5. `nession_coding_agent_permissions` /
+   `nession_coding_agent_permission_respond` — Observe and explicitly respond
+   to pending tool permission requests.
+6. `nession_coding_agent_list_conversations` — Native conversation index for
+   the authorized storage scope with explicit completeness.
+7. `nession_coding_agent_get_conversation` — Paginated semantic messages for
+   one explicitly addressed `conversation_ref`, with source transcript
+   provenance and stale-cursor detection.
 
 ## Explicitly excluded / out of scope
 

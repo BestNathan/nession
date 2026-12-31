@@ -13209,7 +13209,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Stop a managed Chrome instance.",
+      "description": "Stop a managed Chrome instance. Pass expected_instance_id from nession_chrome_status when the instance is running (omitting it on a running instance returns stale/chrome_instance_generation_changed; omit only when already stopped).",
       "examples": [
         {
           "arguments": {
@@ -15434,7 +15434,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Exit the verified Coding Agent runtime in a Session (<session_name> or <agent_id>:<session_name> matching agent_id) while preserving the Session shell.",
+      "description": "Exit the verified Coding Agent runtime in a Session (<session_name> or <agent_id>:<session_name> matching agent_id) while preserving the Session shell. Pass expected_conversation_ref from nession_coding_agent_status whenever the runtime is bound (omitting it on a bound runtime returns conflict; omit only when unbound).",
       "examples": [
         {
           "arguments": {

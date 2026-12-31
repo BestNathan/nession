@@ -826,7 +826,8 @@ by `mcp-tool-compatibility` (`scripts/mcp-compat-gate.mjs`) and its selftest.
   through the exact same canonical resolver, validation pipeline, Project
   Context Resolver, and authorization checks as its replacement. For example,
   `nession_server_project_session_create` (deprecated `1.6.0` -> scheduled
-  removal `1.11.0`) translates its explicit `project_id` into
+  removal `1.11.0`, extended past the 2-release minimum while clients migrate)
+  translates its explicit `project_id` into
   `scope: { kind: "project", project_id }` and delegates directly to
   `nession_session_create`.
 - **Cross-family MCP parameter aliases (`#5819`):** `nession_coding_agent_*`

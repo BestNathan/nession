@@ -102,6 +102,18 @@ mod tests {
         assert!(guidance.contains("Capture → Input → Capture"));
         assert!(guidance.contains("skill://nession/references/session.md"));
 
+        for (rel, bytes) in AGY_SKILL_FILES {
+            let text = std::str::from_utf8(bytes).expect("UTF-8");
+            assert!(
+                !text.contains("nession_agy_"),
+                "skill file {rel} must not reference unadvertised nession_agy_* tools"
+            );
+            assert!(
+                !text.contains("ACP-only"),
+                "skill file {rel} must not claim ACP-only native control"
+            );
+        }
+
         let mut on_disk = BTreeMap::new();
         let root = source_dir();
         walk(&root, &root, &mut on_disk);

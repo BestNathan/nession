@@ -28,7 +28,10 @@ description: Operational SOP for Chrome instance lifecycle, tab observation, exc
 ```
 2. **Managed instances**:
    - Create a new private managed instance with `nession_chrome_create`.
-   - Start or stop it with `nession_chrome_start` / `nession_chrome_stop`.
+   - Start or stop it with `nession_chrome_start` / `nession_chrome_stop`
+     (pass the live `expected_instance_id` from `nession_chrome_status` when
+     stopping a running instance; omitting it on a running instance returns
+     `stale` / `chrome_instance_generation_changed`).
    - Delete only a stopped managed instance (with operator approval) via
      `nession_chrome_delete`.
 3. **External paired instances**:

@@ -697,10 +697,10 @@ function main() {
             `deprecated tool \`${name}\` has < ${minWindow}-release window (${entry.since} -> ${entry.removal_version}) without approved \`security_exception\``,
           );
         }
-        // Check A: overdue deprecation past removal_version.
-        if (currentVersion && compareSemver(currentVersion, removal) > 0 && !validSecurityException) {
+        // Check A: overdue/stale deprecation at or past removal_version.
+        if (currentVersion && compareSemver(currentVersion, removal) >= 0 && !validSecurityException) {
           errors.push(
-            `deprecated tool \`${name}\` has overdue deprecation (removal_version ${entry.removal_version} < workspace version ${currentVersionRaw}) without approved \`security_exception\``,
+            `deprecated tool \`${name}\` has overdue deprecation (removal_version ${entry.removal_version} <= workspace version ${currentVersionRaw}) without approved \`security_exception\``,
           );
         }
       }
