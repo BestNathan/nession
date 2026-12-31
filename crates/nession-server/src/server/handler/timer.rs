@@ -88,6 +88,19 @@ impl ConnectionHandler {
             } else {
                 self.resolve_snapshots(&target.agent_id, &env_refs).await?
             };
+            // #5835: Pre-start Server-managed AGY account delivery for Worker Timers.
+            if let Some(agy_alias) =
+                crate::agy_accounts::activation::extract_agy_account_alias_from_snapshots(
+                    &env_snapshots,
+                )
+            {
+                if let Err(refusal) = self
+                    .ensure_server_agy_account_active_on_agent(&target.agent_id, &agy_alias)
+                    .await
+                {
+                    return Err(refusal.format_error());
+                }
+            }
             let sandbox_policy =
                 WorkerLauncher::resolve_effective_sandbox_policy(&self.sandbox_policies, &target)
                     .map_err(|e| format!("Sandbox policy resolution failed: {}", e.message))?

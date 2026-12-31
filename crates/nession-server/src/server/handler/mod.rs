@@ -141,6 +141,8 @@ pub struct ConnectionHandler {
     extension_tools: Option<Arc<crate::server::extension_tools::ExtensionToolCatalog>>,
     /// Operator-owned Sandbox policy catalog (#5559).
     sandbox_policies: Arc<crate::sandbox_policy::SandboxPolicyCatalog>,
+    /// Server-managed encrypted AGY multi-account library (#5835).
+    pub(crate) agy_accounts: Arc<crate::agy_accounts::AgyAccountService>,
     config: ConnectionHandlerConfig,
     authenticated_client: bool,
     /// Assigned by the embedded MCP adapter at construction, never by a client.
@@ -214,6 +216,7 @@ impl Clone for ConnectionHandler {
             db: Arc::clone(&self.db),
             extension_tools: self.extension_tools.clone(),
             sandbox_policies: Arc::clone(&self.sandbox_policies),
+            agy_accounts: Arc::clone(&self.agy_accounts),
             config: ConnectionHandlerConfig {
                 server_auth: self.config.server_auth.clone(),
                 heartbeat_interval_secs: self.config.heartbeat_interval_secs,
@@ -274,6 +277,8 @@ pub struct ConnectionHandlerDeps {
     pub extension_tools: Option<Arc<crate::server::extension_tools::ExtensionToolCatalog>>,
     /// Operator-owned Sandbox policy catalog (#5559).
     pub sandbox_policies: Arc<crate::sandbox_policy::SandboxPolicyCatalog>,
+    /// Server-managed encrypted AGY multi-account library (#5835).
+    pub agy_accounts: Arc<crate::agy_accounts::AgyAccountService>,
 }
 
 /// Why the canonical Session binding mutation refused.
@@ -331,6 +336,7 @@ impl ConnectionHandler {
             db: deps.db,
             extension_tools: deps.extension_tools,
             sandbox_policies: deps.sandbox_policies,
+            agy_accounts: deps.agy_accounts,
             config,
             authenticated_client: false,
             embedded_mcp: false,
@@ -1843,6 +1849,7 @@ pub(crate) use routes::{dispatch_server, server_descriptors, unit_policy, SERVER
 #[cfg(test)]
 use routes::{env_file_key, session_by_id, session_by_parts};
 
+mod agy_account;
 mod control;
 mod image;
 mod project;
@@ -1871,6 +1878,14 @@ mod server_agent_session_update_v1;
 mod server_agent_terminal_resize_v1;
 mod server_agent_timer_observed_v1;
 mod server_agent_timer_runs_v1;
+mod server_agy_account_activate_v1;
+mod server_agy_account_delete_v1;
+mod server_agy_account_list_v1;
+mod server_agy_account_login_cancel_v1;
+mod server_agy_account_login_complete_v1;
+mod server_agy_account_login_start_v1;
+mod server_agy_account_sync_from_agent_v1;
+mod server_agy_account_update_alias_v1;
 mod server_auth_v1;
 mod server_commands_add_v1;
 mod server_commands_list_v1;

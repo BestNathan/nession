@@ -222,6 +222,10 @@ pub enum ResourceKey {
     WorkBinding(String),
     /// A Server-owned Worker template, by `worker_id` (#5770).
     Worker(String),
+    /// A Server-managed AGY account, by `account_id` (#5835).
+    AgyAccount(String),
+    /// An Agent host targeted by AGY login/sync/activate operations (#5835).
+    AgyAgent(String),
 }
 
 impl std::fmt::Display for ResourceKey {
@@ -234,6 +238,8 @@ impl std::fmt::Display for ResourceKey {
             Self::Work(id) => write!(f, "work:{id}"),
             Self::WorkBinding(id) => write!(f, "work-binding:{id}"),
             Self::Worker(id) => write!(f, "worker:{id}"),
+            Self::AgyAccount(id) => write!(f, "agy-account:{id}"),
+            Self::AgyAgent(id) => write!(f, "agy-agent:{id}"),
         }
     }
 }

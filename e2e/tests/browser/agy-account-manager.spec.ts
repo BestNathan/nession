@@ -95,6 +95,55 @@ test.describe('AGY Account Manager — Web Desktop 1180 (#5624 SC-05)', () => {
     );
     await expect(page.getByTestId('agy-accounts-empty')).toHaveCount(0);
   });
+
+  test('supports Server account library, managed Google login dialog, host sync, and conflict protection (#5835)', async ({
+    page,
+  }) => {
+    await openWebAgyDiscovery(page, 'discovery');
+
+    // Server Account Library & Host-local unsynced card
+    await expect(page.getByTestId('agy-server-accounts-section')).toBeVisible();
+    await expect(page.getByTestId('agy-server-accounts-count')).toHaveText('2 stored');
+    await expect(page.getByTestId('agy-host-status-badge')).toHaveText('unsynced local');
+
+    // Explicit-consent Host Sync dialog uses compliant DialogBody / DialogFooter
+    await page.getByTestId('agy-host-sync-button').click();
+    const syncDialog = page.getByTestId('agy-host-sync-dialog');
+    await expect(syncDialog).toBeVisible();
+    await expect(syncDialog.locator('[data-slot="dialog-body"]')).toBeVisible();
+    await expect(syncDialog.locator('[data-slot="dialog-footer"]')).toBeVisible();
+    await expect(page.getByTestId('agy-host-sync-confirm')).toBeDisabled();
+    await page.getByTestId('agy-host-sync-consent-checkbox').check();
+    await page.getByTestId('agy-host-sync-confirm').click();
+    await expect(syncDialog).toHaveCount(0);
+    await expect(page.getByTestId('agy-host-status-badge')).toHaveText('synced');
+
+    // Managed Google Login dialog (zero password inputs, copyable OAuth URL, code submit)
+    await page.getByTestId('agy-login-start-button').click();
+    const loginDialog = page.getByTestId('agy-login-dialog');
+    await expect(loginDialog).toBeVisible();
+    await expect(loginDialog.locator('[data-slot="dialog-body"]')).toBeVisible();
+    await expect(loginDialog.locator('[data-slot="dialog-footer"]')).toBeVisible();
+    await expect(loginDialog.locator('input[type="password"]')).toHaveCount(0);
+    await page.getByTestId('agy-login-alias-input').fill('ci-google');
+    await page.getByTestId('agy-login-generate-url').click();
+    await expect(page.getByTestId('agy-login-oauth-url')).toContainText(
+      'https://accounts.google.com/o/oauth2/auth',
+    );
+    await page.getByTestId('agy-login-copy-url').click();
+    await page.getByTestId('agy-login-code-input').fill('https://antigravity.google/oauth-callback?code=E2ECODE');
+    await page.getByTestId('agy-login-complete-submit').click();
+    await expect(loginDialog).toHaveCount(0);
+    await expect(page.getByTestId('agy-server-account-row-ci-google')).toBeVisible();
+
+    // Host conflict protection banner fails closed when another account occupies the host
+    await openWebAgyDiscovery(page, 'server-conflict');
+    await page.getByTestId('agy-server-account-activate-personal').click();
+    await expect(page.getByTestId('agy-host-conflict-banner')).toContainText(
+      'agy_account_host_conflict',
+    );
+    await expect(page.getByTestId('agy-host-conflict-banner')).toContainText('dev-work');
+  });
 });
 
 for (const width of [390, 375]) {

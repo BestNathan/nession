@@ -29,7 +29,16 @@ import {
   type AgyAccountsLoadStatus,
   type AgyAccountsState,
 } from '../hooks/useAgyAccounts';
-import { AgyAccountAliasDialog, AgyAccountImportDialog } from './AgyAccountDialogs';
+import {
+  AgyAccountAliasDialog,
+  AgyAccountImportDialog,
+  AgyHostSyncDialog,
+  AgyManagedLoginDialog,
+  AgyServerAliasDialog,
+  AgyServerDeleteDialog,
+} from './AgyAccountDialogs';
+import { AgyServerAccountsSection } from './AgyServerAccountsSection';
+import type { ServerAgyAccountSummary } from '../AgyPlugin';
 
 const PROVENANCE_LABELS: Record<AccountProvenanceCategory, string> = {
   default_native_root: 'Default native root (authorized)',
@@ -674,10 +683,12 @@ function AgyAccountsGuidance() {
         OAuth validity.
       </p>
       <p>
-        <strong>Fail-closed isolation:</strong> AGY versions that do not empirically prove native
-        directory ENV isolation (including observed <code>1.5.21</code> / <code>1.5.28</code>) fail
-        closed with <code>agy_account_isolation_unsupported</code> rather than overwriting{' '}
-        <code>$HOME/.gemini/antigravity-cli/</code> or rewriting <code>HOME</code>.
+        <strong>Single-active-account host delivery (#5835):</strong> Encrypted account bundles live
+        in the Server library and are delivered on demand when you click <strong>Activate</strong>{' '}
+        or start a Session/Worker/Timer with <code>NESSION_AGY_ACCOUNT=&lt;alias&gt;</code>. Host{' '}
+        <code>$HOME</code> is never rewritten, so <code>~/.gemini/config/</code> (MCP) and{' '}
+        <code>~/.agents/skills/</code> stay shared across all accounts. Switching while another
+        account has active AGY processes fails closed with <code>agy_account_host_conflict</code>.
       </p>
     </div>
   );
@@ -707,6 +718,102 @@ export interface AgyAccountsTabProps {
   accountsState: AgyAccountsState;
 }
 
+function AgyAccountsDialogGroup({
+  agentLabel,
+  accountsState,
+  pendingImport,
+  pendingAlias,
+  pendingRemove,
+  loginDialogOpen,
+  loginReauthTarget,
+  syncDialogOpen,
+  pendingServerRename,
+  pendingServerDelete,
+  onCloseImport,
+  onCloseAlias,
+  onCloseRemove,
+  onConfirmRemove,
+  onCloseLogin,
+  onCloseSync,
+  onCloseServerRename,
+  onCloseServerDelete,
+}: {
+  agentLabel: string;
+  accountsState: AgyAccountsState;
+  pendingImport: AgyAccountSummary | null;
+  pendingAlias: AgyAccountSummary | null;
+  pendingRemove: AgyAccountSummary | null;
+  loginDialogOpen: boolean;
+  loginReauthTarget: ServerAgyAccountSummary | null;
+  syncDialogOpen: boolean;
+  pendingServerRename: ServerAgyAccountSummary | null;
+  pendingServerDelete: ServerAgyAccountSummary | null;
+  onCloseImport: () => void;
+  onCloseAlias: () => void;
+  onCloseRemove: () => void;
+  onConfirmRemove: () => void;
+  onCloseLogin: () => void;
+  onCloseSync: () => void;
+  onCloseServerRename: () => void;
+  onCloseServerDelete: () => void;
+}) {
+  const { mutating } = accountsState;
+  return (
+    <>
+      <AgyAccountImportDialog
+        agentLabel={agentLabel}
+        pendingImport={pendingImport}
+        importing={mutating === 'import'}
+        onClose={onCloseImport}
+        onConfirm={accountsState.importAccount}
+      />
+      <AgyAccountAliasDialog
+        pendingAlias={pendingAlias}
+        associating={mutating === 'associate_alias'}
+        onClose={onCloseAlias}
+        onConfirm={accountsState.associateAlias}
+      />
+      <AgyAccountRemoveDialog
+        agentLabel={agentLabel}
+        pendingRemove={pendingRemove}
+        removing={mutating === 'remove'}
+        onClose={onCloseRemove}
+        onConfirm={onConfirmRemove}
+      />
+      <AgyManagedLoginDialog
+        open={loginDialogOpen}
+        agentLabel={agentLabel}
+        reauthAccount={loginReauthTarget}
+        busy={mutating === 'login_start' || mutating === 'login_complete'}
+        onClose={onCloseLogin}
+        onStart={accountsState.startLogin}
+        onComplete={accountsState.completeLogin}
+        onCancel={accountsState.cancelLogin}
+      />
+      <AgyHostSyncDialog
+        open={syncDialogOpen}
+        agentLabel={agentLabel}
+        hostStatus={accountsState.hostStatus}
+        busy={mutating === 'sync_from_agent'}
+        onClose={onCloseSync}
+        onConfirm={accountsState.syncHostAccount}
+      />
+      <AgyServerAliasDialog
+        account={pendingServerRename}
+        busy={mutating === 'update_alias'}
+        onClose={onCloseServerRename}
+        onConfirm={accountsState.renameServerAccount}
+      />
+      <AgyServerDeleteDialog
+        account={pendingServerDelete}
+        busy={mutating === 'delete_server'}
+        onClose={onCloseServerDelete}
+        onConfirm={accountsState.deleteServerAccount}
+      />
+    </>
+  );
+}
+
 export function AgyAccountsTab({
   agentLabel,
   hasSession,
@@ -717,18 +824,18 @@ export function AgyAccountsTab({
   const [pendingRemove, setPendingRemove] = useState<AgyAccountSummary | null>(null);
   const [pendingImport, setPendingImport] = useState<AgyAccountSummary | null>(null);
   const [pendingAlias, setPendingAlias] = useState<AgyAccountSummary | null>(null);
+  const [loginDialogOpen, setLoginDialogOpen] = useState(false);
+  const [loginReauthTarget, setLoginReauthTarget] = useState<ServerAgyAccountSummary | null>(null);
+  const [syncDialogOpen, setSyncDialogOpen] = useState(false);
+  const [pendingServerRename, setPendingServerRename] = useState<ServerAgyAccountSummary | null>(
+    null,
+  );
+  const [pendingServerDelete, setPendingServerDelete] = useState<ServerAgyAccountSummary | null>(
+    null,
+  );
 
-  const {
-    status,
-    accounts,
-    stale,
-    mutating,
-    enroll,
-    importAccount,
-    associateAlias,
-    remove,
-    clearMutationFeedback,
-  } = accountsState;
+  const { status, accounts, stale, mutating, enroll, remove, clearMutationFeedback } =
+    accountsState;
   const canMutate =
     status !== 'offline' && status !== 'unsupported' && status !== 'idle' && mutating === null;
 
@@ -761,29 +868,25 @@ export function AgyAccountsTab({
         accountsState={accountsState}
         addOpen={addOpen}
         canMutate={canMutate}
-        onToggleAdd={() => {
-          setAddOpen((prev) => !prev);
-          clearMutationFeedback();
-        }}
+        onToggleAdd={() => { setAddOpen((prev) => !prev); clearMutationFeedback(); }}
       />
-
       {addOpen && (
-        <AgyAccountEnrollForm
-          mutating={mutating}
-          onEnroll={enroll}
-          onCancel={() => setAddOpen(false)}
-        />
+        <AgyAccountEnrollForm mutating={mutating} onEnroll={enroll} onCancel={() => setAddOpen(false)} />
       )}
-
       <AgyAccountsBanners accountsState={accountsState} />
-
+      <AgyServerAccountsSection
+        agentLabel={agentLabel}
+        accountsState={accountsState}
+        copiedAlias={copiedAlias}
+        onCopyEnv={(alias) => void handleCopyEnv(alias)}
+        onOpenLogin={(reauth) => { clearMutationFeedback(); setLoginReauthTarget(reauth); setLoginDialogOpen(true); }}
+        onOpenSync={() => { clearMutationFeedback(); setSyncDialogOpen(true); }}
+        onOpenRename={(account) => { clearMutationFeedback(); setPendingServerRename(account); }}
+        onOpenDelete={(account) => { clearMutationFeedback(); setPendingServerDelete(account); }}
+      />
       {status === 'ready' && accounts.length === 0 && <AgyAccountsEmptyState />}
-
       {accounts.length > 0 && (
-        <div
-          data-testid="agy-accounts-list"
-          className="flex flex-col gap-[var(--nession-shell-space-2)]"
-        >
+        <div data-testid="agy-accounts-list" className="flex flex-col gap-[var(--nession-shell-space-2)]">
           {accounts.map((account) => (
             <AgyAccountRow
               key={account.account_id ?? account.alias}
@@ -791,46 +894,33 @@ export function AgyAccountsTab({
               copied={copiedAlias === account.alias}
               canMutate={canMutate}
               onCopyEnv={(alias) => void handleCopyEnv(alias)}
-              onRequestImport={(target) => {
-                clearMutationFeedback();
-                setPendingImport(target);
-              }}
-              onRequestAlias={(target) => {
-                clearMutationFeedback();
-                setPendingAlias(target);
-              }}
-              onRequestRemove={(target) => {
-                clearMutationFeedback();
-                setPendingRemove(target);
-              }}
+              onRequestImport={(target) => { clearMutationFeedback(); setPendingImport(target); }}
+              onRequestAlias={(target) => { clearMutationFeedback(); setPendingAlias(target); }}
+              onRequestRemove={(target) => { clearMutationFeedback(); setPendingRemove(target); }}
             />
           ))}
         </div>
       )}
-
       <AgyAccountsGuidance />
-
-      <AgyAccountImportDialog
+      <AgyAccountsDialogGroup
         agentLabel={agentLabel}
+        accountsState={accountsState}
         pendingImport={pendingImport}
-        importing={mutating === 'import'}
-        onClose={() => setPendingImport(null)}
-        onConfirm={importAccount}
-      />
-
-      <AgyAccountAliasDialog
         pendingAlias={pendingAlias}
-        associating={mutating === 'associate_alias'}
-        onClose={() => setPendingAlias(null)}
-        onConfirm={associateAlias}
-      />
-
-      <AgyAccountRemoveDialog
-        agentLabel={agentLabel}
         pendingRemove={pendingRemove}
-        removing={mutating === 'remove'}
-        onClose={() => setPendingRemove(null)}
-        onConfirm={() => void handleConfirmRemove()}
+        loginDialogOpen={loginDialogOpen}
+        loginReauthTarget={loginReauthTarget}
+        syncDialogOpen={syncDialogOpen}
+        pendingServerRename={pendingServerRename}
+        pendingServerDelete={pendingServerDelete}
+        onCloseImport={() => setPendingImport(null)}
+        onCloseAlias={() => setPendingAlias(null)}
+        onCloseRemove={() => setPendingRemove(null)}
+        onConfirmRemove={() => void handleConfirmRemove()}
+        onCloseLogin={() => { setLoginDialogOpen(false); setLoginReauthTarget(null); }}
+        onCloseSync={() => setSyncDialogOpen(false)}
+        onCloseServerRename={() => setPendingServerRename(null)}
+        onCloseServerDelete={() => setPendingServerDelete(null)}
       />
     </div>
   );

@@ -27,6 +27,7 @@ struct TestDeps {
     env_service: Arc<EnvService>,
     image_manager: Arc<crate::image::ImageManager>,
     sandbox_policies: Arc<crate::sandbox_policy::SandboxPolicyCatalog>,
+    agy_accounts: Arc<crate::agy_accounts::AgyAccountService>,
 }
 
 impl TestDeps {
@@ -84,6 +85,12 @@ impl TestDeps {
             env_service: EnvService::new(Arc::clone(&db)),
             image_manager,
             sandbox_policies: Arc::new(crate::sandbox_policy::SandboxPolicyCatalog::empty()),
+            agy_accounts: Arc::new(crate::agy_accounts::AgyAccountService::new(
+                Arc::clone(&db),
+                Arc::new(crate::agy_accounts::AgyMasterKey::from_bytes_for_test(
+                    [0x42; 32],
+                )),
+            )),
             db,
         }
     }
@@ -114,6 +121,7 @@ impl TestDeps {
                 db: Arc::clone(&self.db),
                 extension_tools: None,
                 sandbox_policies: Arc::clone(&self.sandbox_policies),
+                agy_accounts: Arc::clone(&self.agy_accounts),
             },
             ConnectionHandlerConfig {
                 server_auth: nession_protocol::TokenVerifier::new(auth_token),
@@ -2042,6 +2050,7 @@ mod server_agent_register_v1;
 mod server_agent_session_activity_v1;
 mod server_agent_session_update_v1;
 mod server_agent_terminal_resize_v1;
+mod server_agy_account_v1;
 mod server_ai_resources_v1;
 mod server_auth_v1;
 mod server_commands_add_v1;

@@ -61,8 +61,85 @@ import {
   type AgyTranscriptsRequest,
   type AgyTranscriptsResponse,
 } from '@/generated/protocol/agy/transcripts/v1';
+import {
+  PROTOCOL as SRV_ACTIVATE_PROTOCOL,
+  VERSION as SRV_ACTIVATE_VERSION,
+  WIRE as SRV_ACTIVATE_WIRE,
+  type AgyAccountHostConflict,
+  type HostAgyAccountObservationStatus,
+  type HostAgyAccountStatus,
+  type ServerAgyAccountActivatePayload,
+  type ServerAgyAccountActivateResponsePayload,
+  type ServerAgyAccountErrorKind,
+  type ServerAgyAccountStatus,
+  type ServerAgyAccountSummary,
+} from '@/generated/protocol/core/server-agy-account-activate/v1';
+import {
+  WIRE as SRV_DELETE_WIRE,
+  type ServerAgyAccountDeletePayload,
+  type ServerAgyAccountDeleteResponsePayload,
+} from '@/generated/protocol/core/server-agy-account-delete/v1';
+import {
+  PROTOCOL as SRV_LIST_PROTOCOL,
+  VERSION as SRV_LIST_VERSION,
+  WIRE as SRV_LIST_WIRE,
+  type ServerAgyAccountListPayload,
+  type ServerAgyAccountListResponsePayload,
+} from '@/generated/protocol/core/server-agy-account-list/v1';
+import {
+  WIRE as SRV_LOGIN_CANCEL_WIRE,
+  type ServerAgyAccountLoginCancelPayload,
+  type ServerAgyAccountLoginCancelResponsePayload,
+} from '@/generated/protocol/core/server-agy-account-login-cancel/v1';
+import {
+  WIRE as SRV_LOGIN_COMPLETE_WIRE,
+  type ServerAgyAccountLoginCompletePayload,
+  type ServerAgyAccountLoginCompleteResponsePayload,
+} from '@/generated/protocol/core/server-agy-account-login-complete/v1';
+import {
+  WIRE as SRV_LOGIN_START_WIRE,
+  type ServerAgyAccountLoginStartPayload,
+  type ServerAgyAccountLoginStartResponsePayload,
+} from '@/generated/protocol/core/server-agy-account-login-start/v1';
+import {
+  WIRE as SRV_SYNC_WIRE,
+  type ServerAgyAccountSyncFromAgentPayload,
+  type ServerAgyAccountSyncFromAgentResponsePayload,
+} from '@/generated/protocol/core/server-agy-account-sync-from-agent/v1';
+import {
+  WIRE as SRV_UPDATE_ALIAS_WIRE,
+  type ServerAgyAccountUpdateAliasPayload,
+  type ServerAgyAccountUpdateAliasResponsePayload,
+} from '@/generated/protocol/core/server-agy-account-update-alias/v1';
 import { addressedPayload, resolveContract, type Resolution } from '@/platform/protocol';
 import type { ConnectionState, PluginSurface, TransportPlugin } from '@/platform/socket/types';
+
+export type {
+  AgyAccountHostConflict,
+  HostAgyAccountObservationStatus,
+  HostAgyAccountStatus,
+  ServerAgyAccountActivatePayload,
+  ServerAgyAccountActivateResponsePayload,
+  ServerAgyAccountDeletePayload,
+  ServerAgyAccountDeleteResponsePayload,
+  ServerAgyAccountErrorKind,
+  ServerAgyAccountListPayload,
+  ServerAgyAccountListResponsePayload,
+  ServerAgyAccountLoginCancelPayload,
+  ServerAgyAccountLoginCancelResponsePayload,
+  ServerAgyAccountLoginCompletePayload,
+  ServerAgyAccountLoginCompleteResponsePayload,
+  ServerAgyAccountLoginStartPayload,
+  ServerAgyAccountLoginStartResponsePayload,
+  ServerAgyAccountStatus,
+  ServerAgyAccountSummary,
+  ServerAgyAccountSyncFromAgentPayload,
+  ServerAgyAccountSyncFromAgentResponsePayload,
+  ServerAgyAccountUpdateAliasPayload,
+  ServerAgyAccountUpdateAliasResponsePayload,
+};
+
+export { SRV_ACTIVATE_PROTOCOL, SRV_ACTIVATE_VERSION, SRV_LIST_PROTOCOL, SRV_LIST_VERSION };
 
 export type AddressedAgyRequest<T> = T & { agent_id: string };
 
@@ -208,6 +285,80 @@ export class AgyPlugin implements TransportPlugin {
     return this.requireConnection().request<AgyArtifactReadResponse>(
       ARTIFACT_READ_WIRE,
       this.addressed(ARTIFACT_READ_PROTOCOL, req.agent_id, req),
+    );
+  }
+
+  // ── Server-managed AGY multi-account library (#5835) ───────────────────────
+
+  async serverAccountList(
+    req: ServerAgyAccountListPayload = {},
+  ): Promise<ServerAgyAccountListResponsePayload> {
+    return this.requireConnection().request<ServerAgyAccountListResponsePayload>(
+      SRV_LIST_WIRE,
+      { ...req },
+    );
+  }
+
+  async serverAccountLoginStart(
+    req: ServerAgyAccountLoginStartPayload,
+  ): Promise<ServerAgyAccountLoginStartResponsePayload> {
+    return this.requireConnection().request<ServerAgyAccountLoginStartResponsePayload>(
+      SRV_LOGIN_START_WIRE,
+      { ...req },
+    );
+  }
+
+  async serverAccountLoginComplete(
+    req: ServerAgyAccountLoginCompletePayload,
+  ): Promise<ServerAgyAccountLoginCompleteResponsePayload> {
+    return this.requireConnection().request<ServerAgyAccountLoginCompleteResponsePayload>(
+      SRV_LOGIN_COMPLETE_WIRE,
+      { ...req },
+    );
+  }
+
+  async serverAccountLoginCancel(
+    req: ServerAgyAccountLoginCancelPayload,
+  ): Promise<ServerAgyAccountLoginCancelResponsePayload> {
+    return this.requireConnection().request<ServerAgyAccountLoginCancelResponsePayload>(
+      SRV_LOGIN_CANCEL_WIRE,
+      { ...req },
+    );
+  }
+
+  async serverAccountSyncFromAgent(
+    req: ServerAgyAccountSyncFromAgentPayload,
+  ): Promise<ServerAgyAccountSyncFromAgentResponsePayload> {
+    return this.requireConnection().request<ServerAgyAccountSyncFromAgentResponsePayload>(
+      SRV_SYNC_WIRE,
+      { ...req },
+    );
+  }
+
+  async serverAccountActivate(
+    req: ServerAgyAccountActivatePayload,
+  ): Promise<ServerAgyAccountActivateResponsePayload> {
+    return this.requireConnection().request<ServerAgyAccountActivateResponsePayload>(
+      SRV_ACTIVATE_WIRE,
+      { ...req },
+    );
+  }
+
+  async serverAccountUpdateAlias(
+    req: ServerAgyAccountUpdateAliasPayload,
+  ): Promise<ServerAgyAccountUpdateAliasResponsePayload> {
+    return this.requireConnection().request<ServerAgyAccountUpdateAliasResponsePayload>(
+      SRV_UPDATE_ALIAS_WIRE,
+      { ...req },
+    );
+  }
+
+  async serverAccountDelete(
+    req: ServerAgyAccountDeletePayload,
+  ): Promise<ServerAgyAccountDeleteResponsePayload> {
+    return this.requireConnection().request<ServerAgyAccountDeleteResponsePayload>(
+      SRV_DELETE_WIRE,
+      { ...req },
     );
   }
 

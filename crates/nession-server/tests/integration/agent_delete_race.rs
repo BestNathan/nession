@@ -83,6 +83,12 @@ impl Fixture {
             sandbox_policies: Arc::new(
                 nession_server::sandbox_policy::SandboxPolicyCatalog::empty(),
             ),
+            agy_accounts: Arc::new(nession_server::agy_accounts::AgyAccountService::new(
+                Arc::clone(&self.db),
+                Arc::new(
+                    nession_server::agy_accounts::AgyMasterKey::from_bytes_for_test([0x42; 32]),
+                ),
+            )),
         })
     }
 

@@ -27,6 +27,8 @@ pub mod binding;
 pub mod compat;
 pub mod conversations;
 pub mod history;
+pub mod host_account;
+pub mod managed_login;
 pub mod plugin;
 pub mod process;
 pub mod projection;

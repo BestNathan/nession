@@ -2912,6 +2912,7 @@ dependencies = [
  "prost",
  "rand 0.8.7",
  "rcgen",
+ "ring",
  "rustls 0.22.4",
  "rustls-pemfile",
  "sea-orm",

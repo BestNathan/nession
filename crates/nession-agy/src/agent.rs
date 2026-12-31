@@ -40,6 +40,8 @@ use crate::conversations::{
     list_conversations_via_cli, read_auxiliary_history_jsonl, IndexCompleteness,
     DEFAULT_CONVERSATION_LIMIT,
 };
+use crate::host_account::HostAgyAccountManager;
+use crate::managed_login::AgyManagedLoginCoordinator;
 use crate::process::{filter_session_agy_processes, AgyRuntimeSummary};
 use crate::projection::{
     project_conversation_page, select_preferred_transcript, ConversationProjectionRead,
@@ -97,6 +99,8 @@ pub struct AgyAgentExtension {
     identity_resolver: Arc<dyn IdentityResolver>,
     isolation_probe_cache: IsolationProbeCache,
     selected_sessions: Mutex<BTreeMap<String, String>>,
+    managed_login: Arc<AgyManagedLoginCoordinator>,
+    host_account: Option<Arc<HostAgyAccountManager>>,
 }
 
 impl AgyAgentExtension {
@@ -108,6 +112,8 @@ impl AgyAgentExtension {
             identity_resolver: Arc::new(UnavailableIdentityResolver),
             isolation_probe_cache: IsolationProbeCache::default(),
             selected_sessions: Mutex::new(BTreeMap::new()),
+            managed_login: Arc::new(AgyManagedLoginCoordinator::new()),
+            host_account: None,
         }
     }
 
@@ -117,6 +123,16 @@ impl AgyAgentExtension {
         context: Arc<dyn AgySessionContext>,
         extension_context: ExtensionContext,
     ) -> Self {
+        let host_home = std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from);
+        let host_account = host_home.map(|home| {
+            Arc::new(HostAgyAccountManager::new(
+                extension_context.data_dir().to_path_buf(),
+                home,
+                Arc::clone(&context),
+            ))
+        });
         Self {
             context,
             extension_context: Some(extension_context),
@@ -124,7 +140,30 @@ impl AgyAgentExtension {
             identity_resolver: Arc::new(UnavailableIdentityResolver),
             isolation_probe_cache: IsolationProbeCache::default(),
             selected_sessions: Mutex::new(BTreeMap::new()),
+            managed_login: Arc::new(AgyManagedLoginCoordinator::new()),
+            host_account,
         }
+    }
+
+    /// Override the managed login coordinator and host account manager (for tests).
+    pub fn with_server_account_managers(
+        mut self,
+        managed_login: Arc<AgyManagedLoginCoordinator>,
+        host_account: Arc<HostAgyAccountManager>,
+    ) -> Self {
+        self.managed_login = managed_login;
+        self.host_account = Some(host_account);
+        self
+    }
+
+    /// Shared managed `agy login --no-browser` coordinator (#5835).
+    pub fn managed_login(&self) -> Arc<AgyManagedLoginCoordinator> {
+        Arc::clone(&self.managed_login)
+    }
+
+    /// Shared host-local active account manager (#5835).
+    pub fn host_account(&self) -> Option<Arc<HostAgyAccountManager>> {
+        self.host_account.as_ref().map(Arc::clone)
     }
 
     /// Configure an explicitly authorized default native root and identity
@@ -1395,17 +1434,37 @@ impl AgentExtension for AgyAgentExtension {
         detect_vendor_auth_conflict(&request.effective_env, &request.user_overlay_keys)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
 
-        let store = self.account_store().map_err(|e| anyhow::anyhow!("{e}"))?;
-
-        let native_dir = store
-            .account_native_dir(&alias)
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
-
         if request.is_sandbox {
             // Do not invent a new Sandbox subsystem: fail closed if a sandboxed
             // Session requests a host-only plugin account root.
             return Err(anyhow::anyhow!("{}", AccountStoreError::SandboxUnavailable));
         }
+
+        // #5835: Server-managed single-active-account host materialization.
+        // Preserves host HOME so ~/.gemini/config and ~/.agents/skills stay shared
+        // and fails closed with `agy_account_host_conflict` if a different account
+        // is already materialized and active on this host.
+        if let Some(host_mgr) = self.host_account.as_ref() {
+            if let Some(active) = host_mgr.read_active_record() {
+                if active.alias.eq_ignore_ascii_case(&alias) {
+                    self.mark_session_account_in_use(request.session_instance_id.clone(), alias);
+                    return Ok(SessionEnvPrepareOutcome::default());
+                }
+                return Err(anyhow::anyhow!(
+                    "{}",
+                    AccountStoreError::HostConflict(format!(
+                        "requested `{alias}`, but host Agent currently has `{}` materialized; activate `{alias}` before starting the Session",
+                        active.alias
+                    ))
+                ));
+            }
+        }
+
+        let store = self.account_store().map_err(|e| anyhow::anyhow!("{e}"))?;
+
+        let native_dir = store
+            .account_native_dir(&alias)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
 
         let Some(path_env) = request.effective_env.get("PATH").map(String::as_str) else {
             return Err(anyhow::anyhow!(

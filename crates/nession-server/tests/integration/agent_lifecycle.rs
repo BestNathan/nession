@@ -81,6 +81,12 @@ impl Fixture {
             sandbox_policies: Arc::new(
                 nession_server::sandbox_policy::SandboxPolicyCatalog::empty(),
             ),
+            agy_accounts: Arc::new(nession_server::agy_accounts::AgyAccountService::new(
+                Arc::clone(&self.db),
+                Arc::new(
+                    nession_server::agy_accounts::AgyMasterKey::from_bytes_for_test([0x42; 32]),
+                ),
+            )),
         })
     }
 
@@ -544,6 +550,12 @@ async fn sc05_legacy_delete_fails_closed_stale_cas_tombstone_survives_restart_an
             sandbox_policies: Arc::new(
                 nession_server::sandbox_policy::SandboxPolicyCatalog::empty(),
             ),
+            agy_accounts: Arc::new(nession_server::agy_accounts::AgyAccountService::new(
+                Arc::clone(&restarted_db),
+                Arc::new(
+                    nession_server::agy_accounts::AgyMasterKey::from_bytes_for_test([0x42; 32]),
+                ),
+            )),
         },
         config(),
     );
@@ -581,6 +593,12 @@ async fn sc05_legacy_delete_fails_closed_stale_cas_tombstone_survives_restart_an
             sandbox_policies: Arc::new(
                 nession_server::sandbox_policy::SandboxPolicyCatalog::empty(),
             ),
+            agy_accounts: Arc::new(nession_server::agy_accounts::AgyAccountService::new(
+                Arc::clone(&restarted_db),
+                Arc::new(
+                    nession_server::agy_accounts::AgyMasterKey::from_bytes_for_test([0x42; 32]),
+                ),
+            )),
         },
         config(),
     );

@@ -11,6 +11,7 @@
 //! to/from the `u16`/`u32` shapes the domain types use.
 
 pub(crate) mod agent_lifecycle;
+pub mod agy_accounts;
 pub(crate) mod create_attempts;
 pub mod entities;
 mod images;
@@ -19,6 +20,7 @@ pub mod schema;
 mod work;
 pub mod worker;
 
+pub use agy_accounts::{AgyAccountRow, AgyAliasConflictError};
 use anyhow::{Context, Result};
 use entities::{
     agents, env_files, project_idempotency_keys, project_locations, projects, quick_commands,

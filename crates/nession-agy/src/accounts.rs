@@ -105,6 +105,7 @@ pub enum AccountStoreError {
     SandboxUnavailable,
     ImportConsentRequired,
     LiveSwitchDenied,
+    HostConflict(String),
     StorageError(String),
 }
 
@@ -129,6 +130,7 @@ impl AccountStoreError {
             Self::SandboxUnavailable => "sandbox_account_root_unavailable",
             Self::ImportConsentRequired => "agy_import_consent_required",
             Self::LiveSwitchDenied => "agy_live_account_switch_denied",
+            Self::HostConflict(_) => "agy_account_host_conflict",
             Self::StorageError(_) => "agy_account_storage_error",
         }
     }
@@ -189,6 +191,7 @@ impl std::fmt::Display for AccountStoreError {
                 f,
                 "agy_live_account_switch_denied: live credential swap is forbidden; restart or re-enter explicitly"
             ),
+            Self::HostConflict(detail) => write!(f, "agy_account_host_conflict: {detail}"),
             Self::StorageError(detail) => write!(f, "agy_account_storage_error: {detail}"),
         }
     }

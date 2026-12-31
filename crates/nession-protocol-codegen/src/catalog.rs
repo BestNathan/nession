@@ -6208,6 +6208,7 @@ wires: &["agent.file.cwd"],
     result.extend(timer_units(cfg));
     result.extend(worker_units(cfg));
     result.extend(project_location_units(cfg));
+    result.extend(agy_account_units(cfg));
     result.extend(skills_units(cfg));
     result.extend(mcp_config_units(cfg));
     result
@@ -7828,6 +7829,291 @@ fn project_location_units(cfg: &ts_rs::Config) -> Vec<Unit> {
                 "AgentLocationWorktreeRemoveCall",
                 p::AgentLocationWorktreeRemovePayload::inline,
                 schema_of::<p::AgentLocationWorktreeRemovePayload>,
+            )),
+            response: None,
+        },
+    ]
+}
+
+/// Server-managed AGY multi-account library, managed login, host sync, and
+/// single-active-account delivery units (#5835).
+fn agy_account_units(cfg: &ts_rs::Config) -> Vec<Unit> {
+    use nession_protocol::contracts::agy_account::v1 as a;
+    let shared = |cfg: &ts_rs::Config| {
+        vec![
+            decl_of::<a::ServerAgyAccountSummary>(cfg),
+            decl_of::<a::ServerAgyAccountStatus>(cfg),
+            decl_of::<a::ServerAgyAccountErrorKind>(cfg),
+        ]
+    };
+    let host_decls = |cfg: &ts_rs::Config| {
+        vec![
+            decl_of::<a::HostAgyAccountStatus>(cfg),
+            decl_of::<a::HostAgyAccountObservationStatus>(cfg),
+        ]
+    };
+    vec![
+        Unit {
+            owner: "core",
+            id: "server.agy-account.list",
+            version: 1,
+            wires: &["server.agy-account.list"],
+            decls: {
+                let mut d = shared(cfg);
+                d.extend(host_decls(cfg));
+                d.push(decl_of::<a::ServerAgyAccountListPayload>(cfg));
+                d.push(decl_of::<a::ServerAgyAccountListResponsePayload>(cfg));
+                d
+            },
+            request: Some((
+                "ServerAgyAccountListCall",
+                a::ServerAgyAccountListPayload::inline,
+                schema_of::<a::ServerAgyAccountListPayload>,
+            )),
+            response: Some((
+                "ServerAgyAccountListReply",
+                a::ServerAgyAccountListResponsePayload::inline,
+                schema_of::<a::ServerAgyAccountListResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.agy-account.login-start",
+            version: 1,
+            wires: &["server.agy-account.login-start"],
+            decls: vec![
+                decl_of::<a::ServerAgyAccountLoginStartPayload>(cfg),
+                decl_of::<a::ServerAgyAccountLoginStartResponsePayload>(cfg),
+                decl_of::<a::ServerAgyAccountErrorKind>(cfg),
+            ],
+            request: Some((
+                "ServerAgyAccountLoginStartCall",
+                a::ServerAgyAccountLoginStartPayload::inline,
+                schema_of::<a::ServerAgyAccountLoginStartPayload>,
+            )),
+            response: Some((
+                "ServerAgyAccountLoginStartReply",
+                a::ServerAgyAccountLoginStartResponsePayload::inline,
+                schema_of::<a::ServerAgyAccountLoginStartResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.agy-account.login-complete",
+            version: 1,
+            wires: &["server.agy-account.login-complete"],
+            decls: {
+                let mut d = shared(cfg);
+                d.push(decl_of::<a::ServerAgyAccountLoginCompletePayload>(cfg));
+                d.push(decl_of::<a::ServerAgyAccountLoginCompleteResponsePayload>(
+                    cfg,
+                ));
+                d
+            },
+            request: Some((
+                "ServerAgyAccountLoginCompleteCall",
+                a::ServerAgyAccountLoginCompletePayload::inline,
+                schema_of::<a::ServerAgyAccountLoginCompletePayload>,
+            )),
+            response: Some((
+                "ServerAgyAccountLoginCompleteReply",
+                a::ServerAgyAccountLoginCompleteResponsePayload::inline,
+                schema_of::<a::ServerAgyAccountLoginCompleteResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.agy-account.login-cancel",
+            version: 1,
+            wires: &["server.agy-account.login-cancel"],
+            decls: vec![
+                decl_of::<a::ServerAgyAccountLoginCancelPayload>(cfg),
+                decl_of::<a::ServerAgyAccountLoginCancelResponsePayload>(cfg),
+                decl_of::<a::ServerAgyAccountErrorKind>(cfg),
+            ],
+            request: Some((
+                "ServerAgyAccountLoginCancelCall",
+                a::ServerAgyAccountLoginCancelPayload::inline,
+                schema_of::<a::ServerAgyAccountLoginCancelPayload>,
+            )),
+            response: Some((
+                "ServerAgyAccountLoginCancelReply",
+                a::ServerAgyAccountLoginCancelResponsePayload::inline,
+                schema_of::<a::ServerAgyAccountLoginCancelResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.agy-account.sync-from-agent",
+            version: 1,
+            wires: &["server.agy-account.sync-from-agent"],
+            decls: {
+                let mut d = shared(cfg);
+                d.extend(host_decls(cfg));
+                d.push(decl_of::<a::ServerAgyAccountSyncFromAgentPayload>(cfg));
+                d.push(decl_of::<a::ServerAgyAccountSyncFromAgentResponsePayload>(
+                    cfg,
+                ));
+                d
+            },
+            request: Some((
+                "ServerAgyAccountSyncFromAgentCall",
+                a::ServerAgyAccountSyncFromAgentPayload::inline,
+                schema_of::<a::ServerAgyAccountSyncFromAgentPayload>,
+            )),
+            response: Some((
+                "ServerAgyAccountSyncFromAgentReply",
+                a::ServerAgyAccountSyncFromAgentResponsePayload::inline,
+                schema_of::<a::ServerAgyAccountSyncFromAgentResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.agy-account.activate",
+            version: 1,
+            wires: &["server.agy-account.activate"],
+            decls: {
+                let mut d = shared(cfg);
+                d.extend(host_decls(cfg));
+                d.push(decl_of::<a::AgyAccountHostConflict>(cfg));
+                d.push(decl_of::<a::ServerAgyAccountActivatePayload>(cfg));
+                d.push(decl_of::<a::ServerAgyAccountActivateResponsePayload>(cfg));
+                d
+            },
+            request: Some((
+                "ServerAgyAccountActivateCall",
+                a::ServerAgyAccountActivatePayload::inline,
+                schema_of::<a::ServerAgyAccountActivatePayload>,
+            )),
+            response: Some((
+                "ServerAgyAccountActivateReply",
+                a::ServerAgyAccountActivateResponsePayload::inline,
+                schema_of::<a::ServerAgyAccountActivateResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.agy-account.update-alias",
+            version: 1,
+            wires: &["server.agy-account.update-alias"],
+            decls: {
+                let mut d = shared(cfg);
+                d.push(decl_of::<a::ServerAgyAccountUpdateAliasPayload>(cfg));
+                d.push(decl_of::<a::ServerAgyAccountUpdateAliasResponsePayload>(
+                    cfg,
+                ));
+                d
+            },
+            request: Some((
+                "ServerAgyAccountUpdateAliasCall",
+                a::ServerAgyAccountUpdateAliasPayload::inline,
+                schema_of::<a::ServerAgyAccountUpdateAliasPayload>,
+            )),
+            response: Some((
+                "ServerAgyAccountUpdateAliasReply",
+                a::ServerAgyAccountUpdateAliasResponsePayload::inline,
+                schema_of::<a::ServerAgyAccountUpdateAliasResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.agy-account.delete",
+            version: 1,
+            wires: &["server.agy-account.delete"],
+            decls: vec![
+                decl_of::<a::ServerAgyAccountDeletePayload>(cfg),
+                decl_of::<a::ServerAgyAccountDeleteResponsePayload>(cfg),
+                decl_of::<a::ServerAgyAccountErrorKind>(cfg),
+            ],
+            request: Some((
+                "ServerAgyAccountDeleteCall",
+                a::ServerAgyAccountDeletePayload::inline,
+                schema_of::<a::ServerAgyAccountDeletePayload>,
+            )),
+            response: Some((
+                "ServerAgyAccountDeleteReply",
+                a::ServerAgyAccountDeleteResponsePayload::inline,
+                schema_of::<a::ServerAgyAccountDeleteResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "agent.agy-account.host-status",
+            version: 1,
+            wires: &["agent.agy-account.host-status"],
+            decls: vec![decl_of::<a::AgentAgyAccountHostStatusPayload>(cfg)],
+            request: Some((
+                "AgentAgyAccountHostStatusCall",
+                a::AgentAgyAccountHostStatusPayload::inline,
+                schema_of::<a::AgentAgyAccountHostStatusPayload>,
+            )),
+            response: None,
+        },
+        Unit {
+            owner: "core",
+            id: "agent.agy-account.login-start",
+            version: 1,
+            wires: &["agent.agy-account.login-start"],
+            decls: vec![decl_of::<a::AgentAgyAccountLoginStartPayload>(cfg)],
+            request: Some((
+                "AgentAgyAccountLoginStartCall",
+                a::AgentAgyAccountLoginStartPayload::inline,
+                schema_of::<a::AgentAgyAccountLoginStartPayload>,
+            )),
+            response: None,
+        },
+        Unit {
+            owner: "core",
+            id: "agent.agy-account.login-complete",
+            version: 1,
+            wires: &["agent.agy-account.login-complete"],
+            decls: vec![decl_of::<a::AgentAgyAccountLoginCompletePayload>(cfg)],
+            request: Some((
+                "AgentAgyAccountLoginCompleteCall",
+                a::AgentAgyAccountLoginCompletePayload::inline,
+                schema_of::<a::AgentAgyAccountLoginCompletePayload>,
+            )),
+            response: None,
+        },
+        Unit {
+            owner: "core",
+            id: "agent.agy-account.login-cancel",
+            version: 1,
+            wires: &["agent.agy-account.login-cancel"],
+            decls: vec![decl_of::<a::AgentAgyAccountLoginCancelPayload>(cfg)],
+            request: Some((
+                "AgentAgyAccountLoginCancelCall",
+                a::AgentAgyAccountLoginCancelPayload::inline,
+                schema_of::<a::AgentAgyAccountLoginCancelPayload>,
+            )),
+            response: None,
+        },
+        Unit {
+            owner: "core",
+            id: "agent.agy-account.export-host-bundle",
+            version: 1,
+            wires: &["agent.agy-account.export-host-bundle"],
+            decls: vec![decl_of::<a::AgentAgyAccountExportHostBundlePayload>(cfg)],
+            request: Some((
+                "AgentAgyAccountExportHostBundleCall",
+                a::AgentAgyAccountExportHostBundlePayload::inline,
+                schema_of::<a::AgentAgyAccountExportHostBundlePayload>,
+            )),
+            response: None,
+        },
+        Unit {
+            owner: "core",
+            id: "agent.agy-account.activate",
+            version: 1,
+            wires: &["agent.agy-account.activate"],
+            decls: vec![
+                decl_of::<a::AgentAgyAccountActivatePayload>(cfg),
+                decl_of::<a::AgyMaterializationMode>(cfg),
+            ],
+            request: Some((
+                "AgentAgyAccountActivateCall",
+                a::AgentAgyAccountActivatePayload::inline,
+                schema_of::<a::AgentAgyAccountActivatePayload>,
             )),
             response: None,
         },

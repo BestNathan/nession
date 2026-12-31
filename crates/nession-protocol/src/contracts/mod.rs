@@ -33,6 +33,7 @@
 //! contract that can be changed without its tests being read.
 
 pub mod agent;
+pub mod agy_account;
 
 pub mod client;
 pub mod coding_agent;

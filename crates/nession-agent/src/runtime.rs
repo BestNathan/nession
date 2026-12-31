@@ -1241,6 +1241,7 @@ pub async fn run(
         .with_event_outbox(shared_event_outbox)
         .with_timer_store(shared_timer_store)
         .with_timer_run_manager(shared_timer_run_manager)
+        .with_agy_extension(Arc::clone(&agy_extension))
         .with_telemetry_controller(Arc::new({
             let agent_dir = nession_common::paths::agent_dir().ok();
             crate::telemetry_controller::AgentTelemetryController::new(

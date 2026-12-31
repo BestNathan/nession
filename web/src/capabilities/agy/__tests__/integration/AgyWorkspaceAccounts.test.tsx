@@ -637,4 +637,183 @@ describe('AgyWorkspace Accounts tab (#5393)', () => {
       }),
     );
   });
+
+  it('supports #5835 Server account library, host sync consent, managed login dialog, and conflict feedback', async () => {
+    const serverAccounts = [
+      {
+        account_id: 'agy-acct-work',
+        alias: 'work',
+        display_identity: 'alex.work@example.test',
+        cli_version: '1.6.7',
+        bundle_generation: 2,
+        status: 'active' as const,
+        created_at: 1735000000000,
+        updated_at: 1735000500000,
+        in_use: true,
+        active_agent_ids: ['agent-srv'],
+      },
+      {
+        account_id: 'agy-acct-personal',
+        alias: 'personal',
+        display_identity: 'alex.personal@example.test',
+        cli_version: '1.6.7',
+        bundle_generation: 1,
+        status: 'active' as const,
+        created_at: 1735000100000,
+        updated_at: 1735000100000,
+        in_use: false,
+        active_agent_ids: [],
+      },
+    ];
+    let hostState = {
+      agent_id: 'agent-srv',
+      status: 'unsynced_local' as 'unsynced_local' | 'synced',
+      agy_installed: true,
+      cli_version: '1.6.7',
+      display_identity: 'alex.local@example.test',
+      active_account_id: null as string | null,
+      active_alias: null as string | null,
+      active_bundle_generation: null as number | null,
+      active_agy_sessions: ['dev-work'],
+      active_agy_process_count: 1,
+      observed_at: '2026-12-31T05:00:00Z',
+    };
+
+    const requestSpy = vi.spyOn(agyApi, 'serverAccountList').mockImplementation(async () => ({
+      success: true,
+      accounts: [...serverAccounts],
+      host_status: { ...hostState },
+    }));
+    const loginStartSpy = vi.spyOn(agyApi, 'serverAccountLoginStart').mockResolvedValue({
+      success: true,
+      flow_id: 'flow-test-1',
+      oauth_url: 'https://accounts.google.com/o/oauth2/auth?client_id=test',
+      expires_at: new Date(Date.now() + 300_000).toISOString(),
+    });
+    const loginCompleteSpy = vi.spyOn(agyApi, 'serverAccountLoginComplete').mockResolvedValue({
+      success: true,
+      account: {
+        account_id: 'agy-acct-new',
+        alias: 'ci-bot',
+        display_identity: 'ci@example.test',
+        cli_version: '1.6.7',
+        bundle_generation: 1,
+        status: 'active',
+        created_at: 1735000200000,
+        updated_at: 1735000200000,
+        in_use: false,
+        active_agent_ids: [],
+      },
+    });
+    const syncSpy = vi.spyOn(agyApi, 'serverAccountSyncFromAgent').mockImplementation(async () => {
+      hostState = {
+        ...hostState,
+        status: 'synced',
+        active_account_id: 'agy-acct-synced',
+        active_alias: 'host-sync',
+        active_bundle_generation: 1,
+      };
+      return {
+        success: true,
+        host_status: { ...hostState },
+      };
+    });
+    const activateSpy = vi.spyOn(agyApi, 'serverAccountActivate').mockResolvedValue({
+      success: false,
+      already_active: false,
+      restarted_idle_server: false,
+      conflict: {
+        occupying_account_id: 'agy-acct-work',
+        occupying_alias: 'work',
+        occupying_sessions: ['dev-work'],
+        occupying_process_count: 1,
+      },
+      error: 'agy_account_host_conflict: host is occupied by work',
+      error_kind: 'agy_account_host_conflict',
+    });
+    vi.spyOn(agyApi, 'accounts').mockResolvedValue({
+      state: 'ready',
+      accounts: [],
+      account: null,
+      error: null,
+    });
+
+    render(<AgyWorkspace ctx={makeCtx(makeAgent('agent-srv'), null)} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('agy-server-accounts-count')).toHaveTextContent('2 stored');
+    });
+    expect(requestSpy).toHaveBeenCalledWith({ agent_id: 'agent-srv' });
+    expect(screen.getByTestId('agy-host-status-badge')).toHaveTextContent('unsynced local');
+
+    // Sync host account with explicit consent (compliant DialogBody / DialogFooter)
+    fireEvent.click(screen.getByTestId('agy-host-sync-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('agy-host-sync-dialog')).toBeInTheDocument();
+    });
+    expect(
+      screen.getByTestId('agy-host-sync-dialog').querySelector('[data-slot="dialog-body"]'),
+    ).not.toBeNull();
+    expect(
+      screen.getByTestId('agy-host-sync-dialog').querySelector('[data-slot="dialog-footer"]'),
+    ).not.toBeNull();
+    expect(screen.getByTestId('agy-host-sync-confirm')).toBeDisabled();
+    fireEvent.change(screen.getByTestId('agy-host-sync-alias-input'), {
+      target: { value: 'host-sync' },
+    });
+    fireEvent.click(screen.getByTestId('agy-host-sync-consent-checkbox'));
+    fireEvent.click(screen.getByTestId('agy-host-sync-confirm'));
+    await waitFor(() => {
+      expect(syncSpy).toHaveBeenCalledWith({
+        agent_id: 'agent-srv',
+        alias: 'host-sync',
+        explicit_consent: true,
+        overwrite_account_id: null,
+      });
+    });
+
+    // Managed login dialog flow (start -> OAuth URL -> submit callback URL)
+    fireEvent.click(screen.getByTestId('agy-login-start-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('agy-login-dialog')).toBeInTheDocument();
+    });
+    expect(
+      screen.getByTestId('agy-login-dialog').querySelector('[data-slot="dialog-body"]'),
+    ).not.toBeNull();
+    fireEvent.change(screen.getByTestId('agy-login-alias-input'), {
+      target: { value: 'ci-bot' },
+    });
+    fireEvent.click(screen.getByTestId('agy-login-generate-url'));
+    await waitFor(() => {
+      expect(screen.getByTestId('agy-login-oauth-url')).toHaveTextContent(
+        'https://accounts.google.com/o/oauth2/auth',
+      );
+    });
+    expect(loginStartSpy).toHaveBeenCalledWith({
+      agent_id: 'agent-srv',
+      alias: 'ci-bot',
+      reauth_account_id: null,
+    });
+    fireEvent.change(screen.getByTestId('agy-login-code-input'), {
+      target: { value: 'https://antigravity.google/oauth-callback?code=TESTCODE' },
+    });
+    fireEvent.click(screen.getByTestId('agy-login-complete-submit'));
+    await waitFor(() => {
+      expect(loginCompleteSpy).toHaveBeenCalledWith({
+        flow_id: 'flow-test-1',
+        code_or_callback_url: 'https://antigravity.google/oauth-callback?code=TESTCODE',
+      });
+    });
+
+    // Activate conflict surfaces structured agy_account_host_conflict banner
+    fireEvent.click(screen.getByTestId('agy-server-account-activate-personal'));
+    await waitFor(() => {
+      expect(screen.getByTestId('agy-host-conflict-banner')).toBeInTheDocument();
+    });
+    expect(activateSpy).toHaveBeenCalled();
+    expect(screen.getByTestId('agy-host-conflict-banner')).toHaveTextContent(
+      'agy_account_host_conflict',
+    );
+    expect(screen.getByTestId('agy-host-conflict-banner')).toHaveTextContent('dev-work');
+  });
 });

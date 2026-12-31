@@ -31,6 +31,12 @@ async fn make_handler() -> anyhow::Result<ConnectionHandler> {
             web_client_registry,
             env_service,
             image_manager,
+            agy_accounts: Arc::new(nession_server::agy_accounts::AgyAccountService::new(
+                Arc::clone(&db),
+                Arc::new(
+                    nession_server::agy_accounts::AgyMasterKey::from_bytes_for_test([0x42; 32]),
+                ),
+            )),
             db,
             extension_tools: None,
             sandbox_policies: Arc::new(
