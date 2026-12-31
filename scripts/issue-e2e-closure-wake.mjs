@@ -48,6 +48,7 @@ function main(eventFile, trustedCheckout, storeCheckout, scratch) {
   assert.equal(plan.workflow, ingestWorkflow);
   assert.equal(plan.store, 'acceptance-results');
   const issues = new Set();
+  const sourceCache = new Map();
   for (const artifact of plan.artifacts.filter(entry => entry.suffix === 'pr')) {
     const directory = path.join(scratch, artifact.name);
     execFileSync('gh', ['run', 'download', String(notice.id), '--repo', repository,
@@ -61,7 +62,11 @@ function main(eventFile, trustedCheckout, storeCheckout, scratch) {
       const receipt = readJson(receiptFile);
       const sourceRun = Number(receipt.source?.run_id);
       assert.ok(positive(sourceRun));
-      const source = api(prefix + sourceRun);
+      let source = sourceCache.get(sourceRun);
+      if (!source) {
+        source = api(prefix + sourceRun);
+        sourceCache.set(sourceRun, source);
+      }
       verifyAuthenticatedReceipt(ingester, listing, plan, artifact.name, receipt, source,
         storeCheckout, trustedCheckout);
       for (const issue of projectedIssueNumbers(receipt, source)) issues.add(issue);

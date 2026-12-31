@@ -123,7 +123,12 @@ export async function chooseMissing(runsBySource,summaryCounts,artifactCount,rot
     const runs=runsBySource.get(source.file)??[];
     if(!Array.isArray(runs)||runs.length>MAX_RUNS)fail('unbounded source listing');
     const ordered=runs.filter(run=>trustedSource(run,source))
-      .sort((a,b)=>String(a.created_at).localeCompare(String(b.created_at)));
+      .sort((a,b)=>{
+        const ra=(summaryCounts.get(source.id+'/'+a.id+'/'+a.run_attempt)??0)>0?1:0;
+        const rb=(summaryCounts.get(source.id+'/'+b.id+'/'+b.run_attempt)??0)>0?1:0;
+        if(ra!==rb)return ra-rb;
+        return String(a.created_at).localeCompare(String(b.created_at));
+      });
     for(const run of ordered){
       if(inspected>=maxInspections)return null;
       inspected++;
@@ -149,8 +154,22 @@ function ghJson(endpoint){
 // source, date or SHA obtains the Metrics writer; normal recent replay remains.
 export const HISTORY_START='2026-11-09';
 const HISTORY_PROBE_LIMIT=12;
-const MAX_RECOVERY_ARTIFACT_QUERIES=250;
+export const MAX_RECOVERY_ARTIFACT_QUERIES=36;
+export const RECENT_SOURCES_PER_TICK=4;
+export const RECENT_RUNS_PER_SOURCE=20;
+export const RECENT_WINDOW_HOURS=48;
 const INVENTORY_CRON='47 * * * *';
+export function selectRecentSources(runNumber,sources=SOURCES,limit=RECENT_SOURCES_PER_TICK){
+  if(!positive(runNumber)||!positive(limit)||!Array.isArray(sources)||!sources.length)
+    fail('invalid recent source rotation');
+  const count=Math.min(limit,sources.length);
+  const offset=((runNumber-1)*count)%sources.length;
+  return Array.from({length:count},(_,i)=>sources[(offset+i)%sources.length]);
+}
+export function recentCreatedSince(now=Date.now(),windowHours=RECENT_WINDOW_HOURS){
+  if(!Number.isFinite(now)||!positive(windowHours))fail('invalid recent recovery window');
+  return new Date(now-windowHours*60*60*1000).toISOString().slice(0,10);
+}
 export function historicalPagePlan(total,runNumber,sourceCount=SOURCES.length){
   if(!Number.isSafeInteger(total)||total<0||!positive(runNumber)||
      !positive(sourceCount))fail('invalid historical scan bounds');
@@ -353,10 +372,13 @@ async function select(store){
   // discovery still runs when no old missing artifact was observed.
   let result=report.selected;
   if(!result){
+    const recentSources=selectRecentSources(runNumber);
+    const since=recentCreatedSince();
+    const end=new Date().toISOString().slice(0,10);
     const runsBySource=new Map();
-    for(const candidate of SOURCES){
+    for(const candidate of recentSources){
       const response=ghJson('actions/workflows/'+candidate.file+
-        '/runs?status=completed&per_page='+MAX_RUNS);
+        '/runs?status=completed&created='+since+'..'+end+'&per_page='+RECENT_RUNS_PER_SOURCE);
       if(!Array.isArray(response.workflow_runs))fail('malformed workflow run listing');
       runsBySource.set(candidate.file,response.workflow_runs);
     }
@@ -367,8 +389,10 @@ async function select(store){
       const artifacts=ghJson('actions/runs/'+run.id+'/artifacts?per_page='+MAX_ARTIFACTS);
       return countArtifactSummaries(artifacts,run);
     },runNumber%SOURCES.length,recentLimit);
-    report.recent_recovery={artifact_queries:recentQueries,limit:recentLimit,
-      budget_exhausted:recentQueries>=recentLimit,coverage:'bounded-partial'};
+    report.recent_recovery={sources_scanned:recentSources.map(s=>s.key),
+      listing_queries:recentSources.length,artifact_queries:recentQueries,
+      limit:recentLimit,budget_exhausted:recentQueries>=recentLimit,
+      window_start:since,coverage:'bounded-partial'};
     fs.writeFileSync(reportPath,JSON.stringify(report,null,2)+'\n');
   }
   console.log(JSON.stringify(result??{run_id:null}));
@@ -546,9 +570,14 @@ export function validateRecoveryRouting(workflow){
     "          github.actor == 'github-actions[bot]' &&",
     "          github.event.sender.login == 'github-actions[bot]')",
   ].join('\n');
+  if(!job.includes("github.event.workflow_run.head_repository.full_name == github.repository &&"))
+    fail('missing head_repository guard on Metrics workflow_run intake');
+  if(job.includes("github.event.workflow_run.path == '.github/workflows/acceptance-orchestrator.yml'") &&
+     /acceptance-orchestrator\.yml'[\s\S]{0,200}github\.event\.workflow_run\.event == 'issues'/.test(job))
+    fail('acceptance-orchestrator issues events must not trigger Metrics telemetry ingest');
   if(!trigger.includes('nession-agent-metrics-history-recover')||
      !job.includes(botGuard)||
-     !job.includes("github.event_name == 'workflow_run' &&\n          steps.persist.outputs.changed != ''")||
+     !job.includes("vars.METRICS_HISTORY_BOT_WAKE == 'enabled' &&\n          github.event_name == 'workflow_run' &&\n          steps.persist.outputs.changed != ''")||
      !job.includes('client_payload[writer_run_id]=${GITHUB_RUN_ID}')||
      !job.includes('if: github.event_name == \'workflow_run\' || (github.event_name == \'repository_dispatch\' && github.event.action == \'nession-agent-review-completed\')'))
     fail('untrusted or recursive Metrics history bot wake');
@@ -585,12 +614,20 @@ function selfTest(){
   for(const weaker of [
     workflow.replace("github.event.action == 'nession-agent-metrics-history-recover'",
       "github.event.action == 'attacker-recover'"),
+    workflow.replace("          vars.METRICS_HISTORY_BOT_WAKE == 'enabled' &&\n", ''),
     workflow.replace('client_payload[writer_run_id]=${GITHUB_RUN_ID}',
       'client_payload[writer_run_id]=attacker'),
     workflow.replace("github.event_name == 'workflow_run' &&\n          steps.persist.outputs.changed != ''",
       "github.event_name == 'repository_dispatch' &&\n          steps.persist.outputs.changed != ''"),
   ])assert.throws(()=>validateRecoveryRouting(weaker),
     /untrusted or recursive Metrics history bot wake|empty telemetry events/);
+  assert.throws(()=>validateRecoveryRouting(workflow.replace(
+    "          github.event.workflow_run.head_repository.full_name == github.repository &&\n", '')),
+    /missing head_repository guard/);
+  assert.throws(()=>validateRecoveryRouting(workflow.replace(
+    "(github.event.workflow_run.event == 'pull_request_target' ||",
+    "(github.event.workflow_run.event == 'pull_request_target' ||\n              github.event.workflow_run.event == 'issues' ||")),
+    /acceptance-orchestrator issues events/);
   assert.throws(()=>validateRecoveryRouting(
     workflow.replace("  repository_dispatch:\n", "  workflow_dispatch:\n  repository_dispatch:\n")
   ),/main-owned/);
@@ -855,6 +892,28 @@ function selfTest(){
     assert.equal(await chooseMissing(new Map([[source.file,[{
       ...run,head_repository:{full_name:'attacker/fork'}}]]]),
     new Map(),async()=>1),null);
+    assert.ok(MAX_RECOVERY_ARTIFACT_QUERIES<=36,'recovery artifact query budget must stay bounded');
+    assert.ok(RECENT_SOURCES_PER_TICK<=4,'recent source scan count per tick must stay bounded');
+    assert.ok(RECENT_RUNS_PER_SOURCE<=20,'recent runs per source must stay bounded');
+    const seenRecent=new Set();
+    for(let tick=1;tick<=Math.ceil(SOURCES.length/RECENT_SOURCES_PER_TICK);tick++){
+      const slice=selectRecentSources(tick);
+      assert.equal(slice.length,RECENT_SOURCES_PER_TICK);
+      assert.equal(new Set(slice.map(s=>s.key)).size,slice.length);
+      for(const item of slice)seenRecent.add(item.key);
+    }
+    assert.equal(seenRecent.size,SOURCES.length,'rotation must cover all sources within 4 ticks');
+    assert.match(recentCreatedSince(Date.parse('2026-12-31T05:00:00Z')),/^2026-12-29$/);
+    const partialOlder={...run,id:320,created_at:'2026-10-13T00:00:00Z'};
+    const missedNewer={...run,id:323,created_at:'2026-10-14T02:00:00Z'};
+    const probed=[];
+    const prioritized=await chooseMissing(
+      new Map([[source.file,[partialOlder,missedNewer]]]),
+      new Map([[source.id+'/320/1',1]]),
+      async r=>{probed.push(r.id);return r.id===323?1:2;},
+      0,1);
+    assert.equal(prioritized?.run_id,323,'unrecorded run must be probed before older recorded run');
+    assert.deepEqual(probed,[323]);
     console.log('Agent Metrics reconciliation: cancelled pending replay, SHA/source/artifact negatives, idempotent selection passed');
   })();
 }

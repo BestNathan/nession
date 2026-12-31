@@ -19,7 +19,10 @@ concurrency:
 jobs:
   ingest-test:
     if: >-
-      ${{ github.event.workflow_run.conclusion == 'success' &&
+      ${{ github.repository == 'BestNathan/nession' &&
+          github.event.workflow_run.head_repository.full_name == github.repository &&
+          github.event.workflow_run.path == '.github/workflows/e2e-tests.yml' &&
+          github.event.workflow_run.conclusion == 'success' &&
           github.event.workflow_run.event == 'push' &&
           (github.event.workflow_run.head_branch == 'main' ||
            github.event.workflow_run.head_branch == 'staging') }}
@@ -129,14 +132,17 @@ jobs:
 
   ingest-pr:
     if: >-
-      ${{ (github.event_name == 'workflow_run' &&
-           github.event.workflow_run.event == 'pull_request' &&
-           (github.event.workflow_run.conclusion == 'success' ||
-            github.event.workflow_run.conclusion == 'failure')) ||
-          (github.event_name == 'workflow_run' && github.ref == 'refs/heads/main' &&
-           github.event.workflow_run.path == '.github/workflows/e2e-test-replay-request.yml' &&
-           github.event.workflow_run.event == 'workflow_dispatch' &&
-           github.event.workflow_run.conclusion == 'success') }}
+      ${{ github.repository == 'BestNathan/nession' &&
+          github.event.workflow_run.head_repository.full_name == github.repository &&
+          ((github.event_name == 'workflow_run' &&
+            github.event.workflow_run.path == '.github/workflows/e2e-tests.yml' &&
+            github.event.workflow_run.event == 'pull_request' &&
+            (github.event.workflow_run.conclusion == 'success' ||
+             github.event.workflow_run.conclusion == 'failure')) ||
+           (github.event_name == 'workflow_run' && github.ref == 'refs/heads/main' &&
+            github.event.workflow_run.path == '.github/workflows/e2e-test-replay-request.yml' &&
+            github.event.workflow_run.event == 'workflow_dispatch' &&
+            github.event.workflow_run.conclusion == 'success')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

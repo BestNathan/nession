@@ -35,10 +35,14 @@ concurrency:
 jobs:
   select:
     if: >-
-      ${{ github.event.workflow_run.event == 'push' &&
+      ${{ github.repository == 'BestNathan/nession' &&
+          github.ref == 'refs/heads/main' &&
+          github.event.workflow_run.event == 'push' &&
           github.event.workflow_run.head_branch == 'main' &&
+          github.event.workflow_run.head_repository.full_name == github.repository &&
           github.event.workflow_run.conclusion == 'success' &&
-          github.event.workflow_run.name != 'Deploy / Identity Ingest' }}
+          github.event.workflow_run.name != 'Deploy / Identity Ingest' &&
+          github.event.workflow_run.path != '.github/workflows/e2e-test-ingest.yml' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -152,11 +156,14 @@ jobs:
             issue_numbers="$(node scripts/select-merged-agents.mjs release-issues "$TARGET_SHA" "$RUNNER_TEMP/source.json" "$issue_numbers")"
           fi
           echo "issue_numbers=$issue_numbers" >> "$GITHUB_OUTPUT"
+          jq -e 'length <= 30' <<< "$issue_numbers" > /dev/null
           mkdir -p "$RUNNER_TEMP/postrun-contracts"
-          jq -r '.[]' <<< "$issue_numbers" | while read -r number; do
-            [[ "$number" =~ ^[1-9][0-9]*$ ]]
-            gh api "repos/$GITHUB_REPOSITORY/issues/$number" > "$RUNNER_TEMP/postrun-contracts/$number.json"
-          done
+          if [[ "$(jq length <<< "$issue_numbers")" -gt 0 ]]; then
+            jq -r 'unique[]' <<< "$issue_numbers" | while read -r number; do
+              [[ "$number" =~ ^[1-9][0-9]*$ ]]
+              gh api "repos/$GITHUB_REPOSITORY/issues/$number" > "$RUNNER_TEMP/postrun-contracts/$number.json"
+            done
+          fi
           agent_issues="$(ISSUE_NUMBERS="$issue_numbers" ACCEPTANCE_STAGE=post-merge \
             TARGET_SHA="$TARGET_SHA" node scripts/select-merged-agents.mjs select "$RUNNER_TEMP/postrun-contracts")"
           echo "agent_issues=$agent_issues" >> "$GITHUB_OUTPUT"
@@ -199,7 +206,14 @@ jobs:
   # into acceptance-results; latest-lane SHA alone is NOT historical proof.
   select-staging:
     if: >-
-      ${{ github.event.workflow_run.name == 'Deploy / Identity Ingest' &&
+      ${{ github.repository == 'BestNathan/nession' &&
+          github.ref == 'refs/heads/main' &&
+          github.event.workflow_run.name == 'Deploy / Identity Ingest' &&
+          github.event.workflow_run.path == '.github/workflows/deploy-identity-ingest.yml' &&
+          (github.event.workflow_run.event == 'workflow_run' ||
+           github.event.workflow_run.event == 'schedule' ||
+           github.event.workflow_run.event == 'push') &&
+          github.event.workflow_run.head_repository.full_name == github.repository &&
           github.event.workflow_run.head_branch == 'main' &&
           github.event.workflow_run.conclusion == 'success' }}
     runs-on: ubuntu-24.04
@@ -245,12 +259,15 @@ jobs:
         run: |
           set -euo pipefail
           issue_numbers="$(node scripts/requirement-acceptance.mjs discover-ref "$TARGET_SHA")"
+          jq -e 'length <= 30' <<< "$issue_numbers" > /dev/null
           mkdir -p "$RUNNER_TEMP/staging-postrun-contracts"
-          jq -r '.[]' <<< "$issue_numbers" | while IFS= read -r number; do
-            [[ "$number" =~ ^[1-9][0-9]*$ ]]
-            gh api "repos/$GITHUB_REPOSITORY/issues/$number" \
-              > "$RUNNER_TEMP/staging-postrun-contracts/$number.json"
-          done
+          if [[ "$(jq length <<< "$issue_numbers")" -gt 0 ]]; then
+            jq -r 'unique[]' <<< "$issue_numbers" | while IFS= read -r number; do
+              [[ "$number" =~ ^[1-9][0-9]*$ ]]
+              gh api "repos/$GITHUB_REPOSITORY/issues/$number" \
+                > "$RUNNER_TEMP/staging-postrun-contracts/$number.json"
+            done
+          fi
           agent_issues="$(ISSUE_NUMBERS="$issue_numbers" ACCEPTANCE_STAGE=staging \
             TARGET_SHA="$TARGET_SHA" node scripts/select-merged-agents.mjs select \
             "$RUNNER_TEMP/staging-postrun-contracts")"
@@ -284,6 +301,7 @@ jobs:
       github.ref == 'refs/heads/main' &&
       github.event.workflow_run.event == 'workflow_run' &&
       github.event.workflow_run.path == '.github/workflows/e2e-test-ingest.yml' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-24.04
