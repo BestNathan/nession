@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import {
   Dialog,
+  DialogBody,
   DialogContent,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
@@ -9,7 +11,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { FormField, FormSection, FormSurface } from '@/components/ui/configuration-form';
-import { OperationActions, OperationError, OperationLead } from '@/components/ui/operation-surface';
+import { OperationError, OperationLead } from '@/components/ui/operation-surface';
 import { cn } from '@/shared/lib/utils';
 import type {
   SkillAdapterId,
@@ -198,43 +200,45 @@ export function SkillInstallDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next) { onClose(); } }}>
-      <DialogContent data-testid="ai-skill-install-dialog">
+      <DialogContent size="standard" data-testid="ai-skill-install-dialog">
         <DialogHeader>
           <DialogTitle>Install Skill</DialogTitle>
         </DialogHeader>
-        <OperationLead>
-          Install a user-level Skill via native Git pinned commit (no Node/npm) or inline SKILL.md.
-        </OperationLead>
-        {expired ? (
-          <OperationError testId="ai-skill-dialog-expired">
-            Session changed. This dialog expired and cannot apply to the new Session.
-          </OperationError>
-        ) : null}
-        {error ? <OperationError testId="ai-skill-dialog-error">{error}</OperationError> : null}
-        <FormSurface>
-          <SkillInstallTargetSection adapter={adapter} setAdapter={setAdapter} mode={mode} setMode={setMode} />
-          <SkillInstallSourceFields
-            mode={mode}
-            repoUrl={repoUrl}
-            setRepoUrl={setRepoUrl}
-            commitSha={commitSha}
-            setCommitSha={setCommitSha}
-            name={name}
-            setName={setName}
-            description={description}
-            setDescription={setDescription}
-            skillMd={skillMd}
-            setSkillMd={setSkillMd}
-          />
-        </FormSurface>
-        <OperationActions className="justify-end">
+        <DialogBody className="flex flex-col gap-[var(--nession-shell-space-3)]">
+          <OperationLead>
+            Install a user-level Skill via native Git pinned commit (no Node/npm) or inline SKILL.md.
+          </OperationLead>
+          {expired ? (
+            <OperationError testId="ai-skill-dialog-expired">
+              Session changed. This dialog expired and cannot apply to the new Session.
+            </OperationError>
+          ) : null}
+          {error ? <OperationError testId="ai-skill-dialog-error">{error}</OperationError> : null}
+          <FormSurface>
+            <SkillInstallTargetSection adapter={adapter} setAdapter={setAdapter} mode={mode} setMode={setMode} />
+            <SkillInstallSourceFields
+              mode={mode}
+              repoUrl={repoUrl}
+              setRepoUrl={setRepoUrl}
+              commitSha={commitSha}
+              setCommitSha={setCommitSha}
+              name={name}
+              setName={setName}
+              description={description}
+              setDescription={setDescription}
+              skillMd={skillMd}
+              setSkillMd={setSkillMd}
+            />
+          </FormSurface>
+        </DialogBody>
+        <DialogFooter>
           <Button type="button" variant="outline" onClick={() => onClose()}>
             Cancel
           </Button>
           <Button type="button" data-testid="ai-skill-install-confirm" disabled={busy || expired} onClick={submit}>
             {busy ? 'Installing…' : 'Install'}
           </Button>
-        </OperationActions>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );
@@ -274,47 +278,49 @@ export function SkillEditDialog({
         }
       }}
     >
-      <DialogContent data-testid="ai-skill-edit-dialog">
+      <DialogContent size="wide" data-testid="ai-skill-edit-dialog">
         <DialogHeader>
           <DialogTitle>Edit {detail?.instance.name}</DialogTitle>
         </DialogHeader>
-        {detail && detail.affected_locations.length > 0 ? (
-          <OperationLead>
-            Shared across {detail.affected_locations.length + 1} locations. Saving updates the physical original.
-          </OperationLead>
-        ) : (
-          <OperationLead>Saves atomically with revision conflict protection.</OperationLead>
-        )}
-        {expired ? (
-          <OperationError testId="ai-skill-dialog-expired">
-            Session changed. This edit dialog expired.
-          </OperationError>
-        ) : null}
-        {error ? <OperationError testId="ai-skill-dialog-error">{error}</OperationError> : null}
-        <FormSurface>
-          <FormSection>
-            <FormField id="ai-skill-edit-md" label="SKILL.md">
-              <Textarea
-                id="ai-skill-edit-md"
-                rows={10}
-                value={skillMd}
-                onChange={(e) => setSkillMd(e.target.value)}
-                className={AI_TEXT_MONO_META}
-              />
-            </FormField>
-            {needsExternalConfirm ? (
-              <label className={cn('flex items-center', AI_GAP_2, AI_TEXT_CAPTION)}>
-                <input
-                  type="checkbox"
-                  checked={confirmExternal}
-                  onChange={(e) => setConfirmExternal(e.target.checked)}
+        <DialogBody className="flex flex-col gap-[var(--nession-shell-space-3)]">
+          {detail && detail.affected_locations.length > 0 ? (
+            <OperationLead>
+              Shared across {detail.affected_locations.length + 1} locations. Saving updates the physical original.
+            </OperationLead>
+          ) : (
+            <OperationLead>Saves atomically with revision conflict protection.</OperationLead>
+          )}
+          {expired ? (
+            <OperationError testId="ai-skill-dialog-expired">
+              Session changed. This edit dialog expired.
+            </OperationError>
+          ) : null}
+          {error ? <OperationError testId="ai-skill-dialog-error">{error}</OperationError> : null}
+          <FormSurface>
+            <FormSection>
+              <FormField id="ai-skill-edit-md" label="SKILL.md">
+                <Textarea
+                  id="ai-skill-edit-md"
+                  rows={10}
+                  value={skillMd}
+                  onChange={(e) => setSkillMd(e.target.value)}
+                  className={AI_TEXT_MONO_META}
                 />
-                Confirm modifying an external Skill
-              </label>
-            ) : null}
-          </FormSection>
-        </FormSurface>
-        <OperationActions className="justify-end">
+              </FormField>
+              {needsExternalConfirm ? (
+                <label className={cn('flex items-center', AI_GAP_2, AI_TEXT_CAPTION)}>
+                  <input
+                    type="checkbox"
+                    checked={confirmExternal}
+                    onChange={(e) => setConfirmExternal(e.target.checked)}
+                  />
+                  Confirm modifying an external Skill
+                </label>
+              ) : null}
+            </FormSection>
+          </FormSurface>
+        </DialogBody>
+        <DialogFooter>
           <Button type="button" variant="outline" onClick={() => onClose()}>
             Cancel
           </Button>
@@ -330,7 +336,7 @@ export function SkillEditDialog({
           >
             {busy ? 'Saving…' : 'Save'}
           </Button>
-        </OperationActions>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );
@@ -471,32 +477,34 @@ export function SkillShareDialog({
 
   return (
     <Dialog open={detail !== null} onOpenChange={(next) => { if (!next) { onClose(); } }}>
-      <DialogContent data-testid="ai-skill-share-dialog">
+      <DialogContent size="standard" data-testid="ai-skill-share-dialog">
         <DialogHeader>
           <DialogTitle>Share {detail?.instance.name}</DialogTitle>
         </DialogHeader>
-        <OperationLead>
-          Preview the resolved mode and target location before confirming. Original stays in place.
-        </OperationLead>
-        {expired ? (
-          <OperationError testId="ai-skill-share-expired">
-            Session changed. Preview token expired and cannot be applied.
-          </OperationError>
-        ) : null}
-        {error ? <OperationError testId="ai-skill-share-error">{error}</OperationError> : null}
-        <FormSurface>
-          <SkillShareTargetSection
-            sourceAdapter={detail?.instance.adapter}
-            target={target}
-            setTarget={setTarget}
-            mode={mode}
-            setMode={setMode}
-            disabled={busy || expired || !detail}
-            onPreview={() => { if (detail) { void onRequestPreview(detail, target, mode); } }}
-          />
-          {preview ? <SkillSharePreviewSection preview={preview} /> : null}
-        </FormSurface>
-        <OperationActions className="justify-end">
+        <DialogBody className="flex flex-col gap-[var(--nession-shell-space-3)]">
+          <OperationLead>
+            Preview the resolved mode and target location before confirming. Original stays in place.
+          </OperationLead>
+          {expired ? (
+            <OperationError testId="ai-skill-share-expired">
+              Session changed. Preview token expired and cannot be applied.
+            </OperationError>
+          ) : null}
+          {error ? <OperationError testId="ai-skill-share-error">{error}</OperationError> : null}
+          <FormSurface>
+            <SkillShareTargetSection
+              sourceAdapter={detail?.instance.adapter}
+              target={target}
+              setTarget={setTarget}
+              mode={mode}
+              setMode={setMode}
+              disabled={busy || expired || !detail}
+              onPreview={() => { if (detail) { void onRequestPreview(detail, target, mode); } }}
+            />
+            {preview ? <SkillSharePreviewSection preview={preview} /> : null}
+          </FormSurface>
+        </DialogBody>
+        <DialogFooter>
           <Button type="button" variant="outline" data-testid="ai-skill-share-cancel" onClick={() => onClose()}>
             Cancel
           </Button>
@@ -508,7 +516,7 @@ export function SkillShareDialog({
           >
             {busy ? 'Applying…' : 'Confirm share'}
           </Button>
-        </OperationActions>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );
@@ -545,37 +553,39 @@ export function SkillRemoveDialog({
         }
       }}
     >
-      <DialogContent data-testid="ai-skill-remove-dialog">
+      <DialogContent size="compact" data-testid="ai-skill-remove-dialog">
         <DialogHeader>
           <DialogTitle>
             {detail?.instance.is_symlink ? 'Remove symlink' : 'Remove Skill'} {detail?.instance.name}
           </DialogTitle>
         </DialogHeader>
-        <OperationLead>
-          {detail?.instance.is_symlink
-            ? 'Removes the symlink only. The original Skill stays untouched.'
-            : 'Removes this Skill directory without cascading to other independent entries.'}
-        </OperationLead>
-        {blocked ? (
-          <OperationError testId="ai-skill-remove-blocked">
-            Cannot remove original: {detail?.dependent_bindings.length} dependent shared location(s) exist.
-          </OperationError>
-        ) : null}
-        {expired ? (
-          <OperationError testId="ai-skill-dialog-expired">Session changed. Action expired.</OperationError>
-        ) : null}
-        {error ? <OperationError testId="ai-skill-dialog-error">{error}</OperationError> : null}
-        {needsExternalConfirm && !blocked ? (
-          <label className={cn('flex items-center', AI_GAP_2, AI_TEXT_CAPTION)}>
-            <input
-              type="checkbox"
-              checked={confirmExternal}
-              onChange={(e) => setConfirmExternal(e.target.checked)}
-            />
-            Confirm removing this external entry
-          </label>
-        ) : null}
-        <OperationActions className="justify-end">
+        <DialogBody className="flex flex-col gap-[var(--nession-shell-space-3)]">
+          <OperationLead>
+            {detail?.instance.is_symlink
+              ? 'Removes the symlink only. The original Skill stays untouched.'
+              : 'Removes this Skill directory without cascading to other independent entries.'}
+          </OperationLead>
+          {blocked ? (
+            <OperationError testId="ai-skill-remove-blocked">
+              Cannot remove original: {detail?.dependent_bindings.length} dependent shared location(s) exist.
+            </OperationError>
+          ) : null}
+          {expired ? (
+            <OperationError testId="ai-skill-dialog-expired">Session changed. Action expired.</OperationError>
+          ) : null}
+          {error ? <OperationError testId="ai-skill-dialog-error">{error}</OperationError> : null}
+          {needsExternalConfirm && !blocked ? (
+            <label className={cn('flex items-center', AI_GAP_2, AI_TEXT_CAPTION)}>
+              <input
+                type="checkbox"
+                checked={confirmExternal}
+                onChange={(e) => setConfirmExternal(e.target.checked)}
+              />
+              Confirm removing this external entry
+            </label>
+          ) : null}
+        </DialogBody>
+        <DialogFooter>
           <Button type="button" variant="outline" onClick={() => onClose()}>
             Cancel
           </Button>
@@ -592,7 +602,7 @@ export function SkillRemoveDialog({
           >
             {busy ? 'Removing…' : 'Confirm remove'}
           </Button>
-        </OperationActions>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );

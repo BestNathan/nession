@@ -33,6 +33,7 @@ import {
   OperationLead,
 } from '@/components/ui/operation-surface';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
+import { WorkspaceBoundedScrollport } from '@/components/ui/workspace-scrollport';
 import type { ImageComposeRepresentation } from '@/generated/protocol/core/server-image-build-submit/v1';
 import type { WorkspaceViewProps } from '@/app/workspace/workspaceContext';
 import { chromeMonoRole, chromeSansRole } from '@/shared/typography/chromeRoles';
@@ -1797,13 +1798,21 @@ export function ImagesWorkspace({
   ctx: WorkspaceViewProps['ctx'];
   depth?: unknown;
 }) {
+  if (ctx.experience === 'web') {
+    return (
+      <WorkspaceBoundedScrollport
+        data-testid="images-workspace"
+        viewportClassName="h-full min-w-0"
+        className="flex flex-col gap-[var(--nession-shell-space-3)] p-[var(--nession-shell-space-4)]"
+      >
+        <ImagesPanel experience={ctx.experience} />
+      </WorkspaceBoundedScrollport>
+    );
+  }
   return (
     <div
       data-testid="images-workspace"
-      className={cn(
-        'flex min-w-0 flex-col gap-[var(--nession-shell-space-3)]',
-        ctx.experience === 'app' ? 'p-[var(--nession-shell-space-3)]' : 'h-full min-h-0 p-[var(--nession-shell-space-4)]',
-      )}
+      className="flex min-w-0 flex-col gap-[var(--nession-shell-space-3)] p-[var(--nession-shell-space-3)]"
     >
       <ImagesPanel experience={ctx.experience} />
     </div>

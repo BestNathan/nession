@@ -23,7 +23,19 @@ fi
 
 FILTER='HTMLCanvasElement|not wrapped in act|Function components cannot be given refs'
 
+has_coverage=false
+has_coverage_reporter=false
+for arg in "$@"; do
+    case "$arg" in
+        --coverage|--coverage=true) has_coverage=true ;;
+        --coverage.reporter|--coverage.reporter=*) has_coverage_reporter=true ;;
+    esac
+done
+
 report_args=()
+if [ "${CI:-}" = "true" ] && [ "$has_coverage" = true ] && [ "$has_coverage_reporter" = false ]; then
+    report_args+=(--coverage.reporter=text --coverage.reporter=json-summary)
+fi
 if [ -n "${NSESSION_WEB_TEST_REPORT:-}" ]; then
     report_args+=(--reporter=json "--outputFile.json=$NSESSION_WEB_TEST_REPORT")
 fi

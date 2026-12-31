@@ -6,6 +6,7 @@ import {
   DialogContent,
   DialogDescription,
   DialogFooter,
+  DialogForm,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
@@ -335,7 +336,7 @@ export function AgyManagedLoginDialog({
             <code>~/.gemini/</code>. Credentials are encrypted on the Server.
           </DialogDescription>
         </DialogHeader>
-        <form onSubmit={(event) => void handleSubmit(event)} className="flex min-h-0 flex-1 flex-col">
+        <DialogForm onSubmit={(event) => void handleSubmit(event)}>
           <DialogBody className="flex flex-col gap-[var(--nession-shell-space-3)]">
             {!isStepTwo ? (
               <AgyLoginStepOneBody aliasDraft={s.aliasDraft} busy={busy} isReauth={Boolean(reauthAccount)} onAliasChange={(v) => { s.setAliasDraft(v); clearErr(); }} />
@@ -349,7 +350,7 @@ export function AgyManagedLoginDialog({
             )}
           </DialogBody>
           <AgyManagedLoginFooter isStepTwo={isStepTwo} busy={busy} canComplete={!busy && Boolean(s.codeDraft.trim()) && s.remainingSecs !== 0} onCancel={() => void handleCancelAndClose()} />
-        </form>
+        </DialogForm>
       </DialogContent>
     </Dialog>
   );
@@ -377,7 +378,7 @@ function AgyHostSyncBody({
   onConsentChange: (checked: boolean) => void;
 }) {
   return (
-    <DialogBody className="flex flex-col gap-[var(--nession-shell-space-3)]">
+    <>
       {displayIdentity && (
         <p className={chromeSansRole('caption')}>
           Observed identity: <strong>{displayIdentity}</strong>
@@ -416,7 +417,7 @@ function AgyHostSyncBody({
           {validationError}
         </p>
       )}
-    </DialogBody>
+    </>
   );
 }
 
@@ -477,17 +478,19 @@ export function AgyHostSyncDialog({
             stores it AES-256-GCM encrypted on the Server.
           </DialogDescription>
         </DialogHeader>
-        <form onSubmit={(event) => void handleSubmit(event)} className="flex min-h-0 flex-1 flex-col">
-          <AgyHostSyncBody
-            agentLabel={agentLabel}
-            displayIdentity={hostStatus?.display_identity}
-            aliasDraft={aliasDraft}
-            consentChecked={consentChecked}
-            busy={busy}
-            validationError={validationError}
-            onAliasChange={(v) => { setAliasDraft(v); if (validationError) { setValidationError(null); } }}
-            onConsentChange={(c) => { setConsentChecked(c); if (validationError) { setValidationError(null); } }}
-          />
+        <DialogForm onSubmit={(event) => void handleSubmit(event)}>
+          <DialogBody className="flex flex-col gap-[var(--nession-shell-space-3)]">
+            <AgyHostSyncBody
+              agentLabel={agentLabel}
+              displayIdentity={hostStatus?.display_identity}
+              aliasDraft={aliasDraft}
+              consentChecked={consentChecked}
+              busy={busy}
+              validationError={validationError}
+              onAliasChange={(v) => { setAliasDraft(v); if (validationError) { setValidationError(null); } }}
+              onConsentChange={(c) => { setConsentChecked(c); if (validationError) { setValidationError(null); } }}
+            />
+          </DialogBody>
           <DialogFooter>
             <Button type="button" variant="outline" data-testid="agy-host-sync-cancel" disabled={busy} onClick={() => onClose()}>
               Cancel
@@ -496,7 +499,7 @@ export function AgyHostSyncDialog({
               {busy ? 'Syncing…' : 'Sync to Server'}
             </Button>
           </DialogFooter>
-        </form>
+        </DialogForm>
       </DialogContent>
     </Dialog>
   );
@@ -558,10 +561,7 @@ export function AgyServerAliasDialog({
             {account?.display_identity ?? account?.alias}.
           </DialogDescription>
         </DialogHeader>
-        <form
-          onSubmit={(event) => void handleSubmit(event)}
-          className="flex min-h-0 flex-1 flex-col"
-        >
+        <DialogForm onSubmit={(event) => void handleSubmit(event)}>
           <DialogBody className="flex flex-col gap-[var(--nession-shell-space-2)]">
             <Label htmlFor="agy-server-alias-input" className={chromeSansRole('metadata')}>
               New alias
@@ -595,7 +595,7 @@ export function AgyServerAliasDialog({
               {busy ? 'Saving…' : 'Save alias'}
             </Button>
           </DialogFooter>
-        </form>
+        </DialogForm>
       </DialogContent>
     </Dialog>
   );
@@ -800,10 +800,7 @@ export function AgyAccountImportDialog({
             its local managed store.
           </DialogDescription>
         </DialogHeader>
-        <form
-          onSubmit={(event) => void handleSubmit(event)}
-          className="flex min-h-0 flex-1 flex-col"
-        >
+        <DialogForm onSubmit={(event) => void handleSubmit(event)}>
           <DialogBody className="flex flex-col gap-[var(--nession-shell-space-3)]">
             <ImportDialogFields
               agentLabel={agentLabel}
@@ -844,7 +841,7 @@ export function AgyAccountImportDialog({
               {importing ? 'Importing…' : 'Confirm local import'}
             </Button>
           </DialogFooter>
-        </form>
+        </DialogForm>
       </DialogContent>
     </Dialog>
   );
@@ -906,10 +903,7 @@ export function AgyAccountAliasDialog({
             existing aliases.
           </DialogDescription>
         </DialogHeader>
-        <form
-          onSubmit={(event) => void handleSubmit(event)}
-          className="flex min-h-0 flex-1 flex-col"
-        >
+        <DialogForm onSubmit={(event) => void handleSubmit(event)}>
           <DialogBody className="flex flex-col gap-[var(--nession-shell-space-3)]">
             <div className="flex flex-col gap-[var(--nession-shell-space-1)]">
               <Label htmlFor="agy-associate-alias-input" className={chromeSansRole('metadata')}>
@@ -958,7 +952,7 @@ export function AgyAccountAliasDialog({
               {associating ? 'Saving…' : 'Save alias'}
             </Button>
           </DialogFooter>
-        </form>
+        </DialogForm>
       </DialogContent>
     </Dialog>
   );

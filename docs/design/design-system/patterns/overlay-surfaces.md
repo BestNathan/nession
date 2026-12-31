@@ -70,10 +70,16 @@ A centered overlay picks a **role**, never a pixel literal:
 | Compact | `experience.web.overlay.compactMaxWidth` | 30rem | Confirmations, rename, short details |
 | Standard | `experience.web.overlay.standardMaxWidth` | 40rem | Create Session, bounded forms |
 | Wide | `experience.web.overlay.wideMaxWidth` | 45rem | Attach, Project create/settings, content-capable operations |
+| XL | `experience.web.overlay.xlMaxWidth` | 52rem | Wide image pickers, telemetry console |
 
-Every centered overlay is clamped by
-`experience.web.overlay.viewportMaxWidth` / `viewportMaxHeight`; the clamp, not
-the role, decides on a small viewport. Roles do not imply a fixed height.
+Every centered overlay sizes through a single `min()` expression —
+`w-[min(var(--nession-overlay-viewport-max-width),var(--nession-overlay-<role>-max-width))]` —
+so there is no `sm:` breakpoint discontinuity and at least a `1rem` (`16px`)
+horizontal viewport gutter holds across every viewport. `DialogContent`
+(centered) and `AlertDialogContent` apply `overlayViewportWidthClass` and
+`overlayViewportHeightClass` **after** consumer `className`, so consumer
+utilities cannot erase the viewport width or height clamps via
+`tailwind-merge`. Roles do not imply a fixed height.
 
 ## Anatomy and scroll ownership
 
@@ -100,11 +106,18 @@ the role, decides on a small viewport. Roles do not imply a fixed height.
 - The footer is an opaque full-width band flush with the dialog's bottom edge,
   with no consumer negative margins or `sticky` compensation. Fields cannot
   show through it or below it.
-- A form has exactly one owner: the form wraps the `DialogBody` and
-  `DialogFooter` (or the submit control references the form), so the action
-  band can submit without a second form or a second scroll region. Lists that
-  need their own scroll (Env files, long choices) own a bounded region with a
-  visible boundary and a single scroll axis.
+- A form has exactly one owner: use `DialogForm` (`data-slot="dialog-form"`,
+  `flex min-h-0 flex-1 flex-col overflow-hidden`) when a form wraps
+  `DialogBody` and `DialogFooter` (or associate the submit control via the
+  HTML `form` attribute when the form lives inside `DialogBody`), so the
+  action band submits without clipping or creating a second scroll region.
+  Lists that need their own scroll (Env files, long choices) own a bounded
+  region with a visible boundary and a single scroll axis.
+- `AlertDialogContent` is a vertically scrollable flex column
+  (`flex-col overflow-x-hidden overflow-y-auto overscroll-contain`) with
+  `shrink-0` header/footer bands, clamped by the compact size role and trailing
+  viewport clamps so short/landscape viewports and form-bearing confirmations
+  always scroll to their action buttons.
 - Long paths/URLs/addresses wrap or scroll horizontally inside their own field;
   the dialog itself never scrolls horizontally. A value the user may need in
   full has an inspect/copy affordance rather than a permanent ellipsis.
