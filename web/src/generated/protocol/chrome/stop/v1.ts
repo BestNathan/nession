@@ -21,11 +21,7 @@ export const VERSION = 1;
 
 // ── Shapes ──
 
-export type ChromeStopRequestV1 = { agent_id?: string | null, chrome_id: string, 
-/**
- * Current generation from `nession_chrome_status`. Required when the instance is running; omitting or passing `null` matches only a stopped instance and returns `stale` (`chrome_instance_generation_changed`) on a running instance.
- */
-expected_instance_id?: string | null, };
+export type ChromeStopRequestV1 = { agent_id?: string | null, chrome_id: string, expected_instance_id?: string | null, };
 export type ChromeStopResponseV1 = { outcome: ChromeOutcomeCode, agent_id: string, instance?: ChromeInstanceView | null, error?: string | null, };
 export type ChromeInstanceView = { agent_id: string, chrome_id: string, instance_id: string | null, display_name: string, ownership: ChromeOwnership, mode: ChromeMode, transport: ChromeTransport, persistence: ChromePersistence, lifecycle: ChromeLifecycleState, connection: ChromeConnectionState, supported_operations: Array<ChromeOperation>, shared_tabs: Array<ChromeSharedTab>, diagnostics: ChromeDiagnostics, remote_control?: ChromeRemoteControlView | null, };
 export type ChromeOutcomeCode = "ok" | "unsupported" | "offline" | "conflict" | "stale" | "unavailable" | "not_found" | "invalid_request" | "quota_exceeded" | "confirmation_required" | "permission_denied";
@@ -47,11 +43,7 @@ export type ChromeRemoteReadiness = "ready" | "local_setup_required" | "manual_o
 // ── Operations ──
 
 /** The payload a caller sends. */
-export type ChromeRequest = { agent_id?: string | null, chrome_id: string, 
-/**
- * Current generation from `nession_chrome_status`. Required when the instance is running; omitting or passing `null` matches only a stopped instance and returns `stale` (`chrome_instance_generation_changed`) on a running instance.
- */
-expected_instance_id?: string | null, };
+export type ChromeRequest = { agent_id?: string | null, chrome_id: string, expected_instance_id?: string | null, };
 
 /** The payload the provider answers with. */
 export type ChromeResponse = { outcome: ChromeOutcomeCode, agent_id: string, instance?: ChromeInstanceView | null, error?: string | null, };

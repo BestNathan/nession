@@ -17,7 +17,6 @@ pub mod v1 {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub agent_id: Option<String>,
         pub chrome_id: String,
-        /// Current generation from `nession_chrome_status`. Required when the instance is running; omitting or passing `null` matches only a stopped instance and returns `stale` (`chrome_instance_generation_changed`) on a running instance.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub expected_instance_id: Option<String>,
     }

@@ -2652,8 +2652,7 @@
                   {
                     "type": "null"
                   }
-                ],
-                "description": "Required when the runtime is bound to a conversation (pass the `conversation_ref` from `nession_coding_agent_status`); omitting it on a bound runtime returns `conflict`. Omit only when unbound."
+                ]
               },
               "expected_session_instance_id": {
                 "type": "string"
@@ -6098,7 +6097,6 @@
                 "type": "string"
               },
               "expected_instance_id": {
-                "description": "Current generation from `nession_chrome_status`. Required when the instance is running; omitting or passing `null` matches only a stopped instance and returns `stale` (`chrome_instance_generation_changed`) on a running instance.",
                 "type": [
                   "string",
                   "null"
