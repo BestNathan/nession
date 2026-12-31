@@ -2318,6 +2318,7 @@ mod tests {
 
         db.insert_project(&ProjectRow {
             project_id: "project-multi".into(),
+            revision: 1,
             name: "Multi".into(),
             description: None,
             source: None,

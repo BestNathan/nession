@@ -1,7 +1,10 @@
+export const BRIDGE_PROTOCOL_VERSION = 2;
+
 export type Access = "read_only" | "interactive";
 export type TabOwnership = "manual" | "owned";
 export type Agent = { agent_id: string; agent_name: string };
 export type Connection = "offline" | "unpaired" | "paired" | "permission_denied";
+export type CompatibilityStatus = "unknown" | "compatible" | "upgrade_required";
 export type PopupState = {
   connection: Connection;
   agent?: Agent;
@@ -14,6 +17,12 @@ export type PopupState = {
   default_profile: boolean;
   domain_allowlist_enabled: boolean;
   allowed_domains: string[];
+  extension_version: string;
+  compatible_nession: string;
+  bridge_protocol_version: number;
+  agent_version?: string;
+  agent_bridge_protocol_version?: number;
+  compatibility: CompatibilityStatus;
 };
 export type PopupCommand =
   | { type: "status"; tab_id?: number }
@@ -44,6 +53,9 @@ export type NativeRequest =
       default_profile?: boolean;
       domain_allowlist_enabled?: boolean;
       allowed_domains?: string[];
+      bridge_protocol_version?: number;
+      compatible_nession?: string;
+      extension_version?: string;
     }
   | {
       type: "inventory";
@@ -54,6 +66,9 @@ export type NativeRequest =
       default_profile?: boolean;
       domain_allowlist_enabled?: boolean;
       allowed_domains?: string[];
+      bridge_protocol_version?: number;
+      compatible_nession?: string;
+      extension_version?: string;
     }
   | { type: "unpair"; generation: string };
 

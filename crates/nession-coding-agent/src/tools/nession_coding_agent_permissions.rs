@@ -17,22 +17,30 @@ const DESCRIPTION: &str = "Query canonical pending (and optionally resolved) Cod
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PermissionsToolArguments {
+    /// Target Agent identifier (from `nession_server_list_agents`).
     pub agent_id: String,
+    /// Target Session (`<session_name>` or matching `<agent_id>:<session_name>` from `nession_agent_list_sessions`).
     pub session: String,
+    /// Optional observed durable Session incarnation ID (`instance_id` from `nession_agent_list_sessions`).
     #[serde(default)]
     pub expected_session_instance_id: Option<String>,
+    /// Optional provider ID filter (from `nession_coding_agent_list_providers`).
     #[serde(default)]
     pub provider_id: Option<String>,
+    /// Optional live runtime generation fence (from `nession_coding_agent_status`).
     #[serde(default)]
     pub runtime_generation: Option<u64>,
+    /// Optional conversation reference filter (from `nession_coding_agent_status` or `list_conversations`).
     #[serde(default)]
     pub conversation_ref: Option<CodingAgentConversationRef>,
+    /// Include already resolved permissions in addition to pending requests (default `false`).
     #[serde(default)]
     pub include_resolved: Option<bool>,
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
 struct ToolOutput {
+    /// Canonical permission query snapshot including pending items and current revision.
     result: PermissionsResponseV1,
 }
 
@@ -62,12 +70,23 @@ impl ToolHandler for Tool {
 
     async fn call(
         &self,
-        _: &ToolContext,
+        context: &ToolContext,
         arguments: Map<String, Value>,
     ) -> Result<Value, ToolError> {
+        self.call_reply(context, arguments)
+            .await
+            .map(|reply| reply.structured)
+    }
+
+    async fn call_reply(
+        &self,
+        _: &ToolContext,
+        arguments: Map<String, Value>,
+    ) -> Result<nession_mcp::tool::ToolReply, ToolError> {
+        let (arguments, hints) = super::normalize_mcp_aliases(arguments, NAME)?;
         let args = parse_arguments::<PermissionsToolArguments>(arguments)?;
-        let session =
-            normalize_session_target(&args.agent_id, &args.session).map_err(super::map_refusal)?;
+        let session = normalize_session_target(&args.agent_id, &args.session)
+            .map_err(|r| super::map_refusal_for(NAME, r))?;
         let req = PermissionsRequestV1 {
             contract_version: 1,
             agent_id: args.agent_id.clone(),
@@ -85,7 +104,10 @@ impl ToolHandler for Tool {
             .0
             .permissions_v1(req)
             .await
-            .map_err(super::map_refusal)?;
-        reply_value(&ToolOutput { result })
+            .map_err(|r| super::map_refusal_for(NAME, r))?;
+        Ok(
+            nession_mcp::tool::ToolReply::from_value(reply_value(&ToolOutput { result })?)
+                .with_hints(hints),
+        )
     }
 }

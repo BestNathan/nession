@@ -25,9 +25,41 @@ export type ChromeViewSubscribeRequestV1 = { agent_id?: string | null, chrome_id
 export type ChromeViewSubscribeResponseV1 = { outcome: ChromeOutcomeCode, agent_id: string, subscription_id?: string | null, mode?: ChromeViewStreamMode | null, document_epoch?: number | null, viewport?: ChromeViewportMetrics | null, initial_frame?: ChromeViewFrame | null, error?: string | null, };
 export type ChromeOutcomeCode = "ok" | "unsupported" | "offline" | "conflict" | "stale" | "unavailable" | "not_found" | "invalid_request" | "quota_exceeded" | "confirmation_required" | "permission_denied";
 export type ChromeViewStreamMode = "screencast" | "screenshot_refresh";
-export type ChromeViewportMetrics = { width: number, height: number, scroll_x: number, scroll_y: number, device_scale_factor: number, };
+export type ChromeViewportMetrics = { 
+/**
+ * CSS viewport width in pixels.
+ */
+width: number, 
+/**
+ * CSS viewport height in pixels.
+ */
+height: number, 
+/**
+ * Horizontal scroll offset in CSS pixels.
+ */
+scroll_x: number, 
+/**
+ * Vertical scroll offset in CSS pixels.
+ */
+scroll_y: number, 
+/**
+ * Device pixel ratio (`window.devicePixelRatio`).
+ */
+device_scale_factor: number, };
 export type ChromeViewFrame = { handle: ChromeTabHandle, subscription_id: string, mode: ChromeViewStreamMode, document_epoch: number, frame_seq: number, timestamp_ms: number, mime_type: string, width_px: number, height_px: number, byte_length: number, viewport: ChromeViewportMetrics, image_b64: string, };
-export type ChromeTabHandle = { chrome_id: string, instance_id: string, tab_id: string, };
+export type ChromeTabHandle = { 
+/**
+ * Persistent Agent-scoped Chrome instance ID.
+ */
+chrome_id: string, 
+/**
+ * Active Chrome process/connection generation ID.
+ */
+instance_id: string, 
+/**
+ * Opaque authorized tab identifier within this Chrome generation.
+ */
+tab_id: string, };
 
 // ── Operations ──
 

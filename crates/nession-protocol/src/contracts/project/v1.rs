@@ -346,6 +346,74 @@ pub struct ProjectSessionDefaults {
     pub sandbox_policy_ref: Option<String>,
 }
 
+fn default_project_revision() -> u64 {
+    1
+}
+
+/// Distinguish an explicit `null` patch field from an omitted one.
+fn deserialize_patch_field<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: serde::Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+/// Partial Project metadata update (`#5820`).
+///
+/// Deliberately excludes `locations` so metadata edits can never wipe
+/// Locations. For nullable fields (`description`, `source`,
+/// `session_defaults`, `image_digest`): omitted preserves, explicit `null`
+/// clears, and a supplied value replaces.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectPatch {
+    /// Replacement Project name (1..=120 chars, no control chars); omitted preserves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Omitted preserves, explicit `null` clears, a string replaces (<=2000 chars).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_patch_field"
+    )]
+    pub description: Option<Option<String>>,
+    /// Omitted preserves, explicit `null` clears, a value replaces.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_patch_field"
+    )]
+    pub source: Option<Option<ProjectSource>>,
+    /// Omitted preserves, explicit `null` clears, a value replaces.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_patch_field"
+    )]
+    pub session_defaults: Option<Option<ProjectSessionDefaults>>,
+    /// Omitted preserves, explicit `null` clears, a digest replaces.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_patch_field"
+    )]
+    pub image_digest: Option<Option<String>>,
+}
+
+impl ProjectPatch {
+    /// Whether no mutable metadata field was specified.
+    pub fn is_empty(&self) -> bool {
+        self.name.is_none()
+            && self.description.is_none()
+            && self.source.is_none()
+            && self.session_defaults.is_none()
+            && self.image_digest.is_none()
+    }
+}
+
 /// A persisted Project as list/detail reads return it.
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -353,6 +421,11 @@ pub struct ProjectSessionDefaults {
 pub struct Project {
     /// Stable Server-minted identity (`project-<uuid>`).
     pub project_id: String,
+    /// Monotonic Server-owned optimistic-concurrency revision (starts at 1,
+    /// incremented atomically on every Project or Project Location mutation).
+    #[serde(default = "default_project_revision")]
+    #[cfg_attr(feature = "codegen", ts(as = "Option<u64>", optional))]
+    pub revision: u64,
     /// Human-readable Project name.
     pub name: String,
     /// Optional free-text description.
@@ -578,6 +651,9 @@ pub struct ProjectCreatePayload {
     pub session_defaults: Option<ProjectSessionDefaults>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_digest: Option<String>,
+    /// Optional caller-generated UUID idempotency key (#5820).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
 }
 
 /// `server.project.create`'s reply.
@@ -592,25 +668,42 @@ pub struct ProjectCreateResponsePayload {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replayed: Option<bool>,
 }
 
 /// `server.project.update`'s request.
+///
+/// Supports both legacy whole-Project replacement (`name` + `locations` +
+/// optional fields) and guarded partial metadata patching (`patch` +
+/// `expected_revision`, deliberately excluding `locations`, #5820).
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectUpdatePayload {
     pub project_id: String,
-    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<ProjectSource>,
-    #[serde(default)]
-    pub locations: Vec<ProjectLocationInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locations: Option<Vec<ProjectLocationInput>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_defaults: Option<ProjectSessionDefaults>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_digest: Option<String>,
+    /// Optional optimistic-concurrency precondition read from `Project.revision` (#5820).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<u64>,
+    /// Optional partial metadata patch (cannot be combined with legacy whole-replace fields; never touches `locations`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch: Option<ProjectPatch>,
 }
 
 /// `server.project.update`'s reply.
@@ -625,6 +718,12 @@ pub struct ProjectUpdateResponsePayload {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// `server.project.delete`'s request.
@@ -702,6 +801,12 @@ pub struct ProjectLocationCreatePayload {
     pub kind: LocationKind,
     #[serde(default)]
     pub checkout_policy: LocationCheckoutPolicy,
+    /// Optional optimistic-concurrency precondition read from `Project.revision` (#5820).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<u64>,
+    /// Optional caller-generated UUID idempotency key (#5820).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
 }
 
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
@@ -712,9 +817,19 @@ pub struct ProjectLocationCreateResponsePayload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<ProjectLocation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replayed: Option<bool>,
 }
 
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
@@ -730,6 +845,9 @@ pub struct ProjectLocationUpdatePayload {
     pub kind: LocationKind,
     #[serde(default)]
     pub checkout_policy: LocationCheckoutPolicy,
+    /// Optional optimistic-concurrency precondition read from `Project.revision` (#5820).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<u64>,
 }
 
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
@@ -740,9 +858,17 @@ pub struct ProjectLocationUpdateResponsePayload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<ProjectLocation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
@@ -783,6 +909,8 @@ pub struct ProjectLocationObserveResponsePayload {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
@@ -972,6 +1100,7 @@ pub enum ProjectValidationError {
     EnvProfileIdTooLong { index: usize, max: usize },
     EnvProfileIdHasControlCharacters { index: usize },
     DuplicateEnvProfileId { index: usize },
+    EnvProfileIdInvalid { index: usize },
     EmptyDefaultRef { field: &'static str },
     DefaultRefTooLong { field: &'static str, max: usize },
     DefaultRefHasControlCharacters { field: &'static str },
@@ -1130,6 +1259,12 @@ impl ProjectValidationError {
             Self::DuplicateEnvProfileId { index } => {
                 format!("env profile id {} duplicates an earlier id", index + 1)
             }
+            Self::EnvProfileIdInvalid { index } => {
+                format!(
+                    "env profile id {} must not contain path separators or '..'",
+                    index + 1
+                )
+            }
             Self::EmptyDefaultRef { field } => format!("{field} must not be empty"),
             Self::DefaultRefTooLong { field, max } => {
                 format!("{field} must be at most {max} characters")
@@ -1274,6 +1409,24 @@ pub fn is_valid_location_id(value: &str) -> bool {
     value
         .strip_prefix(LOCATION_ID_PREFIX)
         .is_some_and(is_lowercase_uuid)
+}
+
+/// Whether `name` is a syntactically valid Server ENV filename (e.g. `base.env`).
+///
+/// Enforced fail-closed by MCP Project write tools (`#5820`). Rejects empty
+/// names, names exceeding [`PROJECT_ENV_PROFILE_ID_MAX_CHARS`], whitespace or
+/// control characters, path separators or `..`, and names without a non-empty
+/// `.env` suffix.
+pub fn is_valid_env_filename(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() > 4
+        && name.ends_with(".env")
+        && name.chars().count() <= PROJECT_ENV_PROFILE_ID_MAX_CHARS
+        && !has_control_characters(name)
+        && !name.chars().any(char::is_whitespace)
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains("..")
 }
 
 /// Deterministic RFC 4122 UUIDv5-shaped `loc-<uuid>` identity for migrating
@@ -1820,6 +1973,12 @@ pub fn validate_project_draft(
                         index,
                         max: PROJECT_ENV_PROFILE_ID_MAX_CHARS,
                     });
+                }
+                if profile_id.contains('/')
+                    || profile_id.contains('\\')
+                    || profile_id.contains("..")
+                {
+                    return Err(ProjectValidationError::EnvProfileIdInvalid { index });
                 }
                 if profile_ids.iter().any(|existing| existing == profile_id) {
                     return Err(ProjectValidationError::DuplicateEnvProfileId { index });

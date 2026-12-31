@@ -21,6 +21,30 @@
       "since": "1.0.0"
     },
     {
+      "name": "nession_server_project_create",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.9.0"
+    },
+    {
+      "name": "nession_server_project_update",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.9.0"
+    },
+    {
+      "name": "nession_server_project_location_upsert",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.9.0"
+    },
+    {
+      "name": "nession_server_project_location_observe",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.9.0"
+    },
+    {
       "name": "nession_server_project_session_list",
       "owner": "baseline",
       "status": "active",
@@ -152,9 +176,9 @@
       "status": "deprecated",
       "replacement": "nession_session_create",
       "since": "1.6.0",
-      "removal_version": "1.8.0",
+      "removal_version": "1.11.0",
       "action": "refresh_tools_and_migrate",
-      "message": "Tool `nession_server_project_session_create` is deprecated since 1.6.0 and scheduled for removal in 1.8.0; refresh tools/list and migrate to `nession_session_create` with explicit `scope`."
+      "message": "Tool `nession_server_project_session_create` is deprecated since 1.6.0 and scheduled for removal in 1.11.0; refresh tools/list and migrate to `nession_session_create` with explicit `scope`."
     },
     {
       "name": "nession_agent_create_session",

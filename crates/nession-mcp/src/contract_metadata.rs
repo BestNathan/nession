@@ -1,0 +1,1295 @@
+//! Single-source per-Tool contract metadata, constraints, prerequisites, and
+//! validated call examples for all 64 canonical MCP tools (`#5819`).
+//!
+//! One owner supplies:
+//! * uniform cross-family parameter constraints (`minLength`, `maxLength`,
+//!   `pattern`, `format`, `minimum`, `maximum`, `minItems`, `maxItems`);
+//! * prerequisite discovery/read tool chains per Tool;
+//! * concrete valid `examples` payloads (validated against every Tool's
+//!   normalized `inputSchema` by unit tests and `scripts/mcp-compat-gate.mjs`).
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+
+/// Standard `project-<uuid>` regex pattern enforced across MCP contracts.
+pub const PROJECT_ID_PATTERN: &str =
+    "^project-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
+/// Standard `loc-<uuid>` regex pattern enforced across MCP contracts.
+pub const LOCATION_ID_PATTERN: &str =
+    "^loc-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
+/// Standard RFC 4122 UUID regex pattern enforced on `attempt_id`.
+pub const UUID_PATTERN: &str =
+    "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$";
+/// Lowercase Session slug rule (`#4614`).
+pub const SESSION_NAME_PATTERN: &str = "^[a-z0-9][a-z0-9._-]*$";
+/// Canonical OCI / EROFS content digest pattern.
+pub const SHA256_DIGEST_PATTERN: &str = "^sha256:[0-9a-f]{64}$";
+
+const EXAMPLE_AGENT_ID: &str = "agent-1";
+const EXAMPLE_PROJECT_ID: &str = "project-123e4567-e89b-42d3-a456-426614174000";
+const EXAMPLE_LOCATION_ID: &str = "loc-00000000-0000-4000-8000-000000000001";
+const EXAMPLE_UUID: &str = "11111111-1111-4111-8111-111111111111";
+const EXAMPLE_DIGEST: &str =
+    "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+/// Fields that represent non-empty identity strings across all tool families.
+const NON_EMPTY_STRING_FIELDS: &[&str] = &[
+    "agent_id",
+    "session_id",
+    "session",
+    "expected_instance_id",
+    "expected_session_instance_id",
+    "chrome_id",
+    "tab_id",
+    "lease_id",
+    "holder_id",
+    "request_id",
+    "operation_request_id",
+    "provider_id",
+    "runtime_instance_id",
+    "permission_ref",
+    "choice_id",
+    "binding_id",
+    "conversation_id",
+    "alias",
+    "storage_scope_id",
+    "provider_conversation_id",
+    "working_dir",
+    "branch",
+    "worktree_path",
+    "display_name",
+    "url",
+    "key",
+];
+
+/// One concrete valid call example exported with a Tool's canonical contract.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolCallExample {
+    /// Short identifier for the scenario (e.g. `project_existing`).
+    pub label: String,
+    /// Brief description of what this example demonstrates.
+    pub description: String,
+    /// Valid `tools/call` arguments conforming to `inputSchema`.
+    pub arguments: Value,
+}
+
+/// Exported metadata for one canonical MCP Tool.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolContractMetadata {
+    /// Exact MCP tool name.
+    pub name: String,
+    /// Ordered prerequisite tools used to obtain IDs, preconditions, or state.
+    pub prerequisites: Vec<String>,
+    /// Concrete valid call examples.
+    pub examples: Vec<ToolCallExample>,
+}
+
+/// Apply cross-family semantic constraints (`minLength`, `pattern`, `format`,
+/// numeric bounds, array bounds) uniformly to a normalized `inputSchema`.
+pub fn apply_input_contract_enrichment(
+    tool_name: &str,
+    mut schema: Map<String, Value>,
+) -> Map<String, Value> {
+    enrich_node(tool_name, "", &mut schema);
+    schema
+}
+
+fn enrich_node(tool_name: &str, path: &str, map: &mut Map<String, Value>) {
+    if let Some(Value::Object(properties)) = map.get_mut("properties") {
+        for (prop_name, prop_schema) in properties.iter_mut() {
+            let next_path = if path.is_empty() {
+                prop_name.clone()
+            } else {
+                format!("{path}.{prop_name}")
+            };
+            apply_field_constraints(tool_name, &next_path, prop_name, prop_schema);
+            if let Value::Object(sub) = prop_schema {
+                enrich_node(tool_name, &next_path, sub);
+            }
+        }
+    }
+    if let Some(items) = map.get_mut("items") {
+        let next_path = format!("{path}[]");
+        if let Value::Object(sub) = items {
+            enrich_node(tool_name, &next_path, sub);
+        }
+    }
+    if let Some(Value::Array(branches)) = map.get_mut("anyOf") {
+        for branch in branches {
+            if let Value::Object(sub) = branch {
+                enrich_node(tool_name, path, sub);
+            }
+        }
+    }
+}
+
+fn apply_field_constraints(tool_name: &str, path: &str, prop_name: &str, schema: &mut Value) {
+    // Non-empty string rules (handles both direct `"type": "string"` and
+    // nullable `anyOf: [{"type":"string"}, {"type":"null"}]`).
+    if NON_EMPTY_STRING_FIELDS.contains(&prop_name) {
+        insert_string_constraint(schema, "minLength", json!(1));
+    }
+
+    // Specific pattern/format constraints shared across families.
+    match prop_name {
+        "project_id" => {
+            insert_string_constraint(schema, "pattern", json!(PROJECT_ID_PATTERN));
+        }
+        "location_id" => {
+            insert_string_constraint(schema, "pattern", json!(LOCATION_ID_PATTERN));
+        }
+        "attempt_id" => {
+            insert_string_constraint(schema, "format", json!("uuid"));
+            insert_string_constraint(schema, "pattern", json!(UUID_PATTERN));
+        }
+        "base_digest" | "image_digest" => {
+            insert_string_constraint(schema, "pattern", json!(SHA256_DIGEST_PATTERN));
+        }
+        "digest" if path.contains("toolchains[]") => {
+            insert_string_constraint(schema, "pattern", json!(SHA256_DIGEST_PATTERN));
+        }
+        "name" => {
+            if matches!(
+                tool_name,
+                "nession_session_create" | "nession_server_project_session_create"
+            ) {
+                insert_string_constraint(schema, "minLength", json!(1));
+                insert_string_constraint(schema, "maxLength", json!(128));
+                insert_string_constraint(schema, "pattern", json!(SESSION_NAME_PATTERN));
+            } else {
+                insert_string_constraint(schema, "minLength", json!(1));
+            }
+        }
+        _ => {}
+    }
+
+    // Tool-specific numeric and array bounds matching runtime enforcement.
+    match (tool_name, prop_name) {
+        ("nession_agent_session_capture", "history_lines") => {
+            insert_number_constraint(schema, "minimum", json!(0));
+            insert_number_constraint(schema, "maximum", json!(2000));
+        }
+        ("nession_agent_session_input", "actions") => {
+            insert_array_constraint(schema, "minItems", json!(1));
+            insert_array_constraint(schema, "maxItems", json!(64));
+        }
+        ("nession_server_image_list", "limit") => {
+            insert_number_constraint(schema, "minimum", json!(1));
+            insert_number_constraint(schema, "maximum", json!(500));
+        }
+        (
+            "nession_claude_list_conversations"
+            | "nession_claude_get_conversation"
+            | "nession_coding_agent_list_conversations"
+            | "nession_coding_agent_get_conversation",
+            "limit",
+        ) => {
+            insert_number_constraint(schema, "minimum", json!(1));
+            insert_number_constraint(schema, "maximum", json!(200));
+        }
+        ("nession_chrome_snapshot", "max_elements") => {
+            insert_number_constraint(schema, "minimum", json!(1));
+            insert_number_constraint(schema, "maximum", json!(2000));
+        }
+        ("nession_chrome_snapshot", "max_text_bytes") => {
+            insert_number_constraint(schema, "minimum", json!(256));
+            insert_number_constraint(schema, "maximum", json!(262144));
+        }
+        ("nession_chrome_click", "click_count") => {
+            insert_number_constraint(schema, "minimum", json!(1));
+            insert_number_constraint(schema, "maximum", json!(3));
+        }
+        ("nession_chrome_lease_acquire", "ttl_ms") => {
+            insert_number_constraint(schema, "minimum", json!(1000));
+            insert_number_constraint(schema, "maximum", json!(600000));
+        }
+        _ => {}
+    }
+}
+
+fn insert_string_constraint(schema: &mut Value, key: &str, value: Value) {
+    let Some(map) = schema.as_object_mut() else {
+        return;
+    };
+    if map.get("type").and_then(Value::as_str) == Some("string") {
+        map.entry(key.to_string()).or_insert(value);
+        return;
+    }
+    if let Some(Value::Array(branches)) = map.get_mut("anyOf") {
+        for branch in branches {
+            if let Some(branch_map) = branch.as_object_mut() {
+                if branch_map.get("type").and_then(Value::as_str) == Some("string") {
+                    branch_map
+                        .entry(key.to_string())
+                        .or_insert_with(|| value.clone());
+                }
+            }
+        }
+    }
+}
+
+fn insert_number_constraint(schema: &mut Value, key: &str, value: Value) {
+    let Some(map) = schema.as_object_mut() else {
+        return;
+    };
+    if matches!(
+        map.get("type").and_then(Value::as_str),
+        Some("integer" | "number")
+    ) {
+        map.entry(key.to_string()).or_insert(value);
+        return;
+    }
+    if let Some(Value::Array(branches)) = map.get_mut("anyOf") {
+        for branch in branches {
+            if let Some(branch_map) = branch.as_object_mut() {
+                if matches!(
+                    branch_map.get("type").and_then(Value::as_str),
+                    Some("integer" | "number")
+                ) {
+                    branch_map
+                        .entry(key.to_string())
+                        .or_insert_with(|| value.clone());
+                }
+            }
+        }
+    }
+}
+
+fn insert_array_constraint(schema: &mut Value, key: &str, value: Value) {
+    let Some(map) = schema.as_object_mut() else {
+        return;
+    };
+    if map.get("type").and_then(Value::as_str) == Some("array") {
+        map.entry(key.to_string()).or_insert(value);
+    }
+}
+
+fn ex(label: &str, description: &str, arguments: Value) -> ToolCallExample {
+    ToolCallExample {
+        label: label.to_string(),
+        description: description.to_string(),
+        arguments,
+    }
+}
+
+fn meta(
+    name: &str,
+    prerequisites: &[&str],
+    examples: Vec<ToolCallExample>,
+) -> ToolContractMetadata {
+    ToolContractMetadata {
+        name: name.to_string(),
+        prerequisites: prerequisites.iter().map(|s| (*s).to_string()).collect(),
+        examples,
+    }
+}
+
+fn coding_agent_conversation_ref() -> Value {
+    json!({
+        "scope": {
+            "agent_id": EXAMPLE_AGENT_ID,
+            "provider_id": "codex",
+            "storage_scope_id": "default"
+        },
+        "provider_conversation_id": "conv-123"
+    })
+}
+
+/// Look up canonical prerequisites and validated call examples for one of the
+/// 64 Nession MCP tools.
+pub fn metadata_for_tool(name: &str) -> Option<ToolContractMetadata> {
+    Some(match name {
+        // ── Baseline: Server Discovery & Project (4) ────────────────────────
+        "nession_server_list_agents" => meta(
+            name,
+            &[],
+            vec![ex("list_all", "Discover registered Agents and online status.", json!({}))],
+        ),
+        "nession_server_project_list" => meta(
+            name,
+            &[],
+            vec![ex("list_all", "List all declared Nession Projects.", json!({}))],
+        ),
+        "nession_server_project_get" => meta(
+            name,
+            &["nession_server_project_list"],
+            vec![ex(
+                "get_project",
+                "Read one Project declaration by ID.",
+                json!({ "project_id": EXAMPLE_PROJECT_ID }),
+            )],
+        ),
+        "nession_server_project_create" => meta(
+            name,
+            &[
+                "nession_server_list_agents",
+                "nession_server_env_list",
+                "nession_server_image_list",
+            ],
+            vec![ex(
+                "create_project",
+                "Create a Project declaration with an idempotent UUID request_id and one Existing Location.",
+                json!({
+                    "request_id": EXAMPLE_UUID,
+                    "name": "Nession Workspace",
+                    "description": "Primary development declaration",
+                    "source": {
+                        "repository_url": "https://github.com/BestNathan/nession.git",
+                        "ref": "main"
+                    },
+                    "locations": [
+                        {
+                            "name": "main-checkout",
+                            "is_default": true,
+                            "kind": {
+                                "type": "existing",
+                                "agent_id": EXAMPLE_AGENT_ID,
+                                "path": "/srv/nession"
+                            },
+                            "checkout_policy": {
+                                "default_mode": "direct",
+                                "root_protection": "warn",
+                                "default_base_ref": "origin/main",
+                                "fetch_before_worktree": false
+                            }
+                        }
+                    ],
+                    "session_defaults": {
+                        "env_profile_ids": ["base.env"]
+                    }
+                }),
+            )],
+        ),
+        "nession_server_project_update" => meta(
+            name,
+            &["nession_server_project_list", "nession_server_project_get"],
+            vec![ex(
+                "patch_project_metadata",
+                "Partially patch Project metadata with expected_revision CAS without touching locations[].",
+                json!({
+                    "project_id": EXAMPLE_PROJECT_ID,
+                    "expected_revision": 1,
+                    "name": "Nession Primary",
+                    "description": null
+                }),
+            )],
+        ),
+        "nession_server_project_location_upsert" => meta(
+            name,
+            &[
+                "nession_server_list_agents",
+                "nession_server_project_list",
+                "nession_server_project_get",
+                "nession_server_image_list",
+            ],
+            vec![
+                ex(
+                    "create_managed_location",
+                    "Create a Managed Location with expected_revision CAS and UUID request_id.",
+                    json!({
+                        "project_id": EXAMPLE_PROJECT_ID,
+                        "expected_revision": 2,
+                        "request_id": "22222222-2222-4222-8222-222222222222",
+                        "name": "managed-sandbox",
+                        "is_default": false,
+                        "kind": {
+                            "type": "managed",
+                            "agent_id": EXAMPLE_AGENT_ID,
+                            "workspace_id": "ws_12345678-1234-4234-8234-123456789abc",
+                            "lower_digests": [],
+                            "toolchains": []
+                        }
+                    }),
+                ),
+                ex(
+                    "update_existing_location",
+                    "Update an existing Location by location_id with expected_revision CAS.",
+                    json!({
+                        "project_id": EXAMPLE_PROJECT_ID,
+                        "location_id": EXAMPLE_LOCATION_ID,
+                        "expected_revision": 3,
+                        "name": "main-checkout",
+                        "is_default": true,
+                        "kind": {
+                            "type": "existing",
+                            "agent_id": EXAMPLE_AGENT_ID,
+                            "path": "/srv/nession"
+                        }
+                    }),
+                ),
+            ],
+        ),
+        "nession_server_project_location_observe" => meta(
+            name,
+            &["nession_server_project_list", "nession_server_project_get"],
+            vec![ex(
+                "observe_location",
+                "Observe live Agent availability, Git topology, or Managed telemetry for one Location.",
+                json!({
+                    "project_id": EXAMPLE_PROJECT_ID,
+                    "location_id": EXAMPLE_LOCATION_ID
+                }),
+            )],
+        ),
+        "nession_server_project_session_list" => meta(
+            name,
+            &["nession_server_project_list"],
+            vec![ex(
+                "list_project_sessions",
+                "List Sessions currently bound to a Project.",
+                json!({ "project_id": EXAMPLE_PROJECT_ID, "force": true }),
+            )],
+        ),
+
+        // ── Baseline: Session Lifecycle (2) ─────────────────────────────────
+        "nession_session_create" => meta(
+            name,
+            &[
+                "nession_server_list_agents",
+                "nession_server_project_list",
+                "nession_server_project_get",
+                "nession_server_image_list",
+            ],
+            vec![
+                ex(
+                    "project_existing",
+                    "Create a Project-scoped Session in a declared Existing Location.",
+                    json!({
+                        "scope": { "kind": "project", "project_id": EXAMPLE_PROJECT_ID },
+                        "attempt_id": EXAMPLE_UUID,
+                        "agent_id": EXAMPLE_AGENT_ID,
+                        "name": "dev-task",
+                        "target": { "kind": "existing", "working_dir": "/srv/project" },
+                        "environment": { "mode": "inherit" }
+                    }),
+                ),
+                ex(
+                    "project_managed",
+                    "Create a Project-scoped Managed EROFS Session.",
+                    json!({
+                        "scope": { "kind": "project", "project_id": EXAMPLE_PROJECT_ID },
+                        "attempt_id": EXAMPLE_UUID,
+                        "agent_id": EXAMPLE_AGENT_ID,
+                        "name": "managed-task",
+                        "target": {
+                            "kind": "managed",
+                            "base_digest": EXAMPLE_DIGEST,
+                            "toolchains": []
+                        }
+                    }),
+                ),
+                ex(
+                    "project_new_worktree",
+                    "Create a Project-scoped Session using a location_id and a new Git worktree.",
+                    json!({
+                        "scope": { "kind": "project", "project_id": EXAMPLE_PROJECT_ID },
+                        "attempt_id": EXAMPLE_UUID,
+                        "agent_id": EXAMPLE_AGENT_ID,
+                        "name": "wt-task",
+                        "location_id": EXAMPLE_LOCATION_ID,
+                        "checkout": {
+                            "mode": "new_worktree",
+                            "branch": "feat/example",
+                            "cleanup_policy": "retain"
+                        }
+                    }),
+                ),
+                ex(
+                    "standalone",
+                    "Create an explicitly independent standalone Session.",
+                    json!({
+                        "scope": { "kind": "standalone", "reason": "ad-hoc diagnostics outside any Project" },
+                        "attempt_id": EXAMPLE_UUID,
+                        "agent_id": EXAMPLE_AGENT_ID,
+                        "name": "scratch-diag"
+                    }),
+                ),
+            ],
+        ),
+        "nession_server_project_session_create" => meta(
+            name,
+            &[
+                "nession_server_list_agents",
+                "nession_server_project_list",
+                "nession_server_project_get",
+            ],
+            vec![ex(
+                "deprecated_existing",
+                "Deprecated alias delegating to nession_session_create with project scope.",
+                json!({
+                    "project_id": EXAMPLE_PROJECT_ID,
+                    "agent_id": EXAMPLE_AGENT_ID,
+                    "name": "legacy-task",
+                    "target": { "kind": "existing", "working_dir": "/srv/project" }
+                }),
+            )],
+        ),
+
+        // ── Baseline: Server ENV & Session ENV Binding (7) ──────────────────
+        "nession_server_env_list" => meta(
+            name,
+            &[],
+            vec![ex("list_all", "List ENV file metadata without values.", json!({}))],
+        ),
+        "nession_server_env_get" => meta(
+            name,
+            &["nession_server_env_list"],
+            vec![
+                ex(
+                    "server_env",
+                    "Read a Server-stored ENV file.",
+                    json!({ "name": "common.env", "source": "server" }),
+                ),
+                ex(
+                    "agent_env",
+                    "Read an Agent-local ENV file.",
+                    json!({ "name": "local.env", "source": "agent", "agent_id": EXAMPLE_AGENT_ID }),
+                ),
+            ],
+        ),
+        "nession_server_env_write" => meta(
+            name,
+            &["nession_server_env_list"],
+            vec![ex(
+                "create_server_env",
+                "Create a new Server ENV file without overwriting an existing one.",
+                json!({
+                    "name": "staging.env",
+                    "source": "server",
+                    "content": "APP_ENV=staging\n",
+                    "overwrite": false,
+                    "force": false
+                }),
+            )],
+        ),
+        "nession_server_env_delete" => meta(
+            name,
+            &["nession_server_env_list"],
+            vec![ex(
+                "delete_unused_server_env",
+                "Delete an unused Server ENV file.",
+                json!({ "name": "old.env", "source": "server", "force": false }),
+            )],
+        ),
+        "nession_server_session_env_binding_get" => meta(
+            name,
+            &["nession_server_list_agents", "nession_agent_list_sessions"],
+            vec![ex(
+                "get_binding",
+                "Inspect desired and observed ENV binding state and revision.",
+                json!({ "session_id": "agent-1:dev-task" }),
+            )],
+        ),
+        "nession_server_session_env_binding_set" => meta(
+            name,
+            &["nession_server_session_env_binding_get", "nession_server_env_list"],
+            vec![ex(
+                "replace_binding",
+                "Replace a Session's complete ordered ENV selection with CAS revision.",
+                json!({
+                    "session_id": "agent-1:dev-task",
+                    "expected_revision": 1,
+                    "profiles": [
+                        { "name": "common.env", "source": "server" }
+                    ]
+                }),
+            )],
+        ),
+        "nession_server_session_env_binding_reapply" => meta(
+            name,
+            &["nession_server_session_env_binding_get"],
+            vec![ex(
+                "reapply_binding",
+                "Re-resolve and materialize the currently bound ENV profiles.",
+                json!({
+                    "session_id": "agent-1:dev-task",
+                    "expected_revision": 2
+                }),
+            )],
+        ),
+
+        // ── Baseline: Server Image Catalog & Pull (3) ───────────────────────
+        "nession_server_image_list" => meta(
+            name,
+            &[],
+            vec![
+                ex("list_images", "List images in the Server catalog library.", json!({ "limit": 50 })),
+                ex("inspect_image", "Inspect a single image by manifest digest.", json!({ "image_ref": EXAMPLE_DIGEST })),
+            ],
+        ),
+        "nession_server_image_pull" => meta(
+            name,
+            &["nession_server_image_pull_policy_get"],
+            vec![
+                ex(
+                    "submit_pull",
+                    "Submit an OCI EROFS image pull into the Server catalog.",
+                    json!({ "oci_ref": "ghcr.io/bestnathan/nession-toolchain:jq-1.8.1", "platform": "linux/amd64" }),
+                ),
+                ex(
+                    "query_pull",
+                    "Query status of an existing pull operation.",
+                    json!({ "operation_id": "op-image-pull-1" }),
+                ),
+            ],
+        ),
+        "nession_server_image_pull_policy_get" => meta(
+            name,
+            &[],
+            vec![ex("get_policy", "Read the Server's non-secret OCI pull allowlist and proxy status.", json!({}))],
+        ),
+
+        // ── Baseline: Agent Session & Image Mount (9) ───────────────────────
+        "nession_agent_list_sessions" => meta(
+            name,
+            &["nession_server_list_agents"],
+            vec![ex("list_sessions", "List live tmux Sessions on an Agent.", json!({ "agent_id": EXAMPLE_AGENT_ID }))],
+        ),
+        "nession_agent_kill_session" => meta(
+            name,
+            &["nession_server_list_agents", "nession_agent_list_sessions"],
+            vec![ex(
+                "kill_session",
+                "Terminate a Session guarded by its observed durable instance_id.",
+                json!({
+                    "agent_id": EXAMPLE_AGENT_ID,
+                    "name": "dev-task",
+                    "expected_instance_id": EXAMPLE_UUID
+                }),
+            )],
+        ),
+        "nession_agent_session_capture" => meta(
+            name,
+            &["nession_server_list_agents", "nession_agent_list_sessions"],
+            vec![ex(
+                "capture_text",
+                "Capture normalized pane text and recent scrollback without taking ControlLease.",
+                json!({
+                    "agent_id": EXAMPLE_AGENT_ID,
+                    "name": "dev-task",
+                    "expected_instance_id": EXAMPLE_UUID,
+                    "mode": "text",
+                    "history_lines": 100
+                }),
+            )],
+        ),
+        "nession_agent_session_input" => meta(
+            name,
+            &["nession_agent_list_sessions", "nession_agent_session_capture"],
+            vec![ex(
+                "send_text",
+                "Send literal UTF-8 text followed by an explicit Enter key.",
+                json!({
+                    "agent_id": EXAMPLE_AGENT_ID,
+                    "name": "dev-task",
+                    "expected_instance_id": EXAMPLE_UUID,
+                    "actions": [
+                        { "type": "text", "text": "echo ready" },
+                        { "type": "key", "key": "enter" }
+                    ],
+                    "take_control": false
+                }),
+            )],
+        ),
+        "nession_agent_get_session_metadata" => meta(
+            name,
+            &["nession_server_list_agents", "nession_agent_list_sessions"],
+            vec![ex(
+                "get_metadata",
+                "Read full Session metadata and current revision.",
+                json!({ "agent_id": EXAMPLE_AGENT_ID, "name": "dev-task" }),
+            )],
+        ),
+        "nession_agent_update_session_metadata" => meta(
+            name,
+            &["nession_agent_get_session_metadata"],
+            vec![ex(
+                "update_metadata",
+                "Partially update Session metadata with instance and revision CAS.",
+                json!({
+                    "agent_id": EXAMPLE_AGENT_ID,
+                    "name": "dev-task",
+                    "expected_instance_id": EXAMPLE_UUID,
+                    "expected_revision": 1,
+                    "patch": { "title": "Investigate issue #5819" }
+                }),
+            )],
+        ),
+        "nession_agent_mount" => meta(
+            name,
+            &["nession_server_list_agents", "nession_server_image_list", "nession_agent_list_sessions"],
+            vec![ex(
+                "mount_on_agent",
+                "Mount an immutable EROFS image owned by an Agent.",
+                json!({
+                    "owner_type": "agent",
+                    "agent_id": EXAMPLE_AGENT_ID,
+                    "image_digest": EXAMPLE_DIGEST,
+                    "alias": "jq",
+                    "request_id": EXAMPLE_UUID
+                }),
+            )],
+        ),
+        "nession_agent_mounts" => meta(
+            name,
+            &["nession_server_list_agents"],
+            vec![ex(
+                "list_agent_mounts",
+                "Inspect physical EROFS mounts and Agent-owned bindings.",
+                json!({ "owner_type": "agent", "agent_id": EXAMPLE_AGENT_ID }),
+            )],
+        ),
+        "nession_agent_unmount" => meta(
+            name,
+            &["nession_agent_mounts"],
+            vec![ex(
+                "unmount_agent_binding",
+                "Release an Agent-owned mount binding by binding_id.",
+                json!({
+                    "owner_type": "agent",
+                    "agent_id": EXAMPLE_AGENT_ID,
+                    "binding_id": "binding-1"
+                }),
+            )],
+        ),
+
+        // ── Extension: claude-code (5) ──────────────────────────────────────
+        "nession_claude_status" => meta(
+            name,
+            &["nession_server_list_agents", "nession_agent_list_sessions"],
+            vec![ex(
+                "observe_claude",
+                "Observe live Claude state in one Session.",
+                json!({ "agent_id": EXAMPLE_AGENT_ID, "session_id": "agent-1:dev-task" }),
+            )],
+        ),
+        "nession_claude_enter" => meta(
+            name,
+            &["nession_claude_status"],
+            vec![ex(
+                "enter_new",
+                "Start a fresh Claude conversation inside a Session.",
+                json!({ "agent_id": EXAMPLE_AGENT_ID, "session_id": "agent-1:dev-task", "mode": "new" }),
+            )],
+        ),
+        "nession_claude_submit" => meta(
+            name,
+            &["nession_claude_status"],
+            vec![ex(
+                "submit_prompt",
+                "Submit one prompt line to a verified idle Claude conversation.",
+                json!({
+                    "agent_id": EXAMPLE_AGENT_ID,
+                    "session_id": "agent-1:dev-task",
+                    "conversation_id": EXAMPLE_UUID,
+                    "prompt": "Summarize the latest test results."
+                }),
+            )],
+        ),
+        "nession_claude_list_conversations" => meta(
+            name,
+            &[],
+            vec![ex(
+                "list_recent",
+                "List recent Claude conversations across reachable Agents.",
+                json!({ "limit": 20 }),
+            )],
+        ),
+        "nession_claude_get_conversation" => meta(
+            name,
+            &["nession_claude_list_conversations"],
+            vec![ex(
+                "get_by_id",
+                "Read one Claude conversation by conversation_id.",
+                json!({ "conversation_id": EXAMPLE_UUID, "limit": 50 }),
+            )],
+        ),
+
+        // ── Extension: nession-coding-agent (10) ────────────────────────────
+        "nession_coding_agent_list_providers" => meta(
+            name,
+            &["nession_server_list_agents"],
+            vec![ex(
+                "list_providers",
+                "Discover registered Coding Agent providers on an Agent.",
+                json!({ "agent_id": EXAMPLE_AGENT_ID }),
+            )],
+        ),
+        "nession_coding_agent_status" => meta(
+            name,
+            &["nession_server_list_agents", "nession_agent_list_sessions", "nession_coding_agent_list_providers"],
+            vec![ex(
+                "observe_status",
+                "Observe Coding Agent runtime state in a Session.",
+                json!({ "agent_id": EXAMPLE_AGENT_ID, "session": "dev-task", "provider_id": "codex" }),
+            )],
+        ),
+        "nession_coding_agent_enter" => meta(
+            name,
+            &["nession_agent_list_sessions", "nession_coding_agent_status"],
+            vec![ex(
+                "enter_new",
+                "Launch a new managed Coding Agent runtime in a Session.",
+                json!({
+                    "agent_id": EXAMPLE_AGENT_ID,
+                    "session": "dev-task",
+                    "expected_session_instance_id": EXAMPLE_UUID,
+                    "provider_id": "codex",
+                    "operation_request_id": "req-enter-1",
+                    "mode": "new"
+                }),
+            )],
+        ),
+        "nession_coding_agent_submit" => meta(
+            name,
+            &["nession_coding_agent_status"],
+            vec![ex(
+                "submit_prompt",
+                "Submit a prompt to a verified idle Coding Agent runtime.",
+                json!({
+                    "agent_id": EXAMPLE_AGENT_ID,
+                    "session": "dev-task",
+                    "expected_session_instance_id": EXAMPLE_UUID,
+                    "provider_id": "codex",
+                    "runtime_instance_id": "rt-1",
+                    "operation_request_id": "req-submit-1",
+                    "prompt": "Run cargo test -p nession-mcp"
+                }),
+            )],
+        ),
+        "nession_coding_agent_cancel" => meta(
+            name,
+            &["nession_coding_agent_status"],
+            vec![ex(
+                "cancel_turn",
+                "Cancel the active turn on a managed Coding Agent runtime.",
+                json!({
+                    "agent_id": EXAMPLE_AGENT_ID,
+                    "session": "dev-task",
+                    "expected_session_instance_id": EXAMPLE_UUID,
+                    "provider_id": "codex",
+                    "runtime_instance_id": "rt-1",
+                    "operation_request_id": "req-cancel-1"
+                }),
+            )],
+        ),
+        "nession_coding_agent_exit" => meta(
+            name,
+            &["nession_coding_agent_status"],
+            vec![ex(
+                "exit_runtime",
+                "Exit a managed Coding Agent runtime while preserving the Session shell.",
+                json!({
+                    "agent_id": EXAMPLE_AGENT_ID,
+                    "session": "dev-task",
+                    "expected_session_instance_id": EXAMPLE_UUID,
+                    "provider_id": "codex",
+                    "runtime_instance_id": "rt-1",
+                    "operation_request_id": "req-exit-1",
+                    "expected_conversation_ref": coding_agent_conversation_ref()
+                }),
+            )],
+        ),
+        "nession_coding_agent_list_conversations" => meta(
+            name,
+            &["nession_coding_agent_list_providers"],
+            vec![ex(
+                "list_history",
+                "Page through persisted conversations in authorized storage.",
+                json!({
+                    "agent_id": EXAMPLE_AGENT_ID,
+                    "provider_id": "codex",
+                    "limit": 20
+                }),
+            )],
+        ),
+        "nession_coding_agent_get_conversation" => meta(
+            name,
+            &["nession_coding_agent_list_conversations"],
+            vec![ex(
+                "read_messages",
+                "Read one page of messages from a selected conversation.",
+                json!({
+                    "agent_id": EXAMPLE_AGENT_ID,
+                    "conversation_ref": coding_agent_conversation_ref(),
+                    "limit": 50
+                }),
+            )],
+        ),
+        "nession_coding_agent_permissions" => meta(
+            name,
+            &["nession_coding_agent_status"],
+            vec![ex(
+                "list_pending",
+                "Query pending permission requests for a Session.",
+                json!({
+                    "agent_id": EXAMPLE_AGENT_ID,
+                    "session": "dev-task",
+                    "include_resolved": false
+                }),
+            )],
+        ),
+        "nession_coding_agent_permission_respond" => meta(
+            name,
+            &["nession_coding_agent_permissions"],
+            vec![ex(
+                "respond_permission",
+                "Submit an explicit operator choice for a pending permission request.",
+                json!({
+                    "agent_id": EXAMPLE_AGENT_ID,
+                    "session": "dev-task",
+                    "expected_session_instance_id": EXAMPLE_UUID,
+                    "provider_id": "codex",
+                    "permission_ref": "perm-1",
+                    "choice_id": "allow_once",
+                    "operation_request_id": "req-perm-1",
+                    "expected_revision": 1
+                }),
+            )],
+        ),
+
+        // ── Extension: nession-chrome (24) ──────────────────────────────────
+        "nession_chrome_list" => meta(
+            name,
+            &["nession_server_list_agents"],
+            vec![ex("list_instances", "List managed and paired Chrome instances on an Agent.", json!({ "agent_id": EXAMPLE_AGENT_ID }))],
+        ),
+        "nession_chrome_status" => meta(
+            name,
+            &["nession_chrome_list"],
+            vec![ex("get_status", "Inspect one Chrome instance's live status.", json!({ "agent_id": EXAMPLE_AGENT_ID, "chrome_id": "chrome-1" }))],
+        ),
+        "nession_chrome_create" => meta(
+            name,
+            &["nession_server_list_agents"],
+            vec![ex(
+                "create_managed",
+                "Create a new persistent headless managed Chrome instance.",
+                json!({
+                    "agent_id": EXAMPLE_AGENT_ID,
+                    "display_name": "automation-browser",
+                    "mode": "headless",
+                    "persistence": "persistent",
+                    "auto_start": true
+                }),
+            )],
+        ),
+        "nession_chrome_start" => meta(
+            name,
+            &["nession_chrome_status"],
+            vec![ex("start_instance", "Start a stopped managed Chrome instance.", json!({ "agent_id": EXAMPLE_AGENT_ID, "chrome_id": "chrome-1" }))],
+        ),
+        "nession_chrome_stop" => meta(
+            name,
+            &["nession_chrome_status"],
+            vec![ex(
+                "stop_instance",
+                "Stop a running managed Chrome instance guarded by expected_instance_id.",
+                json!({
+                    "agent_id": EXAMPLE_AGENT_ID,
+                    "chrome_id": "chrome-1",
+                    "expected_instance_id": "inst-1"
+                }),
+            )],
+        ),
+        "nession_chrome_delete" => meta(
+            name,
+            &["nession_chrome_status"],
+            vec![ex(
+                "delete_stopped",
+                "Delete a stopped managed Chrome instance.",
+                json!({
+                    "agent_id": EXAMPLE_AGENT_ID,
+                    "chrome_id": "chrome-1",
+                    "confirm_purge": true
+                }),
+            )],
+        ),
+        "nession_chrome_disconnect" => meta(
+            name,
+            &["nession_chrome_status"],
+            vec![ex(
+                "disconnect_external",
+                "Detach a paired external Chrome browser without closing it.",
+                json!({ "agent_id": EXAMPLE_AGENT_ID, "chrome_id": "chrome-ext-1" }),
+            )],
+        ),
+        "nession_chrome_tabs" => meta(
+            name,
+            &["nession_chrome_status"],
+            vec![ex(
+                "list_tabs",
+                "List authorized tabs in one Chrome generation.",
+                json!({ "agent_id": EXAMPLE_AGENT_ID, "chrome_id": "chrome-1", "expected_instance_id": "inst-1" }),
+            )],
+        ),
+        "nession_chrome_tab_open" => meta(
+            name,
+            &["nession_chrome_status", "nession_chrome_auth_status"],
+            vec![ex(
+                "open_tab",
+                "Open an HTTP/HTTPS URL in a new authorized tab.",
+                json!({
+                    "agent_id": EXAMPLE_AGENT_ID,
+                    "chrome_id": "chrome-1",
+                    "expected_instance_id": "inst-1",
+                    "url": "https://example.com",
+                    "activate": true
+                }),
+            )],
+        ),
+        "nession_chrome_tab_close" => meta(
+            name,
+            &["nession_chrome_tabs", "nession_chrome_lease_acquire"],
+            vec![ex(
+                "close_tab",
+                "Close an authorized managed tab while holding its exclusive lease.",
+                json!({
+                    "agent_id": EXAMPLE_AGENT_ID,
+                    "chrome_id": "chrome-1",
+                    "expected_instance_id": "inst-1",
+                    "tab_id": "tab-1",
+                    "lease_id": "lease-1",
+                    "lease_generation": 1
+                }),
+            )],
+        ),
+        "nession_chrome_tab_activate" => meta(
+            name,
+            &["nession_chrome_tabs"],
+            vec![ex(
+                "activate_tab",
+                "Focus an authorized tab without requiring an exclusive lease.",
+                json!({
+                    "agent_id": EXAMPLE_AGENT_ID,
+                    "chrome_id": "chrome-1",
+                    "expected_instance_id": "inst-1",
+                    "tab_id": "tab-1"
+                }),
+            )],
+        ),
+        "nession_chrome_navigate" => meta(
+            name,
+            &["nession_chrome_tabs", "nession_chrome_snapshot", "nession_chrome_lease_acquire"],
+            vec![ex(
+                "navigate_url",
+                "Navigate a leased tab to a new HTTP/HTTPS URL.",
+                json!({
+                    "agent_id": EXAMPLE_AGENT_ID,
+                    "chrome_id": "chrome-1",
+                    "expected_instance_id": "inst-1",
+                    "tab_id": "tab-1",
+                    "expected_document_epoch": 1,
+                    "lease_id": "lease-1",
+                    "lease_generation": 1,
+                    "url": "https://example.com/next"
+                }),
+            )],
+        ),
+        "nession_chrome_reload" => meta(
+            name,
+            &["nession_chrome_tabs", "nession_chrome_lease_acquire"],
+            vec![ex(
+                "reload_tab",
+                "Reload a leased tab at its current document epoch.",
+                json!({
+                    "agent_id": EXAMPLE_AGENT_ID,
+                    "chrome_id": "chrome-1",
+                    "expected_instance_id": "inst-1",
+                    "tab_id": "tab-1",
+                    "expected_document_epoch": 1,
+                    "lease_id": "lease-1",
+                    "lease_generation": 1,
+                    "ignore_cache": false
+                }),
+            )],
+        ),
+        "nession_chrome_back" => meta(
+            name,
+            &["nession_chrome_tabs", "nession_chrome_lease_acquire"],
+            vec![ex(
+                "navigate_back",
+                "Navigate one entry back in a leased tab's history.",
+                json!({
+                    "agent_id": EXAMPLE_AGENT_ID,
+                    "chrome_id": "chrome-1",
+                    "expected_instance_id": "inst-1",
+                    "tab_id": "tab-1",
+                    "expected_document_epoch": 1,
+                    "lease_id": "lease-1",
+                    "lease_generation": 1
+                }),
+            )],
+        ),
+        "nession_chrome_forward" => meta(
+            name,
+            &["nession_chrome_tabs", "nession_chrome_lease_acquire"],
+            vec![ex(
+                "navigate_forward",
+                "Navigate one entry forward in a leased tab's history.",
+                json!({
+                    "agent_id": EXAMPLE_AGENT_ID,
+                    "chrome_id": "chrome-1",
+                    "expected_instance_id": "inst-1",
+                    "tab_id": "tab-1",
+                    "expected_document_epoch": 1,
+                    "lease_id": "lease-1",
+                    "lease_generation": 1
+                }),
+            )],
+        ),
+        "nession_chrome_snapshot" => meta(
+            name,
+            &["nession_chrome_tabs"],
+            vec![ex(
+                "capture_snapshot",
+                "Capture a password-redacted accessibility snapshot and element refs.",
+                json!({
+                    "agent_id": EXAMPLE_AGENT_ID,
+                    "chrome_id": "chrome-1",
+                    "expected_instance_id": "inst-1",
+                    "tab_id": "tab-1",
+                    "max_elements": 200
+                }),
+            )],
+        ),
+        "nession_chrome_screenshot" => meta(
+            name,
+            &["nession_chrome_tabs"],
+            vec![ex(
+                "capture_viewport",
+                "Capture a bounded PNG screenshot as a native MCP image block.",
+                json!({
+                    "agent_id": EXAMPLE_AGENT_ID,
+                    "chrome_id": "chrome-1",
+                    "expected_instance_id": "inst-1",
+                    "tab_id": "tab-1",
+                    "full_page": false
+                }),
+            )],
+        ),
+        "nession_chrome_click" => meta(
+            name,
+            &["nession_chrome_snapshot", "nession_chrome_lease_acquire"],
+            vec![ex(
+                "click_element",
+                "Click a snapshot element ref inside a leased tab.",
+                json!({
+                    "agent_id": EXAMPLE_AGENT_ID,
+                    "chrome_id": "chrome-1",
+                    "expected_instance_id": "inst-1",
+                    "tab_id": "tab-1",
+                    "expected_document_epoch": 1,
+                    "lease_id": "lease-1",
+                    "lease_generation": 1,
+                    "target": { "snapshot_id": "snap-1", "element_ref": "el-4" }
+                }),
+            )],
+        ),
+        "nession_chrome_type" => meta(
+            name,
+            &["nession_chrome_snapshot", "nession_chrome_lease_acquire"],
+            vec![ex(
+                "type_into_element",
+                "Type text into a snapshot element ref inside a leased tab.",
+                json!({
+                    "agent_id": EXAMPLE_AGENT_ID,
+                    "chrome_id": "chrome-1",
+                    "expected_instance_id": "inst-1",
+                    "tab_id": "tab-1",
+                    "expected_document_epoch": 1,
+                    "lease_id": "lease-1",
+                    "lease_generation": 1,
+                    "target": { "snapshot_id": "snap-1", "element_ref": "el-7" },
+                    "text": "hello world",
+                    "submit": false
+                }),
+            )],
+        ),
+        "nession_chrome_press" => meta(
+            name,
+            &["nession_chrome_tabs", "nession_chrome_lease_acquire"],
+            vec![ex(
+                "press_key",
+                "Send a named key press inside a leased tab.",
+                json!({
+                    "agent_id": EXAMPLE_AGENT_ID,
+                    "chrome_id": "chrome-1",
+                    "expected_instance_id": "inst-1",
+                    "tab_id": "tab-1",
+                    "expected_document_epoch": 1,
+                    "lease_id": "lease-1",
+                    "lease_generation": 1,
+                    "key": "Enter",
+                    "modifiers": []
+                }),
+            )],
+        ),
+        "nession_chrome_scroll" => meta(
+            name,
+            &["nession_chrome_tabs", "nession_chrome_lease_acquire"],
+            vec![ex(
+                "scroll_down",
+                "Scroll a leased tab vertically by CSS pixels.",
+                json!({
+                    "agent_id": EXAMPLE_AGENT_ID,
+                    "chrome_id": "chrome-1",
+                    "expected_instance_id": "inst-1",
+                    "tab_id": "tab-1",
+                    "expected_document_epoch": 1,
+                    "lease_id": "lease-1",
+                    "lease_generation": 1,
+                    "delta_x": 0.0,
+                    "delta_y": 400.0
+                }),
+            )],
+        ),
+        "nession_chrome_lease_acquire" => meta(
+            name,
+            &["nession_chrome_tabs"],
+            vec![ex(
+                "acquire_lease",
+                "Acquire an exclusive mutation lease on an authorized tab.",
+                json!({
+                    "agent_id": EXAMPLE_AGENT_ID,
+                    "chrome_id": "chrome-1",
+                    "expected_instance_id": "inst-1",
+                    "tab_id": "tab-1",
+                    "holder_id": "mcp-client",
+                    "holder_kind": "agent",
+                    "takeover": false,
+                    "ttl_ms": 60000
+                }),
+            )],
+        ),
+        "nession_chrome_lease_release" => meta(
+            name,
+            &["nession_chrome_lease_acquire"],
+            vec![ex(
+                "release_lease",
+                "Release a previously acquired tab mutation lease.",
+                json!({
+                    "agent_id": EXAMPLE_AGENT_ID,
+                    "chrome_id": "chrome-1",
+                    "expected_instance_id": "inst-1",
+                    "tab_id": "tab-1",
+                    "lease_id": "lease-1",
+                    "lease_generation": 1
+                }),
+            )],
+        ),
+        "nession_chrome_auth_status" => meta(
+            name,
+            &["nession_chrome_list"],
+            vec![ex(
+                "check_remote_access",
+                "Read remote-access readiness and domain allowlist state for a paired Chrome profile.",
+                json!({
+                    "agent_id": EXAMPLE_AGENT_ID,
+                    "chrome_id": "chrome-ext-1"
+                }),
+            )],
+        ),
+        _ => return None,
+    })
+}

@@ -18,24 +18,36 @@ const DESCRIPTION: &str = "Submit an explicit operator decision for one canonica
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PermissionRespondToolArguments {
+    /// Target Agent identifier (from `nession_server_list_agents`).
     pub agent_id: String,
+    /// Target Session (`<session_name>` or matching `<agent_id>:<session_name>` from `nession_agent_list_sessions`).
     pub session: String,
+    /// Observed durable Session incarnation ID (`instance_id` from `nession_agent_list_sessions`).
     pub expected_session_instance_id: String,
+    /// Registered provider ID (from `nession_coding_agent_list_providers`).
     pub provider_id: String,
+    /// Opaque pending permission identifier returned by `nession_coding_agent_permissions`.
     pub permission_ref: String,
+    /// Exact provider choice ID advertised on the pending permission request.
     pub choice_id: String,
+    /// Caller-supplied idempotency key; reuse verbatim to replay or reconcile the recorded receipt.
     pub operation_request_id: String,
+    /// Optimistic concurrency revision last read from `nession_coding_agent_permissions`.
     pub expected_revision: u64,
+    /// Optional expected live runtime generation fence (from `nession_coding_agent_status`).
     #[serde(default)]
     pub expected_runtime_generation: Option<u64>,
+    /// Optional expected bound conversation reference (from `nession_coding_agent_status`).
     #[serde(default)]
     pub expected_conversation_ref: Option<CodingAgentConversationRef>,
+    /// Optional expected turn reference (from `nession_coding_agent_status`). Canonical alias accepted as `expected_native_turn_ref` on MCP.
     #[serde(default)]
     pub expected_turn_ref: Option<String>,
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
 struct ToolOutput {
+    /// Canonical permission response receipt and updated request state.
     result: PermissionRespondResponseV1,
 }
 
@@ -68,12 +80,23 @@ impl ToolHandler for Tool {
 
     async fn call(
         &self,
-        _: &ToolContext,
+        context: &ToolContext,
         arguments: Map<String, Value>,
     ) -> Result<Value, ToolError> {
+        self.call_reply(context, arguments)
+            .await
+            .map(|reply| reply.structured)
+    }
+
+    async fn call_reply(
+        &self,
+        _: &ToolContext,
+        arguments: Map<String, Value>,
+    ) -> Result<nession_mcp::tool::ToolReply, ToolError> {
+        let (arguments, hints) = super::normalize_mcp_aliases(arguments, NAME)?;
         let args = parse_arguments::<PermissionRespondToolArguments>(arguments)?;
-        let session =
-            normalize_session_target(&args.agent_id, &args.session).map_err(super::map_refusal)?;
+        let session = normalize_session_target(&args.agent_id, &args.session)
+            .map_err(|r| super::map_refusal_for(NAME, r))?;
         let req = PermissionRespondRequestV1 {
             contract_version: 1,
             agent_id: args.agent_id.clone(),
@@ -100,7 +123,10 @@ impl ToolHandler for Tool {
             .0
             .permission_respond_v1(req)
             .await
-            .map_err(super::map_refusal)?;
-        reply_value(&ToolOutput { result })
+            .map_err(|r| super::map_refusal_for(NAME, r))?;
+        Ok(
+            nession_mcp::tool::ToolReply::from_value(reply_value(&ToolOutput { result })?)
+                .with_hints(hints),
+        )
     }
 }

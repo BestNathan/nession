@@ -68,6 +68,7 @@ async fn register_session(h: &ConnectionHandler, session_id: &str) {
 async fn seed_project_empty(h: &ConnectionHandler, project_id: &str) {
     h.db.insert_project(&ProjectRow {
         project_id: project_id.to_string(),
+        revision: 1,
         name: "Unified".to_string(),
         description: None,
         source: None,
@@ -387,6 +388,7 @@ async fn root_protection_forbid_direct_and_warn_and_new_worktree_rollback() {
     };
     h.db.insert_project(&ProjectRow {
         project_id: P1.to_string(),
+        revision: 1,
         name: "Strict".to_string(),
         description: None,
         source: None,
@@ -505,6 +507,7 @@ async fn attach_worktree_one_to_many_and_kill_auto_cleanup_respects_sibling() {
     let loc = ProjectLocation::from_legacy(P1, "a1", "/srv/repo", true, 1, 1);
     h.db.insert_project(&ProjectRow {
         project_id: P1.to_string(),
+        revision: 1,
         name: "SharedWT".to_string(),
         description: None,
         source: None,
@@ -615,6 +618,7 @@ async fn sandbox_workspace_resolves_directly_from_bound_location_id() {
     };
     h.db.insert_project(&ProjectRow {
         project_id: P1.to_string(),
+        revision: 1,
         name: "Sandbox".to_string(),
         description: None,
         source: None,
@@ -681,4 +685,330 @@ async fn sandbox_workspace_resolves_directly_from_bound_location_id() {
         .await
         .unwrap();
     assert!(resolved_mg.project_location.is_none());
+}
+
+#[tokio::test]
+async fn m026_adds_revision_default_1_and_location_cas_idempotency_work() {
+    use sea_orm::{ConnectionTrait, Database as SeaDb, DbBackend, Statement};
+    use sea_orm_migration::MigratorTrait;
+
+    // 1. Verify m026 upgrades a pre-m026 `projects` table cleanly with revision DEFAULT 1.
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("pre_m026.db");
+    let url = format!("sqlite://{}?mode=rwc", db_path.display());
+    let conn = SeaDb::connect(&url).await.unwrap();
+    conn.execute_unprepared(
+        "CREATE TABLE projects (
+            project_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            description TEXT NULL,
+            source_json TEXT NULL,
+            locations_json TEXT NOT NULL,
+            session_defaults_json TEXT NULL,
+            image_digest TEXT NULL,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );",
+    )
+    .await
+    .unwrap();
+    conn.execute_raw(Statement::from_string(
+        DbBackend::Sqlite,
+        "INSERT INTO projects (project_id, name, locations_json, created_at, updated_at)
+         VALUES ('project-old', 'Old', '[]', 1, 2)",
+    ))
+    .await
+    .unwrap();
+    let manager = sea_orm_migration::SchemaManager::new(&conn);
+    let m026 = <crate::db::migration::Migrator as MigratorTrait>::migrations()
+        .into_iter()
+        .find(|m| m.name().contains("m026_project_revision_and_idempotency"))
+        .expect("m026 registered");
+    m026.up(&manager).await.unwrap();
+    let row = conn
+        .query_one_raw(Statement::from_string(
+            DbBackend::Sqlite,
+            "SELECT revision FROM projects WHERE project_id = 'project-old'",
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.try_get::<i64>("", "revision").unwrap(), 1);
+
+    // 2. Verify location create/update CAS, idempotency replay AFTER revision bump,
+    // mismatch conflict, duplicate conflict, and revision bump on delete.
+    let mut h = handler_with_online_agent().await;
+    auth(&mut h).await;
+    seed_project_empty(&h, P1).await;
+
+    let req_id = "22222222-2222-4222-8222-222222222222";
+    let created = call_unit(
+        &mut h,
+        "server.project.location.create",
+        json!({
+            "project_id": P1,
+            "expected_revision": 1,
+            "request_id": req_id,
+            "name": "Repo",
+            "is_default": true,
+            "kind": { "type": "existing", "agent_id": "a1", "path": "/srv/repo" }
+        }),
+    )
+    .await;
+    assert_eq!(created["success"], true, "{created}");
+    assert_eq!(created["revision"], 2);
+    assert_eq!(created["replayed"], false);
+    let loc_id = created["location"]["location_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Replay with ORIGINAL expected_revision: 1 MUST still succeed cleanly!
+    let replay = call_unit(
+        &mut h,
+        "server.project.location.create",
+        json!({
+            "project_id": P1,
+            "expected_revision": 1,
+            "request_id": req_id,
+            "name": "Repo",
+            "is_default": true,
+            "kind": { "type": "existing", "agent_id": "a1", "path": "/srv/repo" }
+        }),
+    )
+    .await;
+    assert_eq!(replay["success"], true, "{replay}");
+    assert_eq!(replay["replayed"], true);
+    assert_eq!(replay["revision"], 2);
+    assert_eq!(replay["location"]["location_id"], loc_id);
+
+    // Reuse request_id with changed payload -> idempotency_payload_mismatch.
+    let mismatch = call_unit(
+        &mut h,
+        "server.project.location.create",
+        json!({
+            "project_id": P1,
+            "expected_revision": 1,
+            "request_id": req_id,
+            "name": "Other",
+            "is_default": true,
+            "kind": { "type": "existing", "agent_id": "a1", "path": "/srv/other" }
+        }),
+    )
+    .await;
+    assert_eq!(mismatch["success"], false);
+    assert_eq!(mismatch["error_kind"], "conflict");
+    assert_eq!(mismatch["reason"], "idempotency_payload_mismatch");
+
+    // Duplicate location on create -> conflict + duplicate_location.
+    let dup = call_unit(
+        &mut h,
+        "server.project.location.create",
+        json!({
+            "project_id": P1,
+            "expected_revision": 2,
+            "request_id": "33333333-3333-4333-8333-333333333333",
+            "kind": { "type": "existing", "agent_id": "a1", "path": "/srv/repo" }
+        }),
+    )
+    .await;
+    assert_eq!(dup["success"], false);
+    assert_eq!(dup["error_kind"], "conflict");
+    assert_eq!(dup["reason"], "duplicate_location");
+
+    // Stale expected_revision on update -> conflict + project_revision_mismatch.
+    let stale = call_unit(
+        &mut h,
+        "server.project.location.update",
+        json!({
+            "project_id": P1,
+            "location_id": loc_id,
+            "expected_revision": 1,
+            "name": "Stale",
+            "is_default": true,
+            "kind": { "type": "existing", "agent_id": "a1", "path": "/srv/repo" }
+        }),
+    )
+    .await;
+    assert_eq!(stale["success"], false);
+    assert_eq!(stale["error_kind"], "conflict");
+    assert_eq!(stale["reason"], "project_revision_mismatch");
+    assert_eq!(stale["current_revision"], 2);
+
+    // Delete bumps project revision to 3.
+    let deleted = call_unit(
+        &mut h,
+        "server.project.location.delete",
+        json!({ "project_id": P1, "location_id": loc_id }),
+    )
+    .await;
+    assert_eq!(deleted["success"], true);
+    let proj = call_unit(&mut h, "server.project.get", json!({ "project_id": P1 })).await;
+    assert_eq!(proj["project"]["revision"], 3);
+}
+
+#[tokio::test]
+async fn location_observe_returns_worktree_bindings_and_strips_managed_git_paths() {
+    let mut h = handler_with_online_agent().await;
+    auth(&mut h).await;
+    seed_project_empty(&h, P1).await;
+
+    let ex = call_unit(
+        &mut h,
+        "server.project.location.create",
+        json!({
+            "project_id": P1,
+            "name": "Ex",
+            "is_default": true,
+            "kind": { "type": "existing", "agent_id": "a1", "path": "/srv/repo" }
+        }),
+    )
+    .await;
+    let ex_id = ex["location"]["location_id"].as_str().unwrap().to_string();
+
+    let mg = call_unit(
+        &mut h,
+        "server.project.location.create",
+        json!({
+            "project_id": P1,
+            "name": "Mg",
+            "is_default": false,
+            "kind": {
+                "type": "managed",
+                "agent_id": "a1",
+                "workspace_id": "ws_12345678-1234-4234-8234-123456789abc"
+            }
+        }),
+    )
+    .await;
+    let mg_id = mg["location"]["location_id"].as_str().unwrap().to_string();
+
+    register_session(&h, "a1:wt-sess").await;
+    h.db.upsert_session_project_binding(&SessionProjectBindingRow {
+        session_id: "a1:wt-sess".to_string(),
+        agent_id: "a1".to_string(),
+        project_id: P1.to_string(),
+        incarnation_id: "inst-wt-sess".to_string(),
+        agent_created_at: 1,
+        revision: 1,
+        updated_at: 1,
+        location_id: Some(ex_id.clone()),
+        checkout_mode: Some(SessionCheckoutMode::Worktree),
+        effective_working_dir: Some("/srv/wt/feat".to_string()),
+        worktree: Some(SessionWorktreeBinding {
+            path: "/srv/wt/feat".to_string(),
+            branch: Some("feat/obs".to_string()),
+            base_ref: Some("main".to_string()),
+            base_sha: None,
+            ownership: WorktreeOwnership::NessionManaged,
+            cleanup_policy: WorktreeCleanupPolicy::Retain,
+        }),
+    })
+    .await
+    .unwrap();
+
+    // Online Existing observe annotates bound_session_ids[].
+    let (broker, mut rx) = claim_agent(&h).await;
+    let handled = h.handle_message(proto_msg(
+        "server.project.location.observe",
+        json!({ "project_id": P1, "location_id": ex_id }),
+    ));
+    let ex_id_clone = ex_id.clone();
+    let broker_ex = broker.clone();
+    let agent_ex = async move {
+        let msg = rx.recv().await.unwrap();
+        let v: serde_json::Value = serde_json::from_str(msg.message.to_text().unwrap()).unwrap();
+        assert_eq!(v["msg_type"], "agent.location.observe");
+        let rid = v["payload"]["request_id"].as_str().unwrap();
+        broker_ex
+            .resolve_command(
+                "a1",
+                rid,
+                json!({
+                    "success": true,
+                    "observation": {
+                        "location_id": ex_id_clone,
+                        "availability": "verified",
+                        "observed_at": 123,
+                        "git": {
+                            "is_git_repo": true,
+                            "repo_root": "/srv/repo",
+                            "head_branch": "main",
+                            "dirty": false,
+                            "worktrees": [{
+                                "worktree_id": "feat",
+                                "path": "/srv/wt/feat",
+                                "branch": "feat/obs",
+                                "ownership": "nession_managed",
+                                "detached": false,
+                                "bare": false,
+                                "dirty": false,
+                                "unpushed": false,
+                                "bound_session_ids": []
+                            }]
+                        }
+                    }
+                }),
+            )
+            .await;
+        rx
+    };
+    let (action, mut rx) = tokio::join!(handled, agent_ex);
+    let reply = parse_reply(action.unwrap())["payload"].clone();
+    assert_eq!(reply["success"], true, "{reply}");
+    assert_eq!(reply["observation"]["availability"], "verified");
+    assert_eq!(
+        reply["observation"]["git"]["worktrees"][0]["bound_session_ids"],
+        json!(["a1:wt-sess"])
+    );
+
+    // Online Managed observe strictly strips any git/host path field.
+    let handled_mg = h.handle_message(proto_msg(
+        "server.project.location.observe",
+        json!({ "project_id": P1, "location_id": mg_id }),
+    ));
+    let mg_id_clone = mg_id.clone();
+    let agent_mg = async move {
+        let msg = rx.recv().await.unwrap();
+        let v: serde_json::Value = serde_json::from_str(msg.message.to_text().unwrap()).unwrap();
+        let rid = v["payload"]["request_id"].as_str().unwrap();
+        broker
+            .resolve_command(
+                "a1",
+                rid,
+                json!({
+                    "success": true,
+                    "observation": {
+                        "location_id": mg_id_clone,
+                        "availability": "verified",
+                        "observed_at": 124,
+                        "git": { "is_git_repo": true, "repo_root": "/secret/cache/path", "worktrees": [] },
+                        "managed": {
+                            "workspace_id": "ws_12345678-1234-4234-8234-123456789abc",
+                            "status": "available",
+                            "mounted": false,
+                            "lease_count": 0,
+                            "lower_digests": [],
+                            "overlay_storage": true,
+                            "consumers": []
+                        }
+                    }
+                }),
+            )
+            .await;
+    };
+    let (action_mg, ()) = tokio::join!(handled_mg, agent_mg);
+    let reply_mg = parse_reply(action_mg.unwrap())["payload"].clone();
+    assert_eq!(reply_mg["success"], true, "{reply_mg}");
+    assert!(reply_mg["observation"].get("git").is_none());
+    assert!(
+        !reply_mg["observation"]
+            .to_string()
+            .contains("/secret/cache/path"),
+        "Managed observe leaked host path: {reply_mg}"
+    );
+    assert_eq!(
+        reply_mg["observation"]["managed"]["workspace_id"],
+        "ws_12345678-1234-4234-8234-123456789abc"
+    );
 }

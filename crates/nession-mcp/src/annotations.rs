@@ -24,6 +24,7 @@ fn audited(name: &str) -> Option<(bool, bool, bool)> {
         | "nession_agent_list_sessions"
         | "nession_server_project_list"
         | "nession_server_project_get"
+        | "nession_server_project_location_observe"
         | "nession_server_env_list"
         | "nession_server_env_get"
         | "nession_server_session_env_binding_get"
@@ -38,6 +39,10 @@ fn audited(name: &str) -> Option<(bool, bool, bool)> {
         | "nession_chrome_snapshot"
         | "nession_chrome_screenshot"
         | "nession_chrome_auth_status" => (true, false, false),
+        // Non-destructive closed-world Project and Location maintenance (#5820).
+        "nession_server_project_create"
+        | "nession_server_project_update"
+        | "nession_server_project_location_upsert" => (false, false, false),
         // Force refresh, legacy identity initialization and durable updates.
         "nession_server_project_session_list"
         | "nession_agent_get_session_metadata"

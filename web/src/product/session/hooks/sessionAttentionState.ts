@@ -119,6 +119,67 @@ function setOrDeleteAttentionList(
   }
 }
 
+function recomputeProjectAttentionCounts(
+  openAttentionBySession: ReadonlyMap<string, SessionAttentionRequest[]>,
+): ProjectAttentionCount[] {
+  const byProject = new Map<
+    string,
+    { projectId: string | null; sessions: Set<string>; requestCount: number }
+  >();
+  for (const [sessionId, list] of openAttentionBySession.entries()) {
+    for (const req of list) {
+      if (!isOpenStatus(req.status)) {
+        continue;
+      }
+      const key = req.project_id ?? '__unbound__';
+      let bucket = byProject.get(key);
+      if (!bucket) {
+        bucket = {
+          projectId: req.project_id ?? null,
+          sessions: new Set(),
+          requestCount: 0,
+        };
+        byProject.set(key, bucket);
+      }
+      bucket.sessions.add(sessionId);
+      bucket.requestCount += 1;
+    }
+  }
+  return Array.from(byProject.values()).map((bucket) => ({
+    project_id: bucket.projectId,
+    distinct_session_count: bucket.sessions.size,
+    open_request_count: bucket.requestCount,
+  }));
+}
+
+export function removeAttentionRequestFromSnapshot(
+  prev: SessionAttentionSnapshotState,
+  target: Pick<SessionAttentionRequest, 'session_id' | 'instance_id' | 'attention_ref'>,
+): SessionAttentionSnapshotState {
+  const existing = prev.openAttentionBySession.get(target.session_id);
+  if (!existing) {
+    return prev;
+  }
+  const filtered = existing.filter(
+    (req) =>
+      !(
+        req.instance_id === target.instance_id &&
+        req.attention_ref === target.attention_ref
+      ),
+  );
+  if (filtered.length === existing.length) {
+    return prev;
+  }
+  const nextAttention = new Map(prev.openAttentionBySession);
+  setOrDeleteAttentionList(nextAttention, target.session_id, filtered);
+  return {
+    ...prev,
+    openAttentionBySession: nextAttention,
+    projectAttentionCounts: recomputeProjectAttentionCounts(nextAttention),
+    hadAttention: prev.hadAttention || nextAttention.size > 0,
+  };
+}
+
 function applyTerminatedSessionEvent(
   event: SessionEventRecord,
   nextAttention: Map<string, SessionAttentionRequest[]>,
@@ -230,7 +291,7 @@ export function reduceSessionEventFrame(
     watermarkOffset: frame.scanned_through_offset,
     openAttentionBySession: nextAttention,
     executionBySession: nextExecution,
-    projectAttentionCounts: prev.projectAttentionCounts,
+    projectAttentionCounts: recomputeProjectAttentionCounts(nextAttention),
     hadAttention: prev.hadAttention || nextAttention.size > 0,
   };
 }
@@ -245,6 +306,7 @@ export interface SessionAttentionContextValue {
   /** True when the live stream/server connection is disconnected or stale. */
   streamStale: boolean;
   acknowledgeRequest: (request: SessionAttentionRequest) => Promise<void>;
+  dismissRequest: (request: SessionAttentionRequest) => Promise<void>;
 }
 
 const DEFAULT_CONTEXT_VALUE: SessionAttentionContextValue = {
@@ -255,6 +317,7 @@ const DEFAULT_CONTEXT_VALUE: SessionAttentionContextValue = {
   attentionSectionActive: false,
   streamStale: false,
   acknowledgeRequest: async () => {},
+  dismissRequest: async () => {},
 };
 
 export const SessionAttentionContext =

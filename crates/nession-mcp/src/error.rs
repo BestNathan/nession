@@ -73,6 +73,9 @@ pub struct ToolError {
     pub reason: Option<String>,
     /// Authorized Project IDs offered by the Server to correct a create request.
     pub candidate_project_ids: Vec<String>,
+    /// Current authoritative revision reported on an optimistic-concurrency
+    /// conflict (`#5820`).
+    pub current_revision: Option<u64>,
     /// Non-business protocol envelope hints carried outside business `data`
     /// (`#5677`).
     pub hints: Vec<ProtocolHint>,
@@ -87,6 +90,7 @@ impl ToolError {
             kind,
             reason: None,
             candidate_project_ids: Vec::new(),
+            current_revision: None,
             hints: Vec::new(),
             message: message.into(),
         }
@@ -102,9 +106,16 @@ impl ToolError {
             kind,
             reason: Some(reason.into()),
             candidate_project_ids: Vec::new(),
+            current_revision: None,
             hints: Vec::new(),
             message: message.into(),
         }
+    }
+
+    /// Attach the authoritative `current_revision` observed during a CAS conflict.
+    pub fn with_current_revision(mut self, revision: u64) -> Self {
+        self.current_revision = Some(revision);
+        self
     }
 
     /// Attach a single non-business protocol envelope hint.
@@ -155,6 +166,17 @@ impl ToolError {
     /// The backend answered with a refusal.
     pub fn backend(message: impl Into<String>) -> Self {
         Self::new(ToolErrorKind::Backend, message)
+    }
+
+    /// Bounded machine-readable reason code carried in every MCP error envelope (`#5819`).
+    ///
+    /// Falls back to [`ToolErrorKind::as_str`] when no narrower reason was set so
+    /// every error payload always carries `{ "error": { "kind", "reason", "message" } }`.
+    pub fn effective_reason(&self) -> &str {
+        self.reason
+            .as_deref()
+            .filter(|reason| !reason.trim().is_empty())
+            .unwrap_or_else(|| self.kind.as_str())
     }
 }
 

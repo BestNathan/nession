@@ -26,8 +26,84 @@ export type ChromeListRequestV1 = {
  * Optional explicit Agent scope check; mismatched agent_id is refused.
  */
 agent_id?: string | null, };
-export type ChromeListResponseV1 = { outcome: ChromeOutcomeCode, agent_id: string, availability: ChromeRuntimeAvailability, instances: Array<ChromeInstanceView>, error?: string | null, };
-export type ChromeInstanceView = { agent_id: string, chrome_id: string, instance_id: string | null, display_name: string, ownership: ChromeOwnership, mode: ChromeMode, transport: ChromeTransport, persistence: ChromePersistence, lifecycle: ChromeLifecycleState, connection: ChromeConnectionState, supported_operations: Array<ChromeOperation>, shared_tabs: Array<ChromeSharedTab>, diagnostics: ChromeDiagnostics, remote_control?: ChromeRemoteControlView | null, };
+export type ChromeListResponseV1 = { 
+/**
+ * Typed operation outcome code.
+ */
+outcome: ChromeOutcomeCode, 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id: string, 
+/**
+ * Host Chrome runtime capability probe summary.
+ */
+availability: ChromeRuntimeAvailability, 
+/**
+ * All managed and paired Chrome instances hosted by this Agent.
+ */
+instances: Array<ChromeInstanceView>, 
+/**
+ * Redacted error description when `outcome` is not `ok`.
+ */
+error?: string | null, };
+export type ChromeInstanceView = { 
+/**
+ * Owning Agent identifier.
+ */
+agent_id: string, 
+/**
+ * Persistent Agent-scoped Chrome resource ID.
+ */
+chrome_id: string, 
+/**
+ * Active process/connection generation ID, if running/connected.
+ */
+instance_id: string | null, 
+/**
+ * Human-readable instance display name.
+ */
+display_name: string, 
+/**
+ * Ownership mode (`managed` or `external`).
+ */
+ownership: ChromeOwnership, 
+/**
+ * Launch/display mode (`headful`, `headless`, or `unknown`).
+ */
+mode: ChromeMode, 
+/**
+ * Control transport (`extension` or `cdp`).
+ */
+transport: ChromeTransport, 
+/**
+ * Profile storage persistence policy.
+ */
+persistence: ChromePersistence, 
+/**
+ * Current process lifecycle state.
+ */
+lifecycle: ChromeLifecycleState, 
+/**
+ * Current transport connection state.
+ */
+connection: ChromeConnectionState, 
+/**
+ * Lifecycle operations currently permitted on this instance.
+ */
+supported_operations: Array<ChromeOperation>, 
+/**
+ * Authorized tabs currently exposed by this instance.
+ */
+shared_tabs: Array<ChromeSharedTab>, 
+/**
+ * Redacted process and runtime diagnostics.
+ */
+diagnostics: ChromeDiagnostics, 
+/**
+ * Remote-control readiness summary for paired external instances.
+ */
+remote_control?: ChromeRemoteControlView | null, };
 export type ChromeOutcomeCode = "ok" | "unsupported" | "offline" | "conflict" | "stale" | "unavailable" | "not_found" | "invalid_request" | "quota_exceeded" | "confirmation_required" | "permission_denied";
 export type ChromeOwnership = "external" | "managed";
 export type ChromeMode = "headful" | "headless" | "unknown";
@@ -36,14 +112,138 @@ export type ChromePersistence = "persistent" | "ephemeral" | "external";
 export type ChromeLifecycleState = "starting" | "running" | "stopping" | "stopped" | "error";
 export type ChromeConnectionState = "connected" | "connecting" | "offline" | "unavailable" | "replaced";
 export type ChromeOperation = "start" | "stop" | "delete" | "purge" | "disconnect";
-export type ChromeDiagnostics = { pid: number | null, started_at_ms: number | null, executable_version: string | null, sandbox_enabled: boolean, last_error: string | null, };
-export type ChromeSharedTab = { handle: ChromeTabHandle, origin: string, access: ChromeTabAccess, tab_ownership: ChromeTabOwnership, };
+export type ChromeDiagnostics = { 
+/**
+ * OS process ID of the managed Chrome process, when running.
+ */
+pid: number | null, 
+/**
+ * Unix timestamp (ms) when the instance started.
+ */
+started_at_ms: number | null, 
+/**
+ * Detected Chrome browser version string, when known.
+ */
+executable_version: string | null, 
+/**
+ * Whether Chrome sandboxing is enabled for this instance.
+ */
+sandbox_enabled: boolean, 
+/**
+ * Last redacted diagnostic error message, if any.
+ */
+last_error: string | null, };
+export type ChromeSharedTab = { 
+/**
+ * Opaque handle of the shared tab.
+ */
+handle: ChromeTabHandle, 
+/**
+ * Origin URL of the shared tab.
+ */
+origin: string, 
+/**
+ * Access level granted to this tab.
+ */
+access: ChromeTabAccess, 
+/**
+ * Ownership mode (`manual` or `owned`).
+ */
+tab_ownership: ChromeTabOwnership, };
 export type ChromeTabAccess = "read_only" | "interactive";
-export type ChromeTabHandle = { chrome_id: string, instance_id: string, tab_id: string, };
+export type ChromeTabHandle = { 
+/**
+ * Persistent Agent-scoped Chrome instance ID.
+ */
+chrome_id: string, 
+/**
+ * Active Chrome process/connection generation ID.
+ */
+instance_id: string, 
+/**
+ * Opaque authorized tab identifier within this Chrome generation.
+ */
+tab_id: string, };
 export type ChromeTabOwnership = "manual" | "owned";
-export type ChromeRemoteControlView = { supported: boolean, opt_in_enabled: boolean, chrome_permissions_ready: boolean, default_profile: boolean, readiness: ChromeRemoteReadiness, domain_allowlist_enabled: boolean, allowed_domains: Array<string>, owned_tab_count: number, };
-export type ChromeRemoteReadiness = "ready" | "local_setup_required" | "manual_only" | "offline" | "unpaired" | "unsupported";
-export type ChromeRuntimeAvailability = { executable_found: boolean, executable_version: string | null, headless_supported: boolean, headful_supported: boolean, sandbox_supported: boolean, issues: Array<string>, };
+export type ChromeRemoteControlView = { 
+/**
+ * Whether remote browser control is supported by this paired extension build.
+ */
+supported: boolean, 
+/**
+ * Whether the user enabled remote access in the Chrome extension popup.
+ */
+opt_in_enabled: boolean, 
+/**
+ * Whether Chrome granted required extension permissions.
+ */
+chrome_permissions_ready: boolean, 
+/**
+ * Whether this profile is the default paired profile.
+ */
+default_profile: boolean, 
+/**
+ * Effective remote control readiness classification.
+ */
+readiness: ChromeRemoteReadiness, 
+/**
+ * Whether an optional domain allowlist restricts remote navigation.
+ */
+domain_allowlist_enabled: boolean, 
+/**
+ * Allowed domains when `domain_allowlist_enabled` is true.
+ */
+allowed_domains: Array<string>, 
+/**
+ * Number of Agent-owned tabs currently open in this profile.
+ */
+owned_tab_count: number, 
+/**
+ * Reported Chrome extension version string, when provided by the paired build.
+ */
+extension_version?: string | null, 
+/**
+ * Compatible Nession version range reported by the paired extension build.
+ */
+compatible_nession?: string | null, 
+/**
+ * Bridge protocol version reported by the paired extension build.
+ */
+bridge_protocol_version?: number | null, 
+/**
+ * Bridge protocol version expected by this Agent build.
+ */
+expected_bridge_protocol_version?: number | null, 
+/**
+ * Agent software version reporting this capability view.
+ */
+agent_version?: string | null, };
+export type ChromeRemoteReadiness = "ready" | "local_setup_required" | "manual_only" | "upgrade_required" | "offline" | "unpaired" | "unsupported";
+export type ChromeRuntimeAvailability = { 
+/**
+ * Whether a compatible Chrome executable was found on the Agent node.
+ */
+executable_found: boolean, 
+/**
+ * Detected Chrome version string, when found.
+ */
+executable_version: string | null, 
+/**
+ * Whether headless launch prerequisites are satisfied.
+ */
+headless_supported: boolean, 
+/**
+ * Whether headful launch prerequisites are satisfied.
+ */
+headful_supported: boolean, 
+/**
+ * Whether browser sandboxing prerequisites are satisfied.
+ */
+sandbox_supported: boolean, 
+/**
+ * Redacted diagnostic issues preventing launch, if any.
+ */
+issues: Array<string>, };
 
 // ── Operations ──
 
@@ -55,5 +255,25 @@ export type ChromeRequest = {
 agent_id?: string | null, };
 
 /** The payload the provider answers with. */
-export type ChromeResponse = { outcome: ChromeOutcomeCode, agent_id: string, availability: ChromeRuntimeAvailability, instances: Array<ChromeInstanceView>, error?: string | null, };
+export type ChromeResponse = { 
+/**
+ * Typed operation outcome code.
+ */
+outcome: ChromeOutcomeCode, 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id: string, 
+/**
+ * Host Chrome runtime capability probe summary.
+ */
+availability: ChromeRuntimeAvailability, 
+/**
+ * All managed and paired Chrome instances hosted by this Agent.
+ */
+instances: Array<ChromeInstanceView>, 
+/**
+ * Redacted error description when `outcome` is not `ok`.
+ */
+error?: string | null, };
 

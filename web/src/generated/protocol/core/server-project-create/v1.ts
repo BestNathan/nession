@@ -21,13 +21,22 @@ export const VERSION = 1;
 
 // ── Shapes ──
 
-export type ProjectCreatePayload = { name: string, description?: string | null, source?: ProjectSource | null, locations: Array<ProjectLocationInput>, session_defaults?: ProjectSessionDefaults | null, image_digest?: string | null, };
-export type ProjectCreateResponsePayload = { success: boolean, project?: Project | null, error?: string | null, error_kind?: string | null, };
+export type ProjectCreatePayload = { name: string, description?: string | null, source?: ProjectSource | null, locations: Array<ProjectLocationInput>, session_defaults?: ProjectSessionDefaults | null, image_digest?: string | null, 
+/**
+ * Optional caller-generated UUID idempotency key (#5820).
+ */
+request_id?: string | null, };
+export type ProjectCreateResponsePayload = { success: boolean, project?: Project | null, error?: string | null, error_kind?: string | null, reason?: string | null, warnings?: Array<string>, replayed?: boolean | null, };
 export type Project = { 
 /**
  * Stable Server-minted identity (`project-<uuid>`).
  */
 project_id: string, 
+/**
+ * Monotonic Server-owned optimistic-concurrency revision (starts at 1,
+ * incremented atomically on every Project or Project Location mutation).
+ */
+revision?: number, 
 /**
  * Human-readable Project name.
  */
@@ -201,8 +210,12 @@ target?: string | null, };
 // ── Operations ──
 
 /** The payload a caller sends. */
-export type ProjectCreateCall = { name: string, description?: string | null, source?: ProjectSource | null, locations: Array<ProjectLocationInput>, session_defaults?: ProjectSessionDefaults | null, image_digest?: string | null, };
+export type ProjectCreateCall = { name: string, description?: string | null, source?: ProjectSource | null, locations: Array<ProjectLocationInput>, session_defaults?: ProjectSessionDefaults | null, image_digest?: string | null, 
+/**
+ * Optional caller-generated UUID idempotency key (#5820).
+ */
+request_id?: string | null, };
 
 /** The payload the provider answers with. */
-export type ProjectCreateReply = { success: boolean, project?: Project | null, error?: string | null, error_kind?: string | null, };
+export type ProjectCreateReply = { success: boolean, project?: Project | null, error?: string | null, error_kind?: string | null, reason?: string | null, warnings?: Array<string>, replayed?: boolean | null, };
 

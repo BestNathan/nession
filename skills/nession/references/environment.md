@@ -62,9 +62,25 @@ Workflow:
    before retrying.
 4. Distinguish desired revision (Server) from applied revision (Agent) when
    reporting status.
+5. **1-command prompt-hook sync lag (`pending_shell`):** after either
+   `nession_server_session_env_binding_set` or
+   `nession_server_session_env_binding_reapply`, the new `desired_revision` is
+   materialized on tmux (`applied_revision == desired_revision`) and observed
+   status transitions to `pending_shell`, where `shell_revision` lags
+   `desired_revision` by 1 until the interactive shell's next prompt hook
+   executes. The first command run immediately after `set` or `reapply` may
+   therefore still observe the previous or empty ENV value; once the prompt
+   refreshes (`shell_revision == desired_revision` and `status: "in_sync"`),
+   subsequent commands observe the updated values. Already-running child
+   processes always keep their original environment. When `status` is
+   `pending_shell`, let a prompt refresh run and re-read
+   `nession_server_session_env_binding_get` before relying on updated ENV
+   values.
 
 ## EROFS images
 
+- Use `nession_server_image_pull_policy_get` (`{}`) to inspect the Server's
+  non-secret OCI pull allowlist, redirect hosts, and proxy configuration status.
 - Use `nession_server_image_list` and `nession_server_image_pull` (per their
   advertised schemas) to inspect and pull authorized immutable images.
 - Images are global, digest-addressed, and **read-only**. Updating an

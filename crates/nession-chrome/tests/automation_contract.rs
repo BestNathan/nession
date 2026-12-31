@@ -1910,6 +1910,10 @@ async fn chrome_remote_access_toggle_and_domain_allowlist_5767() {
                 default_profile: true,
                 domain_allowlist_enabled: false,
                 allowed_domains: Vec::new(),
+                bridge_protocol_version: Some(nession_chrome::auth::BRIDGE_PROTOCOL_VERSION),
+                compatible_nession: Some(env!("CARGO_PKG_VERSION").into()),
+                extension_version: Some(env!("CARGO_PKG_VERSION").into()),
+                agent_version: Some(env!("CARGO_PKG_VERSION").into()),
             },
         )
         .await
@@ -1942,6 +1946,10 @@ async fn chrome_remote_access_toggle_and_domain_allowlist_5767() {
                 default_profile: true,
                 domain_allowlist_enabled: false,
                 allowed_domains: Vec::new(),
+                bridge_protocol_version: Some(nession_chrome::auth::BRIDGE_PROTOCOL_VERSION),
+                compatible_nession: Some(env!("CARGO_PKG_VERSION").into()),
+                extension_version: Some(env!("CARGO_PKG_VERSION").into()),
+                agent_version: Some(env!("CARGO_PKG_VERSION").into()),
             },
         )
         .await
@@ -2009,6 +2017,9 @@ async fn chrome_remote_access_toggle_and_domain_allowlist_5767() {
             None,
             Some(true),
             Some(vec!["GitHub.com".into(), "127.0.0.1".into()]),
+            None,
+            None,
+            None,
         )
         .await
         .unwrap();
@@ -2158,7 +2169,17 @@ async fn chrome_remote_access_toggle_and_domain_allowlist_5767() {
 
     // Turning opt_in_enabled OFF immediately detaches all owned tabs.
     manager
-        .patch_external_capabilities(&attachment, Some(false), None, None, None, None)
+        .patch_external_capabilities(
+            &attachment,
+            Some(false),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
         .await
         .unwrap();
     let (_, after_off) = manager.tabs(&chrome_id, &instance_id).await.unwrap();
@@ -2176,4 +2197,213 @@ async fn chrome_remote_access_toggle_and_domain_allowlist_5767() {
             || n.contains("approve")
             || n.contains("revoke")
     }));
+}
+
+#[tokio::test]
+async fn chrome_mcp_tools_reject_unknown_fields_and_emit_bounded_reason_codes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::set_permissions(&root, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let manager = Arc::new(
+        ChromeManager::open(
+            "agent-5819".into(),
+            ExtensionContext::new("chrome", root),
+            None,
+        )
+        .await
+        .unwrap(),
+    );
+    let provider = ChromeTools(Arc::clone(&manager));
+    let status_tool = provider
+        .tools()
+        .unwrap()
+        .into_iter()
+        .find(|t| t.name() == "nession_chrome_status")
+        .expect("nession_chrome_status tool");
+    let ctx = ToolContext::new(
+        Arc::new(UnavailableClusterBackend::new("test")),
+        Arc::new(UnavailableNodeBackend::new("test")),
+    );
+
+    // 1. Unknown fields are rejected (matching `additionalProperties: false`).
+    let mut extra = serde_json::Map::new();
+    extra.insert("agent_id".into(), json!("agent-5819"));
+    extra.insert("chrome_id".into(), json!("chrome-missing"));
+    extra.insert("unexpected_extra_field".into(), json!(true));
+    let err = status_tool.call_reply(&ctx, extra).await.unwrap_err();
+    assert_eq!(err.kind, nession_mcp::ToolErrorKind::InvalidArgument);
+    assert!(err.message.contains("unknown field"));
+
+    // 2. `chrome_tool!` returns `is_error: true` with bounded snake_case outcome/error.
+    let mut missing = serde_json::Map::new();
+    missing.insert("agent_id".into(), json!("agent-5819"));
+    missing.insert("chrome_id".into(), json!("chrome-missing"));
+    let reply = status_tool.call_reply(&ctx, missing).await.unwrap();
+    assert!(reply.is_error);
+    assert_eq!(reply.structured["outcome"], "invalid_request");
+    let code = reply.structured["error"].as_str().expect("error code");
+    assert_eq!(code, "invalid_chrome_id");
+    assert!(code
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'));
+
+    // 3. `map_fault` paths (e.g. `nession_chrome_screenshot`) emit bounded snake_case `reason` codes.
+    let shot_tool = provider
+        .tools()
+        .unwrap()
+        .into_iter()
+        .find(|t| t.name() == "nession_chrome_screenshot")
+        .expect("nession_chrome_screenshot tool");
+    let mut shot_missing = serde_json::Map::new();
+    shot_missing.insert("agent_id".into(), json!("agent-5819"));
+    shot_missing.insert("chrome_id".into(), json!(Uuid::new_v4().to_string()));
+    shot_missing.insert("expected_instance_id".into(), json!("inst-missing"));
+    shot_missing.insert("tab_id".into(), json!("tab-missing"));
+    shot_missing.insert("full_page".into(), json!(false));
+    let err = shot_tool.call_reply(&ctx, shot_missing).await.unwrap_err();
+    assert_eq!(err.kind, nession_mcp::ToolErrorKind::NotFound);
+    let reason = err.effective_reason();
+    assert_eq!(reason, "chrome_not_found");
+    assert!(reason
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'));
+}
+
+#[tokio::test]
+async fn chrome_extension_protocol_mismatch_and_deprecated_denial_5818() {
+    use nession_chrome::auth::{ExternalRemoteControlCapabilities, BRIDGE_PROTOCOL_VERSION};
+    use nession_common::extension::AgentExtension;
+
+    struct DeprecatedDenyBridge;
+
+    #[async_trait]
+    impl ExternalCommandBridge for DeprecatedDenyBridge {
+        async fn execute(&self, _command: ExternalTabCommand) -> Result<ExternalTabReply, Fault> {
+            Ok(ExternalTabReply::Denied {
+                code: ChromeOutcomeCode::PermissionDenied,
+                message: "chrome_cross_origin_approval_required".into(),
+            })
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::set_permissions(&root, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let manager = ChromeManager::open(
+        "agent-5818".into(),
+        ExtensionContext::new("chrome", root),
+        None,
+    )
+    .await
+    .unwrap();
+    let attachment = manager
+        .attach_external_with_bridge(
+            "agent-5818",
+            Uuid::new_v4(),
+            "Legacy Chrome",
+            Arc::new(DeprecatedDenyBridge),
+        )
+        .await
+        .unwrap();
+    let chrome_id = attachment.chrome_id.to_string();
+    let instance_id = attachment.instance_id.to_string();
+    let ext = ChromeExtension(Arc::clone(&manager));
+
+    // Incompatible extension never projects `ready`.
+    manager
+        .update_external_capabilities(
+            &attachment,
+            ExternalRemoteControlCapabilities {
+                supported: true,
+                opt_in_enabled: true,
+                chrome_permissions_ready: true,
+                default_profile: true,
+                domain_allowlist_enabled: false,
+                allowed_domains: Vec::new(),
+                bridge_protocol_version: None,
+                compatible_nession: Some("1.8.0".into()),
+                extension_version: Some("1.8.0".into()),
+                agent_version: Some(env!("CARGO_PKG_VERSION").into()),
+            },
+        )
+        .await
+        .unwrap();
+    let status = ext
+        .handle_command(
+            "chrome.auth-status",
+            json!({
+                "agent_id": "agent-5818",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(status["remote_control"]["readiness"], "upgrade_required");
+    assert_eq!(status["remote_control"]["compatible_nession"], "1.8.0");
+    assert_eq!(
+        status["remote_control"]["expected_bridge_protocol_version"],
+        BRIDGE_PROTOCOL_VERSION
+    );
+
+    let list = ext
+        .handle_command("chrome.list", json!({ "agent_id": "agent-5818" }))
+        .await
+        .unwrap();
+    assert_eq!(
+        list["instances"][0]["remote_control"]["readiness"],
+        "upgrade_required"
+    );
+
+    let open_blocked = ext
+        .handle_command(
+            "chrome.tab-open",
+            json!({
+                "agent_id": "agent-5818",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "url": "https://github.com/BestNathan/nession",
+                "activate": false
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(open_blocked["outcome"], "unsupported");
+    assert_eq!(open_blocked["error"], "chrome_extension_upgrade_required");
+
+    // Even if an extension reports matching metadata yet returns deprecated
+    // `chrome_cross_origin_approval_required`, map it to upgrade-required.
+    manager
+        .update_external_capabilities(
+            &attachment,
+            ExternalRemoteControlCapabilities {
+                supported: true,
+                opt_in_enabled: true,
+                chrome_permissions_ready: true,
+                default_profile: true,
+                domain_allowlist_enabled: false,
+                allowed_domains: Vec::new(),
+                bridge_protocol_version: Some(BRIDGE_PROTOCOL_VERSION),
+                compatible_nession: Some(env!("CARGO_PKG_VERSION").into()),
+                extension_version: Some(env!("CARGO_PKG_VERSION").into()),
+                agent_version: Some(env!("CARGO_PKG_VERSION").into()),
+            },
+        )
+        .await
+        .unwrap();
+    let deprecated = ext
+        .handle_command(
+            "chrome.tab-open",
+            json!({
+                "agent_id": "agent-5818",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "url": "https://github.com/BestNathan/nession",
+                "activate": false
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(deprecated["outcome"], "unsupported");
+    assert_eq!(deprecated["error"], "chrome_extension_upgrade_required");
 }

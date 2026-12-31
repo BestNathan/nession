@@ -31,6 +31,7 @@ mod m022_work_v1;
 mod m023_workers;
 mod m024_timer_multi_execution;
 mod m025_project_locations_and_workspace_bindings;
+mod m026_project_revision_and_idempotency;
 
 pub struct Migrator;
 
@@ -63,6 +64,7 @@ impl MigratorTrait for Migrator {
             Box::new(m023_workers::Migration),
             Box::new(m024_timer_multi_execution::Migration),
             Box::new(m025_project_locations_and_workspace_bindings::Migration),
+            Box::new(m026_project_revision_and_idempotency::Migration),
         ]
     }
 }

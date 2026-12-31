@@ -22,7 +22,9 @@ pub struct NessionServerSessionEnvBindingReapply;
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Arguments {
+    /// Canonical Session ID (`<agent_id>:<session_name>`) obtained from `nession_agent_list_sessions` or `nession_server_project_session_list`.
     session_id: String,
+    /// Optimistic concurrency revision last read from `nession_server_session_env_binding_get`. A stale value returns `conflict`.
     expected_revision: u64,
 }
 

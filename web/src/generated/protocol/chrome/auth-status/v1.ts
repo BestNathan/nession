@@ -21,17 +21,141 @@ export const VERSION = 1;
 
 // ── Shapes ──
 
-export type ChromeAuthStatusRequestV1 = { agent_id?: string | null, chrome_id: string, expected_instance_id?: string | null, };
-export type ChromeAuthStatusResponseV1 = { outcome: ChromeOutcomeCode, agent_id: string, chrome_id: string, instance_id?: string | null, remote_control?: ChromeRemoteControlView | null, error?: string | null, };
+export type ChromeAuthStatusRequestV1 = { 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id?: string | null, 
+/**
+ * Persistent Agent-scoped Chrome resource ID (from `nession_chrome_list`).
+ */
+chrome_id: string, 
+/**
+ * Active Chrome process/connection generation ID (from `nession_chrome_status` or `nession_chrome_list`).
+ */
+expected_instance_id?: string | null, };
+export type ChromeAuthStatusResponseV1 = { 
+/**
+ * Typed operation outcome code.
+ */
+outcome: ChromeOutcomeCode, 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id: string, 
+/**
+ * Persistent Agent-scoped Chrome resource ID (from `nession_chrome_list`).
+ */
+chrome_id: string, 
+/**
+ * Active Chrome process/connection generation ID, when running/connected.
+ */
+instance_id?: string | null, 
+/**
+ * Remote browser-control opt-in readiness and optional domain allowlist summary.
+ */
+remote_control?: ChromeRemoteControlView | null, 
+/**
+ * Redacted error description when `outcome` is not `ok`.
+ */
+error?: string | null, };
 export type ChromeOutcomeCode = "ok" | "unsupported" | "offline" | "conflict" | "stale" | "unavailable" | "not_found" | "invalid_request" | "quota_exceeded" | "confirmation_required" | "permission_denied";
-export type ChromeRemoteControlView = { supported: boolean, opt_in_enabled: boolean, chrome_permissions_ready: boolean, default_profile: boolean, readiness: ChromeRemoteReadiness, domain_allowlist_enabled: boolean, allowed_domains: Array<string>, owned_tab_count: number, };
-export type ChromeRemoteReadiness = "ready" | "local_setup_required" | "manual_only" | "offline" | "unpaired" | "unsupported";
+export type ChromeRemoteControlView = { 
+/**
+ * Whether remote browser control is supported by this paired extension build.
+ */
+supported: boolean, 
+/**
+ * Whether the user enabled remote access in the Chrome extension popup.
+ */
+opt_in_enabled: boolean, 
+/**
+ * Whether Chrome granted required extension permissions.
+ */
+chrome_permissions_ready: boolean, 
+/**
+ * Whether this profile is the default paired profile.
+ */
+default_profile: boolean, 
+/**
+ * Effective remote control readiness classification.
+ */
+readiness: ChromeRemoteReadiness, 
+/**
+ * Whether an optional domain allowlist restricts remote navigation.
+ */
+domain_allowlist_enabled: boolean, 
+/**
+ * Allowed domains when `domain_allowlist_enabled` is true.
+ */
+allowed_domains: Array<string>, 
+/**
+ * Number of Agent-owned tabs currently open in this profile.
+ */
+owned_tab_count: number, 
+/**
+ * Reported Chrome extension version string, when provided by the paired build.
+ */
+extension_version?: string | null, 
+/**
+ * Compatible Nession version range reported by the paired extension build.
+ */
+compatible_nession?: string | null, 
+/**
+ * Bridge protocol version reported by the paired extension build.
+ */
+bridge_protocol_version?: number | null, 
+/**
+ * Bridge protocol version expected by this Agent build.
+ */
+expected_bridge_protocol_version?: number | null, 
+/**
+ * Agent software version reporting this capability view.
+ */
+agent_version?: string | null, };
+export type ChromeRemoteReadiness = "ready" | "local_setup_required" | "manual_only" | "upgrade_required" | "offline" | "unpaired" | "unsupported";
 
 // ── Operations ──
 
 /** The payload a caller sends. */
-export type ChromeRequest = { agent_id?: string | null, chrome_id: string, expected_instance_id?: string | null, };
+export type ChromeRequest = { 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id?: string | null, 
+/**
+ * Persistent Agent-scoped Chrome resource ID (from `nession_chrome_list`).
+ */
+chrome_id: string, 
+/**
+ * Active Chrome process/connection generation ID (from `nession_chrome_status` or `nession_chrome_list`).
+ */
+expected_instance_id?: string | null, };
 
 /** The payload the provider answers with. */
-export type ChromeResponse = { outcome: ChromeOutcomeCode, agent_id: string, chrome_id: string, instance_id?: string | null, remote_control?: ChromeRemoteControlView | null, error?: string | null, };
+export type ChromeResponse = { 
+/**
+ * Typed operation outcome code.
+ */
+outcome: ChromeOutcomeCode, 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id: string, 
+/**
+ * Persistent Agent-scoped Chrome resource ID (from `nession_chrome_list`).
+ */
+chrome_id: string, 
+/**
+ * Active Chrome process/connection generation ID, when running/connected.
+ */
+instance_id?: string | null, 
+/**
+ * Remote browser-control opt-in readiness and optional domain allowlist summary.
+ */
+remote_control?: ChromeRemoteControlView | null, 
+/**
+ * Redacted error description when `outcome` is not `ok`.
+ */
+error?: string | null, };
 

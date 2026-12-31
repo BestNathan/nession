@@ -259,7 +259,11 @@ file_count: number,
  */
 byte_size: number, };
 export type NetworkType = "lan" | "vpn" | "tunnel" | "public" | "custom";
-export type ContractSupport = { versions: Array<ContractVersion>, 
+export type ContractSupport = { 
+/**
+ * Supported contract versions advertised for this Protocol Unit.
+ */
+versions: Array<ContractVersion>, 
 /**
  * The wire message types this contract travels as.
  *

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{ensure, Context, Result};
 use nession_chrome_bridge::installation::Identity;
 use rustix::fs::{renameat_with, RenameFlags, CWD};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::args::ChromeReleaseArgs;
@@ -218,6 +219,133 @@ pub async fn activate(
     }
     activate_path(host, id, staged.path(), &live, current.is_some(), &active)?;
     Ok(())
+}
+
+pub(crate) const CHROME_UPGRADE_REMEDIATION: &str =
+    "Run `nession chrome upgrade` and click Reload on the Nession extension in chrome://extensions.";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChromeExtensionCompatStatus {
+    NotInstalled,
+    Compatible,
+    Mismatch,
+    Unreadable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ChromeExtensionDiagnostics {
+    pub status: ChromeExtensionCompatStatus,
+    pub expected_nession_version: String,
+    pub extension_version: Option<String>,
+    pub compatible_nession: Option<String>,
+    pub load_path: Option<String>,
+    pub detail: String,
+    pub remediation: Option<String>,
+}
+
+/// Pure, zero-side-effect inspection of a managed Chrome extension directory (#5818).
+pub(crate) fn inspect_managed_chrome_extension_at(
+    active: &Path,
+    expected_version: &str,
+) -> ChromeExtensionDiagnostics {
+    match owned(active) {
+        Ok(None) => ChromeExtensionDiagnostics {
+            status: ChromeExtensionCompatStatus::NotInstalled,
+            expected_nession_version: expected_version.to_string(),
+            extension_version: None,
+            compatible_nession: None,
+            load_path: None,
+            detail: "Managed Chrome extension is not installed.".to_string(),
+            remediation: None,
+        },
+        Ok(Some(receipt)) => {
+            let load_path = active
+                .canonicalize()
+                .ok()
+                .map(|p| p.display().to_string())
+                .or_else(|| Some(active.display().to_string()));
+            if receipt.compatible_nession == expected_version {
+                ChromeExtensionDiagnostics {
+                    status: ChromeExtensionCompatStatus::Compatible,
+                    expected_nession_version: expected_version.to_string(),
+                    extension_version: Some(receipt.extension_version.clone()),
+                    compatible_nession: Some(receipt.compatible_nession.clone()),
+                    load_path,
+                    detail: format!(
+                        "Managed Chrome extension {} targets Nession {}.",
+                        receipt.extension_version, receipt.compatible_nession
+                    ),
+                    remediation: None,
+                }
+            } else {
+                ChromeExtensionDiagnostics {
+                    status: ChromeExtensionCompatStatus::Mismatch,
+                    expected_nession_version: expected_version.to_string(),
+                    extension_version: Some(receipt.extension_version.clone()),
+                    compatible_nession: Some(receipt.compatible_nession.clone()),
+                    load_path,
+                    detail: format!(
+                        "Managed Chrome extension {} requires Nession {}, but current CLI/Agent is {}.",
+                        receipt.extension_version, receipt.compatible_nession, expected_version
+                    ),
+                    remediation: Some(CHROME_UPGRADE_REMEDIATION.to_string()),
+                }
+            }
+        }
+        Err(error) => ChromeExtensionDiagnostics {
+            status: ChromeExtensionCompatStatus::Unreadable,
+            expected_nession_version: expected_version.to_string(),
+            extension_version: None,
+            compatible_nession: None,
+            load_path: Some(active.display().to_string()),
+            detail: format!("Managed Chrome extension metadata could not be verified: {error}"),
+            remediation: Some(CHROME_UPGRADE_REMEDIATION.to_string()),
+        },
+    }
+}
+
+pub(crate) fn inspect_default_managed_chrome_extension(
+    expected_version: &str,
+) -> ChromeExtensionDiagnostics {
+    let Ok(host) = nession_chrome_bridge::installation::host_directory(None) else {
+        return ChromeExtensionDiagnostics {
+            status: ChromeExtensionCompatStatus::NotInstalled,
+            expected_nession_version: expected_version.to_string(),
+            extension_version: None,
+            compatible_nession: None,
+            load_path: None,
+            detail: "Chrome host directory could not be resolved on this environment.".to_string(),
+            remediation: None,
+        };
+    };
+    let Ok(root) = store(&host) else {
+        return ChromeExtensionDiagnostics {
+            status: ChromeExtensionCompatStatus::NotInstalled,
+            expected_nession_version: expected_version.to_string(),
+            extension_version: None,
+            compatible_nession: None,
+            load_path: None,
+            detail: "Managed Chrome extension store path could not be resolved.".to_string(),
+            remediation: None,
+        };
+    };
+    inspect_managed_chrome_extension_at(&root.join("installed/current"), expected_version)
+}
+
+pub(crate) fn format_chrome_extension_mismatch_warning(
+    diag: &ChromeExtensionDiagnostics,
+) -> Option<String> {
+    match diag.status {
+        ChromeExtensionCompatStatus::Mismatch | ChromeExtensionCompatStatus::Unreadable => {
+            let remediation = diag
+                .remediation
+                .as_deref()
+                .unwrap_or(CHROME_UPGRADE_REMEDIATION);
+            Some(format!("Warning: {} {remediation}", diag.detail))
+        }
+        ChromeExtensionCompatStatus::NotInstalled | ChromeExtensionCompatStatus::Compatible => None,
+    }
 }
 
 pub async fn status(host: &Path) -> Result<()> {

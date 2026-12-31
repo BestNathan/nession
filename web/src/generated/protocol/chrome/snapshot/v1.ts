@@ -21,20 +21,236 @@ export const VERSION = 1;
 
 // ── Shapes ──
 
-export type ChromeSnapshotRequestV1 = { agent_id?: string | null, chrome_id: string, expected_instance_id: string, tab_id: string, max_elements?: number | null, max_text_bytes?: number | null, };
-export type ChromeSnapshotResponseV1 = { outcome: ChromeOutcomeCode, agent_id: string, snapshot?: ChromeSnapshotView | null, error?: string | null, };
+export type ChromeSnapshotRequestV1 = { 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id?: string | null, 
+/**
+ * Persistent Agent-scoped Chrome resource ID (from `nession_chrome_list`).
+ */
+chrome_id: string, 
+/**
+ * Active Chrome process/connection generation ID (from `nession_chrome_status` or `nession_chrome_list`).
+ */
+expected_instance_id: string, 
+/**
+ * Opaque authorized tab identifier within this Chrome generation (from `nession_chrome_tabs`).
+ */
+tab_id: string, 
+/**
+ * Maximum accessibility elements to return in the snapshot (1..=2000).
+ */
+max_elements?: number | null, 
+/**
+ * Maximum readable text bytes to return in the snapshot (256..=262144).
+ */
+max_text_bytes?: number | null, };
+export type ChromeSnapshotResponseV1 = { 
+/**
+ * Typed operation outcome code.
+ */
+outcome: ChromeOutcomeCode, 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id: string, 
+/**
+ * Bounded password-redacted accessibility snapshot and element refs.
+ */
+snapshot?: ChromeSnapshotView | null, 
+/**
+ * Redacted error description when `outcome` is not `ok`.
+ */
+error?: string | null, };
 export type ChromeOutcomeCode = "ok" | "unsupported" | "offline" | "conflict" | "stale" | "unavailable" | "not_found" | "invalid_request" | "quota_exceeded" | "confirmation_required" | "permission_denied";
-export type ChromeSnapshotView = { handle: ChromeTabHandle, snapshot_id: string, document_epoch: number, url: string, origin: string, title: string, viewport?: ChromeViewportMetrics | null, elements: Array<ChromeSnapshotElement>, readable_text: string, truncated: boolean, effective_max_elements?: number | null, effective_max_text_bytes?: number | null, truncation_reason?: string | null, };
-export type ChromeSnapshotElement = { ref_id: string, role: string, name: string, tag?: string | null, interactive: boolean, disabled: boolean, redacted: boolean, frame_id?: string | null, bounds?: ChromeElementBounds | null, };
-export type ChromeElementBounds = { x: number, y: number, width: number, height: number, };
-export type ChromeViewportMetrics = { width: number, height: number, scroll_x: number, scroll_y: number, device_scale_factor: number, };
-export type ChromeTabHandle = { chrome_id: string, instance_id: string, tab_id: string, };
+export type ChromeSnapshotView = { 
+/**
+ * Opaque handle of the snapshotted tab.
+ */
+handle: ChromeTabHandle, 
+/**
+ * Snapshot identifier required when targeting `element_ref` actions.
+ */
+snapshot_id: string, 
+/**
+ * Document epoch at snapshot capture time.
+ */
+document_epoch: number, 
+/**
+ * Document URL at snapshot capture time.
+ */
+url: string, 
+/**
+ * Security origin at snapshot capture time.
+ */
+origin: string, 
+/**
+ * Document title at snapshot capture time.
+ */
+title: string, 
+/**
+ * Optional CSS viewport metrics.
+ */
+viewport?: ChromeViewportMetrics | null, 
+/**
+ * Bounded semantic/interactive elements with stable `ref_id`s.
+ */
+elements: Array<ChromeSnapshotElement>, 
+/**
+ * Bounded extracted readable page text (untrusted data).
+ */
+readable_text: string, 
+/**
+ * True when elements or text were truncated to stay within bounds.
+ */
+truncated: boolean, 
+/**
+ * Effective element cap applied to this snapshot.
+ */
+effective_max_elements?: number | null, 
+/**
+ * Effective text byte cap applied to this snapshot.
+ */
+effective_max_text_bytes?: number | null, 
+/**
+ * Reason why truncation occurred, if any.
+ */
+truncation_reason?: string | null, };
+export type ChromeSnapshotElement = { 
+/**
+ * Opaque element ref scoped to the containing `snapshot_id`.
+ */
+ref_id: string, 
+/**
+ * Semantic ARIA/accessibility role.
+ */
+role: string, 
+/**
+ * Accessible name or label (redacted for secrets).
+ */
+name: string, 
+/**
+ * HTML tag name, when known.
+ */
+tag?: string | null, 
+/**
+ * Whether the element accepts user interaction.
+ */
+interactive: boolean, 
+/**
+ * Whether the element is disabled.
+ */
+disabled: boolean, 
+/**
+ * True when sensitive value/label content was redacted.
+ */
+redacted: boolean, 
+/**
+ * Optional frame identifier owning this element.
+ */
+frame_id?: string | null, 
+/**
+ * Optional CSS bounding box.
+ */
+bounds?: ChromeElementBounds | null, };
+export type ChromeElementBounds = { 
+/**
+ * Left edge in CSS pixels.
+ */
+x: number, 
+/**
+ * Top edge in CSS pixels.
+ */
+y: number, 
+/**
+ * Element width in CSS pixels.
+ */
+width: number, 
+/**
+ * Element height in CSS pixels.
+ */
+height: number, };
+export type ChromeViewportMetrics = { 
+/**
+ * CSS viewport width in pixels.
+ */
+width: number, 
+/**
+ * CSS viewport height in pixels.
+ */
+height: number, 
+/**
+ * Horizontal scroll offset in CSS pixels.
+ */
+scroll_x: number, 
+/**
+ * Vertical scroll offset in CSS pixels.
+ */
+scroll_y: number, 
+/**
+ * Device pixel ratio (`window.devicePixelRatio`).
+ */
+device_scale_factor: number, };
+export type ChromeTabHandle = { 
+/**
+ * Persistent Agent-scoped Chrome instance ID.
+ */
+chrome_id: string, 
+/**
+ * Active Chrome process/connection generation ID.
+ */
+instance_id: string, 
+/**
+ * Opaque authorized tab identifier within this Chrome generation.
+ */
+tab_id: string, };
 
 // ── Operations ──
 
 /** The payload a caller sends. */
-export type ChromeRequest = { agent_id?: string | null, chrome_id: string, expected_instance_id: string, tab_id: string, max_elements?: number | null, max_text_bytes?: number | null, };
+export type ChromeRequest = { 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id?: string | null, 
+/**
+ * Persistent Agent-scoped Chrome resource ID (from `nession_chrome_list`).
+ */
+chrome_id: string, 
+/**
+ * Active Chrome process/connection generation ID (from `nession_chrome_status` or `nession_chrome_list`).
+ */
+expected_instance_id: string, 
+/**
+ * Opaque authorized tab identifier within this Chrome generation (from `nession_chrome_tabs`).
+ */
+tab_id: string, 
+/**
+ * Maximum accessibility elements to return in the snapshot (1..=2000).
+ */
+max_elements?: number | null, 
+/**
+ * Maximum readable text bytes to return in the snapshot (256..=262144).
+ */
+max_text_bytes?: number | null, };
 
 /** The payload the provider answers with. */
-export type ChromeResponse = { outcome: ChromeOutcomeCode, agent_id: string, snapshot?: ChromeSnapshotView | null, error?: string | null, };
+export type ChromeResponse = { 
+/**
+ * Typed operation outcome code.
+ */
+outcome: ChromeOutcomeCode, 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id: string, 
+/**
+ * Bounded password-redacted accessibility snapshot and element refs.
+ */
+snapshot?: ChromeSnapshotView | null, 
+/**
+ * Redacted error description when `outcome` is not `ok`.
+ */
+error?: string | null, };
 

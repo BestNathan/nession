@@ -22,6 +22,8 @@ pub struct Model {
     pub session_defaults_json: Option<String>,
     /// Immutable reference to an EROFS artifact; the blob is not owned here.
     pub image_digest: Option<String>,
+    /// Monotonic Server-owned optimistic-concurrency revision (starts at 1).
+    pub revision: i64,
     pub created_at: i64,
     pub updated_at: i64,
 }

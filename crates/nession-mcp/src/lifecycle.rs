@@ -303,7 +303,7 @@ mod tests {
             Some("nession_session_create")
         );
         assert_eq!(notice.since, "1.6.0");
-        assert_eq!(notice.removal_version, "1.8.0");
+        assert_eq!(notice.removal_version, "1.11.0");
 
         // Retired tombstones
         for retired_name in [

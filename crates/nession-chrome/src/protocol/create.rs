@@ -11,11 +11,16 @@ pub mod v1 {
     /// Request to create (and optionally start) a managed Chrome instance.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
     #[cfg_attr(feature = "codegen", derive(TS))]
+    #[serde(deny_unknown_fields)]
     pub struct ChromeCreateRequestV1 {
+        /// Target Agent identifier (from `nession_server_list_agents`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub agent_id: Option<String>,
+        /// Human-readable display name for the new managed Chrome instance (1..=128 chars).
         pub display_name: String,
+        /// Display mode for the managed Chrome instance (`headless` or `headful`).
         pub mode: ChromeMode,
+        /// Profile storage policy (`persistent` retains private user-data-dir; `ephemeral` cleans on stop/delete).
         pub persistence: ChromePersistence,
         /// Whether to start the managed Chrome process immediately after creation.
         #[serde(default = "default_auto_start")]
@@ -30,10 +35,14 @@ pub mod v1 {
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
     #[cfg_attr(feature = "codegen", derive(TS))]
     pub struct ChromeCreateResponseV1 {
+        /// Typed operation outcome code.
         pub outcome: ChromeOutcomeCode,
+        /// Target Agent identifier (from `nession_server_list_agents`).
         pub agent_id: String,
+        /// Updated Chrome instance view, when available.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub instance: Option<ChromeInstanceView>,
+        /// Redacted error description when `outcome` is not `ok`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub error: Option<String>,
     }

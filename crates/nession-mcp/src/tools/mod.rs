@@ -25,14 +25,19 @@ pub mod nession_server_image_list;
 pub mod nession_server_image_pull;
 pub mod nession_server_image_pull_policy_get;
 pub mod nession_server_list_agents;
+pub mod nession_server_project_create;
 pub mod nession_server_project_get;
 pub mod nession_server_project_list;
+pub mod nession_server_project_location_observe;
+pub mod nession_server_project_location_upsert;
 pub mod nession_server_project_session_create;
 pub mod nession_server_project_session_list;
+pub mod nession_server_project_update;
 pub mod nession_server_session_env_binding_get;
 pub mod nession_server_session_env_binding_reapply;
 pub mod nession_server_session_env_binding_set;
 pub mod nession_session_create;
+mod project_schema;
 
 use std::sync::Arc;
 
@@ -50,6 +55,10 @@ pub fn baseline_handlers() -> Vec<Arc<dyn ToolHandler>> {
         Arc::new(nession_server_list_agents::NessionServerListAgents) as Arc<dyn ToolHandler>,
         Arc::new(nession_server_project_list::NessionServerProjectList),
         Arc::new(nession_server_project_get::NessionServerProjectGet),
+        Arc::new(nession_server_project_create::NessionServerProjectCreate),
+        Arc::new(nession_server_project_update::NessionServerProjectUpdate),
+        Arc::new(nession_server_project_location_upsert::NessionServerProjectLocationUpsert),
+        Arc::new(nession_server_project_location_observe::NessionServerProjectLocationObserve),
         Arc::new(nession_server_project_session_list::NessionServerProjectSessionList),
         Arc::new(nession_session_create::NessionSessionCreate),
         Arc::new(nession_server_project_session_create::NessionServerProjectSessionCreate),
@@ -89,6 +98,10 @@ pub const TOOL_NAMES: &[&str] = &[
     "nession_server_list_agents",
     "nession_server_project_list",
     "nession_server_project_get",
+    "nession_server_project_create",
+    "nession_server_project_update",
+    "nession_server_project_location_upsert",
+    "nession_server_project_location_observe",
     "nession_server_project_session_list",
     "nession_session_create",
     "nession_server_project_session_create",
@@ -150,6 +163,11 @@ pub(crate) mod test_support {
         ListServerSessions(Option<String>, bool),
         ProjectList,
         ProjectGet(String),
+        ProjectCreate(Value),
+        ProjectUpdate(Value),
+        ProjectLocationCreate(Value),
+        ProjectLocationUpdate(Value),
+        ProjectLocationObserve(Value),
         CreateProjectSession(Value),
         EnvList,
         EnvGet(String, EnvSource, Option<String>),
@@ -222,6 +240,7 @@ pub(crate) mod test_support {
     pub fn project_fixture(project_id: &str) -> Value {
         json!({
             "project_id": project_id,
+            "revision": 1,
             "name": "Fixture Project",
             "description": "a test declaration",
             "source": { "repository_url": "https://example.com/repo.git", "ref": "main" },
@@ -356,6 +375,137 @@ pub(crate) mod test_support {
                 .push(Recorded::ProjectGet(payload.project_id));
             let reply = self.project_get_reply.lock().expect("project get").clone();
             serde_json::from_value(reply).map_err(|error| ToolError::backend(error.to_string()))
+        }
+
+        async fn project_create(
+            &self,
+            payload: nession_protocol::contracts::project::v1::ProjectCreatePayload,
+        ) -> Result<nession_protocol::contracts::project::v1::ProjectCreateResponsePayload, ToolError>
+        {
+            let value = serde_json::to_value(&payload)
+                .map_err(|error| ToolError::backend(error.to_string()))?;
+            self.calls
+                .lock()
+                .expect("recording lock")
+                .push(Recorded::ProjectCreate(value));
+            serde_json::from_value(json!({
+                "success": true,
+                "project": project_fixture("project-123e4567-e89b-42d3-a456-426614174000"),
+                "warnings": [],
+                "replayed": false
+            }))
+            .map_err(|error| ToolError::backend(error.to_string()))
+        }
+
+        async fn project_update(
+            &self,
+            payload: nession_protocol::contracts::project::v1::ProjectUpdatePayload,
+        ) -> Result<nession_protocol::contracts::project::v1::ProjectUpdateResponsePayload, ToolError>
+        {
+            let project_id = payload.project_id.clone();
+            let value = serde_json::to_value(&payload)
+                .map_err(|error| ToolError::backend(error.to_string()))?;
+            self.calls
+                .lock()
+                .expect("recording lock")
+                .push(Recorded::ProjectUpdate(value));
+            let mut project = project_fixture(&project_id);
+            project["revision"] = json!(payload.expected_revision.unwrap_or(1) + 1);
+            serde_json::from_value(json!({
+                "success": true,
+                "project": project,
+                "warnings": []
+            }))
+            .map_err(|error| ToolError::backend(error.to_string()))
+        }
+
+        async fn project_location_create(
+            &self,
+            payload: nession_protocol::contracts::project::v1::ProjectLocationCreatePayload,
+        ) -> Result<
+            nession_protocol::contracts::project::v1::ProjectLocationCreateResponsePayload,
+            ToolError,
+        > {
+            let value = serde_json::to_value(&payload)
+                .map_err(|error| ToolError::backend(error.to_string()))?;
+            self.calls
+                .lock()
+                .expect("recording lock")
+                .push(Recorded::ProjectLocationCreate(value));
+            serde_json::from_value(json!({
+                "success": true,
+                "revision": payload.expected_revision.unwrap_or(1) + 1,
+                "location": {
+                    "location_id": "loc-00000000-0000-4000-8000-000000000002",
+                    "project_id": payload.project_id,
+                    "name": payload.name.unwrap_or_else(|| "loc".to_string()),
+                    "is_default": payload.is_default,
+                    "kind": payload.kind,
+                    "checkout_policy": payload.checkout_policy,
+                    "created_at": 1,
+                    "updated_at": 2
+                },
+                "warnings": [],
+                "replayed": false
+            }))
+            .map_err(|error| ToolError::backend(error.to_string()))
+        }
+
+        async fn project_location_update(
+            &self,
+            payload: nession_protocol::contracts::project::v1::ProjectLocationUpdatePayload,
+        ) -> Result<
+            nession_protocol::contracts::project::v1::ProjectLocationUpdateResponsePayload,
+            ToolError,
+        > {
+            let value = serde_json::to_value(&payload)
+                .map_err(|error| ToolError::backend(error.to_string()))?;
+            self.calls
+                .lock()
+                .expect("recording lock")
+                .push(Recorded::ProjectLocationUpdate(value));
+            serde_json::from_value(json!({
+                "success": true,
+                "revision": payload.expected_revision.unwrap_or(1) + 1,
+                "location": {
+                    "location_id": payload.location_id,
+                    "project_id": payload.project_id,
+                    "name": payload.name.unwrap_or_else(|| "loc".to_string()),
+                    "is_default": payload.is_default,
+                    "kind": payload.kind,
+                    "checkout_policy": payload.checkout_policy,
+                    "created_at": 1,
+                    "updated_at": 2
+                },
+                "warnings": []
+            }))
+            .map_err(|error| ToolError::backend(error.to_string()))
+        }
+
+        async fn project_location_observe(
+            &self,
+            payload: nession_protocol::contracts::project::v1::ProjectLocationObservePayload,
+        ) -> Result<
+            nession_protocol::contracts::project::v1::ProjectLocationObserveResponsePayload,
+            ToolError,
+        > {
+            let location_id = payload.location_id.clone();
+            let value = serde_json::to_value(&payload)
+                .map_err(|error| ToolError::backend(error.to_string()))?;
+            self.calls
+                .lock()
+                .expect("recording lock")
+                .push(Recorded::ProjectLocationObserve(value));
+            serde_json::from_value(json!({
+                "success": true,
+                "observation": {
+                    "location_id": location_id,
+                    "availability": "agent_offline",
+                    "detail": "Agent offline",
+                    "observed_at": 1
+                }
+            }))
+            .map_err(|error| ToolError::backend(error.to_string()))
         }
 
         async fn create_project_session(
@@ -691,10 +841,18 @@ mod tests {
         let tools = catalog.list();
         assert_eq!(
             tools.len(),
-            25,
-            "the catalog is exactly 25 baseline Tools (18 session/project/env + 1 deprecated alias + 6 image/mount)"
+            29,
+            "the catalog is exactly 29 baseline Tools (22 session/project/env + 1 deprecated alias + 6 image/mount)"
         );
         for tool in tools {
+            let input_schema = serde_json::Value::Object((*tool.input_schema).clone());
+            let connector_errors =
+                crate::schema_normalize::validate_connector_input_schema(&tool.name, &input_schema);
+            assert!(
+                connector_errors.is_empty(),
+                "baseline tool `{}` failed strict connector input validation: {connector_errors:?}",
+                tool.name
+            );
             let schema = tool
                 .output_schema
                 .as_ref()
@@ -706,6 +864,16 @@ mod tests {
                 .unwrap_or_else(|| panic!("`{}` declares no fields", tool.name));
             assert!(!properties.is_empty(), "{}", tool.name);
             assert_documented(&schema, &schema, "", &mut HashSet::new());
+            let doc_errors = crate::schema_normalize::validate_documented_schema(
+                &tool.name,
+                "outputSchema",
+                &schema,
+            );
+            assert!(
+                doc_errors.is_empty(),
+                "baseline tool `{}` outputSchema violations: {doc_errors:?}",
+                tool.name
+            );
         }
     }
 
@@ -785,6 +953,37 @@ mod tests {
                 "nession_server_project_get",
                 serde_json::json!({
                     "project_id": "project-123e4567-e89b-42d3-a456-426614174000"
+                }),
+            ),
+            (
+                "nession_server_project_create",
+                serde_json::json!({
+                    "request_id": "11111111-1111-4111-8111-111111111111",
+                    "name": "Fixture Project"
+                }),
+            ),
+            (
+                "nession_server_project_update",
+                serde_json::json!({
+                    "project_id": "project-123e4567-e89b-42d3-a456-426614174000",
+                    "expected_revision": 1,
+                    "name": "Fixture Updated"
+                }),
+            ),
+            (
+                "nession_server_project_location_upsert",
+                serde_json::json!({
+                    "project_id": "project-123e4567-e89b-42d3-a456-426614174000",
+                    "expected_revision": 1,
+                    "request_id": "22222222-2222-4222-8222-222222222222",
+                    "kind": { "type": "existing", "agent_id": "agent-1", "path": "/srv/new" }
+                }),
+            ),
+            (
+                "nession_server_project_location_observe",
+                serde_json::json!({
+                    "project_id": "project-123e4567-e89b-42d3-a456-426614174000",
+                    "location_id": "loc-00000000-0000-4000-8000-000000000001"
                 }),
             ),
             (
@@ -889,7 +1088,7 @@ mod tests {
                 }),
             ),
         ];
-        assert_eq!(calls.len(), 20);
+        assert_eq!(calls.len(), 24);
         for (name, input) in calls {
             let reply = catalog
                 .call(&context(&recorder), name, Some(arguments(input)))

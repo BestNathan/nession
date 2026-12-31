@@ -56,6 +56,7 @@ function renderWithAttention(
     attentionSectionActive: false,
     streamStale: false,
     acknowledgeRequest: async () => {},
+    dismissRequest: async () => {},
   };
   return render(
     <SessionAttentionContext.Provider value={ctx}>

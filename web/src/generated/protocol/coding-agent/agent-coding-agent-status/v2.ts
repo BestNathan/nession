@@ -21,12 +21,52 @@ export const VERSION = 2;
 
 // ── Shapes ──
 
-export type CodingAgentSessionRef = { agent_id: string, session: string, session_instance_id?: string | null, };
-export type CodingAgentHistoryScope = { agent_id: string, provider_id: string, storage_scope_id: string, };
-export type CodingAgentConversationRef = { scope: CodingAgentHistoryScope, provider_conversation_id: string, };
+export type CodingAgentSessionRef = { 
+/**
+ * Owning Agent identifier from `nession_server_list_agents`.
+ */
+agent_id: string, 
+/**
+ * Bare tmux Session name on that Agent.
+ */
+session: string, 
+/**
+ * Optional durable tmux Session incarnation ID (`instance_id`).
+ */
+session_instance_id?: string | null, };
+export type CodingAgentHistoryScope = { 
+/**
+ * Owning Agent identifier from `nession_server_list_agents`.
+ */
+agent_id: string, 
+/**
+ * Coding Agent provider ID from `nession_coding_agent_list_providers`.
+ */
+provider_id: string, 
+/**
+ * Authorized opaque storage scope ID returned by list/status.
+ */
+storage_scope_id: string, };
+export type CodingAgentConversationRef = { 
+/**
+ * Authorized provider history storage scope owning the conversation.
+ */
+scope: CodingAgentHistoryScope, 
+/**
+ * Native provider-issued conversation identifier.
+ */
+provider_conversation_id: string, };
 export type CodingAgentRuntimeRef = { session_ref: CodingAgentSessionRef, session_instance_id: string, runtime_instance_id: string, runtime_generation: number, provider_id: string, };
 export type TurnRefProvenance = "native" | "derived";
-export type CodingAgentTurnRef = { turn_id: string, provenance: TurnRefProvenance, };
+export type CodingAgentTurnRef = { 
+/**
+ * Provider-issued or derived turn identifier.
+ */
+turn_id: string, 
+/**
+ * Whether `turn_id` came directly from the native provider or was derived.
+ */
+provenance: TurnRefProvenance, };
 export type RuntimeLifecycleState = "idle" | "working" | "waiting_input" | "unknown" | "offline";
 export type BindingConfidence = "authoritative" | "corroborated" | "heuristic_unverified";
 export type BindingSource = "managed_handshake" | "provider_hook" | "provider_native_api" | "native_record_correlated" | "process_probe" | "unknown";
@@ -36,9 +76,53 @@ export type ControlMode = "native_managed" | "manual_observe_only" | "detached" 
 export type ControlTransport = "native_acp" | "native_app_server" | "native_stream_json" | "managed_pty" | "observed_pty" | "observation_only";
 export type WaitingReason = "permission" | "user_input" | "auth" | "startup_prompt" | "other";
 export type CodingAgentErrorCode = "unsupported" | "unavailable" | "forbidden" | "conflict" | "stale_binding" | "invalid_input" | "indeterminate" | "not_found" | "stale_cursor" | "expired";
-export type CodingAgentError = { code: CodingAgentErrorCode, message: string, retryable: boolean, expected_revision?: number | null, actual_revision?: number | null, receipt_id?: string | null, };
+export type CodingAgentError = { 
+/**
+ * Canonical coding-agent error classification.
+ */
+code: CodingAgentErrorCode, 
+/**
+ * Human-readable, credential-free refusal or failure message.
+ */
+message: string, 
+/**
+ * Whether retrying the operation may succeed once preconditions settle.
+ */
+retryable: boolean, 
+/**
+ * Caller-supplied expected revision when a revision conflict occurred.
+ */
+expected_revision?: number | null, 
+/**
+ * Observed authoritative revision when a revision conflict occurred.
+ */
+actual_revision?: number | null, 
+/**
+ * Durable command receipt identifier correlated with this failure.
+ */
+receipt_id?: string | null, };
 export type SafeValueKind = "string" | "number" | "boolean" | "path" | "command" | "list" | "object_summary" | "redacted";
-export type SafeParameterEntry = { key: string, value_preview: string, value_kind: SafeValueKind, truncated: boolean, redacted: boolean, };
+export type SafeParameterEntry = { 
+/**
+ * Parameter key name.
+ */
+key: string, 
+/**
+ * Bounded, redacted preview of the parameter value.
+ */
+value_preview: string, 
+/**
+ * Structural kind of the previewed value.
+ */
+value_kind: SafeValueKind, 
+/**
+ * Whether `value_preview` was truncated to fit bounds.
+ */
+truncated: boolean, 
+/**
+ * Whether sensitive content was redacted from `value_preview`.
+ */
+redacted: boolean, };
 export type CodingAgentOperation = "providers" | "status" | "conversations" | "messages" | "changes" | "permissions" | "enter_new" | "enter_resume" | "submit_text" | "submit_image" | "submit_file" | "cancel" | "exit" | "permission_respond" | "receipt_lookup" | "events_subscribe";
 export type CapabilityAvailability = "available" | "blocked" | "unknown";
 export type RuntimeReadiness = "ready" | "not_running" | "busy" | "waiting_input" | "observe_only" | "disconnected" | "unknown";

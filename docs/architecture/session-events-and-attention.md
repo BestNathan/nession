@@ -132,7 +132,7 @@ not** enter `Needs attention`:
 | **Antigravity (`agy` ACP)** | Structured ACP permission/approval prompt, user question/input wait, interactive auth challenge | Prompt answered/cancelled, new running turn for same/newer revision, Session exit/kill | Automatic tool execution, model streaming, rate-limit backoff, subagent wait |
 | **Claude Code (`claude-code`)** | Hook/transcript permission prompt, `AskUserQuestion` / plan approval wait, OAuth/login blocker | User input/approval hook, resumed assistant/tool turn, Session exit/kill | `running` tool/turn progress, automatic retry/compaction, ordinary idle prompt after normal turn completion (`execution: idle`) |
 | **Codex (`codex`)** | Explicit command/patch approval wait, sandbox escalation prompt, user input request | Approval/rejection submitted, resumed turn execution, Session exit/kill | Background command execution, rate-limit/network retry backoff |
-| **Workflow / system (`workflow`, `agent`, `server`)** | Explicit human gate (`approval_required`, `decision_required`, `auth_required`, `intervention_required`) | Gate satisfied/cancelled, user `Acknowledge` (`server.session.attention.act`), Session kill/termination/incarnation replacement | Background CI polling, retry timers, transient disconnect/reconnect |
+| **Workflow / system (`workflow`, `agent`, `server`)** | Explicit human gate (`approval_required`, `decision_required`, `auth_required`, `intervention_required`) | Gate satisfied/cancelled, fenced user `Dismiss` (`resolution_reason = "user_dismissed"`, distinct from read-only `Acknowledge` and `SourceConfirmResolve`), Session kill/termination/incarnation replacement | Background CI polling, retry timers, transient disconnect/reconnect |
 | **Generic shell / unsupported TUI** | None unless an explicit structured hook publishes an attention request | Explicit hook resolution, user `Acknowledge`, Session kill/exit | Plain shell prompt (`$`, `%`, `#`), quiet PTY output, interactive TUI redraws (`execution: unknown`) |
 
 ## 4. Durability, idempotency, retention, and bounded recovery
@@ -168,7 +168,42 @@ not** enter `Needs attention`:
   the 24–72h window, default 72h, running periodically on the Server) prunes
   aged rows from `session_events` and resolved historical rows while
   **preserving all open `session_attention_requests`** regardless of age until
-  resolved, cancelled, or acknowledged.
+  resolved, reconciled, dismissed, or cancelled.
+- **Orphan attention reconciliation & stale OSC 7501 retirement (`#5830`).**
+  - Agent `SessionEventProducer` normalizes provider aliases (`claude` ↔
+    `claude-code`, `agy` aliases) and closes generic `osc7501:*` blockers on
+    the same `instance_id` when a specialized provider resumes `Running`/`Idle`.
+  - `CodingAgentObserver`'s `PendingBindingEmit::AttentionResolved` always
+    closes its previously opened blocker even when `next_activity` transitions
+    to `unknown`, and emits an authoritative `permissions_reconciled_empty`
+    signal once when a verified `Busy`/`Idle` observation has zero pending
+    permissions.
+  - On Server, `EventService::reconcile_orphaned_attention_on` converges stale
+    open non-permission (`osc7501:*`, `input_required`, `permission_required`,
+    `startup_*`) requests on verified `ExecutionStarted (running)`,
+    `ExecutionCompleted`, `ExecutionInterrupted`/`ExecutionFailed`,
+    `SessionStarted (idle)`, and `Binding (busy|idle, waiting_reason: null)`
+    transitions while emitting canonical `attention.resolved` events. Explicit
+    pending canonical `perm:` approvals are **preserved** until resolved by the
+    provider, `permissions_reconciled_empty`, or `process_absent`; `Workflow`
+    and `Server` requests are never auto-closed.
+  - `Osc7501Store` keeps independent per-source parsers (`AttachedTap` vs
+    `BackgroundObserver`) with 1-to-1 overlap deduplication, and
+    `BackgroundOsc7501Observer` keeps an attach grace window and performs
+    attach-before-detach handoff so frames emitted during Session switches are
+    not dropped. Stale `Osc7501State::Blocked` entries are retired (emitting
+    `resolve_osc7501_blockers`) when a newer verified provider `Busy`/`Idle`
+    observation arrives with zero pending permissions.
+- **Fenced user `Dismiss` action (`#5830`, preserving `#5658 SC-06`).**
+  - `SessionAttentionAction::Acknowledge` remains strictly read-only and never
+    removes a request from `Needs attention`.
+  - `SessionAttentionAction::Dismiss` gives authenticated callers with Session
+    ACL a revision- and instance-fenced escape hatch for manually handled or
+    stuck requests (`resolution_reason = "user_dismissed"`), emitting a
+    canonical `Server`/`Observed` `attention.resolved` stream event.
+  - Browser WebSocket connections remain forbidden from supplying `authority`
+    for `SourceConfirmResolve` / `SourceConfirmCancel`
+    (`source_confirmation_required`).
 - **Snapshot & offset recovery (`OFFSET_EXPIRED` / `STORE_EPOCH_MISMATCH`).**
   - Calling `server.session.event.list` or `GET /api/v1/events` without
     `after_offset` returns an authoritative snapshot (`store_epoch`,

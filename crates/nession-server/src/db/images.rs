@@ -590,6 +590,7 @@ mod tests {
         }
         db.insert_project(&crate::db::ProjectRow {
             project_id: "project-ref".to_string(),
+            revision: 1,
             name: "Referenced".to_string(),
             description: None,
             source: None,

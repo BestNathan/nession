@@ -726,6 +726,7 @@ async fn seed_project(
 ) {
     h.db.insert_project(&crate::db::ProjectRow {
         project_id: project_id.to_string(),
+        revision: 1,
         name: "Fixtures".to_string(),
         description: None,
         source: None,

@@ -68,4 +68,60 @@ describe('ChromePlugin', () => {
     expect(request).toHaveBeenCalledTimes(1);
     expect(request).toHaveBeenNthCalledWith(1, 'chrome.auth-status', expect.objectContaining({ agent_id: 'agent-1', chrome_id: 'c1', contract_version: 1 }));
   });
+
+  it('dispatches all remaining lifecycle, tab, navigation, input, lease, stream, and event units', async () => {
+    const allUnits = [
+      'chrome.list', 'chrome.status', 'chrome.create', 'chrome.start', 'chrome.stop', 'chrome.delete', 'chrome.disconnect',
+      ...Object.values(CHROME_AUTOMATION_UNITS),
+    ];
+    const { plugin, request } = makePlugin(allUnits);
+
+    await plugin.status({ agent_id: 'agent-1', chrome_id: 'c1', expected_instance_id: 'i1' });
+    await plugin.create({ agent_id: 'agent-1', display_name: 'QA', mode: 'headless', persistence: 'ephemeral', auto_start: true });
+    await plugin.start({ agent_id: 'agent-1', chrome_id: 'c1', expected_instance_id: 'i1' });
+    await plugin.stop({ agent_id: 'agent-1', chrome_id: 'c1', expected_instance_id: 'i1' });
+    await plugin.delete({ agent_id: 'agent-1', chrome_id: 'c1', expected_instance_id: 'i1', confirm_purge: true });
+    await plugin.disconnect({ agent_id: 'agent-1', chrome_id: 'c1', expected_instance_id: 'i1' });
+    await plugin.tabOpen({ agent_id: 'agent-1', chrome_id: 'c1', expected_instance_id: 'i1', url: 'https://example.test', activate: true });
+    await plugin.tabClose({ agent_id: 'agent-1', chrome_id: 'c1', expected_instance_id: 'i1', tab_id: 't1', lease_id: 'l1', lease_generation: 1 });
+    await plugin.tabActivate({ agent_id: 'agent-1', chrome_id: 'c1', expected_instance_id: 'i1', tab_id: 't1' });
+    await plugin.navigate({ agent_id: 'agent-1', chrome_id: 'c1', expected_instance_id: 'i1', tab_id: 't1', expected_document_epoch: 1, url: 'https://example.test', lease_id: 'l1', lease_generation: 1 });
+    await plugin.reload({ agent_id: 'agent-1', chrome_id: 'c1', expected_instance_id: 'i1', tab_id: 't1', expected_document_epoch: 1, lease_id: 'l1', lease_generation: 1, ignore_cache: false });
+    await plugin.back({ agent_id: 'agent-1', chrome_id: 'c1', expected_instance_id: 'i1', tab_id: 't1', expected_document_epoch: 1, lease_id: 'l1', lease_generation: 1 });
+    await plugin.forward({ agent_id: 'agent-1', chrome_id: 'c1', expected_instance_id: 'i1', tab_id: 't1', expected_document_epoch: 1, lease_id: 'l1', lease_generation: 1 });
+    await plugin.snapshot({ agent_id: 'agent-1', chrome_id: 'c1', expected_instance_id: 'i1', tab_id: 't1' });
+    await plugin.screenshot({ agent_id: 'agent-1', chrome_id: 'c1', expected_instance_id: 'i1', tab_id: 't1', full_page: false });
+    await plugin.click({ agent_id: 'agent-1', chrome_id: 'c1', expected_instance_id: 'i1', tab_id: 't1', expected_document_epoch: 1, lease_id: 'l1', lease_generation: 1, target: { coordinate: { x: 1, y: 2, frame_seq: 1, viewport_width: 800, viewport_height: 600, device_scale_factor: 1 } } });
+    await plugin.typeText({ agent_id: 'agent-1', chrome_id: 'c1', expected_instance_id: 'i1', tab_id: 't1', expected_document_epoch: 1, lease_id: 'l1', lease_generation: 1, text: 'hi', submit: false });
+    await plugin.press({ agent_id: 'agent-1', chrome_id: 'c1', expected_instance_id: 'i1', tab_id: 't1', expected_document_epoch: 1, lease_id: 'l1', lease_generation: 1, key: 'Enter', modifiers: [] });
+    await plugin.scroll({ agent_id: 'agent-1', chrome_id: 'c1', expected_instance_id: 'i1', tab_id: 't1', expected_document_epoch: 1, lease_id: 'l1', lease_generation: 1, delta_x: 0, delta_y: 120 });
+    await plugin.leaseRelease({ agent_id: 'agent-1', chrome_id: 'c1', expected_instance_id: 'i1', tab_id: 't1', lease_id: 'l1', lease_generation: 1 });
+    await plugin.viewFrame({ agent_id: 'agent-1', chrome_id: 'c1', expected_instance_id: 'i1', tab_id: 't1', subscription_id: 's1' });
+    await plugin.events({ agent_id: 'agent-1', chrome_id: 'c1', expected_instance_id: 'i1' });
+
+    expect(request).toHaveBeenCalledTimes(22);
+    expect(request).toHaveBeenCalledWith('chrome.delete', expect.objectContaining({ confirm_purge: true, contract_version: 1 }));
+    expect(request).toHaveBeenCalledWith('chrome.type', expect.objectContaining({ text: 'hi', contract_version: 1 }));
+    expect(request).toHaveBeenCalledWith('chrome.events', expect.objectContaining({ agent_id: 'agent-1', contract_version: 1 }));
+  });
+
+  it('guards disconnected plugin calls and ignores stale uninstall callbacks', () => {
+    const plugin = new ChromePlugin();
+    expect(plugin.supportsUnit('agent-1', 'chrome.list')).toBe(false);
+    expect(() => plugin.list({ agent_id: 'agent-1' })).toThrow('Chrome transport is not connected');
+
+    const surface = {
+      request: vi.fn(),
+      protocols: new ProtocolDirectory(),
+      send: vi.fn(),
+      subscribe: vi.fn(() => () => {}),
+    } as unknown as PluginSurface;
+
+    const uninstall1 = plugin.install(surface);
+    const uninstall2 = plugin.install(surface);
+    uninstall1();
+    expect(plugin.supportsUnit('agent-1', 'chrome.list')).toBe(false);
+    uninstall2();
+    expect(() => plugin.list({ agent_id: 'agent-1' })).toThrow('Chrome transport is not connected');
+  });
 });

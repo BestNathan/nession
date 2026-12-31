@@ -925,6 +925,7 @@ async fn seed_project_with_defaults(
 ) {
     h.db.insert_project(&crate::db::ProjectRow {
         project_id: project_id.to_string(),
+        revision: 1,
         name: "Fixtures".to_string(),
         description: None,
         source: None,
@@ -1735,6 +1736,7 @@ mode = "deny"
         // Re-seed project with this policy_ref.
         let mut row = crate::db::ProjectRow {
             project_id: PROJECT_ID.to_string(),
+            revision: 1,
             name: "Project".to_string(),
             description: None,
             source: None,
@@ -2355,6 +2357,7 @@ async fn project_defaults_edit_does_not_change_an_existing_session() {
 
     let mut updated = crate::db::ProjectRow {
         project_id: PROJECT_ID.to_string(),
+        revision: 1,
         name: "Fixtures".to_string(),
         description: None,
         source: None,
