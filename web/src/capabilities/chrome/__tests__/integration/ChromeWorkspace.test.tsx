@@ -458,4 +458,58 @@ describe('Chrome Workspace integration (#5310)', () => {
     await waitFor(() => expect(screen.getByTestId('chrome-auth-readiness')).toHaveTextContent('Local setup required'));
     expect(screen.getByTestId('chrome-auth-allowlist-empty')).toHaveTextContent('No allowed domains configured');
   });
+
+  it('5818: ChromeAuthPanel renders upgrade_required diagnostics and remediation without false readiness', async () => {
+    const ext = makeInstance({
+      chrome_id: 'chr-ext-compat',
+      display_name: 'Legacy Chrome',
+      ownership: 'external',
+      transport: 'extension',
+      supported_operations: ['disconnect'],
+    });
+    const client = createMockClient({
+      list: vi.fn().mockResolvedValue({
+        outcome: 'ok',
+        agent_id: 'agent-1',
+        availability: { executable_found: true, executable_version: '136.0', headless_supported: true, headful_supported: false, sandbox_supported: true, issues: [] },
+        instances: [ext],
+      }),
+      tabs: vi.fn().mockResolvedValue({ outcome: 'ok', agent_id: 'agent-1', chrome_id: ext.chrome_id, instance_id: ext.instance_id, tabs: [] }),
+      authStatus: vi.fn().mockResolvedValue({
+        outcome: 'ok',
+        agent_id: 'agent-1',
+        chrome_id: ext.chrome_id,
+        instance_id: ext.instance_id,
+        remote_control: {
+          supported: true,
+          opt_in_enabled: true,
+          chrome_permissions_ready: true,
+          default_profile: true,
+          readiness: 'upgrade_required',
+          domain_allowlist_enabled: false,
+          allowed_domains: [],
+          owned_tab_count: 0,
+          extension_version: '1.8.0',
+          compatible_nession: '1.8.0',
+          bridge_protocol_version: 1,
+          expected_bridge_protocol_version: 2,
+          agent_version: '1.9.0',
+        },
+      }),
+    });
+
+    render(
+      <JotaiProvider store={createStore()}>
+        <RefreshProvider>
+          <ChromeWebWorkspace ctx={makeWorkspaceCtx(chromeAgent())} client={client} holderId="human-test" />
+        </RefreshProvider>
+      </JotaiProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByTestId('chrome-auth-readiness')).toHaveTextContent('Upgrade required'));
+    expect(screen.getByTestId('chrome-auth-panel')).toHaveTextContent('nession chrome upgrade');
+    expect(screen.getByTestId('chrome-auth-panel')).toHaveTextContent('chrome://extensions');
+    expect(screen.getByTestId('chrome-auth-compatibility')).toHaveTextContent('1.8.0');
+    expect(screen.getByTestId('chrome-auth-compatibility')).toHaveTextContent('1.9.0');
+  });
 });

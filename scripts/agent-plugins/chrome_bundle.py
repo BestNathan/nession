@@ -4,6 +4,7 @@ import argparse
 import base64
 import io
 import json
+import re
 import subprocess
 import zipfile
 from pathlib import Path
@@ -13,6 +14,16 @@ from packages import ROOT, SECRET, digest, git, json_bytes, require, zip_bytes
 RECEIPT = "chrome-extension-release.json"
 FILES = {"manifest.json", "background.js", "popup.js", "popup.html", "popup.css"}
 EXTENSION = ROOT / "extensions/chrome"
+MV3_SEMVER = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
+
+
+def mv3_extension_version(version):
+    match = MV3_SEMVER.match(str(version))
+    require(match is not None, f"invalid Nession release version for MV3 manifest: {version}")
+    parts = [int(p) for p in match.groups()]
+    require(all(0 <= p <= 65535 for p in parts),
+            f"MV3 manifest version component out of range (0..65535): {version}")
+    return ".".join(str(p) for p in parts)
 
 
 def archive_name(version):
@@ -32,13 +43,13 @@ def metadata(data, source, version):
     identity = channels["release"]
     key_hash = digest(base64.b64decode(identity["public_key"], validate=True))[:32]
     extension_id = "".join(chr(ord("a") + int(c, 16)) for c in key_hash)
-    pkg = json.loads(git("show", f"{source}:extensions/chrome/package.json"))
+    extension_version = mv3_extension_version(version)
     manifest = json.loads(git("show", f"{source}:extensions/chrome/manifest.json"))
-    manifest.update(key=identity["public_key"], version=pkg["version"])
+    manifest.update(key=identity["public_key"], version=extension_version)
     require(json.loads(files["manifest.json"]) == manifest and extension_id == identity["id"]
             and channels["development"]["host"].encode() not in data
             and channels["development"]["public_key"].encode() not in data, "wrong Chrome release identity")
-    return {"schema": 1, "tag": f"v{version}", "commit": source, "extension_version": pkg["version"],
+    return {"schema": 1, "tag": f"v{version}", "commit": source, "extension_version": extension_version,
             "extension_id": extension_id, "compatible_nession": version, "archive": archive_name(version),
             "size": len(data), "sha256": digest(data)}
 

@@ -24,8 +24,8 @@ export const VERSION = 1;
 export type ChromeAuthStatusRequestV1 = { agent_id?: string | null, chrome_id: string, expected_instance_id?: string | null, };
 export type ChromeAuthStatusResponseV1 = { outcome: ChromeOutcomeCode, agent_id: string, chrome_id: string, instance_id?: string | null, remote_control?: ChromeRemoteControlView | null, error?: string | null, };
 export type ChromeOutcomeCode = "ok" | "unsupported" | "offline" | "conflict" | "stale" | "unavailable" | "not_found" | "invalid_request" | "quota_exceeded" | "confirmation_required" | "permission_denied";
-export type ChromeRemoteControlView = { supported: boolean, opt_in_enabled: boolean, chrome_permissions_ready: boolean, default_profile: boolean, readiness: ChromeRemoteReadiness, domain_allowlist_enabled: boolean, allowed_domains: Array<string>, owned_tab_count: number, };
-export type ChromeRemoteReadiness = "ready" | "local_setup_required" | "manual_only" | "offline" | "unpaired" | "unsupported";
+export type ChromeRemoteControlView = { supported: boolean, opt_in_enabled: boolean, chrome_permissions_ready: boolean, default_profile: boolean, readiness: ChromeRemoteReadiness, domain_allowlist_enabled: boolean, allowed_domains: Array<string>, owned_tab_count: number, extension_version?: string | null, compatible_nession?: string | null, bridge_protocol_version?: number | null, expected_bridge_protocol_version?: number | null, agent_version?: string | null, };
+export type ChromeRemoteReadiness = "ready" | "local_setup_required" | "manual_only" | "upgrade_required" | "offline" | "unpaired" | "unsupported";
 
 // ── Operations ──
 

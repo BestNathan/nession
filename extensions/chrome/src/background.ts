@@ -6,9 +6,15 @@ import {
   normalizeAllowedDomain,
   normalizeAllowedDomains,
 } from "./domainAllowlist";
-import { isSecret, isUuid, label } from "./messages";
-import type { Agent, Connection, LocalTab, PopupCommand, PopupState } from "./messages";
+import { BRIDGE_PROTOCOL_VERSION, isSecret, isUuid, label } from "./messages";
+import type { Agent, CompatibilityStatus, Connection, LocalTab, PopupCommand, PopupState } from "./messages";
 import { NativeConnection } from "./native";
+
+declare const __NESSION_EXTENSION_VERSION__: string;
+declare const __NESSION_COMPATIBLE_VERSION__: string;
+
+const EXTENSION_VERSION = __NESSION_EXTENSION_VERSION__;
+const COMPATIBLE_NESSION = __NESSION_COMPATIBLE_VERSION__;
 
 type Pairing = { agent_id: string; alias: string; credential: string };
 
@@ -21,6 +27,9 @@ const changingDebugger = new Set<number>();
 const mainFrames = new Map<number, string>();
 let channel: NativeConnection | undefined;
 let agent: Agent | undefined;
+let agentVersion: string | undefined;
+let agentBridgeProtocolVersion: number | undefined;
+let compatibility: CompatibilityStatus = "unknown";
 let generation: string | undefined;
 let pairing: Pairing | undefined;
 let remoteControlEnabled = false;
@@ -153,11 +162,36 @@ function wake(delay: number, task: () => void) {
   timer = setTimeout(task, delay);
 }
 
+function evaluateCompatibility(reply: Record<string, unknown>, requireExplicit: boolean): CompatibilityStatus {
+  if (typeof reply.agent_version === "string" && label(reply.agent_version, 64)) {
+    agentVersion = reply.agent_version;
+  }
+  if (typeof reply.bridge_protocol_version === "number" && Number.isInteger(reply.bridge_protocol_version)) {
+    agentBridgeProtocolVersion = reply.bridge_protocol_version;
+  }
+  if (reply.compatible === false) return "upgrade_required";
+  if (agentBridgeProtocolVersion !== undefined && agentBridgeProtocolVersion !== BRIDGE_PROTOCOL_VERSION) {
+    return "upgrade_required";
+  }
+  if (agentVersion !== undefined && agentVersion !== COMPATIBLE_NESSION) {
+    return "upgrade_required";
+  }
+  if (reply.compatible === true) return "compatible";
+  if (agentBridgeProtocolVersion === BRIDGE_PROTOCOL_VERSION && agentVersion === COMPATIBLE_NESSION) {
+    return "compatible";
+  }
+  if (requireExplicit) return "upgrade_required";
+  return compatibility;
+}
+
 function disconnected(lost: NativeConnection) {
   if (channel !== lost) return;
   channel = undefined;
   generation = undefined;
   agent = undefined;
+  agentVersion = undefined;
+  agentBridgeProtocolVersion = undefined;
+  compatibility = "unknown";
   withdrawAll();
   dirty = false;
   connection = "offline";
@@ -186,6 +220,9 @@ async function connect() {
       return;
     }
     agent = { agent_id: reply.agent_id, agent_name: reply.agent_name };
+    agentVersion = undefined;
+    agentBridgeProtocolVersion = undefined;
+    compatibility = evaluateCompatibility(reply, true);
     retryDelay = 500;
     connection = "unpaired";
     await attach(port);
@@ -214,6 +251,9 @@ async function attach(port: NativeConnection) {
     default_profile: defaultProfile,
     domain_allowlist_enabled: domainAllowlistEnabled,
     allowed_domains: [...allowedDomains],
+    bridge_protocol_version: BRIDGE_PROTOCOL_VERSION,
+    compatible_nession: COMPATIBLE_NESSION,
+    extension_version: EXTENSION_VERSION,
   });
   if (channel !== port) return;
   if (reply.type === "denied") {
@@ -224,6 +264,7 @@ async function attach(port: NativeConnection) {
     port.close();
     return;
   }
+  compatibility = evaluateCompatibility(reply, true);
   generation = reply.generation;
   connection = "paired";
   dirty = true;
@@ -250,6 +291,9 @@ async function reconcile(port: NativeConnection, epoch: string) {
       default_profile: defaultProfile,
       domain_allowlist_enabled: domainAllowlistEnabled,
       allowed_domains: [...allowedDomains],
+      bridge_protocol_version: BRIDGE_PROTOCOL_VERSION,
+      compatible_nession: COMPATIBLE_NESSION,
+      extension_version: EXTENSION_VERSION,
     });
     if (channel !== port) return;
     if (reply.type === "denied") {
@@ -258,6 +302,8 @@ async function reconcile(port: NativeConnection, epoch: string) {
       connection = "permission_denied";
     } else if (reply.type !== "ack") {
       port.close();
+    } else {
+      compatibility = evaluateCompatibility(reply, false);
     }
   } catch {
     port.close();
@@ -377,6 +423,12 @@ async function popup(command: PopupCommand): Promise<PopupState | boolean> {
         default_profile: defaultProfile,
         domain_allowlist_enabled: domainAllowlistEnabled,
         allowed_domains: [...allowedDomains],
+        extension_version: EXTENSION_VERSION,
+        compatible_nession: COMPATIBLE_NESSION,
+        bridge_protocol_version: BRIDGE_PROTOCOL_VERSION,
+        agent_version: agentVersion,
+        agent_bridge_protocol_version: agentBridgeProtocolVersion,
+        compatibility,
       };
     case "retry":
       if (!busy) {
@@ -513,6 +565,9 @@ async function openOwnedTab(
 ): Promise<ExternalTabReply> {
   if (!isUuid(command.local_id)) {
     return { kind: "denied", code: "invalid_request", message: "chrome_invalid_tab_id" };
+  }
+  if (compatibility === "upgrade_required") {
+    return { kind: "denied", code: "unsupported", message: "chrome_extension_upgrade_required" };
   }
   if (!remoteControlEnabled) {
     return { kind: "denied", code: "permission_denied", message: "chrome_remote_control_disabled" };

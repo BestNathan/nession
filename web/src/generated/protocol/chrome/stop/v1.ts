@@ -37,8 +37,8 @@ export type ChromeSharedTab = { handle: ChromeTabHandle, origin: string, access:
 export type ChromeTabAccess = "read_only" | "interactive";
 export type ChromeTabHandle = { chrome_id: string, instance_id: string, tab_id: string, };
 export type ChromeTabOwnership = "manual" | "owned";
-export type ChromeRemoteControlView = { supported: boolean, opt_in_enabled: boolean, chrome_permissions_ready: boolean, default_profile: boolean, readiness: ChromeRemoteReadiness, domain_allowlist_enabled: boolean, allowed_domains: Array<string>, owned_tab_count: number, };
-export type ChromeRemoteReadiness = "ready" | "local_setup_required" | "manual_only" | "offline" | "unpaired" | "unsupported";
+export type ChromeRemoteControlView = { supported: boolean, opt_in_enabled: boolean, chrome_permissions_ready: boolean, default_profile: boolean, readiness: ChromeRemoteReadiness, domain_allowlist_enabled: boolean, allowed_domains: Array<string>, owned_tab_count: number, extension_version?: string | null, compatible_nession?: string | null, bridge_protocol_version?: number | null, expected_bridge_protocol_version?: number | null, agent_version?: string | null, };
+export type ChromeRemoteReadiness = "ready" | "local_setup_required" | "manual_only" | "upgrade_required" | "offline" | "unpaired" | "unsupported";
 
 // ── Operations ──
 
