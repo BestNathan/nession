@@ -13,13 +13,14 @@ GATE_REPAIR='fix the checker or fixture without weakening the isolation rule'
 GATE_OWNER='scripts/check-test-isolation.sh + scripts/check-test-isolation-selftest.sh'
 GATE_MATCH_MODE='strict'
 GATE_INPUTS=(
-  'crates/**'
-  'scripts/**'
-  'e2e/**'
-  '.github/**'
-  'web/src/**'
-  'docs/engineering/test-runtime-inventory.json'
+  'scripts/check-test-isolation.sh'
   'scripts/check-test-isolation.mjs'
+  'scripts/check-test-isolation-selftest.sh'
+  'scripts/test-runtime.sh'
+  'scripts/test-runtime-inventory.mjs'
+  'scripts/sweep-test-sessions.sh'
+  'e2e/acceptance/shared/control-mode-cases.cjs'
+  'docs/engineering/test-runtime-inventory.json'
 )
 GATE_REQUIRES=('git' 'node')
 

@@ -183,7 +183,7 @@ test('migrated #5230 Gate scripts fail closed (exit 2) on wrong OS or missing pr
   assert.equal(badShaStatus, 2, 'check-workflow-actionlint.sh must exit 2 on invalid SHAs');
 });
 
-test('ordinary and protected standalone light Gates use the same private execution boundary',t => {
+test('ordinary lightweight Gates reuse one verified exact-SHA read-only checkout while preserving sandbox isolation',t => {
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'quality-single-gate-'));
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
   const control=path.join(dir,'control');
@@ -198,73 +198,165 @@ test('ordinary and protected standalone light Gates use the same private executi
   git('-C','control','-c','user.name=Fixture','-c','user.email=fixture@example.invalid',
     'commit','-qm','Runner fixture');
   const sha=git('-C','control','rev-parse','HEAD');
-  for (const checkout of ['source','objects']) git('clone','-q','control',checkout);
+  git('clone','-q','control','source');
   fs.writeFileSync(path.join(dir,'quality-lightweight-image'),'sha256:'+'a'.repeat(64));
   fs.writeFileSync(path.join(dir,'docker'),[
     '#!/bin/sh',
     '[ "$1" = run ] || exit 91',
-    'printf "%s\n" "$@" > "$RUNNER_TEMP/arguments"',
-    'printf "::notice::candidate output\n"',
+    'stage=""',
+    'prev=""',
+    'for arg in "$@"; do',
+    '  if [ "$prev" = --mount ]; then',
+    '    case "$arg" in *,target=/stage) stage="${arg#type=bind,source=}"; stage="${stage%,target=/stage}" ;; esac',
+    '  fi',
+    '  prev="$arg"',
+    'done',
+    'if [ -n "$stage" ]; then',
+    '  printf "%s\\n" "$@" > "$RUNNER_TEMP/materialize-args"',
+    '  printf "m\\n" >> "$RUNNER_TEMP/calls"',
+    '  if [ "${FAIL_MATERIALIZE:-0}" = 1 ]; then',
+    '    printf "materialize failure\\n"',
+    '    exit 19',
+    '  fi',
+    '  mkdir -p "$stage/repo/.git"',
+    '  exit 0',
+    'fi',
+    'printf "%s\\n" "$@" > "$RUNNER_TEMP/execute-args"',
+    'printf "e\\n" >> "$RUNNER_TEMP/calls"',
+    'printf "::notice::candidate output\\n"',
     'exit 23',
     '',
   ].join('\n'),{mode:0o755});
   const shell=path.join(root,'scripts/ci/quality-lightweight.sh');
-  for (const [command,checkout] of [[['execute','fixture-gate'],'source']]) {
-    assert.throws(()=>execFileSync('bash',[shell,...command],{cwd:dir,
-      env:{...process.env,PATH:dir+':'+process.env.PATH,RUNNER_TEMP:dir,GITHUB_WORKSPACE:dir,
-        EXACT_HEAD:sha,EXERCISE_SOURCE:sha,GITHUB_SHA:sha,REQUIRED_CAPABILITIES:'bash',PLANNED_GATES:'fixture-gate'},
+  const env={...process.env,PATH:dir+':'+process.env.PATH,RUNNER_TEMP:dir,GITHUB_WORKSPACE:dir,
+    EXACT_HEAD:sha,REQUIRED_CAPABILITIES:'bash'};
+  // Failed materialization leaves no verified head receipt.
+  assert.throws(()=>execFileSync('bash',[shell,'execute','fixture-gate'],{cwd:dir,
+    env:{...env,FAIL_MATERIALIZE:'1'},stdio:['ignore','pipe','pipe'],encoding:'utf8'}),error=>{
+    assert.equal(error.status,19,error.stderr);
+    return true;
+  });
+  assert.ok(!fs.existsSync(path.join(dir,'quality-lightweight-source/head')));
+  fs.writeFileSync(path.join(dir,'calls'),'');
+  // First execution materializes once; second execution reuses the verified read-only checkout.
+  for (const id of ['fixture-gate','second-gate']) {
+    assert.throws(()=>execFileSync('bash',[shell,'execute',id],{cwd:dir,env,
       stdio:['ignore','pipe','pipe'],encoding:'utf8'}),error=>{
       assert.equal(error.status,23,error.stderr);
       assert.match(error.stdout,/::stop-commands::([0-9a-f]{48})\n::notice::candidate output\n\n::\1::/);
       return true;
     });
-    const args=fs.readFileSync(path.join(dir,'arguments'),'utf8');
+  }
+  assert.equal(fs.readFileSync(path.join(dir,'calls'),'utf8'),'m\ne\ne\n');
+  for (const argsFile of ['materialize-args','execute-args']) {
+    const args=fs.readFileSync(path.join(dir,argsFile),'utf8');
+    assert.match(args,/--read-only\n/);
     assert.match(args,/--network\nnone\n/);
     assert.match(args,/--user\n65534:65534\n/);
     assert.match(args,/--cap-drop\nALL\n/);
-    assert.ok(args.includes('source='+path.join(dir,checkout,'.git','objects')+',target=/objects,readonly'));
-    assert.deepEqual(args.split('\n').slice(-6,-1),['bash',sha,'fixture-gate','bash',checkout==='objects'?sha:'']);
+    assert.match(args,/--security-opt\nno-new-privileges\n/);
+    assert.ok(args.includes('source='+path.join(dir,'source','.git','objects')+',target=/objects,readonly'));
   }
+  const execArgs=fs.readFileSync(path.join(dir,'execute-args'),'utf8');
+  assert.ok(execArgs.includes('source='+path.join(dir,'quality-lightweight-source/work/repo')+',target=/workspace,readonly'));
+  assert.ok(execArgs.includes('GIT_OPTIONAL_LOCKS=0'));
+  assert.ok(execArgs.includes('test "$(git rev-parse HEAD)" = "$1"'));
+  assert.deepEqual(execArgs.split('\n').slice(-6,-1),['bash',sha,'second-gate','bash','']);
+  // Tampered head receipt forces re-materialization instead of mounting an unverified SHA.
+  fs.writeFileSync(path.join(dir,'quality-lightweight-source/head'),'0'.repeat(40)+'\n');
+  assert.throws(()=>execFileSync('bash',[shell,'execute','third-gate'],{cwd:dir,env,
+    stdio:['ignore','pipe','pipe'],encoding:'utf8'}),error=>error.status===23);
+  assert.equal(fs.readFileSync(path.join(dir,'calls'),'utf8'),'m\ne\ne\nm\ne\n');
+  assert.equal(fs.readFileSync(path.join(dir,'quality-lightweight-source/head'),'utf8'),sha+'\n');
 });
 
-test('the isolated image preparer preserves bounded package diagnostics and publishes only a successful receipt',t => {
+test('the isolated image preparer caches reusable layers, preserves bounded diagnostics and rejects corrupt caches',t => {
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'quality-prepare-'));
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
   const bin=path.join(dir,'bin');
+  const cacheDir=path.join(dir,'image-cache');
   fs.mkdirSync(bin);
   const image=path.join(dir,'quality-lightweight-image');
   const script=path.join(root,'scripts/ci/quality-lightweight.sh');
-  const docker=lines=>{
+  const id='sha256:'+'a'.repeat(64);
+  const docker=({buildLines,inspectId='',loadOk=true,saveOk=true})=>{
     fs.writeFileSync(path.join(bin,'docker'),[
       '#!/bin/sh',
-      'printf "%s\\n" "$@" > "$RUNNER_TEMP/docker-arguments"',
-      'cat >/dev/null',
-      'iid=',
-      'while [ $# -gt 0 ]; do',
-      '  if [ "$1" = --iidfile ]; then iid=$2; shift 2; continue; fi',
-      '  shift',
-      'done',
-      ...lines,
+      'sub="$1"',
+      'case "$sub" in',
+      '  inspect|image)',
+      '    if [ -n "${INSPECT_ID:-}" ] && [ -f "$RUNNER_TEMP/daemon-has-image" ]; then',
+      '      printf "%s\\n" "$INSPECT_ID"; exit 0',
+      '    fi',
+      '    exit 1',
+      '    ;;',
+      '  load)',
+      '    printf "load\\n" >> "$RUNNER_TEMP/docker-calls"',
+      '    cat >/dev/null',
+      loadOk ? '    printf "ok" > "$RUNNER_TEMP/daemon-has-image"; exit 0' : '    exit 1',
+      '    ;;',
+      '  save)',
+      '    printf "save\\n" >> "$RUNNER_TEMP/docker-calls"',
+      saveOk ? '    printf "fake-image-tar\\n"; exit 0' : '    exit 1',
+      '    ;;',
+      '  build)',
+      '    printf "build\\n" >> "$RUNNER_TEMP/docker-calls"',
+      '    printf "%s\\n" "$@" > "$RUNNER_TEMP/docker-arguments"',
+      '    cat >/dev/null',
+      '    iid=""',
+      '    while [ $# -gt 0 ]; do',
+      '      if [ "$1" = --iidfile ]; then iid=$2; shift 2; continue; fi',
+      '      shift',
+      '    done',
+      ...buildLines,
+      '    ;;',
+      'esac',
       '',
     ].join('\n'),{mode:0o755});
   };
-  const run=()=>execFileSync('bash',[script,'prepare'],{cwd:dir,encoding:'utf8',
-    env:{...process.env,PATH:bin+':'+process.env.PATH,RUNNER_TEMP:dir,REQUIRED_CAPABILITIES:'bash node'},
+  const run=(extraEnv={})=>execFileSync('bash',[script,'prepare'],{cwd:dir,encoding:'utf8',
+    env:{...process.env,PATH:bin+':'+process.env.PATH,RUNNER_TEMP:dir,REQUIRED_CAPABILITIES:'bash node',...extraEnv},
     stdio:['ignore','pipe','pipe']});
-  const id='sha256:'+'a'.repeat(64);
-  docker(['printf "sha256:%s\\n" "'+'a'.repeat(64)+'" > "$iid"']);
+  // Uncached build publishes receipt and tags image.
+  docker({buildLines:[`printf "${id}\\n" > "$iid"`]});
   assert.equal(run(),'');
   assert.equal(fs.readFileSync(image,'utf8'),id+'\n');
   const args=fs.readFileSync(path.join(dir,'docker-arguments'),'utf8');
   assert.ok(args.includes('PACKAGES=git ca-certificates diffutils findutils grep sed gawk tar gzip\n'));
+  assert.match(args,/--tag\nquality-lightweight:[a-f0-9]{24}\n/);
   assert.ok(!args.includes('--quiet'));
-  docker([
+  // Cache miss builds and saves compressed image + id.
+  fs.writeFileSync(path.join(dir,'docker-calls'),'');
+  assert.equal(run({QUALITY_LIGHTWEIGHT_IMAGE_CACHE:cacheDir}),'');
+  assert.equal(fs.readFileSync(path.join(dir,'docker-calls'),'utf8'),'build\nsave\n');
+  const cached=fs.readdirSync(cacheDir);
+  const tarName=cached.find(name=>name.endsWith('.tar.gz'));
+  assert.ok(tarName && cached.some(name=>name.endsWith('.id')));
+  // Cache hit via tarball load skips docker build completely.
+  fs.writeFileSync(path.join(dir,'docker-calls'),'');
+  docker({buildLines:['exit 99'],inspectId:id});
+  assert.equal(run({QUALITY_LIGHTWEIGHT_IMAGE_CACHE:cacheDir,INSPECT_ID:id}),'');
+  assert.equal(fs.readFileSync(path.join(dir,'docker-calls'),'utf8'),'load\n');
+  assert.equal(fs.readFileSync(image,'utf8'),id+'\n');
+  // Local daemon hit skips both load and build.
+  fs.writeFileSync(path.join(dir,'docker-calls'),'');
+  assert.equal(run({QUALITY_LIGHTWEIGHT_IMAGE_CACHE:cacheDir,INSPECT_ID:id}),'');
+  assert.equal(fs.readFileSync(path.join(dir,'docker-calls'),'utf8'),'');
+  // Corrupt cache tarball falls back cleanly to docker build.
+  fs.rmSync(path.join(dir,'daemon-has-image'),{force:true});
+  fs.writeFileSync(path.join(cacheDir,tarName),'not-gzip');
+  fs.writeFileSync(path.join(dir,'docker-calls'),'');
+  docker({buildLines:[`printf "${id}\\n" > "$iid"`],loadOk:false});
+  assert.equal(run({QUALITY_LIGHTWEIGHT_IMAGE_CACHE:cacheDir,INSPECT_ID:id}),'');
+  assert.equal(fs.readFileSync(path.join(dir,'docker-calls'),'utf8'),'build\nsave\n');
+  // Failed build emits bounded diagnostics and leaves no stale image receipt.
+  docker({buildLines:[
     'i=0',
     'while [ "$i" -lt 2000 ]; do printf "step %s downloading and unpacking\\n" "$i"; i=$((i+1)); done',
     "printf 'E: Failed to fetch http://archive.ubuntu.com/ubuntu/pool/main/g/git/git_2.43.0-1ubuntu7_amd64.deb  502  Bad Gateway\\n'",
     "printf '::error::package output must stay data\\n'",
     'exit 100',
-  ]);
+  ]});
   let failure;
   assert.throws(()=>run(),error=>{failure=error;return true;});
   assert.equal(failure.status,100);

@@ -9,7 +9,7 @@ GATE_SUCCESS='all Store refs, privileged writers, sources, token origins and dep
 GATE_FAILURE='unclassified orphan writer/ref/source or unsupported live enforcement assertion'
 GATE_REPAIR='update the canonical scripts/run-store-inventory.json and verified producer workflow contract'
 GATE_OWNER='scripts/run-store-inventory.mjs'
-GATE_MATCH_MODE='loose'
+GATE_MATCH_MODE='strict'
 GATE_INPUTS=(
   'scripts/audit-live-run-stores.mjs'
   'scripts/lib/metrics-repository-contract.mjs'
@@ -21,6 +21,9 @@ GATE_INPUTS=(
   'scripts/run-store-inventory.mjs'
   'scripts/run-store-policy-observability-receipt.mjs'
   'scripts/run-store-policy.mjs'
+  '.github/workflows/**'
+  'scripts/repository-analytics/**'
+  'scripts/run-store-migration-baseline.json'
 )
 GATE_REQUIRES=('node')
 gate_check() {

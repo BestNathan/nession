@@ -132,7 +132,7 @@ test('removing actual embedded, imported, package or negative-fixture inputs is 
   }
 });
 
-test('test-isolation-selftest preserves declared inputs and covers its owner files while test-isolation retains full coverage', () => {
+test('test-isolation-selftest covers its owner files without broad business globs while test-isolation retains full coverage', () => {
   const selftest = gate('test-isolation-selftest');
   assert.equal(selftest.mode, 'strict');
   registered(selftest, [
@@ -145,17 +145,9 @@ test('test-isolation-selftest preserves declared inputs and covers its owner fil
     'e2e/acceptance/shared/control-mode-cases.cjs',
     'docs/engineering/test-runtime-inventory.json',
   ]);
-  for (const declared of [
-    'crates/**',
-    'scripts/**',
-    'e2e/**',
-    '.github/**',
-    'web/src/**',
-    'docs/engineering/test-runtime-inventory.json',
-    'scripts/check-test-isolation.mjs',
-  ]) {
-    assert.ok(selftest.inputs.includes(declared),
-      'test-isolation-selftest must preserve declared input ' + declared);
+  for (const unrelated of ['crates/nession-cli/src/main.rs', 'web/src/App.tsx']) {
+    assert.ok(!selftest.inputs.some(pattern => matchesPattern(pattern, unrelated)),
+      'test-isolation-selftest must exclude unrelated business path ' + unrelated);
   }
   const checker = gate('test-isolation');
   assert.equal(checker.mode, 'strict');

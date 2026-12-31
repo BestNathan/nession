@@ -11,7 +11,7 @@ GATE_SUCCESS='worker preflight Store authorization negative fixtures passed'
 GATE_FAILURE='worker preflight Store authorization contract failed'
 GATE_REPAIR='repair worker preflight verification in scripts/lib/agent/orchestration and rerun this gate'
 GATE_OWNER='scripts/lib/agent/orchestration/worker-preflight-selftest.mjs'
-GATE_MATCH_MODE='loose'
+GATE_MATCH_MODE='strict'
 GATE_INPUTS=(
   '.github/workflows/**'
   '.github/actions/**'
@@ -19,6 +19,15 @@ GATE_INPUTS=(
   'scripts/lib/agent/orchestration/**'
   'scripts/lib/agent/store/**'
   'scripts/run-store-cas-push.mjs'
+  'scripts/collect-repo-health.mjs'
+  'scripts/e2e-full-applicability.mjs'
+  'scripts/generate-repo-metrics.mjs'
+  'scripts/lib/agent/**'
+  'scripts/protocol-gate.mjs'
+  'scripts/repository-analytics/**'
+  'scripts/repository-health-applicability.mjs'
+  'scripts/run-store-integrity.mjs'
+  'scripts/run-store-receipt-verify.mjs'
 )
 GATE_REQUIRES=('git' 'node')
 

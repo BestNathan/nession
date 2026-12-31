@@ -11,11 +11,9 @@ GATE_REPAIR='fix scripts/protocol-gate.mjs and its fixtures; do not bypass the d
 GATE_OWNER='scripts/protocol-gate.mjs'
 GATE_MATCH_MODE='strict'
 GATE_INPUTS=(
-  'crates/**/*.rs'
-  'crates/**/*.ts'
-  'crates/**/*.tsx'
-  'web/src/**'
   'scripts/protocol-gate.mjs'
+  'web/src/generated/protocol/**'
+  'crates/nession-protocol/**'
 )
 GATE_REQUIRES=('node')
 gate_check() {

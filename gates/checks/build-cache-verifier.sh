@@ -11,7 +11,7 @@ GATE_SUCCESS='the cache verifier still detects shared or aliased worktree target
 GATE_FAILURE='the cache verifier no longer detects a known invalid cache topology, or status no longer reports the private cache state'
 GATE_REPAIR='fix scripts/build-cache-verify.sh/selftest or scripts/build-cache-status.sh/selftest rather than weakening the expected behavior'
 GATE_OWNER='scripts/build-cache-verify.sh + scripts/build-cache-verify-selftest.sh + scripts/build-cache-status.sh + scripts/build-cache-status-selftest.sh'
-GATE_MATCH_MODE='loose'
+GATE_MATCH_MODE='strict'
 GATE_INPUTS=(
   'scripts/build-cache-verify-selftest.sh'
   'scripts/build-cache-verify.sh'
@@ -26,6 +26,7 @@ GATE_INPUTS=(
   'scripts/session-start-hook-selftest.sh'
   '.cargo/**'
   'justfile'
+  'scripts/rustc-wrapper.sh'
 )
 GATE_REQUIRES=('git' 'python3')
 

@@ -13,24 +13,10 @@ GATE_REPAIR='fix the checker/fixture; do not loosen the explicit-socket invarian
 GATE_OWNER='scripts/check-tmux-socket.sh + scripts/check-tmux-socket.mjs + scripts/check-tmux-socket-selftest.sh'
 GATE_MATCH_MODE='strict'
 GATE_INPUTS=(
-  'crates/**/*.rs'
   'justfile'
-  'scripts/**/*.ts'
-  'scripts/**/*.js'
-  'scripts/**/*.sh'
-  'scripts/**/*.yml'
-  'scripts/**/*.yaml'
-  'e2e/**/*.ts'
-  'e2e/**/*.js'
-  'e2e/**/*.sh'
-  'e2e/**/*.yml'
-  'e2e/**/*.yaml'
-  'deploy/**/*.ts'
-  'deploy/**/*.js'
-  'deploy/**/*.sh'
-  'deploy/**/*.yml'
-  'deploy/**/*.yaml'
+  'scripts/check-tmux-socket.sh'
   'scripts/check-tmux-socket.mjs'
+  'scripts/check-tmux-socket-selftest.sh'
 )
 GATE_REQUIRES=('bash' 'node')
 

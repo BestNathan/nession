@@ -9,7 +9,7 @@ GATE_SUCCESS='encrypted checkpoint provenance, append-only CAS and restore fixtu
 GATE_FAILURE='checkpoint authentication, provenance, CAS or restoration invariant failed'
 GATE_REPAIR='fix checkpoint Store contract without bypassing ciphertext authentication or concurrency'
 GATE_OWNER='scripts/lib/agent/store/ingest.mjs'
-GATE_MATCH_MODE='loose'
+GATE_MATCH_MODE='strict'
 GATE_INPUTS=(
   'scripts/lib/agent/harness/contract.mjs'
   'scripts/lib/agent/orchestration/outbox.mjs'
@@ -21,6 +21,16 @@ GATE_INPUTS=(
   'scripts/lib/agent/store/ingest.mjs'
   'scripts/lib/agent/store/remote-selftest.mjs'
   'scripts/lib/agent/store/remote.mjs'
+  'scripts/collect-repo-health.mjs'
+  'scripts/e2e-full-applicability.mjs'
+  'scripts/generate-repo-metrics.mjs'
+  'scripts/lib/agent/**'
+  'scripts/protocol-gate.mjs'
+  'scripts/repository-analytics/**'
+  'scripts/repository-health-applicability.mjs'
+  'scripts/run-store-cas-push.mjs'
+  'scripts/run-store-integrity.mjs'
+  'scripts/run-store-receipt-verify.mjs'
 )
 GATE_REQUIRES=('git' 'node')
 gate_check() {

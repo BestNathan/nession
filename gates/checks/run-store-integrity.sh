@@ -9,7 +9,7 @@ GATE_SUCCESS='Run Store CAS concurrency/replay/collision, immutable history, rec
 GATE_FAILURE='a fast-forward rewrite, record deletion, unclassified change or anchor violation was accepted'
 GATE_REPAIR='repair scripts/run-store-integrity.mjs without relaxing immutable Run Records'
 GATE_OWNER='scripts/run-store-integrity.mjs'
-GATE_MATCH_MODE='loose'
+GATE_MATCH_MODE='strict'
 GATE_INPUTS=(
   'scripts/acceptance-postrun-waker-selftest.mjs'
   'scripts/audit-live-run-stores-selftest.mjs'
@@ -36,6 +36,19 @@ GATE_INPUTS=(
   'scripts/run-store-receipt-verify.mjs'
   'scripts/run-store-sigstore-audit.mjs'
   'scripts/run-store-sigstore-checkpoint.mjs'
+  '.github/workflows/**'
+  'scripts/collect-repo-health.mjs'
+  'scripts/e2e-full-applicability.mjs'
+  'scripts/generate-repo-metrics.mjs'
+  'scripts/issue-e2e-closure-wake.mjs'
+  'scripts/issue-e2e-contract.mjs'
+  'scripts/issue-e2e-projection-receipt.mjs'
+  'scripts/issue-e2e-reconcile.mjs'
+  'scripts/protocol-gate.mjs'
+  'scripts/repository-analytics/**'
+  'scripts/repository-health-applicability.mjs'
+  'scripts/run-store-inventory.json'
+  'scripts/run-store-migration-baseline.json'
 )
 GATE_REQUIRES=('git' 'jq' 'node')
 gate_check() {

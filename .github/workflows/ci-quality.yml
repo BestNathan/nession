@@ -409,9 +409,17 @@ jobs:
           chmod 755 "$tools/cloc"
           GOBIN="$tools" GOSUMDB=sum.golang.org GOTOOLCHAIN=auto go install github.com/boyter/scc/v3@v3.5.0
           echo "$tools" >> "$GITHUB_PATH"
+      - name: Cache isolated Linux Gate image layer
+        if: matrix.kind == 'group'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/quality-lightweight-image-cache
+          key: quality-lightweight-v1-${{ runner.os }}-${{ runner.arch }}-ubuntu2404-168a88cc-${{ contains(matrix.requires, 'curl') && 'curl' || '' }}-${{ contains(matrix.requires, 'jq') && 'jq' || '' }}-${{ contains(matrix.requires, 'python3') && 'python3' || '' }}-${{ hashFiles('trusted/scripts/ci/quality-lightweight.sh') }}
       - name: Prepare isolated Linux Gate environment
         id: isolated
         if: matrix.kind == 'group'
+        env:
+          QUALITY_LIGHTWEIGHT_IMAGE_CACHE: ${{ runner.temp }}/quality-lightweight-image-cache
         run: trusted/scripts/ci/quality-lightweight.sh prepare
       - name: Verify required execution capabilities
         if: matrix.kind == 'gate'
