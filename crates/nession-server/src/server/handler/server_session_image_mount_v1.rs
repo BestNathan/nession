@@ -65,11 +65,33 @@ impl ConnectionHandler {
                 "session_id, expected_instance_id, and request_id must be non-empty",
             ));
         }
-        if !is_valid_image_digest(&payload.image_digest) {
+        let raw_digest = payload.image_digest.trim();
+        let raw_ref = payload
+            .image_ref
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if raw_digest.is_empty() && raw_ref.is_none() {
+            return Ok(refuse(
+                SessionImageMountErrorKind::Failed,
+                "either image_digest (sha256:...) or image_ref (OCI reference) is required",
+            ));
+        }
+        if !raw_digest.is_empty() && !is_valid_image_digest(raw_digest) {
             return Ok(refuse(
                 SessionImageMountErrorKind::Failed,
                 "image_digest must be a sha256:<64 lowercase hex> digest",
             ));
+        }
+        if raw_digest.is_empty() {
+            if let Some(oci_ref) = raw_ref {
+                if let Err(err) = nession_erofs::registry::parse_oci_reference(oci_ref) {
+                    return Ok(refuse(
+                        SessionImageMountErrorKind::Failed,
+                        &format!("invalid image_ref: {err}"),
+                    ));
+                }
+            }
         }
         let (agent_id, session_name) = match self.sandbox_session_target(&payload.session_id).await
         {
@@ -92,48 +114,50 @@ impl ConnectionHandler {
             }
         }
 
-        let platform = self
-            .agent_registry
-            .get(&agent_id)
-            .await
-            .and_then(|agent| crate::image::agent_platform(&agent));
-        let resolution = match self
-            .image_manager
-            .resolve_sandbox_image(
-                &payload.session_id,
-                &payload.image_digest,
-                platform.as_ref(),
+        let (resolved_manifest_digest, grant) = if raw_digest.is_empty() {
+            (None, None)
+        } else {
+            let platform = self
+                .agent_registry
+                .get(&agent_id)
+                .await
+                .and_then(|agent| crate::image::agent_platform(&agent));
+            let resolution = match self
+                .image_manager
+                .resolve_sandbox_image(&payload.session_id, raw_digest, platform.as_ref())
+                .await
+            {
+                Ok(resolution) => resolution,
+                Err(error) => {
+                    let kind = match error.kind() {
+                        "unavailable" => SessionImageMountErrorKind::Unavailable,
+                        "not_found" => SessionImageMountErrorKind::NotFound,
+                        _ => SessionImageMountErrorKind::Unauthorized,
+                    };
+                    return Ok(refuse(
+                        kind,
+                        &format!(
+                            "cannot authorize image {raw_digest} for this Session: {}",
+                            error.message()
+                        ),
+                    ));
+                }
+            };
+            let resolved_manifest_digest = match &resolution {
+                crate::image::ImageResolution::Manifest(m) => Some(m.manifest_digest.clone()),
+                crate::image::ImageResolution::Legacy(_) => None,
+            };
+            let selection = SandboxImageSelection {
+                role: SandboxImageRole::Base,
+                digest: raw_digest.to_string(),
+                target: None,
+                mode: SandboxImageMode::ReadOnly,
+            };
+            (
+                resolved_manifest_digest,
+                Some(prepare_grant(&selection, resolution)),
             )
-            .await
-        {
-            Ok(resolution) => resolution,
-            Err(error) => {
-                let kind = match error.kind() {
-                    "unavailable" => SessionImageMountErrorKind::Unavailable,
-                    "not_found" => SessionImageMountErrorKind::NotFound,
-                    _ => SessionImageMountErrorKind::Unauthorized,
-                };
-                return Ok(refuse(
-                    kind,
-                    &format!(
-                        "cannot authorize image {} for this Session: {}",
-                        payload.image_digest,
-                        error.message()
-                    ),
-                ));
-            }
         };
-        let resolved_manifest_digest = match &resolution {
-            crate::image::ImageResolution::Manifest(m) => Some(m.manifest_digest.clone()),
-            crate::image::ImageResolution::Legacy(_) => None,
-        };
-        let selection = SandboxImageSelection {
-            role: SandboxImageRole::Base,
-            digest: payload.image_digest.clone(),
-            target: None,
-            mode: SandboxImageMode::ReadOnly,
-        };
-        let grant = prepare_grant(&selection, resolution);
         info!(
             "Session image mount: agent_id={}, session_name={}, digest={}",
             agent_id, session_name, payload.image_digest

@@ -53,6 +53,12 @@ pub struct RegistryConfig {
     /// Extra authentication-service hosts. The registry's own authority is
     /// always allowed; a challenge realm elsewhere must be listed here.
     pub allowed_auth_hosts: Vec<String>,
+    /// Explicit opt-in for plaintext `http://` on non-loopback authorities
+    /// (matching Docker's `insecure-registries`). False by default (HTTPS fail-closed).
+    pub allow_insecure_http: bool,
+    /// Optional private PEM root CA bundle (used for `wss://` -> `https://`
+    /// connections to a Server `/v2/` registry with a private CA).
+    pub root_ca_bundle: Option<PathBuf>,
     pub max_json_bytes: u64,
     pub max_redirects: usize,
     pub connect_timeout: Duration,
@@ -61,6 +67,13 @@ pub struct RegistryConfig {
 
 impl RegistryConfig {
     pub fn new(base_url: impl AsRef<str>) -> RegistryResult<Self> {
+        Self::new_with_insecure(base_url, false)
+    }
+
+    pub fn new_with_insecure(
+        base_url: impl AsRef<str>,
+        allow_insecure_http: bool,
+    ) -> RegistryResult<Self> {
         let base_url = Url::parse(base_url.as_ref()).map_err(|_| {
             RegistryError::InvalidEndpoint("registry URL is not a valid URL".to_string())
         })?;
@@ -69,11 +82,13 @@ impl RegistryConfig {
                 "registry URL must not carry a query or fragment".to_string(),
             ));
         }
-        RegistryAuthority::from_url(&base_url)?;
+        RegistryAuthority::from_url_with_policy(&base_url, allow_insecure_http)?;
         Ok(Self {
             base_url,
             allowed_redirect_hosts: Vec::new(),
             allowed_auth_hosts: Vec::new(),
+            allow_insecure_http,
+            root_ca_bundle: None,
             max_json_bytes: DEFAULT_MAX_JSON_BYTES,
             max_redirects: DEFAULT_MAX_REDIRECTS,
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
@@ -97,6 +112,7 @@ pub struct FetchedManifest {
 pub struct RegistryClient {
     base_url: Url,
     authority: RegistryAuthority,
+    allow_insecure_http: bool,
     http: reqwest::Client,
     credentials: Arc<dyn RegistryCredentialProvider>,
     tokens: Mutex<HashMap<String, String>>,
@@ -112,35 +128,61 @@ impl fmt::Debug for RegistryClient {
             .debug_struct("RegistryClient")
             .field("base_url", &self.base_url.as_str())
             .field("authority", &self.authority)
+            .field("allow_insecure_http", &self.allow_insecure_http)
             .field("credentials", &"<redacted>")
             .finish()
     }
 }
 
 impl RegistryClient {
-    /// Build a client. The credential provider is the Server-owned secret
+    /// Build a client. The credential provider is the host-owned secret
     /// source; the crate never takes an accessor to it.
     pub fn new(
         config: RegistryConfig,
         credentials: Arc<dyn RegistryCredentialProvider>,
     ) -> RegistryResult<Self> {
-        let authority = RegistryAuthority::from_url(&config.base_url)?;
+        let authority =
+            RegistryAuthority::from_url_with_policy(&config.base_url, config.allow_insecure_http)?;
         validate_host_entries(&config.allowed_redirect_hosts)?;
         validate_host_entries(&config.allowed_auth_hosts)?;
-        let http = reqwest::Client::builder()
+        let mut builder = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(config.connect_timeout)
             .timeout(config.request_timeout)
-            .user_agent(format!("nession-erofs/{}", env!("CARGO_PKG_VERSION")))
-            .build()
-            .map_err(|error| {
+            .user_agent(format!("nession-erofs/{}", env!("CARGO_PKG_VERSION")));
+        if let Some(ca_path) = &config.root_ca_bundle {
+            let pem = std::fs::read(ca_path).map_err(|error| {
                 RegistryError::InvalidEndpoint(format!(
-                    "cannot build the registry HTTP client: {error}"
+                    "cannot read registry root CA bundle {}: {error}",
+                    ca_path.display()
                 ))
             })?;
+            let certs = reqwest::Certificate::from_pem_bundle(&pem).map_err(|error| {
+                RegistryError::InvalidEndpoint(format!(
+                    "registry root CA bundle {} is not valid PEM: {error}",
+                    ca_path.display()
+                ))
+            })?;
+            if certs.is_empty() {
+                return Err(RegistryError::InvalidEndpoint(format!(
+                    "registry root CA bundle {} contains no certificates",
+                    ca_path.display()
+                )));
+            }
+            builder = builder.tls_built_in_root_certs(false);
+            for cert in certs {
+                builder = builder.add_root_certificate(cert);
+            }
+        }
+        let http = builder.build().map_err(|error| {
+            RegistryError::InvalidEndpoint(format!(
+                "cannot build the registry HTTP client: {error}"
+            ))
+        })?;
         Ok(Self {
             base_url: config.base_url,
             authority,
+            allow_insecure_http: config.allow_insecure_http,
             http,
             credentials,
             tokens: Mutex::new(HashMap::new()),
@@ -176,6 +218,7 @@ impl RegistryClient {
             .send_without_body(Method::GET, url, repository, "pull", Some(MANIFEST_ACCEPT))
             .await?;
         require_status(&response, &resource)?;
+        reject_html_response(&response, &resource)?;
         let media_type = response_media_type(&response, &resource)?;
         if media_type != MEDIA_TYPE_INDEX && media_type != MEDIA_TYPE_MANIFEST {
             return Err(RegistryError::MediaTypeMismatch {
@@ -258,6 +301,7 @@ impl RegistryClient {
             .send_without_body(Method::GET, url, repository, "pull", Some(OCTET_STREAM))
             .await?;
         require_status(&response, &resource)?;
+        reject_html_response(&response, &resource)?;
         require_blob_content_type(&response, &descriptor.media_type, &resource)?;
         let bytes = read_bounded(response, self.max_json_bytes, &resource).await?;
         verify_bytes_against(descriptor, &bytes, &resource)?;
@@ -303,6 +347,7 @@ impl RegistryClient {
             .send_without_body(Method::GET, url, repository, "pull", Some(OCTET_STREAM))
             .await?;
         require_status(&response, &resource)?;
+        reject_html_response(&response, &resource)?;
         require_blob_content_type(&response, &descriptor.media_type, &resource)?;
         if let Some(length) = content_length(&response) {
             if length != descriptor.size {
@@ -321,7 +366,183 @@ impl RegistryClient {
         result
     }
 
+    /// Download one EROFS layer into `store` with durable `Range` resume via
+    /// `partial_path` (#5845).
+    ///
+    /// Preserves `401 WWW-Authenticate` challenge handling, controlled
+    /// cross-authority CDN redirects (without forwarding `Authorization`), HTML
+    /// SPA fallback rejection, `206` `Content-Range` bounds validation, `416`
+    /// restart-from-zero, exact SHA-256 verification, and atomic `put_file`.
+    pub async fn download_blob_resumable<B: BlobStore + ?Sized>(
+        &self,
+        store: &B,
+        repository: &str,
+        descriptor: &Descriptor,
+        partial_path: &Path,
+    ) -> RegistryResult<()> {
+        if descriptor.media_type != MEDIA_TYPE_EROFS {
+            return Err(RegistryError::MediaTypeMismatch {
+                resource: format!("layer {}", descriptor.digest),
+                expected: MEDIA_TYPE_EROFS.to_string(),
+                actual: descriptor.media_type.clone(),
+            });
+        }
+        if store.contains(&descriptor.digest)?
+            && store
+                .verify_named_size(&descriptor.digest, descriptor.size)
+                .is_ok()
+        {
+            let _ = tokio::fs::remove_file(partial_path).await;
+            return Ok(());
+        }
+        if let Some(parent) = partial_path.parent() {
+            tokio::fs::create_dir_all(parent).await.map_err(|error| {
+                RegistryError::Local(format!(
+                    "cannot create partial directory {}: {error}",
+                    parent.display()
+                ))
+            })?;
+        }
+        let resource = format!("layer {repository}@{}", descriptor.digest);
+        let url = self.endpoint(repository, &format!("blobs/{}", descriptor.digest))?;
+
+        let mut offset = match tokio::fs::metadata(partial_path).await {
+            Ok(meta) if meta.len() > descriptor.size => {
+                let _ = tokio::fs::remove_file(partial_path).await;
+                0
+            }
+            Ok(meta) => meta.len(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(error) => {
+                return Err(RegistryError::Local(format!(
+                    "cannot inspect partial file {}: {error}",
+                    partial_path.display()
+                )));
+            }
+        };
+
+        // If a complete partial already exists on disk, verify and publish without network I/O.
+        if offset == descriptor.size && descriptor.size > 0 {
+            if verify_and_publish_partial(store, descriptor, partial_path, &resource).is_ok() {
+                let _ = tokio::fs::remove_file(partial_path).await;
+                return Ok(());
+            }
+            let _ = tokio::fs::remove_file(partial_path).await;
+            offset = 0;
+        }
+
+        let mut retried_after_416 = false;
+        loop {
+            let range_header = (offset > 0).then(|| format!("bytes={offset}-"));
+            let response = self
+                .send_without_body_and_range(
+                    Method::GET,
+                    url.clone(),
+                    repository,
+                    "pull",
+                    Some(OCTET_STREAM),
+                    range_header.as_deref(),
+                )
+                .await?;
+            if response.status() == StatusCode::RANGE_NOT_SATISFIABLE
+                && offset > 0
+                && !retried_after_416
+            {
+                let _ = tokio::fs::remove_file(partial_path).await;
+                offset = 0;
+                retried_after_416 = true;
+                continue;
+            }
+            require_status(&response, &resource)?;
+            reject_html_response(&response, &resource)?;
+            require_blob_content_type(&response, &descriptor.media_type, &resource)?;
+
+            let (mut file, mut written) =
+                if offset > 0 && response.status() == StatusCode::PARTIAL_CONTENT {
+                    validate_content_range(&response, offset, descriptor.size, &resource)?;
+                    let file = tokio::fs::OpenOptions::new()
+                        .append(true)
+                        .open(partial_path)
+                        .await
+                        .map_err(|error| {
+                            RegistryError::Local(format!(
+                                "cannot open partial file for resume {}: {error}",
+                                partial_path.display()
+                            ))
+                        })?;
+                    (file, offset)
+                } else {
+                    if let Some(length) = content_length(&response) {
+                        if length != descriptor.size {
+                            return Err(RegistryError::SizeMismatch {
+                                resource,
+                                expected: descriptor.size,
+                                actual: length,
+                            });
+                        }
+                    }
+                    let file = tokio::fs::OpenOptions::new()
+                        .create(true)
+                        .truncate(true)
+                        .write(true)
+                        .open(partial_path)
+                        .await
+                        .map_err(|error| {
+                            RegistryError::Local(format!(
+                                "cannot create partial file {}: {error}",
+                                partial_path.display()
+                            ))
+                        })?;
+                    (file, 0_u64)
+                };
+
+            let mut response = response;
+            loop {
+                let chunk = response.chunk().await.map_err(|error| {
+                    RegistryError::TransferInterrupted(format!("{resource}: {error}"))
+                })?;
+                let Some(chunk) = chunk else {
+                    break;
+                };
+                written = written.saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
+                if written > descriptor.size {
+                    drop(file);
+                    let _ = tokio::fs::remove_file(partial_path).await;
+                    return Err(RegistryError::SizeMismatch {
+                        resource,
+                        expected: descriptor.size,
+                        actual: written,
+                    });
+                }
+                file.write_all(&chunk).await.map_err(|error| {
+                    RegistryError::Local(format!(
+                        "cannot write partial file {}: {error}",
+                        partial_path.display()
+                    ))
+                })?;
+            }
+            file.sync_all().await.map_err(|error| {
+                RegistryError::Local(format!(
+                    "cannot fsync partial file {}: {error}",
+                    partial_path.display()
+                ))
+            })?;
+            drop(file);
+
+            if written != descriptor.size {
+                return Err(RegistryError::TransferInterrupted(format!(
+                    "{resource}: expected {} bytes, received {written}",
+                    descriptor.size
+                )));
+            }
+            let publish = verify_and_publish_partial(store, descriptor, partial_path, &resource);
+            let _ = tokio::fs::remove_file(partial_path).await;
+            return publish;
+        }
+    }
+
     /// HEAD one blob; `Ok(false)` means the registry does not have it.
+    #[cfg(feature = "registry")]
     pub(crate) async fn blob_exists(
         &self,
         repository: &str,
@@ -361,6 +582,7 @@ impl RegistryClient {
     }
 
     /// Start a standard POST/PATCH/PUT blob upload.
+    #[cfg(feature = "registry")]
     pub(crate) async fn begin_blob_upload(&self, repository: &str) -> RegistryResult<Url> {
         validate_remote_repository(repository)?;
         let resource = format!("blob upload {repository}");
@@ -375,6 +597,7 @@ impl RegistryClient {
     }
 
     /// Send one upload chunk and return the next upload location.
+    #[cfg(feature = "registry")]
     pub(crate) async fn upload_blob_chunk(
         &self,
         repository: &str,
@@ -399,6 +622,7 @@ impl RegistryClient {
     }
 
     /// Finish an upload and verify the registry accepted the exact digest.
+    #[cfg(feature = "registry")]
     pub(crate) async fn finish_blob_upload(
         &self,
         repository: &str,
@@ -436,6 +660,7 @@ impl RegistryClient {
     }
 
     /// PUT exact Manifest or Index bytes under a tag or digest.
+    #[cfg(feature = "registry")]
     pub(crate) async fn put_manifest(
         &self,
         repository: &str,
@@ -486,10 +711,23 @@ impl RegistryClient {
     async fn send_without_body(
         &self,
         method: Method,
+        url: Url,
+        repository: &str,
+        actions: &str,
+        accept: Option<&str>,
+    ) -> RegistryResult<Response> {
+        self.send_without_body_and_range(method, url, repository, actions, accept, None)
+            .await
+    }
+
+    async fn send_without_body_and_range(
+        &self,
+        method: Method,
         mut url: Url,
         repository: &str,
         actions: &str,
         accept: Option<&str>,
+        range: Option<&str>,
     ) -> RegistryResult<Response> {
         let key = token_key(repository, actions);
         let mut auth = self.cached_auth(&key).await;
@@ -507,6 +745,9 @@ impl RegistryClient {
                 .header(ACCEPT_ENCODING, "identity");
             if let Some(accept) = accept {
                 request = request.header(ACCEPT, accept);
+            }
+            if let Some(range) = range {
+                request = request.header(reqwest::header::RANGE, range);
             }
             if on_registry {
                 if let Some(value) = &auth {
@@ -533,6 +774,7 @@ impl RegistryClient {
         }
     }
 
+    #[cfg(feature = "registry")]
     async fn send_upload(
         &self,
         method: Method,
@@ -597,7 +839,7 @@ impl RegistryClient {
     }
 
     fn is_registry_url(&self, url: &Url) -> bool {
-        RegistryAuthority::from_url(url)
+        RegistryAuthority::from_url_with_policy(url, self.allow_insecure_http)
             .is_ok_and(|authority| same_authority(&authority, &self.authority))
     }
 
@@ -743,19 +985,18 @@ impl RegistryClient {
     }
 
     fn validate_auth_url(&self, url: &Url) -> RegistryResult<()> {
-        if url.scheme() != "https"
-            && !(url.scheme() == "http" && is_loopback_host(url.host_str().unwrap_or_default()))
-        {
-            return Err(RegistryError::AuthHostRefused(
-                url.host_str().unwrap_or_default().to_string(),
-            ));
+        let host = url.host_str().unwrap_or_default();
+        let allow_http = is_loopback_host(host)
+            || (self.allow_insecure_http
+                && RegistryAuthority::from_url_with_policy(url, true)
+                    .is_ok_and(|auth| same_authority(&auth, &self.authority)));
+        if url.scheme() != "https" && !(url.scheme() == "http" && allow_http) {
+            return Err(RegistryError::AuthHostRefused(host.to_string()));
         }
         if !url.username().is_empty() || url.password().is_some() {
-            return Err(RegistryError::AuthHostRefused(
-                url.host_str().unwrap_or_default().to_string(),
-            ));
+            return Err(RegistryError::AuthHostRefused(host.to_string()));
         }
-        let authority = RegistryAuthority::from_url(url)?;
+        let authority = RegistryAuthority::from_url_with_policy(url, allow_http)?;
         if same_authority(&authority, &self.authority)
             || host_entry_matches(url, &self.allowed_auth_hosts)
         {
@@ -807,7 +1048,12 @@ impl RegistryClient {
                 to: next.to_string(),
             });
         }
-        if next.scheme() == "http" && !is_loopback_host(next.host_str().unwrap_or_default()) {
+        let next_host = next.host_str().unwrap_or_default();
+        let next_allow_http = is_loopback_host(next_host)
+            || (self.allow_insecure_http
+                && RegistryAuthority::from_url_with_policy(&next, true)
+                    .is_ok_and(|auth| same_authority(&auth, &self.authority)));
+        if next.scheme() == "http" && !next_allow_http {
             return Err(RegistryError::RedirectRefused {
                 from: current.to_string(),
                 to: next.to_string(),
@@ -819,7 +1065,7 @@ impl RegistryClient {
                 to: next.to_string(),
             });
         }
-        let target = RegistryAuthority::from_url(&next)?;
+        let target = RegistryAuthority::from_url_with_policy(&next, next_allow_http)?;
         if method != Method::GET
             && method != Method::HEAD
             && !same_authority(&target, &self.authority)
@@ -842,6 +1088,7 @@ impl RegistryClient {
         })
     }
 
+    #[cfg(feature = "registry")]
     fn upload_location(
         &self,
         current: &Url,
@@ -863,7 +1110,9 @@ impl RegistryClient {
             ))
         })?;
         if next.scheme() != "https"
-            && !(next.scheme() == "http" && is_loopback_host(next.host_str().unwrap_or_default()))
+            && !(next.scheme() == "http"
+                && (is_loopback_host(next.host_str().unwrap_or_default())
+                    || self.allow_insecure_http))
         {
             return Err(RegistryError::RedirectRefused {
                 from: current.to_string(),
@@ -876,7 +1125,7 @@ impl RegistryClient {
                 to: next.to_string(),
             });
         }
-        let target = RegistryAuthority::from_url(&next)?;
+        let target = RegistryAuthority::from_url_with_policy(&next, self.allow_insecure_http)?;
         if same_authority(&target, &self.authority) {
             return Ok(next);
         }
@@ -918,6 +1167,7 @@ impl RegistryClient {
     }
 }
 
+#[cfg(feature = "registry")]
 #[derive(Clone)]
 enum UploadSource {
     Bytes(Vec<u8>),
@@ -949,6 +1199,7 @@ fn status_error(status: StatusCode, resource: &str) -> RegistryError {
     }
 }
 
+#[cfg(feature = "registry")]
 fn upload_status_error(status: StatusCode, resource: &str) -> RegistryError {
     match status {
         StatusCode::UNAUTHORIZED => RegistryError::Unauthorized(resource.to_string()),
@@ -1176,12 +1427,121 @@ async fn stream_to_store<B: BlobStore + ?Sized>(
     Ok(())
 }
 
+fn reject_html_response(response: &Response, resource: &str) -> RegistryResult<()> {
+    let Some(value) = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return Ok(());
+    };
+    let media_type = value
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    if media_type == "text/html" || media_type == "application/xhtml+xml" {
+        return Err(RegistryError::MalformedResponse(format!(
+            "{resource} returned unexpected HTML Content-Type `{media_type}` (HTTP {}); reverse-proxy or ingress routing for /v2/ may have fallen back to the Web SPA",
+            response.status().as_u16()
+        )));
+    }
+    Ok(())
+}
+
+fn validate_content_range(
+    response: &Response,
+    expected_start: u64,
+    expected_total: u64,
+    resource: &str,
+) -> RegistryResult<()> {
+    let header = response
+        .headers()
+        .get(reqwest::header::CONTENT_RANGE)
+        .and_then(|value| value.to_str().ok())
+        .ok_or_else(|| {
+            RegistryError::MalformedResponse(format!(
+                "{resource} returned 206 Partial Content without Content-Range"
+            ))
+        })?;
+    let spec = header.trim().strip_prefix("bytes ").ok_or_else(|| {
+        RegistryError::MalformedResponse(format!(
+            "{resource} returned invalid Content-Range header {header:?}"
+        ))
+    })?;
+    let (range, total) = spec.split_once('/').ok_or_else(|| {
+        RegistryError::MalformedResponse(format!(
+            "{resource} returned invalid Content-Range header {header:?}"
+        ))
+    })?;
+    let (start_s, end_s) = range.split_once('-').ok_or_else(|| {
+        RegistryError::MalformedResponse(format!(
+            "{resource} returned invalid Content-Range header {header:?}"
+        ))
+    })?;
+    let start: u64 = start_s.parse().map_err(|_| {
+        RegistryError::MalformedResponse(format!(
+            "{resource} returned invalid Content-Range start in {header:?}"
+        ))
+    })?;
+    let end: u64 = end_s.parse().map_err(|_| {
+        RegistryError::MalformedResponse(format!(
+            "{resource} returned invalid Content-Range end in {header:?}"
+        ))
+    })?;
+    let total: u64 = total.parse().map_err(|_| {
+        RegistryError::MalformedResponse(format!(
+            "{resource} returned invalid Content-Range total in {header:?}"
+        ))
+    })?;
+    if start != expected_start || total != expected_total || end + 1 != expected_total {
+        return Err(RegistryError::MalformedResponse(format!(
+            "{resource} returned mismatched Content-Range {header:?} (expected bytes {expected_start}-{}/{expected_total})",
+            expected_total.saturating_sub(1)
+        )));
+    }
+    Ok(())
+}
+
+fn verify_and_publish_partial<B: BlobStore + ?Sized>(
+    store: &B,
+    descriptor: &Descriptor,
+    partial_path: &Path,
+    resource: &str,
+) -> RegistryResult<()> {
+    let actual = file_digest(partial_path)?;
+    if actual != descriptor.digest {
+        return Err(RegistryError::DigestMismatch {
+            resource: resource.to_string(),
+            expected: descriptor.digest.clone(),
+            actual,
+        });
+    }
+    let stored = store.put_file(partial_path).with_context(|| {
+        format!(
+            "cannot publish verified registry blob {}",
+            descriptor.digest
+        )
+    })?;
+    if stored.digest != descriptor.digest || stored.size_bytes != descriptor.size {
+        return Err(RegistryError::DigestMismatch {
+            resource: resource.to_string(),
+            expected: descriptor.digest.clone(),
+            actual: stored.digest,
+        });
+    }
+    Ok(())
+}
+
 fn validate_host_entries(entries: &[String]) -> RegistryResult<()> {
     for entry in entries {
         if entry.trim().is_empty()
             || entry.contains('/')
             || entry.contains("://")
-            || entry.chars().any(char::is_control)
+            || entry.contains('*')
+            || entry.contains('@')
+            || entry.chars().any(|c| c.is_whitespace() || c.is_control())
         {
             return Err(RegistryError::InvalidEndpoint(format!(
                 "allowed registry host entry {entry:?} is invalid"

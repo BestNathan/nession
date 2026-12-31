@@ -211,6 +211,7 @@ pub async fn pull(
             local_repository: res.suggested_repository,
             local_tag: tag.unwrap_or(res.suggested_tag),
             expected_tag_digest: res.existing_tag_digest,
+            storage_mode: None,
         })
         .await
         .context("server.image.pull.submit failed")?;

@@ -723,13 +723,16 @@ impl SessionManager {
                     None,
                 );
             }
-            match crate::sandbox_images::prepare(
+            match crate::sandbox_images::prepare_with_registry(
                 cache.as_deref(),
                 images,
                 server_url,
                 server_auth_token,
                 &runtime.settings().state_dir,
                 workspace_override,
+                &runtime.erofs_registry(),
+                runtime.erofs_server_ca_path().as_deref(),
+                &runtime.source_fetcher(),
             )
             .await
             {

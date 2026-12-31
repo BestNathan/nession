@@ -509,6 +509,12 @@ pub async fn delete_object(
     };
     sqlite::execute(
         conn,
+        "DELETE FROM catalog_remote_sources WHERE manifest_digest = ?",
+        vec![digest.into()],
+    )
+    .await?;
+    sqlite::execute(
+        conn,
         "DELETE FROM catalog_references WHERE parent_digest = ? OR child_digest = ?",
         vec![digest.into(), digest.into()],
     )

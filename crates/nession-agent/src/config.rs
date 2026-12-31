@@ -24,16 +24,131 @@ pub struct ResolvedErofsStorage {
     pub explicit: bool,
 }
 
-/// Agent-local cache for downloaded EROFS images (#3023).
+/// Default `default_registry` value: connected `nession-server` LAN `/v2/`.
+pub fn default_oci_registry() -> String {
+    "server".to_string()
+}
+
+/// Default CDN redirect allowlist for public GHCR blob downloads.
+pub fn default_oci_redirect_hosts() -> Vec<String> {
+    vec!["pkg-containers.githubusercontent.com".to_string()]
+}
+
+/// Agent OCI Registry client configuration (`[erofs.registry]`, #5845).
+///
+/// Follows the Docker/OCI standard model:
+/// - `default_registry` defaults to `"server"` (connected LAN `nession-server` `/v2/`).
+///   May be set to any OCI registry host[:port] with an optional repository prefix
+///   (e.g. `"ghcr.io"`, `"ghcr.io/bestnathan"`, `"192.168.2.123:2233"`).
+/// - Plaintext HTTP is rejected unless the target is loopback or explicitly listed
+///   in `insecure_registries`.
+/// - `redirect_hosts` bounds cross-authority Blob CDN redirects (defaults to GHCR's
+///   `pkg-containers.githubusercontent.com`).
+/// - `allowed_registries`, when non-empty, locks down permitted registries/prefixes
+///   (empty permits `"server"` + compliant HTTPS public OCI v2 registries + configured
+///   `insecure_registries`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ErofsRegistryConfig {
+    #[serde(default = "default_oci_registry")]
+    pub default_registry: String,
+    #[serde(default)]
+    pub insecure_registries: Vec<String>,
+    #[serde(default = "default_oci_redirect_hosts")]
+    pub redirect_hosts: Vec<String>,
+    #[serde(default)]
+    pub allowed_registries: Vec<String>,
+}
+
+impl Default for ErofsRegistryConfig {
+    fn default() -> Self {
+        Self {
+            default_registry: default_oci_registry(),
+            insecure_registries: Vec::new(),
+            redirect_hosts: default_oci_redirect_hosts(),
+            allowed_registries: Vec::new(),
+        }
+    }
+}
+
+impl ErofsRegistryConfig {
+    /// Validate `[erofs.registry]` entries fail-closed.
+    pub fn validate(&self) -> anyhow::Result<()> {
+        nession_erofs::registry::DefaultRegistry::parse(&self.default_registry)
+            .map_err(|e| anyhow::anyhow!("invalid erofs.registry.default_registry: {e}"))?;
+        for entry in &self.insecure_registries {
+            nession_erofs::registry::validate_authority_token(entry).map_err(|e| {
+                anyhow::anyhow!("invalid erofs.registry.insecure_registries entry {entry:?}: {e}")
+            })?;
+        }
+        for entry in &self.redirect_hosts {
+            nession_erofs::registry::validate_authority_token(entry).map_err(|e| {
+                anyhow::anyhow!("invalid erofs.registry.redirect_hosts entry {entry:?}: {e}")
+            })?;
+        }
+        for entry in &self.allowed_registries {
+            nession_erofs::registry::DefaultRegistry::parse(entry).map_err(|e| {
+                anyhow::anyhow!("invalid erofs.registry.allowed_registries entry {entry:?}: {e}")
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Whether `authority` (`host[:port]`) is explicitly opted into plaintext HTTP.
+    pub fn is_insecure_authority(&self, authority: &str) -> bool {
+        nession_erofs::registry::is_loopback_authority(authority)
+            || nession_erofs::registry::authority_matches_entries(
+                authority,
+                &self.insecure_registries,
+            )
+    }
+
+    /// Whether the connected `nession-server` LAN `/v2/` registry is allowed.
+    pub fn is_allowed_server(&self) -> bool {
+        self.allowed_registries.is_empty()
+            || self
+                .allowed_registries
+                .iter()
+                .any(|entry| entry.trim().eq_ignore_ascii_case("server"))
+    }
+
+    /// Whether an external OCI `authority` + `repository` is permitted by `allowed_registries`.
+    pub fn is_allowed_oci(&self, authority: &str, repository: &str) -> bool {
+        self.allowed_registries.is_empty()
+            || self.allowed_registries.iter().any(|rule| {
+                nession_erofs::registry::registry_rule_matches(rule, authority, repository)
+            })
+    }
+
+    /// Intersect grant-advisory redirect hosts with the Agent's own authoritative allowlist.
+    /// When `grant_hosts` is non-empty, only hosts present in BOTH lists are allowed;
+    /// an unapproved host supplied by a grant is never admitted.
+    pub fn effective_redirect_hosts(&self, grant_hosts: &[String]) -> Vec<String> {
+        if grant_hosts.is_empty() {
+            return self.redirect_hosts.clone();
+        }
+        grant_hosts
+            .iter()
+            .filter(|host| {
+                nession_erofs::registry::authority_matches_entries(host, &self.redirect_hosts)
+            })
+            .cloned()
+            .collect()
+    }
+}
+
+/// Agent-local cache for downloaded EROFS images (#3023, #5845).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErofsConfig {
     /// Absolute durable cache directory. When omitted, the Agent uses
     /// `$NESSION_HOME/erofs` or the documented native default.
     #[serde(default)]
     pub storage_dir: Option<String>,
+    /// Standard OCI Registry client configuration (`[erofs.registry]`, #5845).
+    #[serde(default)]
+    pub registry: ErofsRegistryConfig,
 }
 impl ErofsConfig {
-    /// Validate the declared path without touching the filesystem.
+    /// Validate the declared path and registry settings without touching the filesystem.
     pub fn validate(&self) -> anyhow::Result<()> {
         if let Some(raw) = &self.storage_dir {
             let value = raw.trim();
@@ -54,6 +169,7 @@ impl ErofsConfig {
                 anyhow::bail!("erofs.storage_dir must not contain '..'");
             }
         }
+        self.registry.validate()?;
         Ok(())
     }
 }
@@ -1872,6 +1988,73 @@ mod erofs_tests {
         let mut config = AgentConfig::default();
         config.erofs.storage_dir = Some("/".to_string());
         assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn erofs_registry_defaults_and_validation_work() {
+        let cfg = ErofsRegistryConfig::default();
+        assert_eq!(cfg.default_registry, "server");
+        assert!(cfg.insecure_registries.is_empty());
+        assert_eq!(
+            cfg.redirect_hosts,
+            vec!["pkg-containers.githubusercontent.com".to_string()]
+        );
+        assert!(cfg.allowed_registries.is_empty());
+        assert!(cfg.is_allowed_server());
+        assert!(cfg.is_allowed_oci("ghcr.io", "bestnathan/nession-toolchain"));
+        assert!(!cfg.is_insecure_authority("192.168.2.123:2233"));
+        assert!(cfg.is_insecure_authority("127.0.0.1:5000"));
+        cfg.validate().unwrap();
+
+        let parsed: AgentConfig = toml::from_str(
+            r#"
+            server_url = "ws://127.0.0.1:8080/ws"
+            auth_token = "tok"
+
+            [erofs.registry]
+            default_registry = "ghcr.io/bestnathan"
+            insecure_registries = ["192.168.2.123:2233"]
+            redirect_hosts = ["pkg-containers.githubusercontent.com", "cdn.example.com"]
+            allowed_registries = ["server", "ghcr.io/bestnathan", "192.168.2.123:2233"]
+            "#,
+        )
+        .unwrap();
+        parsed.validate().unwrap();
+        assert_eq!(parsed.erofs.registry.default_registry, "ghcr.io/bestnathan");
+        assert!(parsed
+            .erofs
+            .registry
+            .is_insecure_authority("192.168.2.123:2233"));
+        assert!(parsed.erofs.registry.is_allowed_server());
+        assert!(parsed
+            .erofs
+            .registry
+            .is_allowed_oci("ghcr.io", "bestnathan/nession-toolchain"));
+        assert!(!parsed
+            .erofs
+            .registry
+            .is_allowed_oci("ghcr.io", "other/repo"));
+        assert!(!parsed
+            .erofs
+            .registry
+            .is_allowed_oci("docker.io", "library/jq"));
+
+        // Grant-advisory redirect hosts cannot widen Agent's own allowlist.
+        assert_eq!(
+            parsed.erofs.registry.effective_redirect_hosts(&[
+                "evil.example.com".to_string(),
+                "cdn.example.com".to_string(),
+            ]),
+            vec!["cdn.example.com".to_string()]
+        );
+
+        let mut bad = AgentConfig::default();
+        bad.erofs.registry.default_registry = "https://ghcr.io".to_string();
+        assert!(bad.validate().is_err());
+        let mut bad_insecure = AgentConfig::default();
+        bad_insecure.erofs.registry.insecure_registries =
+            vec!["http://192.168.2.123:2233".to_string()];
+        assert!(bad_insecure.validate().is_err());
     }
 
     #[test]

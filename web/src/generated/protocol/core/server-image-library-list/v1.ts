@@ -82,7 +82,33 @@ origin_ref?: string | null,
 /**
  * Immutable remote Index or Manifest digest resolved at import time (#4887).
  */
-source_digest?: string | null, };
+source_digest?: string | null, 
+/**
+ * Server storage mode for this catalog image (`cache_on_server` or `reference_only`, #5845).
+ */
+storage_mode?: ImagePullStorageMode | null, 
+/**
+ * Durable remote OCI distribution sources recorded for this image (#5845).
+ */
+remote_sources?: Array<ImageDistributionSource> | null, };
+export type ImagePullStorageMode = "cache_on_server" | "reference_only";
+export type ImageDistributionSource = { kind: ImageDistributionSourceKind, 
+/**
+ * Registry base URL (scheme + authority, no path/credentials).
+ * Absent for `server_registry` because the Agent derives its own Server origin.
+ */
+origin?: string | null, 
+/**
+ * OCI repository path (lowercase `[a-z0-9._/-]+`).
+ */
+repository: string, auth_mode: ImageDistributionAuthMode, 
+/**
+ * Advisory CDN redirect hosts associated with this source (still bounded
+ * by the Agent's own redirect allowlist).
+ */
+redirect_hosts?: Array<string>, };
+export type ImageDistributionSourceKind = "server_registry" | "oci_registry" | "peer_registry";
+export type ImageDistributionAuthMode = "server_token" | "anonymous";
 export type ImageLibraryRepresentation = "single_layer" | "flattened" | "referenced" | "unknown";
 export type ImageLibraryLayer = { digest: string, media_type: string, size_bytes: number, 
 /**

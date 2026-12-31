@@ -237,6 +237,7 @@ async fn cli_image_list_and_inspect_return_catalog_only_pulled_image() {
             local_repository: res.suggested_repository,
             local_tag: res.suggested_tag,
             expected_tag_digest: res.existing_tag_digest,
+            storage_mode: None,
         })
         .await
         .expect("submit");

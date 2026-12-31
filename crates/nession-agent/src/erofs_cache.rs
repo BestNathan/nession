@@ -200,21 +200,271 @@ pub struct ResolvedGrantImage {
     pub usage: Option<nession_erofs::oci::usage::ImageRuntimeUsage>,
     /// Present when the Manifest is a referenced multi-blob Composite.
     pub composite: Option<ResolvedCompositeGrant>,
+    /// Winning distribution source provenance (kind/origin/repository — zero secrets, #5845).
+    pub source_provenance: Option<nession_erofs::cache::discovery::SourceProvenance>,
 }
 
-/// Fetch one Server grant into this Agent's verified cache (#3499).
-///
-/// A grant with `objects` names a resolved Manifest and its reachable Config/
-/// EROFS routes; the Agent fetches exactly that set, validates every descriptor
-/// and returns the EROFS layer identity. An empty set preserves the accepted
-/// legacy digest-addressed fetch.
+/// Host fetch policy threading Agent `[erofs.registry]`, Server origin/token,
+/// optional private Server CA, and the shared single-flight [`SourceFetcher`] (#5845).
+pub struct ErofsFetchPolicy<'a> {
+    pub registry: &'a crate::config::ErofsRegistryConfig,
+    pub server_origin: Option<&'a ServerHttpOrigin>,
+    pub server_auth_token: &'a str,
+    pub server_ca_path: Option<&'a Path>,
+    pub fetcher: &'a nession_erofs::cache::discovery::SourceFetcher,
+}
+
+struct AllowAllFetches;
+
+impl nession_erofs::cache::discovery::FetchAuthorizer for AllowAllFetches {
+    fn authorize_fetch(
+        &self,
+        _manifest_digest: &str,
+        _local_repository: &str,
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
+/// Scoped bearer token provider that releases `server_auth_token` ONLY for the
+/// single `server_origin` authority derived from the Agent's `server_url`.
+struct SingleOriginTokenProvider {
+    allowed_origin: String,
+    token: String,
+}
+
+impl nession_erofs::cache::discovery::SourceCredentialProvider for SingleOriginTokenProvider {
+    fn grant_token(&self, origin: &str, _repository: &str) -> Option<String> {
+        (origin.eq_ignore_ascii_case(&self.allowed_origin) && !self.token.is_empty())
+            .then(|| self.token.clone())
+    }
+}
+
+/// Fetch one Server grant into this Agent's verified cache (#3499) using the
+/// default `[erofs.registry]` settings and a fresh `SourceFetcher`.
 pub async fn resolve_grant_image(
     cache: &ErofsCache,
     grant: &ManagedImageGrant,
     origin: &ServerHttpOrigin,
     server_auth_token: &str,
 ) -> anyhow::Result<ResolvedGrantImage> {
+    let registry = crate::config::ErofsRegistryConfig::default();
+    let fetcher = nession_erofs::cache::discovery::SourceFetcher::new();
+    let policy = ErofsFetchPolicy {
+        registry: &registry,
+        server_origin: Some(origin),
+        server_auth_token,
+        server_ca_path: None,
+        fetcher: &fetcher,
+    };
+    resolve_grant_image_with_policy(cache, grant, &policy).await
+}
+
+/// Fetch one grant honoring `[erofs.registry]` security rules and ordered
+/// multi-source fallback via the single canonical [`SourceFetcher`] (#5845).
+///
+/// Security guarantees:
+/// - `server_auth_token` is supplied ONLY to `server_registry` sources matching
+///   `policy.server_origin`, and NEVER to external `oci_registry`/`peer_registry`
+///   sources or cross-authority CDN redirect targets.
+/// - Plaintext HTTP is rejected unless loopback or listed in `insecure_registries`.
+/// - `redirect_hosts` on a grant can never widen `policy.registry.redirect_hosts`.
+/// - Non-empty `policy.registry.allowed_registries` locks down permitted sources.
+pub async fn resolve_grant_image_with_policy(
+    cache: &ErofsCache,
+    grant: &ManagedImageGrant,
+    policy: &ErofsFetchPolicy<'_>,
+) -> anyhow::Result<ResolvedGrantImage> {
     use anyhow::Context;
+    use nession_erofs::cache::discovery::{ImageSource, PinnedClosure, SourceKind};
+    use nession_protocol::contracts::session::v1::{
+        ImageDistributionAuthMode, ImageDistributionSourceKind,
+    };
+
+    // #5845: multi-source grants route through `SourceFetcher::fetch_pinned`.
+    // Referenced Composite grants still use the `/v2/` composite fetcher below.
+    let is_composite = grant
+        .objects
+        .iter()
+        .any(|o| o.media_type == nession_erofs::oci::MEDIA_TYPE_COMPOSITE);
+    if !grant.sources.is_empty() && !is_composite && !grant.objects.is_empty() {
+        let mut candidates: Vec<ImageSource> = Vec::new();
+        let mut rejected: Vec<String> = Vec::new();
+        for src in &grant.sources {
+            match src.kind {
+                ImageDistributionSourceKind::ServerRegistry => {
+                    if !policy.registry.is_allowed_server() {
+                        rejected.push("server_registry (denied by allowed_registries)".to_string());
+                        continue;
+                    }
+                    let Some(server_origin) = policy.server_origin else {
+                        rejected.push("server_registry (no server_origin)".to_string());
+                        continue;
+                    };
+                    if src.auth_mode != ImageDistributionAuthMode::ServerToken {
+                        rejected.push("server_registry (unsupported auth_mode)".to_string());
+                        continue;
+                    }
+                    let creds = std::sync::Arc::new(SingleOriginTokenProvider {
+                        allowed_origin: server_origin.as_str().to_string(),
+                        token: policy.server_auth_token.to_string(),
+                    });
+                    match ImageSource::new(
+                        server_origin.as_str(),
+                        &src.repository,
+                        SourceKind::Server,
+                        creds,
+                    ) {
+                        Ok(source) => candidates.push(source),
+                        Err(err) => rejected.push(format!("server_registry ({err:#})")),
+                    }
+                }
+                ImageDistributionSourceKind::OciRegistry => {
+                    if src.auth_mode != ImageDistributionAuthMode::Anonymous {
+                        rejected.push(format!(
+                            "oci_registry:{} (Phase 1 supports anonymous auth_mode only)",
+                            src.repository
+                        ));
+                        continue;
+                    }
+                    let Some(origin_url) = src
+                        .origin
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    else {
+                        rejected.push(format!("oci_registry:{} (missing origin)", src.repository));
+                        continue;
+                    };
+                    let parsed_url = match reqwest::Url::parse(origin_url) {
+                        Ok(u) => u,
+                        Err(_) => {
+                            rejected.push(format!("oci_registry:{origin_url} (invalid URL)"));
+                            continue;
+                        }
+                    };
+                    let Some(host) = parsed_url.host_str() else {
+                        rejected.push(format!("oci_registry:{origin_url} (missing host)"));
+                        continue;
+                    };
+                    if !parsed_url.username().is_empty() || parsed_url.password().is_some() {
+                        rejected.push(format!("oci_registry:{host} (userinfo not allowed)"));
+                        continue;
+                    }
+                    let authority = match parsed_url.port() {
+                        Some(port) => format!("{host}:{port}"),
+                        None => host.to_string(),
+                    };
+                    if !policy.registry.is_allowed_oci(&authority, &src.repository) {
+                        rejected.push(format!(
+                            "oci_registry:{authority}/{} (denied by allowed_registries)",
+                            src.repository
+                        ));
+                        continue;
+                    }
+                    let insecure_http = parsed_url.scheme() == "http";
+                    if insecure_http && !policy.registry.is_insecure_authority(&authority) {
+                        rejected.push(format!(
+                            "oci_registry:{origin_url} (plaintext HTTP requires insecure_registries opt-in)"
+                        ));
+                        continue;
+                    }
+                    let redirect_hosts = policy
+                        .registry
+                        .effective_redirect_hosts(&src.redirect_hosts);
+                    match ImageSource::anonymous_oci(
+                        origin_url.trim_end_matches('/'),
+                        &src.repository,
+                        redirect_hosts,
+                        insecure_http,
+                    ) {
+                        Ok(source) => candidates.push(source),
+                        Err(err) => rejected.push(format!("oci_registry:{origin_url} ({err:#})")),
+                    }
+                }
+                ImageDistributionSourceKind::PeerRegistry => {
+                    rejected.push(format!(
+                        "peer_registry:{} (no peer grant supplied)",
+                        src.repository
+                    ));
+                }
+            }
+        }
+        if candidates.is_empty() {
+            anyhow::bail!(
+                "no allowed image distribution source for {}: [{}]",
+                grant.digest,
+                rejected.join("; ")
+            );
+        }
+        let closure = PinnedClosure {
+            manifest_digest: grant.digest.clone(),
+            objects: grant
+                .objects
+                .iter()
+                .map(|o| ImageObjectGrant {
+                    digest: o.digest.clone(),
+                    media_type: o.media_type.clone(),
+                    size_bytes: o.size_bytes,
+                    path: o.path.clone(),
+                })
+                .collect(),
+        };
+        let local_repo = candidates
+            .first()
+            .context("no allowed image distribution source")?
+            .repository
+            .clone();
+        let (fetched, provenance) = policy
+            .fetcher
+            .fetch_pinned(cache, &closure, &candidates, &AllowAllFetches, &local_repo)
+            .await
+            .with_context(|| {
+                if rejected.is_empty() {
+                    format!("cannot fetch pinned image {}", grant.digest)
+                } else {
+                    format!(
+                        "cannot fetch pinned image {} (skipped: [{}])",
+                        grant.digest,
+                        rejected.join("; ")
+                    )
+                }
+            })?;
+        tracing::info!(
+            digest = %fetched.manifest_digest,
+            source_kind = provenance.kind.label(),
+            source_origin = %provenance.origin,
+            source_repository = %provenance.repository,
+            "prepared verified EROFS image from source"
+        );
+        let usage = nession_erofs::oci::usage::ImageRuntimeUsage::from_manifest_and_config(
+            &fetched.manifest,
+            &fetched.config,
+        )
+        .with_context(|| format!("cannot read the runtime usage of Manifest {}", grant.digest))?;
+        return Ok(ResolvedGrantImage {
+            manifest_digest: Some(fetched.manifest_digest.clone()),
+            layer_digest: fetched.layer.digest.clone(),
+            layer_path: fetched.layer_path,
+            os: Some(fetched.config.os),
+            architecture: Some(fetched.config.architecture),
+            usage: Some(usage),
+            composite: None,
+            source_provenance: Some(provenance),
+        });
+    }
+
+    // Legacy Server-only grant path (empty `sources` or Composite image).
+    if !policy.registry.is_allowed_server() {
+        anyhow::bail!(
+            "server_registry is denied by erofs.registry.allowed_registries for {}",
+            grant.digest
+        );
+    }
+    let origin = policy.server_origin.ok_or_else(|| {
+        anyhow::anyhow!("cannot fetch image grant: Agent has no valid ws(s):// Server origin")
+    })?;
+    let server_auth_token = policy.server_auth_token;
 
     // #4090 cutover target: a standard OCI `/v2/{repo}/manifests/{digest}` grant
     // is fetched through the unified SDK/cache with no proprietary download URL.
@@ -247,6 +497,11 @@ pub async fn resolve_grant_image(
             architecture: None,
             usage: None,
             composite: None,
+            source_provenance: Some(nession_erofs::cache::discovery::SourceProvenance {
+                kind: SourceKind::Server,
+                origin: origin.as_str().to_string(),
+                repository: String::new(),
+            }),
         });
     }
 
@@ -328,6 +583,11 @@ pub async fn resolve_grant_image(
                 metadata_path: fetched.metadata_path,
                 device_paths: fetched.device_paths,
             }),
+            source_provenance: Some(nession_erofs::cache::discovery::SourceProvenance {
+                kind: nession_erofs::cache::discovery::SourceKind::Server,
+                origin: origin.as_str().to_string(),
+                repository: String::new(),
+            }),
         });
     }
     let fetched = fetch_manifest_image(
@@ -352,6 +612,11 @@ pub async fn resolve_grant_image(
         architecture: Some(fetched.config.architecture),
         usage: Some(usage),
         composite: None,
+        source_provenance: Some(nession_erofs::cache::discovery::SourceProvenance {
+            kind: nession_erofs::cache::discovery::SourceKind::Server,
+            origin: origin.as_str().to_string(),
+            repository: String::new(),
+        }),
     })
 }
 
@@ -458,6 +723,11 @@ async fn resolve_grant_image_v2(
                 metadata_path: fetched.metadata_path,
                 device_paths: fetched.device_paths,
             }),
+            source_provenance: Some(nession_erofs::cache::discovery::SourceProvenance {
+                kind: nession_erofs::cache::discovery::SourceKind::Server,
+                origin: origin.as_str().to_string(),
+                repository: repository.to_string(),
+            }),
         });
     }
     let fetched = fetch_manifest_image_v2(
@@ -482,7 +752,283 @@ async fn resolve_grant_image_v2(
         architecture: Some(fetched.config.architecture),
         usage: Some(usage),
         composite: None,
+        source_provenance: Some(nession_erofs::cache::discovery::SourceProvenance {
+            kind: nession_erofs::cache::discovery::SourceKind::Server,
+            origin: origin.as_str().to_string(),
+            repository: repository.to_string(),
+        }),
     })
+}
+
+/// Resolve and fetch a direct OCI image reference (`ghcr.io/...`,
+/// `192.168.2.123:2233/aaa/jq:1.5.1`, or unqualified ref resolved via
+/// `[erofs.registry] default_registry`) into `cache`, keyed strictly by
+/// immutable `sha256` digest (#5845).
+///
+/// `server_auth_token` is ONLY sent when the reference resolves to `"server"`,
+/// and NEVER to any external OCI registry or CDN redirect target.
+pub async fn resolve_oci_reference_image(
+    cache: &ErofsCache,
+    raw_ref: &str,
+    policy: &ErofsFetchPolicy<'_>,
+) -> anyhow::Result<ResolvedGrantImage> {
+    use anyhow::Context;
+    use nession_erofs::cache::discovery::SourceKind;
+    use nession_erofs::oci::Platform;
+    use nession_erofs::registry::{
+        parse_oci_reference, resolve_oci_reference, DefaultRegistry, NoCredentials, RegistryClient,
+        RegistryConfig, ResolvedOciTarget,
+    };
+
+    let parsed = parse_oci_reference(raw_ref)
+        .map_err(|e| anyhow::anyhow!("invalid OCI image reference {raw_ref:?}: {e}"))?;
+    let default_reg = DefaultRegistry::parse(&policy.registry.default_registry)
+        .map_err(|e| anyhow::anyhow!("invalid erofs.registry.default_registry: {e}"))?;
+    let target = resolve_oci_reference(&parsed, &default_reg, &policy.registry.insecure_registries)
+        .map_err(|e| anyhow::anyhow!("cannot resolve OCI image reference {raw_ref:?}: {e}"))?;
+
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        other => other,
+    };
+    let platform = Platform {
+        os: "linux".to_string(),
+        architecture: arch.to_string(),
+        os_features: Some(vec!["erofs".to_string()]),
+        ..Platform::default()
+    };
+
+    match target {
+        ResolvedOciTarget::Server {
+            repository,
+            reference,
+        } => {
+            if !policy.registry.is_allowed_server() {
+                anyhow::bail!(
+                    "server_registry is denied by erofs.registry.allowed_registries for {raw_ref:?}"
+                );
+            }
+            let server_origin = policy.server_origin.ok_or_else(|| {
+                anyhow::anyhow!(
+                    "cannot resolve {raw_ref:?} against default_registry=\"server\": Agent has no valid ws(s):// Server origin"
+                )
+            })?;
+            let repo = repository.ok_or_else(|| {
+                anyhow::anyhow!(
+                    "digest-only reference {raw_ref:?} requires a repository path for Server /v2/ fetch"
+                )
+            })?;
+            // Resolve tag -> immutable Manifest via LAN Server `/v2/` using server_auth_token ONLY.
+            let accept = nession_erofs::registry::MANIFEST_ACCEPT;
+            let mut http_builder = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(std::time::Duration::from_secs(15))
+                .timeout(std::time::Duration::from_secs(60));
+            if let Some(ca_path) = policy.server_ca_path {
+                let pem = std::fs::read(ca_path)
+                    .with_context(|| format!("cannot read Server CA {}", ca_path.display()))?;
+                let certs = reqwest::Certificate::from_pem_bundle(&pem)
+                    .context("invalid Server CA PEM bundle")?;
+                http_builder = http_builder.tls_built_in_root_certs(false);
+                for cert in certs {
+                    http_builder = http_builder.add_root_certificate(cert);
+                }
+            }
+            let http = http_builder
+                .build()
+                .context("cannot build Server /v2/ HTTP client")?;
+            let manifest_url = format!(
+                "{}/v2/{repo}/manifests/{}",
+                server_origin.as_str(),
+                reference.as_str()
+            );
+            let mut req = http
+                .get(&manifest_url)
+                .header(reqwest::header::ACCEPT, accept);
+            if !policy.server_auth_token.is_empty() {
+                req = req.bearer_auth(policy.server_auth_token);
+            }
+            let resp = req
+                .send()
+                .await
+                .with_context(|| format!("cannot fetch {manifest_url} from Server /v2/"))?;
+            if !resp.status().is_success() {
+                anyhow::bail!(
+                    "Server /v2/ returned HTTP {} for {repo}:{}",
+                    resp.status().as_u16(),
+                    reference.as_str()
+                );
+            }
+            let content_type = resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if content_type == "text/html" || content_type == "application/xhtml+xml" {
+                anyhow::bail!(
+                    "Server /v2/ returned unexpected HTML Content-Type `{content_type}` for {repo}:{}; ingress routing may have fallen back to the Web SPA",
+                    reference.as_str()
+                );
+            }
+            let raw_bytes = resp
+                .bytes()
+                .await
+                .context("cannot read Server /v2/ manifest body")?;
+            let manifest_digest = nession_erofs::digest_of_bytes(&raw_bytes);
+            let (final_manifest_bytes, final_manifest_digest) =
+                if content_type == nession_erofs::oci::MEDIA_TYPE_INDEX {
+                    let (_, index) = nession_erofs::oci::parse_index(&raw_bytes)?;
+                    let selected = nession_erofs::oci::select_platform(&index, &platform)?;
+                    let child_url = format!(
+                        "{}/v2/{repo}/manifests/{}",
+                        server_origin.as_str(),
+                        selected.digest
+                    );
+                    let mut creq = http.get(&child_url).header(
+                        reqwest::header::ACCEPT,
+                        nession_erofs::oci::MEDIA_TYPE_MANIFEST,
+                    );
+                    if !policy.server_auth_token.is_empty() {
+                        creq = creq.bearer_auth(policy.server_auth_token);
+                    }
+                    let cresp = creq.send().await?;
+                    if !cresp.status().is_success() {
+                        anyhow::bail!(
+                            "Server /v2/ returned HTTP {} for Index child {}",
+                            cresp.status().as_u16(),
+                            selected.digest
+                        );
+                    }
+                    let cbytes = cresp.bytes().await?;
+                    let cdigest = nession_erofs::digest_of_bytes(&cbytes);
+                    if cdigest != selected.digest {
+                        anyhow::bail!(
+                            "Server /v2/ Index child digest mismatch: expected {}, got {cdigest}",
+                            selected.digest
+                        );
+                    }
+                    (cbytes.to_vec(), cdigest)
+                } else {
+                    (raw_bytes.to_vec(), manifest_digest)
+                };
+            let (_, manifest) = nession_erofs::oci::parse_manifest(&final_manifest_bytes)?;
+            nession_erofs::oci::validate_manifest(&manifest)?;
+            let layer = manifest.layers.first().ok_or_else(|| {
+                anyhow::anyhow!("Manifest {final_manifest_digest} has no EROFS layer")
+            })?;
+            let objects = vec![
+                ImageObjectGrant {
+                    digest: final_manifest_digest.clone(),
+                    media_type: nession_erofs::oci::MEDIA_TYPE_MANIFEST.to_string(),
+                    size_bytes: final_manifest_bytes.len() as u64,
+                    path: format!("/v2/{repo}/manifests/{final_manifest_digest}"),
+                },
+                ImageObjectGrant {
+                    digest: manifest.config.digest.clone(),
+                    media_type: manifest.config.media_type.clone(),
+                    size_bytes: manifest.config.size,
+                    path: format!("/v2/{repo}/blobs/{}", manifest.config.digest),
+                },
+                ImageObjectGrant {
+                    digest: layer.digest.clone(),
+                    media_type: layer.media_type.clone(),
+                    size_bytes: layer.size,
+                    path: format!("/v2/{repo}/blobs/{}", layer.digest),
+                },
+            ];
+            let fetched = fetch_manifest_image_v2(
+                cache,
+                &objects,
+                server_origin.as_str(),
+                policy.server_auth_token,
+                &repo,
+            )
+            .await?;
+            let usage = nession_erofs::oci::usage::ImageRuntimeUsage::from_manifest_and_config(
+                &fetched.manifest,
+                &fetched.config,
+            )?;
+            let provenance = nession_erofs::cache::discovery::SourceProvenance {
+                kind: SourceKind::Server,
+                origin: server_origin.as_str().to_string(),
+                repository: repo,
+            };
+            tracing::info!(
+                digest = %fetched.manifest_digest,
+                source_kind = provenance.kind.label(),
+                source_origin = %provenance.origin,
+                source_repository = %provenance.repository,
+                "prepared verified EROFS image from direct OCI ref"
+            );
+            Ok(ResolvedGrantImage {
+                manifest_digest: Some(fetched.manifest_digest),
+                layer_digest: fetched.layer.digest,
+                layer_path: fetched.layer_path,
+                os: Some(fetched.config.os),
+                architecture: Some(fetched.config.architecture),
+                usage: Some(usage),
+                composite: None,
+                source_provenance: Some(provenance),
+            })
+        }
+        ResolvedOciTarget::Oci {
+            origin,
+            authority,
+            repository,
+            reference,
+            insecure_http,
+        } => {
+            if !policy.registry.is_allowed_oci(&authority, &repository) {
+                anyhow::bail!(
+                    "OCI registry '{authority}/{repository}' is denied by erofs.registry.allowed_registries"
+                );
+            }
+            let mut config = RegistryConfig::new_with_insecure(&origin, insecure_http)
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            config.allowed_redirect_hosts = policy.registry.redirect_hosts.clone();
+            // Zero credential leakage: external OCI pulls use NoCredentials (NEVER server_auth_token).
+            let client = RegistryClient::new(config, std::sync::Arc::new(NoCredentials))
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            let (fetched, provenance) = policy
+                .fetcher
+                .fetch_oci_reference(
+                    cache,
+                    &client,
+                    SourceKind::Upstream,
+                    &repository,
+                    &reference,
+                    &platform,
+                )
+                .await?;
+            let usage = nession_erofs::oci::usage::ImageRuntimeUsage::from_manifest_and_config(
+                &fetched.manifest,
+                &fetched.config,
+            )?;
+            tracing::info!(
+                digest = %fetched.manifest_digest,
+                source_kind = provenance.kind.label(),
+                source_origin = %provenance.origin,
+                source_repository = %provenance.repository,
+                "prepared verified EROFS image from direct OCI ref"
+            );
+            Ok(ResolvedGrantImage {
+                manifest_digest: Some(fetched.manifest_digest),
+                layer_digest: fetched.layer.digest,
+                layer_path: fetched.layer_path,
+                os: Some(fetched.config.os),
+                architecture: Some(fetched.config.architecture),
+                usage: Some(usage),
+                composite: None,
+                source_provenance: Some(provenance),
+            })
+        }
+    }
 }
 
 /// Project one digest into the authoritative per-digest observation (#3412).
@@ -699,6 +1245,24 @@ pub async fn prepare_grant_image(
     origin: &ServerHttpOrigin,
     server_auth_token: &str,
 ) -> anyhow::Result<PreparedImage> {
+    let registry = crate::config::ErofsRegistryConfig::default();
+    let fetcher = nession_erofs::cache::discovery::SourceFetcher::new();
+    let policy = ErofsFetchPolicy {
+        registry: &registry,
+        server_origin: Some(origin),
+        server_auth_token,
+        server_ca_path: None,
+        fetcher: &fetcher,
+    };
+    prepare_grant_image_with_policy(cache, grant, intent, &policy).await
+}
+
+pub async fn prepare_grant_image_with_policy(
+    cache: &ErofsCache,
+    grant: &ManagedImageGrant,
+    intent: SandboxImagePrepareIntent,
+    policy: &ErofsFetchPolicy<'_>,
+) -> anyhow::Result<PreparedImage> {
     if grant.digest.is_empty()
         || !nession_protocol::contracts::image::v1::is_valid_image_digest(&grant.digest)
     {
@@ -739,7 +1303,7 @@ pub async fn prepare_grant_image(
             }
         }
     }
-    resolve_grant_image(cache, grant, origin, server_auth_token).await?;
+    resolve_grant_image_with_policy(cache, grant, policy).await?;
     Ok(prepared_image(cache, &grant.digest).await)
 }
 
@@ -1052,6 +1616,7 @@ mod prepare_tests {
                     fixture.layer.size().unwrap(),
                 ),
             ],
+            sources: Vec::new(),
         }
     }
 
@@ -1283,5 +1848,764 @@ mod prepare_tests {
             std::fs::read(cache.blob_path(fixture.layer.digest()).unwrap()).unwrap(),
             fixture.layer.bytes()
         );
+    }
+
+    #[tokio::test]
+    async fn sc04_oci_direct_pull_multi_source_fallback_and_security_isolation() {
+        use axum::extract::Path as AxumPath;
+        use axum::http::{header, HeaderMap, StatusCode};
+        use axum::response::IntoResponse;
+        use axum::routing::get;
+        use axum::Router;
+        use nession_erofs::cache::discovery::SourceFetcher;
+        use nession_erofs::oci::{
+            parse_config, to_bytes, Descriptor, Index, Manifest, Platform, RawDocument,
+            MEDIA_TYPE_CONFIG, MEDIA_TYPE_EROFS, MEDIA_TYPE_INDEX, MEDIA_TYPE_MANIFEST,
+        };
+        use nession_protocol::contracts::session::v1::{
+            ImageDistributionAuthMode, ImageDistributionSource, ImageDistributionSourceKind,
+        };
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        const SERVER_TOKEN: &str = "secret-server-token-5845";
+        const ANON_TOKEN: &str = "anon-oci-bearer-token";
+
+        let host_arch = match std::env::consts::ARCH {
+            "x86_64" => "amd64",
+            "aarch64" => "arm64",
+            other => other,
+        };
+        let layer_bytes = b"sc04-verified-erofs-layer-bytes-0123456789abcdef".to_vec();
+        let layer = RawDocument::from_bytes(layer_bytes.clone());
+        let config_json = serde_json::json!({
+            "architecture": host_arch,
+            "os": "linux",
+            "os.features": ["erofs"],
+            "rootfs": { "type": "layers", "diff_ids": [layer.digest()] },
+            "config": {}
+        })
+        .to_string()
+        .into_bytes();
+        let config = RawDocument::from_bytes(config_json);
+        let (_, _) = parse_config(config.bytes()).unwrap();
+        let manifest_struct = Manifest {
+            schema_version: 2,
+            media_type: Some(MEDIA_TYPE_MANIFEST.to_string()),
+            config: Descriptor {
+                media_type: MEDIA_TYPE_CONFIG.to_string(),
+                digest: config.digest().to_string(),
+                size: config.size().unwrap(),
+                urls: None,
+                annotations: None,
+                platform: None,
+                artifact_type: None,
+                data: None,
+                extra: serde_json::Map::new(),
+            },
+            layers: vec![Descriptor {
+                media_type: MEDIA_TYPE_EROFS.to_string(),
+                digest: layer.digest().to_string(),
+                size: layer.size().unwrap(),
+                urls: None,
+                annotations: None,
+                platform: None,
+                artifact_type: None,
+                data: None,
+                extra: serde_json::Map::new(),
+            }],
+            subject: None,
+            artifact_type: None,
+            annotations: None,
+            extra: serde_json::Map::new(),
+        };
+        let manifest = RawDocument::from_bytes(to_bytes(&manifest_struct).unwrap());
+        let index_struct = Index {
+            schema_version: 2,
+            media_type: Some(MEDIA_TYPE_INDEX.to_string()),
+            manifests: vec![Descriptor {
+                media_type: MEDIA_TYPE_MANIFEST.to_string(),
+                digest: manifest.digest().to_string(),
+                size: manifest.size().unwrap(),
+                urls: None,
+                annotations: None,
+                platform: Some(Platform {
+                    os: "linux".to_string(),
+                    architecture: host_arch.to_string(),
+                    os_features: Some(vec!["erofs".to_string()]),
+                    ..Platform::default()
+                }),
+                artifact_type: None,
+                data: None,
+                extra: serde_json::Map::new(),
+            }],
+            annotations: None,
+            extra: serde_json::Map::new(),
+        };
+        let index_doc = RawDocument::from_bytes(to_bytes(&index_struct).unwrap());
+
+        let external_auth_headers: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let saw_range_resume = Arc::new(AtomicBool::new(false));
+        let server_spa_fallback = Arc::new(AtomicBool::new(false));
+        let server_saw_token = Arc::new(AtomicBool::new(false));
+
+        // 1. Rogue redirect target (never allowlisted).
+        let rogue_app = Router::new().route(
+            "/rogue",
+            get({
+                let rec = Arc::clone(&external_auth_headers);
+                move |headers: HeaderMap| {
+                    let rec = Arc::clone(&rec);
+                    async move {
+                        if let Some(v) = headers
+                            .get(header::AUTHORIZATION)
+                            .and_then(|v| v.to_str().ok())
+                        {
+                            rec.lock().unwrap().push(v.to_string());
+                        }
+                        (StatusCode::OK, b"rogue".to_vec())
+                    }
+                }
+            }),
+        );
+        let rogue_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let rogue_addr = rogue_listener.local_addr().unwrap();
+        let rogue_handle = tokio::spawn(async move {
+            let _ = axum::serve(rogue_listener, rogue_app).await;
+        });
+
+        // 2. Allowlisted CDN listener supporting HTTP Range resume (206 Content-Range).
+        let cdn_app = Router::new().route(
+            "/cdn/layer",
+            get({
+                let rec = Arc::clone(&external_auth_headers);
+                let body = layer_bytes.clone();
+                let saw_range = Arc::clone(&saw_range_resume);
+                move |headers: HeaderMap| {
+                    let rec = Arc::clone(&rec);
+                    let body = body.clone();
+                    let saw_range = Arc::clone(&saw_range);
+                    async move {
+                        if let Some(v) = headers
+                            .get(header::AUTHORIZATION)
+                            .and_then(|v| v.to_str().ok())
+                        {
+                            rec.lock().unwrap().push(v.to_string());
+                        }
+                        if let Some(range) =
+                            headers.get(header::RANGE).and_then(|v| v.to_str().ok())
+                        {
+                            if let Some(start_str) = range
+                                .strip_prefix("bytes=")
+                                .and_then(|s| s.strip_suffix('-'))
+                            {
+                                if let Ok(start) = start_str.parse::<usize>() {
+                                    if start < body.len() {
+                                        saw_range.store(true, Ordering::SeqCst);
+                                        let total = body.len();
+                                        let end = total - 1;
+                                        return (
+                                            StatusCode::PARTIAL_CONTENT,
+                                            [
+                                                (
+                                                    header::CONTENT_TYPE,
+                                                    MEDIA_TYPE_EROFS.to_string(),
+                                                ),
+                                                (
+                                                    header::CONTENT_RANGE,
+                                                    format!("bytes {start}-{end}/{total}"),
+                                                ),
+                                            ],
+                                            body[start..].to_vec(),
+                                        )
+                                            .into_response();
+                                    }
+                                }
+                            }
+                        }
+                        (
+                            StatusCode::OK,
+                            [(header::CONTENT_TYPE, MEDIA_TYPE_EROFS.to_string())],
+                            body,
+                        )
+                            .into_response()
+                    }
+                }
+            }),
+        );
+        let cdn_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let cdn_addr = cdn_listener.local_addr().unwrap();
+        let cdn_handle = tokio::spawn(async move {
+            let _ = axum::serve(cdn_listener, cdn_app).await;
+        });
+
+        // 3. External OCI Registry supporting same-origin 401 anonymous Bearer challenge
+        //    (matching ghcr.io/token), Index, 307 CDN, unapproved 307 redirect, and tampered bytes.
+        let cdn_url = format!("http://{cdn_addr}/cdn/layer");
+        let rogue_url = format!("http://{rogue_addr}/rogue");
+        let oci_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let oci_addr = oci_listener.local_addr().unwrap();
+        let realm = format!("http://{oci_addr}/token");
+        let check_oci_auth = {
+            let rec = Arc::clone(&external_auth_headers);
+            let realm = realm.clone();
+            move |headers: &HeaderMap, repo: &str| -> Option<axum::response::Response> {
+                if let Some(v) = headers
+                    .get(header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                {
+                    rec.lock().unwrap().push(v.to_string());
+                    if v == format!("Bearer {ANON_TOKEN}") {
+                        return None;
+                    }
+                }
+                let challenge = format!(
+                    "Bearer realm=\"{realm}\",service=\"mock-oci\",scope=\"repository:{repo}:pull\""
+                );
+                Some(
+                    (
+                        StatusCode::UNAUTHORIZED,
+                        [(header::WWW_AUTHENTICATE, challenge)],
+                        Vec::<u8>::new(),
+                    )
+                        .into_response(),
+                )
+            }
+        };
+
+        let oci_app = Router::new()
+            .route(
+                "/token",
+                get({
+                    let rec = Arc::clone(&external_auth_headers);
+                    move |headers: HeaderMap| {
+                        let rec = Arc::clone(&rec);
+                        async move {
+                            if let Some(v) = headers
+                                .get(header::AUTHORIZATION)
+                                .and_then(|v| v.to_str().ok())
+                            {
+                                rec.lock().unwrap().push(v.to_string());
+                            }
+                            (
+                                StatusCode::OK,
+                                [(header::CONTENT_TYPE, "application/json".to_string())],
+                                serde_json::json!({ "token": ANON_TOKEN })
+                                    .to_string()
+                                    .into_bytes(),
+                            )
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/v2/{ns}/{name}/manifests/{reference}",
+                get({
+                    let check = check_oci_auth.clone();
+                    let index_doc = index_doc.clone();
+                    let manifest = manifest.clone();
+                    move |AxumPath((ns, name, reference)): AxumPath<(String, String, String)>,
+                          headers: HeaderMap| {
+                        let check = check.clone();
+                        let index_doc = index_doc.clone();
+                        let manifest = manifest.clone();
+                        async move {
+                            let repo = format!("{ns}/{name}");
+                            if let Some(resp) = check(&headers, &repo) {
+                                return resp;
+                            }
+                            if reference == manifest.digest() {
+                                return (
+                                    StatusCode::OK,
+                                    [
+                                        (header::CONTENT_TYPE, MEDIA_TYPE_MANIFEST.to_string()),
+                                        (
+                                            header::HeaderName::from_static(
+                                                "docker-content-digest",
+                                            ),
+                                            manifest.digest().to_string(),
+                                        ),
+                                    ],
+                                    manifest.bytes().to_vec(),
+                                )
+                                    .into_response();
+                            }
+                            (
+                                StatusCode::OK,
+                                [
+                                    (header::CONTENT_TYPE, MEDIA_TYPE_INDEX.to_string()),
+                                    (
+                                        header::HeaderName::from_static("docker-content-digest"),
+                                        index_doc.digest().to_string(),
+                                    ),
+                                ],
+                                index_doc.bytes().to_vec(),
+                            )
+                                .into_response()
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/v2/{ns}/{name}/blobs/{digest}",
+                get({
+                    let check = check_oci_auth.clone();
+                    let config = config.clone();
+                    let layer = layer.clone();
+                    let cdn_url = cdn_url.clone();
+                    let rogue_url = rogue_url.clone();
+                    move |AxumPath((ns, name, digest)): AxumPath<(String, String, String)>,
+                          headers: HeaderMap| {
+                        let check = check.clone();
+                        let config = config.clone();
+                        let layer = layer.clone();
+                        let cdn_url = cdn_url.clone();
+                        let rogue_url = rogue_url.clone();
+                        async move {
+                            let repo = format!("{ns}/{name}");
+                            if let Some(resp) = check(&headers, &repo) {
+                                return resp;
+                            }
+                            if digest == config.digest() {
+                                return (
+                                    StatusCode::OK,
+                                    [
+                                        (header::CONTENT_TYPE, MEDIA_TYPE_CONFIG.to_string()),
+                                        (
+                                            header::HeaderName::from_static(
+                                                "docker-content-digest",
+                                            ),
+                                            config.digest().to_string(),
+                                        ),
+                                    ],
+                                    config.bytes().to_vec(),
+                                )
+                                    .into_response();
+                            }
+                            if digest == layer.digest() {
+                                if name == "rogue-redir" {
+                                    return (
+                                        StatusCode::TEMPORARY_REDIRECT,
+                                        [(header::LOCATION, rogue_url)],
+                                    )
+                                        .into_response();
+                                }
+                                if name == "tampered" {
+                                    let mut bad = layer.bytes().to_vec();
+                                    bad[0] ^= 0xFF;
+                                    return (
+                                        StatusCode::OK,
+                                        [
+                                            (header::CONTENT_TYPE, MEDIA_TYPE_EROFS.to_string()),
+                                            (
+                                                header::HeaderName::from_static(
+                                                    "docker-content-digest",
+                                                ),
+                                                digest,
+                                            ),
+                                        ],
+                                        bad,
+                                    )
+                                        .into_response();
+                                }
+                                return (
+                                    StatusCode::TEMPORARY_REDIRECT,
+                                    [(header::LOCATION, cdn_url)],
+                                )
+                                    .into_response();
+                            }
+                            StatusCode::NOT_FOUND.into_response()
+                        }
+                    }
+                }),
+            );
+        let oci_handle = tokio::spawn(async move {
+            let _ = axum::serve(oci_listener, oci_app).await;
+        });
+
+        // 5. Mock Server /v2/ accepting SERVER_TOKEN (or returning 200 text/html SPA fallback).
+        let server_app = Router::new()
+            .route(
+                "/v2/{ns}/{name}/manifests/{reference}",
+                get({
+                    let spa = Arc::clone(&server_spa_fallback);
+                    let saw = Arc::clone(&server_saw_token);
+                    let manifest = manifest.clone();
+                    move |headers: HeaderMap| {
+                        let spa = Arc::clone(&spa);
+                        let saw = Arc::clone(&saw);
+                        let manifest = manifest.clone();
+                        async move {
+                            if spa.load(Ordering::SeqCst) {
+                                return (
+                                    StatusCode::OK,
+                                    [(
+                                        header::CONTENT_TYPE,
+                                        "text/html; charset=utf-8".to_string(),
+                                    )],
+                                    b"<!doctype html><html>SPA</html>".to_vec(),
+                                )
+                                    .into_response();
+                            }
+                            let ok = headers
+                                .get(header::AUTHORIZATION)
+                                .and_then(|v| v.to_str().ok())
+                                == Some(&format!("Bearer {SERVER_TOKEN}"));
+                            if !ok {
+                                return StatusCode::UNAUTHORIZED.into_response();
+                            }
+                            saw.store(true, Ordering::SeqCst);
+                            (
+                                StatusCode::OK,
+                                [
+                                    (header::CONTENT_TYPE, MEDIA_TYPE_MANIFEST.to_string()),
+                                    (
+                                        header::HeaderName::from_static("docker-content-digest"),
+                                        manifest.digest().to_string(),
+                                    ),
+                                ],
+                                manifest.bytes().to_vec(),
+                            )
+                                .into_response()
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/v2/{ns}/{name}/blobs/{digest}",
+                get({
+                    let spa = Arc::clone(&server_spa_fallback);
+                    let config = config.clone();
+                    let layer = layer.clone();
+                    move |AxumPath((_ns, _name, digest)): AxumPath<(String, String, String)>| {
+                        let spa = Arc::clone(&spa);
+                        let config = config.clone();
+                        let layer = layer.clone();
+                        async move {
+                            if spa.load(Ordering::SeqCst) {
+                                return (
+                                    StatusCode::OK,
+                                    [(header::CONTENT_TYPE, "text/html".to_string())],
+                                    b"<html>SPA</html>".to_vec(),
+                                )
+                                    .into_response();
+                            }
+                            if digest == config.digest() {
+                                return (
+                                    StatusCode::OK,
+                                    [(header::CONTENT_TYPE, MEDIA_TYPE_CONFIG.to_string())],
+                                    config.bytes().to_vec(),
+                                )
+                                    .into_response();
+                            }
+                            if digest == layer.digest() {
+                                return (
+                                    StatusCode::OK,
+                                    [(header::CONTENT_TYPE, MEDIA_TYPE_EROFS.to_string())],
+                                    layer.bytes().to_vec(),
+                                )
+                                    .into_response();
+                            }
+                            StatusCode::NOT_FOUND.into_response()
+                        }
+                    }
+                }),
+            );
+        let server_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server_addr = server_listener.local_addr().unwrap();
+        let server_handle = tokio::spawn(async move {
+            let _ = axum::serve(server_listener, server_app).await;
+        });
+        let server_origin =
+            ServerHttpOrigin::from_server_url(&format!("ws://{server_addr}/ws")).unwrap();
+        let fetcher = Arc::new(SourceFetcher::new());
+
+        // Subtest A: default_registry = "server" fetches from Server /v2/ using SERVER_TOKEN.
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let cache_a = cache(dir.path()).await;
+            let reg_cfg = crate::config::ErofsRegistryConfig {
+                default_registry: "server".to_string(),
+                insecure_registries: Vec::new(),
+                redirect_hosts: vec![cdn_addr.to_string()],
+                allowed_registries: Vec::new(),
+            };
+            let policy = ErofsFetchPolicy {
+                registry: &reg_cfg,
+                server_origin: Some(&server_origin),
+                server_auth_token: SERVER_TOKEN,
+                server_ca_path: None,
+                fetcher: &fetcher,
+            };
+            let resolved = resolve_oci_reference_image(&cache_a, "team/tool:v1", &policy)
+                .await
+                .unwrap();
+            assert!(server_saw_token.load(Ordering::SeqCst));
+            assert_eq!(resolved.manifest_digest.as_deref(), Some(manifest.digest()));
+            assert_eq!(resolved.layer_digest, layer.digest());
+            assert_eq!(
+                resolved.source_provenance.as_ref().map(|p| p.kind.label()),
+                Some("server")
+            );
+        }
+
+        // Subtest B: Direct OCI ref via default_registry prefix expansion + explicit ref,
+        // Index -> 401 anonymous Bearer -> allowlisted 307 CDN -> Range resume.
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let cache_b = cache(dir.path()).await;
+            let partial = cache_b.partial_path(layer.digest()).unwrap();
+            std::fs::create_dir_all(partial.parent().unwrap()).unwrap();
+            std::fs::write(&partial, &layer_bytes[..16]).unwrap();
+
+            let reg_cfg = crate::config::ErofsRegistryConfig {
+                default_registry: format!("{oci_addr}/bestnathan"),
+                insecure_registries: vec![oci_addr.to_string()],
+                redirect_hosts: vec![cdn_addr.to_string()],
+                allowed_registries: Vec::new(),
+            };
+            let policy = ErofsFetchPolicy {
+                registry: &reg_cfg,
+                server_origin: Some(&server_origin),
+                server_auth_token: SERVER_TOKEN,
+                server_ca_path: None,
+                fetcher: &fetcher,
+            };
+            let resolved = resolve_oci_reference_image(&cache_b, "jq:1.5.1", &policy)
+                .await
+                .unwrap();
+            assert!(
+                saw_range_resume.load(Ordering::SeqCst),
+                "expected CDN Range resume from pre-seeded partial file"
+            );
+            assert_eq!(resolved.manifest_digest.as_deref(), Some(manifest.digest()));
+            assert_eq!(
+                std::fs::read(cache_b.blob_path(layer.digest()).unwrap()).unwrap(),
+                layer_bytes
+            );
+            assert_eq!(
+                resolved
+                    .source_provenance
+                    .as_ref()
+                    .map(|p| p.repository.as_str()),
+                Some("bestnathan/jq")
+            );
+            // Explicit registry overrides default_registry.
+            let dir2 = tempfile::tempdir().unwrap();
+            let cache2 = cache(dir2.path()).await;
+            let explicit =
+                resolve_oci_reference_image(&cache2, &format!("{oci_addr}/aaa/jq:1.5.1"), &policy)
+                    .await
+                    .unwrap();
+            assert_eq!(
+                explicit
+                    .source_provenance
+                    .as_ref()
+                    .map(|p| p.repository.as_str()),
+                Some("aaa/jq")
+            );
+        }
+
+        // Subtest C: Dual-source fallback when Server /v2/ returns HTML SPA fallback.
+        {
+            server_spa_fallback.store(true, Ordering::SeqCst);
+            let dir = tempfile::tempdir().unwrap();
+            let cache_c = cache(dir.path()).await;
+            let reg_cfg = crate::config::ErofsRegistryConfig {
+                default_registry: "server".to_string(),
+                insecure_registries: vec![oci_addr.to_string()],
+                redirect_hosts: vec![cdn_addr.to_string()],
+                allowed_registries: Vec::new(),
+            };
+            let policy = ErofsFetchPolicy {
+                registry: &reg_cfg,
+                server_origin: Some(&server_origin),
+                server_auth_token: SERVER_TOKEN,
+                server_ca_path: None,
+                fetcher: &fetcher,
+            };
+            let mut dual_grant = grant(&fixture(b"unused"));
+            dual_grant.digest = manifest.digest().to_string();
+            dual_grant.path = format!("/v2/team/tool/manifests/{}", manifest.digest());
+            dual_grant.objects = vec![
+                ManagedImageObjectGrant {
+                    digest: manifest.digest().to_string(),
+                    media_type: MEDIA_TYPE_MANIFEST.to_string(),
+                    size_bytes: manifest.size().unwrap(),
+                    path: format!("/v2/team/tool/manifests/{}", manifest.digest()),
+                },
+                ManagedImageObjectGrant {
+                    digest: config.digest().to_string(),
+                    media_type: MEDIA_TYPE_CONFIG.to_string(),
+                    size_bytes: config.size().unwrap(),
+                    path: format!("/v2/team/tool/blobs/{}", config.digest()),
+                },
+                ManagedImageObjectGrant {
+                    digest: layer.digest().to_string(),
+                    media_type: MEDIA_TYPE_EROFS.to_string(),
+                    size_bytes: layer.size().unwrap(),
+                    path: format!("/v2/team/tool/blobs/{}", layer.digest()),
+                },
+            ];
+            dual_grant.sources = vec![
+                ImageDistributionSource {
+                    kind: ImageDistributionSourceKind::ServerRegistry,
+                    origin: None,
+                    repository: "team/tool".to_string(),
+                    auth_mode: ImageDistributionAuthMode::ServerToken,
+                    redirect_hosts: Vec::new(),
+                },
+                ImageDistributionSource {
+                    kind: ImageDistributionSourceKind::OciRegistry,
+                    origin: Some(format!("http://{oci_addr}")),
+                    repository: "bestnathan/tool".to_string(),
+                    auth_mode: ImageDistributionAuthMode::Anonymous,
+                    redirect_hosts: vec![cdn_addr.to_string(), rogue_addr.to_string()],
+                },
+            ];
+            let resolved = resolve_grant_image_with_policy(&cache_c, &dual_grant, &policy)
+                .await
+                .unwrap();
+            assert_eq!(resolved.manifest_digest.as_deref(), Some(manifest.digest()));
+            let prov = resolved.source_provenance.expect("provenance");
+            assert_eq!(prov.kind.label(), "upstream");
+            assert_eq!(prov.origin, format!("http://{oci_addr}"));
+            assert!(!format!("{prov:?}").contains(SERVER_TOKEN));
+            assert!(!format!("{prov:?}").contains(ANON_TOKEN));
+
+            // Unapproved 307 redirect host fails closed even if listed in grant.sources[].redirect_hosts.
+            let dir_rogue = tempfile::tempdir().unwrap();
+            let cache_rogue = cache(dir_rogue.path()).await;
+            let mut rogue_grant = dual_grant.clone();
+            rogue_grant.sources = vec![ImageDistributionSource {
+                kind: ImageDistributionSourceKind::OciRegistry,
+                origin: Some(format!("http://{oci_addr}")),
+                repository: "bestnathan/rogue-redir".to_string(),
+                auth_mode: ImageDistributionAuthMode::Anonymous,
+                redirect_hosts: vec![rogue_addr.to_string()],
+            }];
+            assert!(
+                resolve_grant_image_with_policy(&cache_rogue, &rogue_grant, &policy)
+                    .await
+                    .is_err(),
+                "grant redirect_hosts must NEVER widen Agent redirect_hosts allowlist"
+            );
+
+            // Tampered layer fails closed without publishing Ready/Verified.
+            let dir_bad = tempfile::tempdir().unwrap();
+            let cache_bad = cache(dir_bad.path()).await;
+            let mut tampered_grant = dual_grant.clone();
+            tampered_grant.sources = vec![ImageDistributionSource {
+                kind: ImageDistributionSourceKind::OciRegistry,
+                origin: Some(format!("http://{oci_addr}")),
+                repository: "bestnathan/tampered".to_string(),
+                auth_mode: ImageDistributionAuthMode::Anonymous,
+                redirect_hosts: Vec::new(),
+            }];
+            assert!(
+                resolve_grant_image_with_policy(&cache_bad, &tampered_grant, &policy)
+                    .await
+                    .is_err(),
+                "tampered layer bytes must fail closed"
+            );
+            assert_ne!(
+                observation(&cache_bad, layer.digest()).await.phase,
+                ImageCachePhase::Verified
+            );
+
+            // allowed_registries lockdown rejects unlisted registry.
+            let locked_cfg = crate::config::ErofsRegistryConfig {
+                default_registry: "server".to_string(),
+                insecure_registries: vec![oci_addr.to_string()],
+                redirect_hosts: vec![cdn_addr.to_string()],
+                allowed_registries: vec!["ghcr.io/only-this".to_string()],
+            };
+            let locked_policy = ErofsFetchPolicy {
+                registry: &locked_cfg,
+                server_origin: Some(&server_origin),
+                server_auth_token: SERVER_TOKEN,
+                server_ca_path: None,
+                fetcher: &fetcher,
+            };
+            assert!(
+                resolve_oci_reference_image(
+                    &cache_c,
+                    &format!("{oci_addr}/bestnathan/jq:1.5.1"),
+                    &locked_policy
+                )
+                .await
+                .is_err(),
+                "allowed_registries must reject unlisted registry"
+            );
+
+            // Non-loopback plaintext HTTP rejected unless listed in insecure_registries,
+            // and unqualified scheme defaults strictly to HTTPS.
+            let parsed_lan =
+                nession_erofs::registry::parse_oci_reference("192.168.2.123:2233/team/jq:1.0")
+                    .unwrap();
+            let def_server = nession_erofs::registry::DefaultRegistry::parse("server").unwrap();
+            let lan_https =
+                nession_erofs::registry::resolve_oci_reference(&parsed_lan, &def_server, &[])
+                    .unwrap();
+            assert!(matches!(
+                lan_https,
+                nession_erofs::registry::ResolvedOciTarget::Oci {
+                    ref origin,
+                    insecure_http: false,
+                    ..
+                } if origin == "https://192.168.2.123:2233"
+            ));
+            let lan_http_url = url::Url::parse("http://192.168.2.123:2233").unwrap();
+            assert!(
+                nession_erofs::registry::RegistryAuthority::from_url_with_policy(
+                    &lan_http_url,
+                    false
+                )
+                .is_err(),
+                "non-loopback plaintext HTTP must fail closed without insecure_registries"
+            );
+            let lan_ok = nession_erofs::registry::resolve_oci_reference(
+                &parsed_lan,
+                &def_server,
+                &["192.168.2.123:2233".to_string()],
+            )
+            .unwrap();
+            assert!(matches!(
+                lan_ok,
+                nession_erofs::registry::ResolvedOciTarget::Oci {
+                    insecure_http: true,
+                    ..
+                }
+            ));
+            // Grant pointing to plaintext non-loopback HTTP also fails closed.
+            let mut lan_http_grant = dual_grant.clone();
+            lan_http_grant.sources = vec![ImageDistributionSource {
+                kind: ImageDistributionSourceKind::OciRegistry,
+                origin: Some("http://192.168.2.123:2233".to_string()),
+                repository: "team/jq".to_string(),
+                auth_mode: ImageDistributionAuthMode::Anonymous,
+                redirect_hosts: Vec::new(),
+            }];
+            assert!(
+                resolve_grant_image_with_policy(&cache_c, &lan_http_grant, &policy)
+                    .await
+                    .is_err(),
+                "grant with non-loopback plaintext HTTP must fail closed without insecure_registries"
+            );
+        }
+
+        // Strict token isolation proof: SERVER_TOKEN must NEVER appear on any external endpoint.
+        let recorded = external_auth_headers.lock().unwrap();
+        for header_val in recorded.iter() {
+            assert!(
+                !header_val.contains(SERVER_TOKEN),
+                "server_auth_token leaked to external OCI/auth/CDN endpoint: {header_val}"
+            );
+        }
+
+        rogue_handle.abort();
+        cdn_handle.abort();
+        oci_handle.abort();
+        server_handle.abort();
     }
 }

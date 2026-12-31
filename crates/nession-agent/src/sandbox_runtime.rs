@@ -107,6 +107,12 @@ pub struct SandboxRuntime {
     /// The Agent's durable EROFS cache (#3062). Managed creation downloads
     /// its pinned images here; a runtime without one refuses Managed creates.
     erofs_cache: Mutex<Option<Arc<crate::erofs_cache::ErofsCache>>>,
+    /// Agent `[erofs.registry]` configuration (#5845).
+    erofs_registry: Mutex<crate::config::ErofsRegistryConfig>,
+    /// Optional private Server CA bundle path for `wss://` -> `https://` `/v2/` (#5845).
+    erofs_server_ca_path: Mutex<Option<PathBuf>>,
+    /// Shared per-digest single-flight multi-source fetcher (#5845).
+    source_fetcher: Arc<nession_erofs::cache::discovery::SourceFetcher>,
     /// RW attachments to managed Workspaces, keyed by execution id. Released
     /// when that execution is cleaned up; a restart clears them (the durable
     /// execution record is the attachment authority for the follow-up).
@@ -124,6 +130,9 @@ impl SandboxRuntime {
             reaper_started: AtomicBool::new(false),
             tmux: Mutex::new(None),
             erofs_cache: Mutex::new(None),
+            erofs_registry: Mutex::new(crate::config::ErofsRegistryConfig::default()),
+            erofs_server_ca_path: Mutex::new(None),
+            source_fetcher: Arc::new(nession_erofs::cache::discovery::SourceFetcher::new()),
             workspace_leases: Mutex::new(HashMap::new()),
         })
     }
@@ -295,6 +304,8 @@ impl SandboxRuntime {
         // `new` returns an `Arc`, so expose the cache through a one-shot
         // setter rather than rebuilding the runtime.
         runtime.set_erofs_cache(erofs_cache);
+        runtime.set_erofs_registry(config.erofs.registry.clone());
+        runtime.set_erofs_server_ca_path(config.server_ca_path.as_deref().map(PathBuf::from));
         runtime
     }
 
@@ -304,9 +315,42 @@ impl SandboxRuntime {
         }
     }
 
+    fn set_erofs_registry(&self, registry: crate::config::ErofsRegistryConfig) {
+        if let Ok(mut slot) = self.erofs_registry.lock() {
+            *slot = registry;
+        }
+    }
+
+    fn set_erofs_server_ca_path(&self, path: Option<PathBuf>) {
+        if let Ok(mut slot) = self.erofs_server_ca_path.lock() {
+            *slot = path;
+        }
+    }
+
     /// The Agent's durable EROFS cache, when configured.
     pub fn erofs_cache(&self) -> Option<Arc<crate::erofs_cache::ErofsCache>> {
         self.erofs_cache.lock().ok().and_then(|slot| slot.clone())
+    }
+
+    /// The Agent's `[erofs.registry]` configuration (#5845).
+    pub fn erofs_registry(&self) -> crate::config::ErofsRegistryConfig {
+        self.erofs_registry
+            .lock()
+            .map(|slot| slot.clone())
+            .unwrap_or_default()
+    }
+
+    /// Optional private Server CA bundle path (#5845).
+    pub fn erofs_server_ca_path(&self) -> Option<PathBuf> {
+        self.erofs_server_ca_path
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
+    }
+
+    /// Shared per-digest single-flight source fetcher (#5845).
+    pub fn source_fetcher(&self) -> Arc<nession_erofs::cache::discovery::SourceFetcher> {
+        Arc::clone(&self.source_fetcher)
     }
 
     /// The host settings, for diagnostics and tests.

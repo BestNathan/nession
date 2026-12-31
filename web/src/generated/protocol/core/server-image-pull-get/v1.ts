@@ -23,7 +23,8 @@ export const VERSION = 1;
 
 export type ImagePullGetPayload = { operation_id: string, };
 export type ImagePullGetResponsePayload = { success: boolean, operation?: ImagePullOperation | null, error?: string | null, error_kind?: ImagePullErrorKind | null, };
-export type ImagePullOperation = { operation_id: string, request_id: string, resolution_id: string, reference: string, local_repository: string, local_tag: string, phase: ImagePullPhase, bytes_downloaded: number, total_bytes?: number | null, source_digest: string, manifest_digest?: string | null, config_digest?: string | null, layer_digest?: string | null, platform: string, already_present: boolean, updated_at: number, error?: string | null, error_kind?: ImagePullErrorKind | null, };
+export type ImagePullOperation = { operation_id: string, request_id: string, resolution_id: string, reference: string, local_repository: string, local_tag: string, phase: ImagePullPhase, bytes_downloaded: number, total_bytes?: number | null, source_digest: string, manifest_digest?: string | null, config_digest?: string | null, layer_digest?: string | null, platform: string, already_present: boolean, storage_mode?: ImagePullStorageMode | null, updated_at: number, error?: string | null, error_kind?: ImagePullErrorKind | null, };
+export type ImagePullStorageMode = "cache_on_server" | "reference_only";
 export type ImagePullPhase = "resolving" | "downloading" | "verifying" | "publishing" | "ready" | "failed" | "cancelled" | "unknown";
 export type ImagePullErrorKind = "invalid_reference" | "unsupported_platform" | "unsupported_format" | "unauthorized" | "origin_denied" | "not_found" | "conflict" | "digest_mismatch" | "cancelled" | "unavailable" | "failed";
 

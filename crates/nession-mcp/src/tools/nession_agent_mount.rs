@@ -31,8 +31,9 @@ struct Arguments {
     /// Exact Session incarnation ID fence, required when owner_type is "session".
     #[serde(default)]
     expected_instance_id: Option<String>,
-    /// Immutable image digest (`sha256:<64 hex>`).
-    image_digest: String,
+    /// Immutable image digest (`sha256:<64 hex>`). Optional when supplying a direct OCI `image_ref`.
+    #[serde(default)]
+    image_digest: Option<String>,
     /// Virtual alias name under the owner's virtual mount directory.
     alias: String,
     /// Client idempotency key (replaying same payload returns same result; different payload conflicts).
@@ -49,7 +50,9 @@ struct Arguments {
     /// Activate Session-scoped tool PATH ENV (Session owner only).
     #[serde(default)]
     activate_env: bool,
-    /// Optional logical image reference for display metadata.
+    /// Direct OCI image reference (explicit registry like `ghcr.io/bestnathan/nession-toolchain:jq-1.8.1`
+    /// or `192.168.2.123:2233/aaa/jq:1.5.1`, or unqualified ref resolved via Agent `[erofs.registry] default_registry`).
+    /// Also used as display metadata when `image_digest` is provided.
     #[serde(default)]
     image_ref: Option<String>,
 }
@@ -110,8 +113,9 @@ impl ToolHandler for NessionAgentMount {
     fn description(&self) -> &'static str {
         "Mount or explicitly replace an authorized EROFS image in an Agent's shared physical mount \
          pool and bind a virtual alias owned by either the Agent (no Session required) or an exact \
-         Session incarnation (requires session_id and expected_instance_id). MCP disconnect never \
-         releases the binding."
+         Session incarnation (requires session_id and expected_instance_id). Accepts a Server \
+         catalog image_digest or a direct public OCI image_ref (resolved via explicit registry or \
+         Agent [erofs.registry] default_registry). MCP disconnect never releases the binding."
     }
 
     fn input_schema(&self) -> Map<String, Value> {
@@ -138,6 +142,17 @@ impl ToolHandler for NessionAgentMount {
         if args.alias.trim().is_empty() {
             return Err(ToolError::invalid_argument("alias must be non-empty"));
         }
+        let image_digest = args.image_digest.unwrap_or_default();
+        let has_digest = !image_digest.trim().is_empty();
+        let has_ref = args
+            .image_ref
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+        if !has_digest && !has_ref {
+            return Err(ToolError::invalid_argument(
+                "provide at least one of 'image_digest' (sha256:...) or 'image_ref' (OCI reference)",
+            ));
+        }
 
         match args.owner_type {
             MountOwnerType::Agent => {
@@ -156,7 +171,7 @@ impl ToolHandler for NessionAgentMount {
                     .agent_image_mount(ClientAgentImageMountPayload {
                         agent_id: agent_id.to_string(),
                         request_id: args.request_id,
-                        image_digest: args.image_digest,
+                        image_digest: image_digest.clone(),
                         alias: args.alias,
                         replace: args.replace,
                         expected_revision: args.expected_revision,
@@ -216,7 +231,7 @@ impl ToolHandler for NessionAgentMount {
                             session_id: session_id.to_string(),
                             expected_instance_id: expected_instance_id.to_string(),
                             request_id: args.request_id,
-                            image_digest: args.image_digest,
+                            image_digest: image_digest.clone(),
                             alias: Some(args.alias),
                             replace: args.replace,
                             expected_revision: args.expected_revision,

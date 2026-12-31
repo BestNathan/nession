@@ -23,7 +23,8 @@ use nession_protocol::contracts::session::v1::{ManagedImageGrant, ManagedImageRo
 use uuid::Uuid;
 
 use crate::erofs_cache::{
-    resolve_grant_image, ErofsCache, ResolvedGrantImage, ResolvedManifestBinding, ServerHttpOrigin,
+    resolve_grant_image_with_policy, ErofsCache, ErofsFetchPolicy, ResolvedGrantImage,
+    ResolvedManifestBinding, ServerHttpOrigin,
 };
 
 /// Referenced Composite Images are a distribution/mount format, not a
@@ -273,7 +274,7 @@ pub fn remove_owned_workspace(root: &Path, path: &Path) {
     }
 }
 
-/// Fetch every grant and build the canonical composition.
+/// Fetch every grant and build the canonical composition using default `[erofs.registry]`.
 pub async fn prepare(
     cache: Option<&ErofsCache>,
     grants: &[ManagedImageGrant],
@@ -282,10 +283,46 @@ pub async fn prepare(
     state_dir: &Path,
     workspace_override: Option<SandboxWorkspaceOverride>,
 ) -> Result<PreparedSandboxImages> {
+    let registry = crate::config::ErofsRegistryConfig::default();
+    let fetcher = nession_erofs::cache::discovery::SourceFetcher::new();
+    prepare_with_registry(
+        cache,
+        grants,
+        server_url,
+        server_auth_token,
+        state_dir,
+        workspace_override,
+        &registry,
+        None,
+        &fetcher,
+    )
+    .await
+}
+
+/// Fetch every grant and build the canonical composition honoring `[erofs.registry]` (#5845).
+#[allow(clippy::too_many_arguments)]
+pub async fn prepare_with_registry(
+    cache: Option<&ErofsCache>,
+    grants: &[ManagedImageGrant],
+    server_url: &str,
+    server_auth_token: &str,
+    state_dir: &Path,
+    workspace_override: Option<SandboxWorkspaceOverride>,
+    registry: &crate::config::ErofsRegistryConfig,
+    server_ca_path: Option<&Path>,
+    fetcher: &nession_erofs::cache::discovery::SourceFetcher,
+) -> Result<PreparedSandboxImages> {
     if !grants.is_empty() && cache.is_none() {
         anyhow::bail!("a Sandbox image composition requires the Agent's EROFS cache");
     }
-    let origin = ServerHttpOrigin::from_server_url(server_url)?;
+    let origin = ServerHttpOrigin::from_server_url(server_url).ok();
+    let fetch_policy = ErofsFetchPolicy {
+        registry,
+        server_origin: origin.as_ref(),
+        server_auth_token,
+        server_ca_path,
+        fetcher,
+    };
     let mut base: Option<&ManagedImageGrant> = None;
     let mut workspaces: Vec<&ManagedImageGrant> = Vec::new();
     let mut toolchains: Vec<&ManagedImageGrant> = Vec::new();
@@ -311,11 +348,10 @@ pub async fn prepare(
     // Cache fetches are permitted; scratch workspace allocation is not.
     let base_resolved = match base {
         Some(grant) => {
-            let resolved = resolve_grant_image(
+            let resolved = resolve_grant_image_with_policy(
                 cache.context("a Base grant requires the Agent EROFS cache")?,
                 grant,
-                &origin,
-                server_auth_token,
+                &fetch_policy,
             )
             .await?;
             reject_referenced_composite(&resolved)?;
@@ -327,11 +363,10 @@ pub async fn prepare(
     };
     let mut workspace_resolved = Vec::with_capacity(workspaces.len());
     for grant in workspaces {
-        let resolved = resolve_grant_image(
+        let resolved = resolve_grant_image_with_policy(
             cache.context("a grant set requires the Agent EROFS cache")?,
             grant,
-            &origin,
-            server_auth_token,
+            &fetch_policy,
         )
         .await?;
         reject_referenced_composite(&resolved)?;
@@ -341,11 +376,10 @@ pub async fn prepare(
     }
     let mut toolchain_resolved = Vec::with_capacity(toolchains.len());
     for grant in toolchains {
-        let resolved = resolve_grant_image(
+        let resolved = resolve_grant_image_with_policy(
             cache.context("a grant set requires the Agent EROFS cache")?,
             grant,
-            &origin,
-            server_auth_token,
+            &fetch_policy,
         )
         .await?;
         reject_referenced_composite(&resolved)?;
@@ -675,6 +709,7 @@ mod tests {
             path: format!("/images/blobs/{digest}"),
             target: target.map(str::to_string),
             objects: Vec::new(),
+            sources: Vec::new(),
         }
     }
 
@@ -870,6 +905,7 @@ mod workspace_override_tests {
             path: format!("/images/blobs/{digest}"),
             target: target.map(str::to_string),
             objects: Vec::new(),
+            sources: Vec::new(),
         }
     }
 
@@ -1076,6 +1112,7 @@ mod workspace_override_tests {
                 metadata_path: PathBuf::from("/cache/metadata"),
                 device_paths: vec![PathBuf::from("/cache/device1")],
             }),
+            source_provenance: None,
         };
         let error = reject_referenced_composite(&resolved).unwrap_err();
         let message = format!("{error:#}");
@@ -1104,6 +1141,7 @@ mod workspace_override_tests {
             architecture: Some("amd64".to_string()),
             usage: None,
             composite: None,
+            source_provenance: None,
         };
         reject_referenced_composite(&resolved).expect("plain image should be accepted");
     }
@@ -1131,6 +1169,7 @@ mod workspace_override_tests {
                 ..Default::default()
             }),
             composite: None,
+            source_provenance: None,
         };
 
         // Matching roles and unannotated legacy images pass.
@@ -1343,6 +1382,7 @@ mod workspace_override_tests {
                     path: format!("/images/blobs/{}", digest_for(&bytes)),
                 })
                 .collect(),
+            sources: Vec::new(),
         }
     }
 

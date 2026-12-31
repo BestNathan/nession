@@ -385,13 +385,15 @@ pub struct ImageObjectAccess {
     pub path: String,
 }
 
-/// A resolved, authorized Manifest identity and its reachable objects.
+/// A resolved, authorized Manifest identity, its reachable objects, and its
+/// ordered credential-free distribution sources (#5845).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedManifestAccess {
     pub manifest_digest: String,
     pub config_digest: String,
     pub layer_digest: String,
     pub objects: Vec<ImageObjectAccess>,
+    pub sources: Vec<nession_protocol::contracts::session::v1::ImageDistributionSource>,
 }
 
 /// The Server's resolution for one requested image.
@@ -2784,7 +2786,45 @@ impl ImageManager {
         } else {
             (None, None)
         };
-        let provenance = self.pull_manager.provenance_for(&manifest.digest);
+        let remote_records =
+            nession_erofs::catalog::remote_source::list_remote_sources(conn, &manifest.digest)
+                .await
+                .unwrap_or_default();
+        let remote_sources: Vec<
+            nession_protocol::contracts::session::v1::ImageDistributionSource,
+        > = remote_records
+            .iter()
+            .filter(|r| r.auth_mode == "anonymous")
+            .map(|r| {
+                nession_protocol::contracts::session::v1::ImageDistributionSource {
+                    kind: nession_protocol::contracts::session::v1::ImageDistributionSourceKind::OciRegistry,
+                    origin: Some(r.origin.clone()),
+                    repository: r.repository.clone(),
+                    auth_mode: nession_protocol::contracts::session::v1::ImageDistributionAuthMode::Anonymous,
+                    redirect_hosts: r.redirect_hosts.clone(),
+                }
+            })
+            .collect();
+        let layer_cached = layers
+            .iter()
+            .find(|l| l.role == "layer")
+            .is_some_and(|l| self.blobs.contains(&l.digest).unwrap_or(false));
+        let storage_mode = if !layer_cached && !remote_records.is_empty() {
+            nession_protocol::contracts::image::v1::ImagePullStorageMode::ReferenceOnly
+        } else {
+            nession_protocol::contracts::image::v1::ImagePullStorageMode::CacheOnServer
+        };
+        let (origin_ref, source_digest) = if let Some(first) = remote_records.first() {
+            (
+                Some(first.origin_ref.clone()),
+                Some(first.source_digest.clone()),
+            )
+        } else if let Some(prov) = self.pull_manager.provenance_for(&manifest.digest) {
+            (Some(prov.origin_ref), Some(prov.source_digest))
+        } else {
+            (None, None)
+        };
+        let provenance_ref = origin_ref.clone();
         let impact = match self.tag_impact_for_manifest(manifest, None).await {
             Ok(mut impact) => {
                 impact.other_tags.clear();
@@ -2827,10 +2867,7 @@ impl ImageManager {
             digest: Some(manifest.digest.clone()),
             status: ImageStatus::Ready,
             source: ImageSource::LocalDirectory {
-                path: provenance
-                    .as_ref()
-                    .map(|p| p.origin_ref.clone())
-                    .unwrap_or_else(|| format!("oci://{repository}")),
+                path: provenance_ref.unwrap_or_else(|| format!("oci://{repository}")),
             },
             source_sha: None,
             size_bytes,
@@ -2855,8 +2892,10 @@ impl ImageManager {
             layers,
             closure,
             impact: Some(impact),
-            origin_ref: provenance.as_ref().map(|p| p.origin_ref.clone()),
-            source_digest: provenance.map(|p| p.source_digest),
+            origin_ref,
+            source_digest,
+            storage_mode: Some(storage_mode),
+            remote_sources: (!remote_sources.is_empty()).then_some(remote_sources),
         })
     }
 
@@ -3049,6 +3088,8 @@ impl ImageManager {
             impact: None,
             origin_ref: None,
             source_digest: None,
+            storage_mode: None,
+            remote_sources: None,
         };
         let Some(digest) = row.digest.as_deref() else {
             return Ok(entry);
@@ -3063,10 +3104,33 @@ impl ImageManager {
         entry.manifest_digest = Some(manifest.digest.clone());
         entry.media_type = Some(manifest.media_type.clone());
         entry.kind = Some(manifest.kind.as_str().to_string());
-        if let Some(prov) = self.pull_manager.provenance_for(&manifest.digest) {
+        let remote_records =
+            nession_erofs::catalog::remote_source::list_remote_sources(conn, &manifest.digest)
+                .await
+                .unwrap_or_default();
+        if let Some(first) = remote_records.first() {
+            entry.origin_ref = Some(first.origin_ref.clone());
+            entry.source_digest = Some(first.source_digest.clone());
+        } else if let Some(prov) = self.pull_manager.provenance_for(&manifest.digest) {
             entry.origin_ref = Some(prov.origin_ref);
             entry.source_digest = Some(prov.source_digest);
         }
+        let remote_sources_vec: Vec<
+            nession_protocol::contracts::session::v1::ImageDistributionSource,
+        > = remote_records
+            .iter()
+            .filter(|r| r.auth_mode == "anonymous")
+            .map(|r| {
+                nession_protocol::contracts::session::v1::ImageDistributionSource {
+                    kind: nession_protocol::contracts::session::v1::ImageDistributionSourceKind::OciRegistry,
+                    origin: Some(r.origin.clone()),
+                    repository: r.repository.clone(),
+                    auth_mode: nession_protocol::contracts::session::v1::ImageDistributionAuthMode::Anonymous,
+                    redirect_hosts: r.redirect_hosts.clone(),
+                }
+            })
+            .collect();
+        entry.remote_sources = (!remote_sources_vec.is_empty()).then_some(remote_sources_vec);
         let tags = reference::tags_for_manifest(conn, &manifest.digest)
             .await
             .map_err(|e| ImageError::Unavailable(format!("catalog tag read failed: {e:#}")))?;
@@ -3076,6 +3140,17 @@ impl ImageManager {
             .unwrap_or_else(|| DEFAULT_CATALOG_REPOSITORY.to_string());
         entry.tags = tags.iter().map(|(_, tag)| tag.clone()).collect();
         if let Ok(edges) = reference::references_of(conn, &manifest.digest).await {
+            let layer_cached = edges
+                .iter()
+                .find(|(_, role)| role == "layer")
+                .is_some_and(|(obj, _)| self.blobs.contains(&obj.digest).unwrap_or(false));
+            entry.storage_mode = Some(
+                if !layer_cached && entry.remote_sources.as_ref().is_some_and(|s| !s.is_empty()) {
+                    nession_protocol::contracts::image::v1::ImagePullStorageMode::ReferenceOnly
+                } else {
+                    nession_protocol::contracts::image::v1::ImagePullStorageMode::CacheOnServer
+                },
+            );
             entry.layers = edges
                 .into_iter()
                 .map(|(object, role)| ImageLibraryLayer {
@@ -3632,8 +3707,49 @@ impl ImageManager {
         .map_err(|error| {
             ImageError::Unavailable(format!("image repository resolution failed: {error:#}"))
         })?;
+        // #5845: build ordered, credential-free distribution sources from
+        // actual verified locations (never emit `server_registry` when the
+        // EROFS layer is not cached on Server CAS).
+        let mut sources = Vec::new();
+        if target.layer_cached_locally {
+            if let Some(ref repo) = v2_repository {
+                sources.push(
+                    nession_protocol::contracts::session::v1::ImageDistributionSource {
+                        kind: nession_protocol::contracts::session::v1::ImageDistributionSourceKind::ServerRegistry,
+                        origin: None,
+                        repository: repo.clone(),
+                        auth_mode: nession_protocol::contracts::session::v1::ImageDistributionAuthMode::ServerToken,
+                        redirect_hosts: Vec::new(),
+                    },
+                );
+            }
+        }
+        for remote in &target.remote_sources {
+            if remote.auth_mode == "anonymous" {
+                sources.push(
+                    nession_protocol::contracts::session::v1::ImageDistributionSource {
+                        kind: nession_protocol::contracts::session::v1::ImageDistributionSourceKind::OciRegistry,
+                        origin: Some(remote.origin.clone()),
+                        repository: remote.repository.clone(),
+                        auth_mode: nession_protocol::contracts::session::v1::ImageDistributionAuthMode::Anonymous,
+                        redirect_hosts: remote.redirect_hosts.clone(),
+                    },
+                );
+            }
+        }
+        if !target.layer_cached_locally && sources.is_empty() {
+            return Err(ImageError::Unavailable(format!(
+                "image {} is neither cached on Server CAS nor backed by any verified allowed remote OCI registry source",
+                target.manifest_digest
+            )));
+        }
+        let primary_route_repo = if target.layer_cached_locally {
+            v2_repository.as_deref()
+        } else {
+            sources.first().map(|s| s.repository.as_str())
+        };
         let object_route = |digest: &str, media_type: &str| -> String {
-            match &v2_repository {
+            match primary_route_repo {
                 Some(repository) if media_type == nession_erofs::oci::MEDIA_TYPE_MANIFEST => {
                     format!("/v2/{repository}/manifests/{digest}")
                 }
@@ -3707,6 +3823,7 @@ impl ImageManager {
             config_digest: target.config_digest,
             layer_digest: target.layer.digest,
             objects,
+            sources,
         }))
     }
 
@@ -5881,5 +5998,234 @@ mod tests {
             manager.library_get("missing-alias", None).await,
             Err(ImageError::NotFound(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn sc03_multi_registry_grant_emission_and_fail_closed() {
+        use nession_erofs::catalog::remote_source::{
+            delete_remote_sources_for_manifest, upsert_remote_source, RemoteSourceRecord,
+        };
+        use nession_erofs::oci::{MEDIA_TYPE_CONFIG, MEDIA_TYPE_EROFS};
+        use nession_protocol::contracts::session::v1::{
+            ImageDistributionAuthMode, ImageDistributionSourceKind,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(
+            crate::db::Database::new(dir.path().join("server.db").to_str().unwrap())
+                .await
+                .unwrap(),
+        );
+        let manager = ImageManager::unavailable(db, dir.path().join("blobs")).unwrap();
+        let conn = manager.catalog_connection();
+        nession_erofs::catalog::sqlite::migrate(conn).await.unwrap();
+        let platform = Platform {
+            os: "linux".to_string(),
+            architecture: "amd64".to_string(),
+            os_features: Some(vec!["erofs".to_string()]),
+            ..Platform::default()
+        };
+        let now = 1_760_000_500i64;
+
+        let seed_manifest =
+            |layer_bytes: &[u8], tag_repo: &str, tag_name: &str, cache_layer: bool| {
+                let store = manager.blob_store().clone();
+                let conn = conn.clone();
+                let layer_bytes = layer_bytes.to_vec();
+                let tag_repo = tag_repo.to_string();
+                let tag_name = tag_name.to_string();
+                async move {
+                    let layer_digest = if cache_layer {
+                        store.put_bytes(&layer_bytes).unwrap().digest
+                    } else {
+                        nession_erofs::blob::digest::digest_of_bytes(&layer_bytes)
+                    };
+                    let config_bytes = serde_json::json!({
+                        "architecture": "amd64",
+                        "os": "linux",
+                        "os.features": ["erofs"],
+                        "rootfs": { "type": "layers", "diff_ids": [layer_digest] },
+                        "config": {}
+                    })
+                    .to_string()
+                    .into_bytes();
+                    let config_digest = store.put_bytes(&config_bytes).unwrap().digest;
+                    let manifest_bytes = serde_json::json!({
+                        "schemaVersion": 2,
+                        "mediaType": MEDIA_TYPE_MANIFEST,
+                        "config": {
+                            "mediaType": MEDIA_TYPE_CONFIG,
+                            "digest": config_digest,
+                            "size": config_bytes.len()
+                        },
+                        "layers": [{
+                            "mediaType": MEDIA_TYPE_EROFS,
+                            "digest": layer_digest,
+                            "size": layer_bytes.len()
+                        }]
+                    })
+                    .to_string()
+                    .into_bytes();
+                    let manifest_digest = store.put_bytes(&manifest_bytes).unwrap().digest;
+                    for (digest, media_type, size_bytes, kind) in [
+                        (
+                            manifest_digest.clone(),
+                            MEDIA_TYPE_MANIFEST,
+                            manifest_bytes.len() as u64,
+                            ObjectKind::Manifest,
+                        ),
+                        (
+                            config_digest.clone(),
+                            MEDIA_TYPE_CONFIG,
+                            config_bytes.len() as u64,
+                            ObjectKind::Config,
+                        ),
+                        (
+                            layer_digest.clone(),
+                            MEDIA_TYPE_EROFS,
+                            layer_bytes.len() as u64,
+                            ObjectKind::Erofs,
+                        ),
+                    ] {
+                        record_object(
+                            &conn,
+                            &StoredObject {
+                                digest,
+                                media_type: media_type.to_string(),
+                                size_bytes,
+                                kind,
+                            },
+                            now,
+                        )
+                        .await
+                        .unwrap();
+                    }
+                    record_reference(&conn, &manifest_digest, &config_digest, "config", now)
+                        .await
+                        .unwrap();
+                    record_reference(&conn, &manifest_digest, &layer_digest, "layer", now)
+                        .await
+                        .unwrap();
+                    set_tag(
+                        &conn,
+                        &tag_repo,
+                        &tag_name,
+                        &manifest_digest,
+                        &TagExpectation::Absent,
+                        now,
+                    )
+                    .await
+                    .unwrap();
+                    (manifest_digest, layer_digest)
+                }
+            };
+
+        // Case 1: Server-cached image emits ONLY [server_registry].
+        let (cached_manifest, _) =
+            seed_manifest(b"sc03 cached layer", "tools/cached", "v1", true).await;
+        let cached_res = manager
+            .resolve_sandbox_image("sess-sc03", &cached_manifest, Some(&platform))
+            .await
+            .unwrap();
+        let ImageResolution::Manifest(cached_access) = cached_res else {
+            panic!("expected manifest resolution");
+        };
+        assert_eq!(cached_access.sources.len(), 1);
+        assert_eq!(
+            cached_access.sources[0].kind,
+            ImageDistributionSourceKind::ServerRegistry
+        );
+        assert_eq!(
+            cached_access.sources[0].auth_mode,
+            ImageDistributionAuthMode::ServerToken
+        );
+        assert_eq!(cached_access.sources[0].repository, "tools/cached");
+        assert!(cached_access.objects[0]
+            .path
+            .starts_with("/v2/tools/cached/manifests/"));
+
+        // Case 2: reference_only external image emits ONLY [oci_registry] (never server_registry).
+        let ref_layer = b"sc03 remote-only layer";
+        let (ref_manifest, ref_layer_digest) =
+            seed_manifest(ref_layer, "tools/refonly", "v1", false).await;
+        upsert_remote_source(
+            conn,
+            &RemoteSourceRecord {
+                manifest_digest: ref_manifest.clone(),
+                origin: "https://ghcr.io".to_string(),
+                repository: "bestnathan/tool".to_string(),
+                source_digest: ref_manifest.clone(),
+                origin_ref: "ghcr.io/bestnathan/tool:v1".to_string(),
+                auth_mode: "anonymous".to_string(),
+                redirect_hosts: vec!["pkg-containers.githubusercontent.com".to_string()],
+                created_at: now,
+                updated_at: now,
+            },
+        )
+        .await
+        .unwrap();
+        let ref_res = manager
+            .resolve_sandbox_image("sess-sc03", &ref_manifest, Some(&platform))
+            .await
+            .unwrap();
+        let ImageResolution::Manifest(ref_access) = ref_res else {
+            panic!("expected manifest resolution");
+        };
+        assert_eq!(ref_access.sources.len(), 1);
+        assert_eq!(
+            ref_access.sources[0].kind,
+            ImageDistributionSourceKind::OciRegistry
+        );
+        assert_eq!(
+            ref_access.sources[0].auth_mode,
+            ImageDistributionAuthMode::Anonymous
+        );
+        assert_eq!(
+            ref_access.sources[0].origin.as_deref(),
+            Some("https://ghcr.io")
+        );
+        assert_eq!(ref_access.sources[0].repository, "bestnathan/tool");
+        assert!(ref_access
+            .sources
+            .iter()
+            .all(|s| s.kind != ImageDistributionSourceKind::ServerRegistry));
+
+        // Case 3: Dual-located image (cached + verified remote source) emits [server_registry, oci_registry].
+        manager.blob_store().put_bytes(ref_layer).unwrap();
+        assert!(manager.blob_store().contains(&ref_layer_digest).unwrap());
+        let dual_res = manager
+            .resolve_sandbox_image("sess-sc03", &ref_manifest, Some(&platform))
+            .await
+            .unwrap();
+        let ImageResolution::Manifest(dual_access) = dual_res else {
+            panic!("expected manifest resolution");
+        };
+        assert_eq!(dual_access.sources.len(), 2);
+        assert_eq!(
+            dual_access.sources[0].kind,
+            ImageDistributionSourceKind::ServerRegistry
+        );
+        assert_eq!(
+            dual_access.sources[1].kind,
+            ImageDistributionSourceKind::OciRegistry
+        );
+
+        // Case 4: Uncached image with NO verified remote source fails closed.
+        let (orphan_manifest, _) =
+            seed_manifest(b"sc03 uncached orphan layer", "tools/orphan", "v1", false).await;
+        delete_remote_sources_for_manifest(conn, &orphan_manifest)
+            .await
+            .unwrap();
+        let orphan_err = manager
+            .resolve_sandbox_image("sess-sc03", &orphan_manifest, Some(&platform))
+            .await
+            .expect_err("uncached image without remote source must fail closed");
+        assert!(
+            matches!(
+                orphan_err,
+                ImageError::Unavailable(_) | ImageError::Invalid(_)
+            ),
+            "unexpected error variant: {orphan_err:?}"
+        );
     }
 }

@@ -34,9 +34,10 @@ nession-sandbox = { path = "../nession-sandbox" }
 # The reusable EROFS cache mechanics (#3303). The Agent adapter supplies the
 # configured root and identity; the crate owns download/verify/publish/pin.
 # #4090: `registry-service` mounts the shared read-only `/v2/` Registry over the
-# verified cache. It is deliberately independent of the Server-owned `registry`
-# client feature, so an Agent build compiles no upstream credential provider.
-nession-erofs = { path = "../nession-erofs", default-features = false, features = ["cache", "mount", "registry-service"] }
+# verified cache. #5845: `registry-client` enables direct public/anonymous OCI
+# pulls using the single canonical `RegistryClient` with zero `sea-orm`/`catalog`
+# dependency.
+nession-erofs = { path = "../nession-erofs", default-features = false, features = ["cache", "mount", "registry-service", "registry-client"] }
 # The shared MCP access layer (#565). The Agent supplies the node backend and
 # reuses the Server client for the cluster backend.
 nession-mcp = { path = "../nession-mcp", features = ["remote"] }

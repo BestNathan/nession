@@ -18,18 +18,20 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use nession_common::config::ImagePullConfig;
+use nession_erofs::catalog::remote_source::{upsert_remote_source, RemoteSourceRecord};
 use nession_erofs::catalog::tag::TagExpectation;
 use nession_erofs::oci::{Platform, MEDIA_TYPE_INDEX};
 use nession_erofs::registry::{
-    ingest_resolved, publish_verified_image, resolve_image_metadata, ImageReference, ImportScope,
-    NoCredentials, RegistryAuthority, RegistryClient, RegistryConfig, RegistryCredential,
-    RegistryCredentialProvider, RegistryError, RegistryImportAuthorizer, RegistryResult,
-    ResolvedRegistryImage,
+    ingest_resolved, publish_reference_only_image, publish_verified_image, resolve_image_metadata,
+    ImageReference, ImportScope, NoCredentials, RegistryAuthority, RegistryClient, RegistryConfig,
+    RegistryCredential, RegistryCredentialProvider, RegistryError, RegistryImportAuthorizer,
+    RegistryResult, ResolvedRegistryImage,
 };
 use nession_protocol::contracts::image::v1::{
     ImagePullErrorKind, ImagePullGetResponsePayload, ImagePullOperation, ImagePullPhase,
     ImagePullPolicySummary, ImagePullResolution, ImagePullResolvePayload,
-    ImagePullResolveResponsePayload, ImagePullSubmitPayload, ImagePullSubmitResponsePayload,
+    ImagePullResolveResponsePayload, ImagePullStorageMode, ImagePullSubmitPayload,
+    ImagePullSubmitResponsePayload,
 };
 
 use super::ImageManager;
@@ -366,6 +368,8 @@ struct StoredResolution {
     resolution: ImagePullResolution,
     resolved: ResolvedRegistryImage,
     remote_repository: String,
+    origin_url: String,
+    redirect_hosts: Vec<String>,
     client_config: RegistryConfig,
     credential: Option<RegistryCredential>,
     created_at: i64,
@@ -479,7 +483,7 @@ impl ImagePullManager {
             );
         }
 
-        let mut client_config = match RegistryConfig::new(&parsed.registry) {
+        let mut client_config = match RegistryConfig::new_with_insecure(&parsed.registry, true) {
             Ok(c) => c,
             Err(error) => {
                 let (kind, msg) = classify_registry_error(&error);
@@ -511,7 +515,17 @@ impl ImagePullManager {
                 format!("plaintext HTTP is not permitted for registry origin '{authority}'"),
             );
         }
+        if origin.allow_http && client_config.base_url.scheme() == "https" {
+            let _ = client_config.base_url.set_scheme("http");
+        }
+        client_config.allow_insecure_http = origin.allow_http;
         client_config.allowed_redirect_hosts = policy.redirect_hosts().to_vec();
+        let redirect_hosts = policy.redirect_hosts().to_vec();
+        let origin_url = client_config
+            .base_url
+            .as_str()
+            .trim_end_matches('/')
+            .to_string();
 
         let suggested_repository = payload
             .local_repository
@@ -620,6 +634,8 @@ impl ImagePullManager {
                     resolution: resolution.clone(),
                     resolved,
                     remote_repository: parsed.repository,
+                    origin_url,
+                    redirect_hosts,
                     client_config,
                     credential: origin.credential,
                     created_at: now_unix_secs(),
@@ -740,7 +756,17 @@ impl ImagePullManager {
             }
         };
 
-        // 5. Create bounded operation record.
+        // 5. Determine requested storage mode (#5845).
+        let storage_mode = payload.storage_mode.unwrap_or_default();
+        if storage_mode == ImagePullStorageMode::ReferenceOnly && stored.credential.is_some() {
+            return submit_err(
+                ImagePullErrorKind::OriginDenied,
+                "reference_only registration supports public/anonymous OCI registries only in Phase 1; omit credentials or use cache_on_server",
+                None,
+            );
+        }
+
+        // 6. Create bounded operation record.
         let operation_id = format!("pull-{}", uuid::Uuid::new_v4());
         let initial_op = ImagePullOperation {
             operation_id: operation_id.clone(),
@@ -749,7 +775,10 @@ impl ImagePullManager {
             reference: stored.resolution.reference.clone(),
             local_repository: local_repo.to_string(),
             local_tag: local_tag.to_string(),
-            phase: ImagePullPhase::Downloading,
+            phase: match storage_mode {
+                ImagePullStorageMode::ReferenceOnly => ImagePullPhase::Publishing,
+                ImagePullStorageMode::CacheOnServer => ImagePullPhase::Downloading,
+            },
             bytes_downloaded: 0,
             total_bytes: Some(stored.resolution.layer_size),
             source_digest: stored.resolution.source_digest.clone(),
@@ -758,6 +787,7 @@ impl ImagePullManager {
             layer_digest: Some(stored.resolution.layer_digest.clone()),
             platform: stored.resolution.platform.clone(),
             already_present: stored.resolution.already_present,
+            storage_mode: Some(storage_mode),
             updated_at: now_unix_secs(),
             error: None,
             error_kind: None,
@@ -795,6 +825,7 @@ impl ImagePullManager {
                 local_repo_owned,
                 local_tag_owned,
                 expectation,
+                storage_mode,
             )
             .await;
         });
@@ -828,6 +859,7 @@ impl ImagePullManager {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn execute_pull(
         &self,
         manager: Arc<ImageManager>,
@@ -836,59 +868,115 @@ impl ImagePullManager {
         local_repository: String,
         local_tag: String,
         expectation: TagExpectation,
+        storage_mode: ImagePullStorageMode,
     ) {
-        let cred_provider: Arc<dyn RegistryCredentialProvider> = match stored.credential {
-            Some(cred) => Arc::new(StaticCredentialProvider {
-                credential: Some(cred),
-            }),
-            None => Arc::new(NoCredentials),
+        let now = now_unix_secs();
+        let is_anonymous = stored.credential.is_none();
+        let remote_source = RemoteSourceRecord {
+            manifest_digest: stored.resolved.manifest_digest().to_string(),
+            origin: stored.origin_url.clone(),
+            repository: stored.remote_repository.clone(),
+            source_digest: stored.resolved.source_digest.clone(),
+            origin_ref: stored.resolution.reference.clone(),
+            auth_mode: "anonymous".to_string(),
+            redirect_hosts: stored.redirect_hosts.clone(),
+            created_at: now,
+            updated_at: now,
         };
-        let client = match RegistryClient::new(stored.client_config, cred_provider) {
-            Ok(c) => c,
-            Err(error) => {
-                let (kind, msg) = classify_registry_error(&error);
-                self.mark_failed(operation_id, kind, msg);
-                return;
+
+        let (outcome, downloaded_bytes) = match storage_mode {
+            ImagePullStorageMode::ReferenceOnly => {
+                // Phase 1: Reference-Only never downloads or writes the EROFS layer blob.
+                match publish_reference_only_image(
+                    manager.catalog_connection(),
+                    manager.blob_store(),
+                    &stored.resolved,
+                    &remote_source,
+                    &local_repository,
+                    &local_tag,
+                    expectation,
+                    now,
+                )
+                .await
+                {
+                    Ok(o) => (o, 0),
+                    Err(error) => {
+                        let (kind, msg) = classify_registry_error(&error);
+                        self.mark_failed(operation_id, kind, msg);
+                        return;
+                    }
+                }
             }
-        };
+            ImagePullStorageMode::CacheOnServer => {
+                let cred_provider: Arc<dyn RegistryCredentialProvider> = match stored.credential {
+                    Some(cred) => Arc::new(StaticCredentialProvider {
+                        credential: Some(cred),
+                    }),
+                    None => Arc::new(NoCredentials),
+                };
+                let client = match RegistryClient::new(stored.client_config, cred_provider) {
+                    Ok(c) => c,
+                    Err(error) => {
+                        let (kind, msg) = classify_registry_error(&error);
+                        self.mark_failed(operation_id, kind, msg);
+                        return;
+                    }
+                };
 
-        let verified = match ingest_resolved(
-            &client,
-            manager.blob_store(),
-            &stored.remote_repository,
-            &stored.resolved,
-        )
-        .await
-        {
-            Ok(v) => v,
-            Err(error) => {
-                let (kind, msg) = classify_registry_error(&error);
-                self.mark_failed(operation_id, kind, msg);
-                return;
-            }
-        };
+                let verified = match ingest_resolved(
+                    &client,
+                    manager.blob_store(),
+                    &stored.remote_repository,
+                    &stored.resolved,
+                )
+                .await
+                {
+                    Ok(v) => v,
+                    Err(error) => {
+                        let (kind, msg) = classify_registry_error(&error);
+                        self.mark_failed(operation_id, kind, msg);
+                        return;
+                    }
+                };
 
-        self.update_op(operation_id, |op| {
-            op.phase = ImagePullPhase::Publishing;
-            op.bytes_downloaded = stored.resolution.layer_size;
-        });
+                self.update_op(operation_id, |op| {
+                    op.phase = ImagePullPhase::Publishing;
+                    op.bytes_downloaded = stored.resolution.layer_size;
+                });
 
-        let outcome = match publish_verified_image(
-            manager.catalog_connection(),
-            manager.blob_store(),
-            verified,
-            &local_repository,
-            &local_tag,
-            expectation,
-            now_unix_secs(),
-        )
-        .await
-        {
-            Ok(o) => o,
-            Err(error) => {
-                let (kind, msg) = classify_registry_error(&error);
-                self.mark_failed(operation_id, kind, msg);
-                return;
+                let outcome = match publish_verified_image(
+                    manager.catalog_connection(),
+                    manager.blob_store(),
+                    verified,
+                    &local_repository,
+                    &local_tag,
+                    expectation,
+                    now,
+                )
+                .await
+                {
+                    Ok(o) => o,
+                    Err(error) => {
+                        let (kind, msg) = classify_registry_error(&error);
+                        self.mark_failed(operation_id, kind, msg);
+                        return;
+                    }
+                };
+                if is_anonymous {
+                    // Persist durable remote source so this cached image is dual-located
+                    // (both Server CAS and verified external OCI registry) across restarts.
+                    if let Err(err) =
+                        upsert_remote_source(manager.catalog_connection(), &remote_source).await
+                    {
+                        self.mark_failed(
+                            operation_id,
+                            ImagePullErrorKind::Failed,
+                            format!("failed to persist remote OCI source metadata: {err:#}"),
+                        );
+                        return;
+                    }
+                }
+                (outcome, stored.resolution.layer_size)
             }
         };
 
@@ -905,10 +993,11 @@ impl ImagePullManager {
 
         self.update_op(operation_id, |op| {
             op.phase = ImagePullPhase::Ready;
-            op.bytes_downloaded = stored.resolution.layer_size;
+            op.bytes_downloaded = downloaded_bytes;
             op.manifest_digest = Some(outcome.manifest_digest);
             op.config_digest = Some(outcome.config_digest);
             op.layer_digest = Some(outcome.layer_digest);
+            op.storage_mode = Some(storage_mode);
             op.error = None;
             op.error_kind = None;
         });
@@ -1517,5 +1606,555 @@ mod tests {
                 "summary leaked forbidden value {forbidden:?}: {serialized}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn sc02_reference_only_persists_across_restart_gc_404_and_promotes_to_cache() {
+        use axum::extract::Path as AxumPath;
+        use axum::http::{header, Method, StatusCode};
+        use axum::response::IntoResponse;
+        use axum::routing::get;
+        use axum::Router;
+        use nession_erofs::blob::digest::digest_of_bytes;
+        use nession_erofs::oci::{MEDIA_TYPE_CONFIG, MEDIA_TYPE_EROFS, MEDIA_TYPE_MANIFEST};
+        use tower::ServiceExt;
+
+        let layer_bytes = b"sc02 remote erofs layer payload bytes".to_vec();
+        let layer_digest = digest_of_bytes(&layer_bytes);
+        let config_bytes = serde_json::json!({
+            "architecture": "amd64",
+            "os": "linux",
+            "os.features": ["erofs"],
+            "rootfs": {
+                "type": "layers",
+                "diff_ids": [layer_digest]
+            },
+            "config": {}
+        })
+        .to_string()
+        .into_bytes();
+        let config_digest = digest_of_bytes(&config_bytes);
+        let manifest_bytes = serde_json::json!({
+            "schemaVersion": 2,
+            "mediaType": MEDIA_TYPE_MANIFEST,
+            "config": {
+                "mediaType": MEDIA_TYPE_CONFIG,
+                "digest": config_digest,
+                "size": config_bytes.len()
+            },
+            "layers": [{
+                "mediaType": MEDIA_TYPE_EROFS,
+                "digest": layer_digest,
+                "size": layer_bytes.len()
+            }]
+        })
+        .to_string()
+        .into_bytes();
+        let manifest_digest = digest_of_bytes(&manifest_bytes);
+
+        let blobs: Arc<std::collections::HashMap<String, (String, Vec<u8>)>> = Arc::new(
+            [
+                (
+                    config_digest.clone(),
+                    (MEDIA_TYPE_CONFIG.to_string(), config_bytes.clone()),
+                ),
+                (
+                    layer_digest.clone(),
+                    (MEDIA_TYPE_EROFS.to_string(), layer_bytes.clone()),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        let manifest_body = manifest_bytes.clone();
+        let manifest_digest_hdr = manifest_digest.clone();
+        let manifest_digest_for_ref = manifest_digest.clone();
+        let reg_app = Router::new()
+            .route(
+                "/v2/team/tool/manifests/{reference}",
+                get(move |AxumPath(reference): AxumPath<String>| {
+                    let body = manifest_body.clone();
+                    let digest = manifest_digest_hdr.clone();
+                    let expected_ref = manifest_digest_for_ref.clone();
+                    async move {
+                        if reference != "v1" && reference != expected_ref {
+                            return StatusCode::NOT_FOUND.into_response();
+                        }
+                        (
+                            StatusCode::OK,
+                            [
+                                (header::CONTENT_TYPE, MEDIA_TYPE_MANIFEST.to_string()),
+                                (
+                                    header::HeaderName::from_static("docker-content-digest"),
+                                    digest,
+                                ),
+                            ],
+                            body,
+                        )
+                            .into_response()
+                    }
+                }),
+            )
+            .route(
+                "/v2/team/tool/blobs/{digest}",
+                get({
+                    let blobs = Arc::clone(&blobs);
+                    move |AxumPath(digest): AxumPath<String>| {
+                        let blobs = Arc::clone(&blobs);
+                        async move {
+                            let Some((media_type, bytes)) = blobs.get(&digest) else {
+                                return StatusCode::NOT_FOUND.into_response();
+                            };
+                            (
+                                StatusCode::OK,
+                                [
+                                    (header::CONTENT_TYPE, media_type.clone()),
+                                    (
+                                        header::HeaderName::from_static("docker-content-digest"),
+                                        digest,
+                                    ),
+                                ],
+                                bytes.clone(),
+                            )
+                                .into_response()
+                        }
+                    }
+                }),
+            );
+        let reg_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let reg_addr = reg_listener.local_addr().unwrap();
+        let reg_handle = tokio::spawn(async move {
+            let _ = axum::serve(reg_listener, reg_app).await;
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("server.db");
+        let blobs_dir = dir.path().join("blobs");
+        let db = Arc::new(
+            crate::db::Database::new(db_path.to_str().unwrap())
+                .await
+                .unwrap(),
+        );
+        let manager = Arc::new(ImageManager::unavailable(db, blobs_dir.clone()).unwrap());
+        nession_erofs::catalog::sqlite::migrate(&manager.connection())
+            .await
+            .unwrap();
+
+        let reference = format!("{reg_addr}/team/tool:v1");
+
+        // 1. reference_only with credentials MUST fail closed.
+        let cred_pull = Arc::new(ImagePullManager::new(RegistryOriginPolicy::with_origins(
+            vec![ApprovedRegistryOrigin {
+                authority: reg_addr.to_string(),
+                repository_prefix: Some("team/".to_string()),
+                allow_http: true,
+                credential_ref: Some("pat".to_string()),
+                credential: Some(RegistryCredential::new("user", "secret").unwrap()),
+            }],
+        )));
+        let cred_resolved = cred_pull
+            .resolve(
+                &manager,
+                &ImagePullResolvePayload {
+                    reference: reference.clone(),
+                    platform: "linux/amd64".to_string(),
+                    credential_ref: None,
+                    local_repository: Some("tools/ref-only".to_string()),
+                    local_tag: Some("v1".to_string()),
+                },
+            )
+            .await;
+        assert!(cred_resolved.success, "{cred_resolved:?}");
+        let cred_submit = cred_pull
+            .submit(
+                Arc::clone(&manager),
+                &ImagePullSubmitPayload {
+                    request_id: "sc02-cred-deny".to_string(),
+                    resolution_id: cred_resolved.resolution.unwrap().resolution_id,
+                    local_repository: "tools/ref-only".to_string(),
+                    local_tag: "v1".to_string(),
+                    expected_tag_digest: None,
+                    storage_mode: Some(ImagePullStorageMode::ReferenceOnly),
+                },
+            )
+            .await;
+        assert!(!cred_submit.success);
+        assert_eq!(
+            cred_submit.error_kind,
+            Some(ImagePullErrorKind::OriginDenied)
+        );
+
+        // 2. Anonymous reference_only registration persists Manifest/Config only.
+        let anon_pull = Arc::new(ImagePullManager::new(RegistryOriginPolicy::with_origins(
+            vec![ApprovedRegistryOrigin {
+                authority: reg_addr.to_string(),
+                repository_prefix: Some("team/".to_string()),
+                allow_http: true,
+                credential_ref: None,
+                credential: None,
+            }],
+        )));
+        let resolved = anon_pull
+            .resolve(
+                &manager,
+                &ImagePullResolvePayload {
+                    reference: reference.clone(),
+                    platform: "linux/amd64".to_string(),
+                    credential_ref: None,
+                    local_repository: Some("tools/ref-only".to_string()),
+                    local_tag: Some("v1".to_string()),
+                },
+            )
+            .await;
+        assert!(resolved.success, "{resolved:?}");
+        let res = resolved.resolution.unwrap();
+        let submitted = anon_pull
+            .submit(
+                Arc::clone(&manager),
+                &ImagePullSubmitPayload {
+                    request_id: "sc02-ref-only".to_string(),
+                    resolution_id: res.resolution_id,
+                    local_repository: "tools/ref-only".to_string(),
+                    local_tag: "v1".to_string(),
+                    expected_tag_digest: None,
+                    storage_mode: Some(ImagePullStorageMode::ReferenceOnly),
+                },
+            )
+            .await;
+        assert!(submitted.success, "{submitted:?}");
+        let op_id = submitted.operation_id.unwrap();
+        let op = loop {
+            let status = anon_pull.get(&op_id);
+            let op = status.operation.expect("op");
+            if op.phase == ImagePullPhase::Ready || op.phase == ImagePullPhase::Failed {
+                break op;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        };
+        assert_eq!(op.phase, ImagePullPhase::Ready, "{op:?}");
+        assert_eq!(op.bytes_downloaded, 0);
+        assert_eq!(op.storage_mode, Some(ImagePullStorageMode::ReferenceOnly));
+        assert_eq!(
+            op.manifest_digest.as_deref(),
+            Some(manifest_digest.as_str())
+        );
+        assert!(manager.blob_store().contains(&manifest_digest).unwrap());
+        assert!(manager.blob_store().contains(&config_digest).unwrap());
+        assert!(
+            !manager.blob_store().contains(&layer_digest).unwrap(),
+            "reference_only must NOT write the EROFS layer blob to Server CAS"
+        );
+
+        // 3. Simulated Server restart: fresh Database + ImageManager preserve durable metadata.
+        drop(manager);
+        drop(anon_pull);
+        let db2 = Arc::new(
+            crate::db::Database::new(db_path.to_str().unwrap())
+                .await
+                .unwrap(),
+        );
+        let manager2 = Arc::new(ImageManager::unavailable(db2, blobs_dir.clone()).unwrap());
+        let list = manager2.library(0, 50, "", "tools/ref-only").await.unwrap();
+        assert_eq!(list.entries.len(), 1);
+        let entry = &list.entries[0];
+        assert_eq!(
+            entry.storage_mode,
+            Some(ImagePullStorageMode::ReferenceOnly)
+        );
+        assert_eq!(entry.origin_ref.as_deref(), Some(reference.as_str()));
+        let remote = entry
+            .remote_sources
+            .as_ref()
+            .expect("durable remote_sources");
+        assert_eq!(remote.len(), 1);
+        assert_eq!(
+            remote[0].kind,
+            nession_protocol::contracts::session::v1::ImageDistributionSourceKind::OciRegistry
+        );
+        assert_eq!(
+            remote[0].auth_mode,
+            nession_protocol::contracts::session::v1::ImageDistributionAuthMode::Anonymous
+        );
+        assert_eq!(remote[0].repository, "team/tool");
+        let fetched_entry = manager2
+            .library_get("tools/ref-only:v1", None)
+            .await
+            .unwrap();
+        assert_eq!(fetched_entry, *entry);
+
+        // 4. Server /v2/ serves Manifest metadata (200) and refuses incomplete blob closures
+        //    (404 for uncached layer and config blob until promoted to cache_on_server).
+        let v2_router = crate::image::registry::mount_registry(
+            manager2.blob_store().clone(),
+            manager2.connection(),
+            nession_protocol::TokenVerifier::new("server-token"),
+        )
+        .unwrap()
+        .router();
+        let req_manifest = axum::http::Request::builder()
+            .method(Method::GET)
+            .uri(format!("/v2/tools/ref-only/manifests/{manifest_digest}"))
+            .header(header::AUTHORIZATION, "Bearer server-token")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        assert_eq!(
+            v2_router
+                .clone()
+                .oneshot(req_manifest)
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        let req_config = axum::http::Request::builder()
+            .method(Method::GET)
+            .uri(format!("/v2/tools/ref-only/blobs/{config_digest}"))
+            .header(header::AUTHORIZATION, "Bearer server-token")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        assert_eq!(
+            v2_router
+                .clone()
+                .oneshot(req_config)
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        let req_layer_404 = axum::http::Request::builder()
+            .method(Method::GET)
+            .uri(format!("/v2/tools/ref-only/blobs/{layer_digest}"))
+            .header(header::AUTHORIZATION, "Bearer server-token")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        assert_eq!(
+            v2_router
+                .clone()
+                .oneshot(req_layer_404)
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+
+        // 5. GC sweep runs error-free on reachable reference_only image.
+        let gc_policy = nession_erofs::catalog::gc::GcPolicy {
+            grace_seconds: 0,
+            max_deletions: 64,
+            max_bytes: 64 * 1024 * 1024,
+        };
+        let report_reachable = nession_erofs::catalog::gc::sweep(
+            manager2.catalog_connection(),
+            manager2.blob_store(),
+            now_unix_secs() + 10,
+            &gc_policy,
+            &[],
+        )
+        .await
+        .unwrap();
+        assert_eq!(report_reachable.deleted_objects, 0);
+
+        // 6. Explicit cache_on_server promotion downloads layer under identical pinned Manifest
+        //    and preserves durable catalog_remote_sources (dual-located).
+        let pull2 = Arc::new(ImagePullManager::new(RegistryOriginPolicy::with_origins(
+            vec![ApprovedRegistryOrigin {
+                authority: reg_addr.to_string(),
+                repository_prefix: Some("team/".to_string()),
+                allow_http: true,
+                credential_ref: None,
+                credential: None,
+            }],
+        )));
+        let resolved2 = pull2
+            .resolve(
+                &manager2,
+                &ImagePullResolvePayload {
+                    reference: reference.clone(),
+                    platform: "linux/amd64".to_string(),
+                    credential_ref: None,
+                    local_repository: Some("tools/ref-only".to_string()),
+                    local_tag: Some("v1".to_string()),
+                },
+            )
+            .await;
+        assert!(resolved2.success, "{resolved2:?}");
+        let res2 = resolved2.resolution.unwrap();
+        let submitted2 = pull2
+            .submit(
+                Arc::clone(&manager2),
+                &ImagePullSubmitPayload {
+                    request_id: "sc02-promote-cache".to_string(),
+                    resolution_id: res2.resolution_id,
+                    local_repository: "tools/ref-only".to_string(),
+                    local_tag: "v1".to_string(),
+                    expected_tag_digest: Some(manifest_digest.clone()),
+                    storage_mode: Some(ImagePullStorageMode::CacheOnServer),
+                },
+            )
+            .await;
+        assert!(submitted2.success, "{submitted2:?}");
+        let op2_id = submitted2.operation_id.unwrap();
+        let op2 = loop {
+            let status = pull2.get(&op2_id);
+            let op = status.operation.expect("op");
+            if op.phase == ImagePullPhase::Ready || op.phase == ImagePullPhase::Failed {
+                break op;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        };
+        assert_eq!(op2.phase, ImagePullPhase::Ready, "{op2:?}");
+        assert_eq!(
+            op2.manifest_digest.as_deref(),
+            Some(manifest_digest.as_str())
+        );
+        assert_eq!(op2.bytes_downloaded, layer_bytes.len() as u64);
+        assert!(manager2.blob_store().contains(&layer_digest).unwrap());
+        let promoted_entry = manager2
+            .library_get("tools/ref-only:v1", None)
+            .await
+            .unwrap();
+        assert_eq!(
+            promoted_entry.storage_mode,
+            Some(ImagePullStorageMode::CacheOnServer)
+        );
+        assert!(
+            promoted_entry
+                .remote_sources
+                .as_ref()
+                .is_some_and(|s| s.len() == 1),
+            "promoted image must keep durable remote source metadata"
+        );
+        let req_layer_200 = axum::http::Request::builder()
+            .method(Method::GET)
+            .uri(format!("/v2/tools/ref-only/blobs/{layer_digest}"))
+            .header(header::AUTHORIZATION, "Bearer server-token")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        assert_eq!(
+            v2_router.oneshot(req_layer_200).await.unwrap().status(),
+            StatusCode::OK
+        );
+
+        // 7. Also verify untagged reference_only GC sweep completes cleanly across two sweeps.
+        let un_layer_digest = digest_of_bytes(b"sc02 uncached untagged layer");
+        let un_config_bytes = serde_json::json!({
+            "architecture": "amd64",
+            "os": "linux",
+            "os.features": ["erofs"],
+            "rootfs": { "type": "layers", "diff_ids": [un_layer_digest] },
+            "config": {}
+        })
+        .to_string()
+        .into_bytes();
+        let un_config_digest = manager2
+            .blob_store()
+            .put_bytes(&un_config_bytes)
+            .unwrap()
+            .digest;
+        let un_manifest_bytes = serde_json::json!({
+            "schemaVersion": 2,
+            "mediaType": MEDIA_TYPE_MANIFEST,
+            "config": {
+                "mediaType": MEDIA_TYPE_CONFIG,
+                "digest": un_config_digest,
+                "size": un_config_bytes.len()
+            },
+            "layers": [{
+                "mediaType": MEDIA_TYPE_EROFS,
+                "digest": un_layer_digest,
+                "size": 28
+            }]
+        })
+        .to_string()
+        .into_bytes();
+        let un_manifest_digest = manager2
+            .blob_store()
+            .put_bytes(&un_manifest_bytes)
+            .unwrap()
+            .digest;
+        let conn = manager2.catalog_connection();
+        let t = now_unix_secs();
+        nession_erofs::catalog::reference::record_object(
+            conn,
+            &nession_erofs::catalog::reference::StoredObject {
+                digest: un_manifest_digest.clone(),
+                media_type: MEDIA_TYPE_MANIFEST.to_string(),
+                size_bytes: un_manifest_bytes.len() as u64,
+                kind: nession_erofs::catalog::reference::ObjectKind::Manifest,
+            },
+            t,
+        )
+        .await
+        .unwrap();
+        nession_erofs::catalog::reference::record_object(
+            conn,
+            &nession_erofs::catalog::reference::StoredObject {
+                digest: un_config_digest.clone(),
+                media_type: MEDIA_TYPE_CONFIG.to_string(),
+                size_bytes: un_config_bytes.len() as u64,
+                kind: nession_erofs::catalog::reference::ObjectKind::Config,
+            },
+            t,
+        )
+        .await
+        .unwrap();
+        nession_erofs::catalog::reference::record_object(
+            conn,
+            &nession_erofs::catalog::reference::StoredObject {
+                digest: un_layer_digest.clone(),
+                media_type: MEDIA_TYPE_EROFS.to_string(),
+                size_bytes: 28,
+                kind: nession_erofs::catalog::reference::ObjectKind::Erofs,
+            },
+            t,
+        )
+        .await
+        .unwrap();
+        nession_erofs::catalog::reference::record_reference(
+            conn,
+            &un_manifest_digest,
+            &un_config_digest,
+            "config",
+            t,
+        )
+        .await
+        .unwrap();
+        nession_erofs::catalog::reference::record_reference(
+            conn,
+            &un_manifest_digest,
+            &un_layer_digest,
+            "layer",
+            t,
+        )
+        .await
+        .unwrap();
+        upsert_remote_source(
+            conn,
+            &RemoteSourceRecord {
+                manifest_digest: un_manifest_digest.clone(),
+                origin: format!("http://{reg_addr}"),
+                repository: "team/untagged".to_string(),
+                source_digest: un_manifest_digest.clone(),
+                origin_ref: format!("{reg_addr}/team/untagged:v1"),
+                auth_mode: "anonymous".to_string(),
+                redirect_hosts: Vec::new(),
+                created_at: t,
+                updated_at: t,
+            },
+        )
+        .await
+        .unwrap();
+        let sweep1 =
+            nession_erofs::catalog::gc::sweep(conn, manager2.blob_store(), t + 20, &gc_policy, &[])
+                .await
+                .unwrap();
+        assert!(sweep1.newly_marked >= 3);
+        let sweep2 =
+            nession_erofs::catalog::gc::sweep(conn, manager2.blob_store(), t + 30, &gc_policy, &[])
+                .await
+                .unwrap();
+        assert!(sweep2.deleted_objects >= 3);
+
+        reg_handle.abort();
     }
 }

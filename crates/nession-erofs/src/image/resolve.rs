@@ -78,6 +78,11 @@ pub struct ResolvedTarget {
     pub usage: NessionUsage,
     /// Present when the Manifest is a referenced Composite Image.
     pub composite: Option<ResolvedComposite>,
+    /// Whether the EROFS layer blob is currently verified and present in the
+    /// Server's local CAS (`false` for `reference_only` external images, #5845).
+    pub layer_cached_locally: bool,
+    /// Durable remote OCI registry sources recorded in `catalog_remote_sources` (#5845).
+    pub remote_sources: Vec<crate::catalog::remote_source::RemoteSourceRecord>,
 }
 
 /// Resolve a Tag only when it names a Manifest or Index.
@@ -302,6 +307,8 @@ pub async fn resolve_root_for_platform(
             );
         }
         let usage = NessionUsage::from_annotations(manifest.annotations.as_ref())?;
+        let remote_sources =
+            crate::catalog::remote_source::list_remote_sources(conn, &manifest_digest).await?;
         let metadata = closure
             .first()
             .cloned()
@@ -320,15 +327,41 @@ pub async fn resolve_root_for_platform(
                 metadata,
                 devices: closure.into_iter().skip(1).collect(),
             }),
+            layer_cached_locally: true,
+            remote_sources,
         });
     }
-    let layer_object = verified_object(conn, store, &layer.digest, ObjectKind::Erofs).await?;
+    let layer_object = get_object(conn, &layer.digest)
+        .await?
+        .with_context(|| format!("Erofs {} is missing from the catalog", layer.digest))?;
+    if layer_object.kind != ObjectKind::Erofs {
+        anyhow::bail!(
+            "object {} is recorded as {:?}, expected Erofs",
+            layer.digest,
+            layer_object.kind
+        );
+    }
     if layer_object.size_bytes != layer.size || layer_object.media_type != layer.media_type {
         anyhow::bail!(
             "EROFS layer {} descriptor is stale in the catalog",
             layer.digest
         );
     }
+    let remote_sources =
+        crate::catalog::remote_source::list_remote_sources(conn, &manifest_digest).await?;
+    let layer_cached_locally = if store.contains(&layer.digest)? {
+        store
+            .verify_named_size(&layer.digest, layer_object.size_bytes)
+            .with_context(|| format!("Erofs {} bytes are missing or stale", layer.digest))?;
+        true
+    } else if !remote_sources.is_empty() {
+        false
+    } else {
+        anyhow::bail!(
+            "Erofs {} bytes are missing or stale and no durable remote OCI source is registered",
+            layer.digest
+        );
+    };
     crate::oci::validation::validate_manifest_config(&manifest, &config)?;
     let platform = Platform {
         architecture: config.architecture.clone(),
@@ -359,6 +392,8 @@ pub async fn resolve_root_for_platform(
         config,
         usage,
         composite: None,
+        layer_cached_locally,
+        remote_sources,
     })
 }
 

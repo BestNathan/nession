@@ -237,6 +237,12 @@ pub struct SessionImageMountManager {
     store: DurableMountStore,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     erofs_cache: Option<Arc<ErofsCache>>,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    erofs_registry: Mutex<crate::config::ErofsRegistryConfig>,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    erofs_server_ca_path: Mutex<Option<PathBuf>>,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    source_fetcher: Mutex<Arc<nession_erofs::cache::discovery::SourceFetcher>>,
     #[cfg(target_os = "linux")]
     mount_manager: Option<Arc<nession_erofs::mount_manager::MountManager>>,
     #[cfg(target_os = "linux")]
@@ -274,6 +280,11 @@ impl SessionImageMountManager {
             state_dir,
             store,
             erofs_cache,
+            erofs_registry: Mutex::new(crate::config::ErofsRegistryConfig::default()),
+            erofs_server_ca_path: Mutex::new(None),
+            source_fetcher: Mutex::new(Arc::new(
+                nession_erofs::cache::discovery::SourceFetcher::new(),
+            )),
             mount_manager,
             dev_fuse_path: PathBuf::from("/dev/fuse"),
             leases: Mutex::new(table),
@@ -355,9 +366,92 @@ impl SessionImageMountManager {
             state_dir,
             store,
             erofs_cache,
+            erofs_registry: Mutex::new(crate::config::ErofsRegistryConfig::default()),
+            erofs_server_ca_path: Mutex::new(None),
+            source_fetcher: Mutex::new(Arc::new(
+                nession_erofs::cache::discovery::SourceFetcher::new(),
+            )),
             leases: Mutex::new(table),
             alias_locks: Mutex::new(HashMap::new()),
             corrupted_state_count: AtomicUsize::new(0),
+        })
+    }
+
+    /// Configure `[erofs.registry]`, optional private Server CA path, and the
+    /// shared single-flight [`SourceFetcher`] on this mount manager (#5845).
+    pub fn configure_erofs_registry(
+        &self,
+        registry: crate::config::ErofsRegistryConfig,
+        server_ca_path: Option<PathBuf>,
+        source_fetcher: Arc<nession_erofs::cache::discovery::SourceFetcher>,
+    ) {
+        if let Ok(mut slot) = self.erofs_registry.lock() {
+            *slot = registry;
+        }
+        if let Ok(mut slot) = self.erofs_server_ca_path.lock() {
+            *slot = server_ca_path;
+        }
+        if let Ok(mut slot) = self.source_fetcher.lock() {
+            *slot = source_fetcher;
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn fetch_erofs_grant_or_ref<'a>(
+        &'a self,
+        cache: &'a ErofsCache,
+        grant: Option<&'a ManagedImageGrant>,
+        image_digest: &'a str,
+        image_ref: Option<&'a str>,
+        server_origin: Option<&'a ServerHttpOrigin>,
+        auth_token: &'a str,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = std::result::Result<erofs_cache::ResolvedGrantImage, String>,
+                > + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            let registry = self
+                .erofs_registry
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            let server_ca_path = self
+                .erofs_server_ca_path
+                .lock()
+                .ok()
+                .and_then(|g| g.clone());
+            let fetcher = self
+                .source_fetcher
+                .lock()
+                .map(|g| Arc::clone(&g))
+                .unwrap_or_else(
+                    |_| Arc::new(nession_erofs::cache::discovery::SourceFetcher::new()),
+                );
+            let policy = erofs_cache::ErofsFetchPolicy {
+                registry: &registry,
+                server_origin,
+                server_auth_token: auth_token,
+                server_ca_path: server_ca_path.as_deref(),
+                fetcher: &fetcher,
+            };
+            match grant {
+                Some(grant) => erofs_cache::resolve_grant_image_with_policy(cache, grant, &policy)
+                    .await
+                    .map_err(|e| format!("{e:#}")),
+                None => {
+                    if let Some(raw_ref) = image_ref.map(str::trim).filter(|s| !s.is_empty()) {
+                        erofs_cache::resolve_oci_reference_image(cache, raw_ref, &policy)
+                            .await
+                            .map_err(|e| format!("{e:#}"))
+                    } else {
+                        resolve_local_cached_digest(cache, image_digest)
+                    }
+                }
+            }
         })
     }
 
@@ -556,23 +650,26 @@ impl SessionImageMountManager {
                 );
             };
 
-            // 2. Resolve verified layer or composite via existing cache/grant path.
-            let Some(origin) = server_origin else {
-                return mount_err(
-                    SessionImageMountErrorKind::Failed,
-                    "cannot fetch image grant: Agent has no valid ws(s):// Server origin",
-                );
+            // 2. Resolve verified layer or composite via unified cache/grant/OCI-ref policy (#5845).
+            let resolved = match self
+                .fetch_erofs_grant_or_ref(
+                    &cache,
+                    Some(grant),
+                    image_digest,
+                    None,
+                    server_origin,
+                    auth_token,
+                )
+                .await
+            {
+                Ok(resolved) => resolved,
+                Err(error) => {
+                    return mount_err(
+                        SessionImageMountErrorKind::Failed,
+                        format!("failed to prepare verified EROFS image: {error}"),
+                    );
+                }
             };
-            let resolved =
-                match erofs_cache::resolve_grant_image(&cache, grant, origin, auth_token).await {
-                    Ok(resolved) => resolved,
-                    Err(error) => {
-                        return mount_err(
-                            SessionImageMountErrorKind::Failed,
-                            format!("failed to prepare verified EROFS image: {error:#}"),
-                        );
-                    }
-                };
 
             let mount_id = format!("mnt-{}", uuid::Uuid::new_v4());
             let consumer_id = format!("manual:{session_instance_id}:{mount_id}");
@@ -1843,21 +1940,17 @@ impl SessionImageMountManager {
                 );
             }
 
-            // Prepare/resolve image from grant or verified local cache.
-            let resolved = match &opts.grant {
-                Some(grant) => match opts.server_origin.as_ref() {
-                    Some(origin) => {
-                        erofs_cache::resolve_grant_image(&cache, grant, origin, &opts.auth_token)
-                            .await
-                            .map_err(|e| format!("{e:#}"))
-                    }
-                    None => Err(
-                        "cannot fetch image grant: Agent has no valid ws(s):// Server origin"
-                            .to_string(),
-                    ),
-                },
-                None => resolve_local_cached_digest(&cache, &opts.image_digest),
-            };
+            // Prepare/resolve image from grant, direct OCI image_ref, or verified local cache (#5845).
+            let resolved = self
+                .fetch_erofs_grant_or_ref(
+                    &cache,
+                    opts.grant.as_ref(),
+                    &opts.image_digest,
+                    opts.image_ref.as_deref(),
+                    opts.server_origin.as_ref(),
+                    &opts.auth_token,
+                )
+                .await;
             let resolved = match resolved {
                 Ok(r) => r,
                 Err(msg) => {
@@ -2683,20 +2776,16 @@ impl SessionImageMountManager {
                 );
             }
 
-            let resolved = match &opts.grant {
-                Some(grant) => match opts.server_origin.as_ref() {
-                    Some(origin) => {
-                        erofs_cache::resolve_grant_image(&cache, grant, origin, &opts.auth_token)
-                            .await
-                            .map_err(|e| format!("{e:#}"))
-                    }
-                    None => Err(
-                        "cannot fetch image grant: Agent has no valid ws(s):// Server origin"
-                            .to_string(),
-                    ),
-                },
-                None => resolve_local_cached_digest(&cache, &opts.image_digest),
-            };
+            let resolved = self
+                .fetch_erofs_grant_or_ref(
+                    &cache,
+                    opts.grant.as_ref(),
+                    &opts.image_digest,
+                    opts.image_ref.as_deref(),
+                    opts.server_origin.as_ref(),
+                    &opts.auth_token,
+                )
+                .await;
             let resolved = match resolved {
                 Ok(r) => r,
                 Err(msg) => {
@@ -3508,6 +3597,7 @@ fn resolve_local_cached_digest(
         architecture: None,
         usage: None,
         composite: None,
+        source_provenance: None,
     })
 }
 
@@ -3709,6 +3799,7 @@ mod tests {
             path: "/v2/test/manifests/sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
             target: None,
             objects: vec![],
+            sources: vec![],
         };
         let origin = ServerHttpOrigin::from_server_url("ws://127.0.0.1:0/ws").unwrap();
         let replay = mgr
@@ -4277,6 +4368,7 @@ mod cross_platform_coverage_tests {
             path: format!("/v2/test-repo/manifests/{manifest_digest}"),
             target: None,
             objects: Vec::new(),
+            sources: Vec::new(),
         };
         let origin =
             ServerHttpOrigin::from_server_url(&format!("ws://127.0.0.1:{}/ws", addr.port()))

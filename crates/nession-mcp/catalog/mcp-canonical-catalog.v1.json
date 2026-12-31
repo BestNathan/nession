@@ -1,5 +1,5 @@
 {
-  "catalog_fingerprint": "sha256:5f1c3c288428f894de3428be2d3f2c6f787afc18eee958923060184b2234a110",
+  "catalog_fingerprint": "sha256:55ab7f7f8629ec8a682df813bada979e549d0a0ebcd62af886eb1759dff3e7cd",
   "protocol_versions": [
     "2026-07-28",
     "2025-03-26"
@@ -6608,6 +6608,39 @@
                     ],
                     "description": "Target platform (`os/arch`), when known."
                   },
+                  "remote_sources": {
+                    "description": "Durable remote OCI distribution sources registered for this image (no credentials).",
+                    "items": {
+                      "description": "Credential-free remote OCI registry location for a catalog image (#5845).",
+                      "properties": {
+                        "auth_mode": {
+                          "description": "Authentication mode (`\"anonymous\"` in Phase 1).",
+                          "type": "string"
+                        },
+                        "origin": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Registry origin URL (scheme + authority, no credentials)."
+                        },
+                        "repository": {
+                          "description": "Remote OCI repository path.",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "repository",
+                        "auth_mode"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
                   "repository": {
                     "default": "",
                     "description": "Server Catalog repository name, when present.",
@@ -6617,6 +6650,17 @@
                     "description": "Total image byte size in the Server blob store.",
                     "minimum": 0,
                     "type": "integer"
+                  },
+                  "storage_mode": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Server storage mode (`\"cache_on_server\"` or `\"reference_only\"`)."
                   },
                   "tags": {
                     "default": [],
@@ -6761,6 +6805,39 @@
                       ],
                       "description": "Target platform (`os/arch`), when known."
                     },
+                    "remote_sources": {
+                      "description": "Durable remote OCI distribution sources registered for this image (no credentials).",
+                      "items": {
+                        "description": "Credential-free remote OCI registry location for a catalog image (#5845).",
+                        "properties": {
+                          "auth_mode": {
+                            "description": "Authentication mode (`\"anonymous\"` in Phase 1).",
+                            "type": "string"
+                          },
+                          "origin": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "Registry origin URL (scheme + authority, no credentials)."
+                          },
+                          "repository": {
+                            "description": "Remote OCI repository path.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "repository",
+                          "auth_mode"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
                     "repository": {
                       "default": "",
                       "description": "Server Catalog repository name, when present.",
@@ -6770,6 +6847,17 @@
                       "description": "Total image byte size in the Server blob store.",
                       "minimum": 0,
                       "type": "integer"
+                    },
+                    "storage_mode": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Server storage mode (`\"cache_on_server\"` or `\"reference_only\"`)."
                     },
                     "tags": {
                       "default": [],
@@ -6815,7 +6903,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Submit an OCI EROFS image pull into the Nession Server catalog (passing oci_ref), or query the status of an existing pull operation (passing operation_id). Pull credentials and origin policy remain strictly on the Server.",
+      "description": "Submit an OCI EROFS image pull or reference-only registration into the Nession Server catalog (passing oci_ref and optional storage_mode='cache_on_server'|'reference_only'), or query the status of an existing pull operation (passing operation_id). Phase 1 reference_only supports public/anonymous external OCI registries only. Pull credentials and origin policy remain strictly on the Server.",
       "examples": [
         {
           "arguments": {
@@ -6896,6 +6984,23 @@
             ],
             "default": null,
             "description": "Explicit idempotency request_id for pull submission."
+          },
+          "storage_mode": {
+            "anyOf": [
+              {
+                "description": "Server storage mode when registering an external OCI image (#5845). Allowed values: `cache_on_server`: Download and store the full EROFS layer blob in Server CAS (default). `reference_only`: Validate remote OCI metadata and persist Manifest/Config + durable\nremote source location(s) in SQLite without downloading the EROFS blob.\nPhase 1 supports public/anonymous external OCI registries only.",
+                "enum": [
+                  "cache_on_server",
+                  "reference_only"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Server storage mode: \"cache_on_server\" (default, downloads and caches EROFS blob in Server\nCAS) or \"reference_only\" (validates remote metadata and persists durable remote OCI source\nlocations in SQLite without downloading the EROFS blob; Phase 1 supports public/anonymous\nexternal OCI registries only)."
           }
         },
         "required": [],
@@ -6992,6 +7097,17 @@
                   "reference": {
                     "description": "Original external OCI reference.",
                     "type": "string"
+                  },
+                  "storage_mode": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Server storage mode (\"cache_on_server\" or \"reference_only\")."
                   },
                   "total_bytes": {
                     "anyOf": [
@@ -8392,7 +8508,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Mount or explicitly replace an authorized EROFS image in an Agent's shared physical mount pool and bind a virtual alias owned by either the Agent (no Session required) or an exact Session incarnation (requires session_id and expected_instance_id). MCP disconnect never releases the binding.",
+      "description": "Mount or explicitly replace an authorized EROFS image in an Agent's shared physical mount pool and bind a virtual alias owned by either the Agent (no Session required) or an exact Session incarnation (requires session_id and expected_instance_id). Accepts a Server catalog image_digest or a direct public OCI image_ref (resolved via explicit registry or Agent [erofs.registry] default_registry). MCP disconnect never releases the binding.",
       "examples": [
         {
           "arguments": {
@@ -8451,9 +8567,17 @@
             "description": "Optimistic revision fence for replacement."
           },
           "image_digest": {
-            "description": "Immutable image digest (`sha256:<64 hex>`).",
-            "pattern": "^sha256:[0-9a-f]{64}$",
-            "type": "string"
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Immutable image digest (`sha256:<64 hex>`). Optional when supplying a direct OCI `image_ref`."
           },
           "image_ref": {
             "anyOf": [
@@ -8465,7 +8589,7 @@
               }
             ],
             "default": null,
-            "description": "Optional logical image reference for display metadata."
+            "description": "Direct OCI image reference (explicit registry like `ghcr.io/bestnathan/nession-toolchain:jq-1.8.1`\nor `192.168.2.123:2233/aaa/jq:1.5.1`, or unqualified ref resolved via Agent `[erofs.registry] default_registry`).\nAlso used as display metadata when `image_digest` is provided."
           },
           "lifecycle": {
             "anyOf": [
@@ -8519,7 +8643,6 @@
         "required": [
           "owner_type",
           "agent_id",
-          "image_digest",
           "alias",
           "request_id"
         ],

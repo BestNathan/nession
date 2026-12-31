@@ -23,18 +23,20 @@ catalog = ["store", "dep:sea-orm", "dep:tokio"]
 # Source adapters (#3497): checksum-verified archive/HTTPS inputs, raw EROFS
 # import and an external OCI-to-EROFS converter boundary.
 sources = ["build", "catalog", "dep:tar", "dep:flate2", "dep:reqwest"]
-# External OCI Distribution pull/push (#3498). The Agent's feature set
-# (`cache`, `mount`) deliberately does not enable this module: credentials stay
-# in the Server-owned provider and never reach an Agent build.
-registry = [
+# External OCI Distribution client (#3498, #5845): lightweight pull/resolve
+# mechanics with zero `sea-orm`/`catalog` dependency so the Agent can reuse the
+# single canonical `RegistryClient` directly for public/anonymous OCI registries.
+registry-client = [
     "store",
-    "catalog",
     "dep:reqwest",
     "dep:tokio",
     "dep:futures-util",
     "dep:base64",
     "dep:thiserror",
 ]
+# Full Server external OCI Distribution pull/push (#3498): adds catalog
+# publication and push/export over the Server's SQLite connection.
+registry = ["registry-client", "catalog"]
 # Mountable `/v2/` OCI Distribution Registry service (#4088): an Axum router
 # over the shared Store/Repository contracts. Deliberately independent of
 # `registry` (the external client) and `catalog`, so an Agent can serve its

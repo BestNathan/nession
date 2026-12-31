@@ -34,11 +34,15 @@
 
 use std::collections::HashMap;
 use std::fmt;
+#[cfg(feature = "registry-client")]
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 
 use super::fetch::{fetch_manifest_image_v2, FetchedImage, ImageObjectGrant};
+#[cfg(feature = "registry-client")]
+use super::store::CacheRefStore;
 use super::ErofsCache;
 use crate::contracts::validate_repository_name;
 use crate::digest::is_valid_digest;
@@ -91,8 +95,19 @@ impl SourceCredentialProvider for NoGrant {
     }
 }
 
+/// Authentication strategy for one [`ImageSource`] (#5845).
+#[derive(Clone)]
+pub enum SourceAuth {
+    /// Repository-scoped bearer grant (Server `/v2/` or Peer `/v2/`).
+    Bearer(Arc<dyn SourceCredentialProvider>),
+    /// Public / anonymous OCI Distribution v2 access (supports 401 anonymous
+    /// Bearer token challenge exchange; never receives `server_auth_token`).
+    #[cfg(feature = "registry-client")]
+    Anonymous,
+}
+
 /// One explicitly approved candidate source: an authorized Registry endpoint and
-/// its own repository-scoped credential provider. The endpoint is a base URL
+/// its own repository-scoped authentication strategy. The endpoint is a base URL
 /// (`http://127.0.0.1:5000` or `https://registry.example`); it never carries a
 /// credential. `Debug` is redacted so the credential provider is never exposed.
 #[derive(Clone)]
@@ -103,11 +118,21 @@ pub struct ImageSource {
     pub repository: String,
     /// The provenance class of this source.
     pub kind: SourceKind,
-    credentials: Arc<dyn SourceCredentialProvider>,
+    auth: SourceAuth,
+    /// Allowed cross-authority CDN redirect hosts (`host` or `host:port`).
+    #[cfg(feature = "registry-client")]
+    pub redirect_hosts: Vec<String>,
+    /// Explicit opt-in for non-loopback plaintext HTTP.
+    #[cfg(feature = "registry-client")]
+    pub allow_insecure_http: bool,
+    /// Optional private PEM root CA bundle for TLS verification.
+    #[cfg(feature = "registry-client")]
+    pub root_ca_bundle: Option<PathBuf>,
 }
 
 impl ImageSource {
-    /// Build a candidate, validating the endpoint scheme and repository grammar.
+    /// Build a candidate with a repository-scoped bearer provider, validating
+    /// the endpoint scheme and repository grammar.
     pub fn new(
         origin: impl Into<String>,
         repository: impl Into<String>,
@@ -127,15 +152,52 @@ impl ImageSource {
             origin,
             repository,
             kind,
-            credentials,
+            auth: SourceAuth::Bearer(credentials),
+            #[cfg(feature = "registry-client")]
+            redirect_hosts: Vec::new(),
+            #[cfg(feature = "registry-client")]
+            allow_insecure_http: false,
+            #[cfg(feature = "registry-client")]
+            root_ca_bundle: None,
         })
     }
 
-    /// The scoped grant for this source, or `None` (fail closed). The token is
-    /// handed straight to the distribution engine; it is never returned to a
-    /// caller that would log or store it.
+    /// Build a public/anonymous external OCI Distribution v2 source candidate (#5845).
+    /// Never carries or receives `server_auth_token`.
+    #[cfg(feature = "registry-client")]
+    pub fn anonymous_oci(
+        origin: impl Into<String>,
+        repository: impl Into<String>,
+        redirect_hosts: Vec<String>,
+        allow_insecure_http: bool,
+    ) -> Result<Self> {
+        let origin = origin.into();
+        let repository = repository.into();
+        if !(origin.starts_with("http://") || origin.starts_with("https://")) {
+            anyhow::bail!("image source origin must be an http(s) base URL");
+        }
+        if origin.ends_with('/') {
+            anyhow::bail!("image source origin must not carry a trailing path");
+        }
+        validate_repository_name(&repository)?;
+        Ok(Self {
+            origin,
+            repository,
+            kind: SourceKind::Upstream,
+            auth: SourceAuth::Anonymous,
+            redirect_hosts,
+            allow_insecure_http,
+            root_ca_bundle: None,
+        })
+    }
+
+    /// The scoped grant for a Bearer source, or `None` (fail closed).
     fn scoped_token(&self) -> Option<String> {
-        self.credentials.grant_token(&self.origin, &self.repository)
+        match &self.auth {
+            SourceAuth::Bearer(provider) => provider.grant_token(&self.origin, &self.repository),
+            #[cfg(feature = "registry-client")]
+            SourceAuth::Anonymous => None,
+        }
     }
 }
 
@@ -310,56 +372,86 @@ impl SourceFetcher {
 
         let mut attempts: Vec<String> = Vec::new();
         for source in sources {
-            // Fail closed: no scoped grant for this source means no request.
-            let Some(token) = source.scoped_token() else {
-                attempts.push(format!(
-                    "{}:{} (no grant)",
-                    source.kind.label(),
-                    source.origin
-                ));
-                continue;
-            };
-            // The closure is repository-independent (immutable digests); derive
-            // the authorized `/v2/` route for THIS source's repository so the
-            // same pinned closure can be served by any approved candidate.
-            let grants = source_grants(closure, &source.repository);
-            match fetch_manifest_image_v2(
-                cache,
-                &grants,
-                &source.origin,
-                &token,
-                &source.repository,
-            )
-            .await
-            {
-                Ok(fetched) => {
-                    // Re-verify the served revision is exactly the pinned digest,
-                    // regardless of which source delivered it.
-                    if fetched.manifest_digest != closure.manifest_digest {
+            match &source.auth {
+                SourceAuth::Bearer(_) => {
+                    // Fail closed: no scoped grant for this source means no request.
+                    let Some(token) = source.scoped_token() else {
                         attempts.push(format!(
-                            "{}:{} (digest mismatch)",
+                            "{}:{} (no grant)",
                             source.kind.label(),
                             source.origin
                         ));
                         continue;
+                    };
+                    // The closure is repository-independent (immutable digests); derive
+                    // the authorized `/v2/` route for THIS source's repository so the
+                    // same pinned closure can be served by any approved candidate.
+                    let grants = source_grants(closure, &source.repository);
+                    match fetch_manifest_image_v2(
+                        cache,
+                        &grants,
+                        &source.origin,
+                        &token,
+                        &source.repository,
+                    )
+                    .await
+                    {
+                        Ok(fetched) => {
+                            if fetched.manifest_digest != closure.manifest_digest {
+                                attempts.push(format!(
+                                    "{}:{} (digest mismatch)",
+                                    source.kind.label(),
+                                    source.origin
+                                ));
+                                continue;
+                            }
+                            return Ok((
+                                fetched,
+                                SourceProvenance {
+                                    kind: source.kind,
+                                    origin: source.origin.clone(),
+                                    repository: source.repository.clone(),
+                                },
+                            ));
+                        }
+                        Err(error) => {
+                            attempts.push(format!(
+                                "{}:{} ({error:#})",
+                                source.kind.label(),
+                                source.origin
+                            ));
+                        }
                     }
-                    return Ok((
-                        fetched,
-                        SourceProvenance {
-                            kind: source.kind,
-                            origin: source.origin.clone(),
-                            repository: source.repository.clone(),
-                        },
-                    ));
                 }
-                Err(error) => {
-                    // The distribution error names the digest/route, never the
-                    // bearer token; record only the source class and authority.
-                    attempts.push(format!(
-                        "{}:{} ({error:#})",
-                        source.kind.label(),
-                        source.origin
-                    ));
+                #[cfg(feature = "registry-client")]
+                SourceAuth::Anonymous => {
+                    match fetch_pinned_via_registry_client(cache, closure, source).await {
+                        Ok(fetched) => {
+                            if fetched.manifest_digest != closure.manifest_digest {
+                                attempts.push(format!(
+                                    "{}:{} (digest mismatch)",
+                                    source.kind.label(),
+                                    source.origin
+                                ));
+                                continue;
+                            }
+                            return Ok((
+                                fetched,
+                                SourceProvenance {
+                                    kind: source.kind,
+                                    origin: source.origin.clone(),
+                                    repository: source.repository.clone(),
+                                },
+                            ));
+                        }
+                        Err(error) => {
+                            attempts.push(format!(
+                                "{}:{} ({error:#})",
+                                source.kind.label(),
+                                source.origin
+                            ));
+                        }
+                    }
                 }
             }
         }
@@ -369,6 +461,222 @@ impl SourceFetcher {
             attempts.join("; ")
         )
     }
+
+    /// Resolve and fetch an OCI reference (tag or digest, including multi-platform
+    /// OCI Index selection) via [`crate::registry::RegistryClient`] into `cache`
+    /// with durable `Range` resume, keyed strictly by immutable `sha256` digest (#5845).
+    #[cfg(feature = "registry-client")]
+    pub async fn fetch_oci_reference(
+        &self,
+        cache: &ErofsCache,
+        client: &crate::registry::RegistryClient,
+        kind: SourceKind,
+        repository: &str,
+        reference: &crate::registry::RemoteReference,
+        platform: &crate::oci::Platform,
+    ) -> Result<(FetchedImage, SourceProvenance)> {
+        use crate::contracts::BlobStore;
+        use crate::registry::{resolve_image_metadata, AllowAllImports};
+
+        let store = CacheRefStore::new(cache);
+        let resolved = resolve_image_metadata(
+            client,
+            Some(&store),
+            repository,
+            reference,
+            platform,
+            &AllowAllImports,
+            repository,
+            reference.as_str(),
+        )
+        .await
+        .with_context(|| {
+            format!(
+                "cannot resolve OCI metadata for {}/{repository}:{}",
+                client.authority(),
+                reference.as_str()
+            )
+        })?;
+
+        let manifest_digest = resolved.manifest_digest().to_string();
+        let lock = self.flight_lock(&manifest_digest);
+        let _guard = lock.lock().await;
+
+        let partial = cache.partial_path(resolved.layer_digest())?;
+        client
+            .download_blob_resumable(&store, repository, &resolved.layer, &partial)
+            .await
+            .with_context(|| {
+                format!(
+                    "cannot download EROFS layer {} from {}/{repository}",
+                    resolved.layer_digest(),
+                    client.authority()
+                )
+            })?;
+        let config_stored = store.put_bytes(resolved.config.bytes())?;
+        let manifest_stored = store.put_bytes(resolved.manifest.bytes())?;
+        let layer_path = store.path_for(resolved.layer_digest())?;
+        let (_, manifest) = crate::oci::parse_manifest(resolved.manifest.bytes())?;
+        let (_, config) = crate::oci::parse_config(resolved.config.bytes())?;
+        let origin = client.base_url().as_str().trim_end_matches('/').to_string();
+
+        let fetched = FetchedImage {
+            manifest_digest,
+            config_digest: config_stored.digest.clone(),
+            layer: resolved.layer.clone(),
+            layer_path: layer_path.clone(),
+            manifest,
+            config,
+            objects: vec![
+                super::CachedImage {
+                    digest: manifest_stored.digest,
+                    path: manifest_stored.path,
+                    size_bytes: manifest_stored.size_bytes,
+                    from_cache: false,
+                },
+                super::CachedImage {
+                    digest: config_stored.digest,
+                    path: config_stored.path,
+                    size_bytes: config_stored.size_bytes,
+                    from_cache: false,
+                },
+                super::CachedImage {
+                    digest: resolved.layer.digest.clone(),
+                    path: layer_path,
+                    size_bytes: resolved.layer.size,
+                    from_cache: false,
+                },
+            ],
+        };
+        Ok((
+            fetched,
+            SourceProvenance {
+                kind,
+                origin,
+                repository: repository.to_string(),
+            },
+        ))
+    }
+}
+
+#[cfg(feature = "registry-client")]
+async fn fetch_pinned_via_registry_client(
+    cache: &ErofsCache,
+    closure: &PinnedClosure,
+    source: &ImageSource,
+) -> Result<FetchedImage> {
+    use crate::contracts::BlobStore;
+    use crate::oci::{parse_config, parse_manifest, validate_manifest, validate_manifest_config};
+    use crate::registry::{NoCredentials, RegistryClient, RegistryConfig, RemoteReference};
+
+    let mut config = RegistryConfig::new_with_insecure(&source.origin, source.allow_insecure_http)?;
+    config.allowed_redirect_hosts = source.redirect_hosts.clone();
+    config.root_ca_bundle = source.root_ca_bundle.clone();
+    let client = RegistryClient::new(config, Arc::new(NoCredentials))?;
+
+    let store = CacheRefStore::new(cache);
+    let manifest_obj = closure
+        .objects
+        .iter()
+        .find(|o| o.media_type == MEDIA_TYPE_MANIFEST)
+        .context("pinned closure missing Manifest descriptor")?;
+    let config_obj = closure
+        .objects
+        .iter()
+        .find(|o| o.media_type == MEDIA_TYPE_CONFIG)
+        .context("pinned closure missing Config descriptor")?;
+    let layer_obj = closure
+        .objects
+        .iter()
+        .find(|o| o.media_type == MEDIA_TYPE_EROFS)
+        .context("pinned closure missing EROFS layer descriptor")?;
+
+    let manifest_fetched = client
+        .fetch_manifest(
+            &source.repository,
+            &RemoteReference::Digest(manifest_obj.digest.clone()),
+        )
+        .await?;
+    if manifest_fetched.media_type != MEDIA_TYPE_MANIFEST {
+        anyhow::bail!(
+            "pinned Manifest {} returned unexpected media type {:?}",
+            manifest_obj.digest,
+            manifest_fetched.media_type
+        );
+    }
+    let manifest_size = manifest_fetched.document.size()?;
+    if manifest_size != manifest_obj.size_bytes {
+        anyhow::bail!(
+            "pinned Manifest {} size mismatch: expected {}, got {manifest_size}",
+            manifest_obj.digest,
+            manifest_obj.size_bytes
+        );
+    }
+    let (_, manifest) = parse_manifest(manifest_fetched.document.bytes())?;
+    validate_manifest(&manifest)?;
+    if manifest.config.digest != config_obj.digest || manifest.config.size != config_obj.size_bytes
+    {
+        anyhow::bail!("pinned Manifest Config descriptor disagrees with closure");
+    }
+    let manifest_layer = manifest
+        .layers
+        .first()
+        .cloned()
+        .context("validated Manifest has no EROFS layer")?;
+    if manifest_layer.digest != layer_obj.digest || manifest_layer.size != layer_obj.size_bytes {
+        anyhow::bail!("pinned Manifest EROFS layer descriptor disagrees with closure");
+    }
+
+    let config_doc = if store.contains(&manifest.config.digest).unwrap_or(false)
+        && store
+            .verify_named_size(&manifest.config.digest, manifest.config.size)
+            .is_ok()
+    {
+        crate::oci::RawDocument::from_bytes(store.read(&manifest.config.digest)?)
+    } else {
+        client
+            .fetch_config(&source.repository, &manifest.config)
+            .await?
+    };
+    let (_, config_parsed) = parse_config(config_doc.bytes())?;
+    validate_manifest_config(&manifest, &config_parsed)?;
+
+    let partial = cache.partial_path(&manifest_layer.digest)?;
+    client
+        .download_blob_resumable(&store, &source.repository, &manifest_layer, &partial)
+        .await?;
+    let config_stored = store.put_bytes(config_doc.bytes())?;
+    let manifest_stored = store.put_bytes(manifest_fetched.document.bytes())?;
+    let layer_path = store.path_for(&manifest_layer.digest)?;
+
+    Ok(FetchedImage {
+        manifest_digest: manifest_fetched.digest,
+        config_digest: config_stored.digest.clone(),
+        layer: manifest_layer.clone(),
+        layer_path: layer_path.clone(),
+        manifest,
+        config: config_parsed,
+        objects: vec![
+            super::CachedImage {
+                digest: manifest_stored.digest,
+                path: manifest_stored.path,
+                size_bytes: manifest_stored.size_bytes,
+                from_cache: false,
+            },
+            super::CachedImage {
+                digest: config_stored.digest,
+                path: config_stored.path,
+                size_bytes: config_stored.size_bytes,
+                from_cache: false,
+            },
+            super::CachedImage {
+                digest: manifest_layer.digest.clone(),
+                path: layer_path,
+                size_bytes: manifest_layer.size,
+                from_cache: false,
+            },
+        ],
+    })
 }
 
 /// Derive the repository-scoped `/v2/` grant routes for one source. The Manifest

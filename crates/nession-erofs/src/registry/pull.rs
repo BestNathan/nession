@@ -13,7 +13,9 @@ use super::sdk;
 use super::{RegistryError, RegistryResult, RemoteReference};
 use crate::blob::store::FsBlobStore;
 use crate::catalog::tag::TagExpectation;
-use crate::image::publish::{publish_manifest, ManifestPublication};
+use crate::image::publish::{
+    publish_manifest, publish_manifest_reference_only, ManifestPublication,
+};
 use crate::oci::{Descriptor, Platform};
 
 /// One requested import from an external registry into the local catalog.
@@ -170,6 +172,56 @@ pub async fn publish_verified_image(
         config_digest: published.config_digest,
         layer_digest: published.layer_digest,
         platform: verified.platform,
+        previous_tag_digest: published.previous_tag_digest,
+    })
+}
+
+/// Register a resolved external OCI image in `reference_only` mode (#5845):
+/// writes only Manifest/Config bytes and persists durable remote source metadata
+/// in SQLite without downloading or storing the EROFS layer blob in Server CAS.
+#[allow(clippy::too_many_arguments)]
+pub async fn publish_reference_only_image(
+    conn: &DatabaseConnection,
+    store: &FsBlobStore,
+    resolved: &sdk::ResolvedRegistryImage,
+    remote_source: &crate::catalog::remote_source::RemoteSourceRecord,
+    local_repository: &str,
+    local_tag: &str,
+    expectation: TagExpectation,
+    now: i64,
+) -> RegistryResult<ImportOutcome> {
+    crate::catalog::validate_repository_name(local_repository)
+        .map_err(|error| RegistryError::InvalidReference(format!("{error:#}")))?;
+    crate::catalog::tag::validate_tag(local_tag)
+        .map_err(|error| RegistryError::InvalidReference(format!("{error:#}")))?;
+
+    let publication = ManifestPublication {
+        repository: local_repository.to_string(),
+        tag: local_tag.to_string(),
+        expectation,
+        layer: resolved.layer.clone(),
+        config: resolved.config.clone(),
+        manifest: resolved.manifest.clone(),
+    };
+    let published = publish_manifest_reference_only(conn, store, &publication, remote_source, now)
+        .await
+        .map_err(RegistryError::from)?;
+    if published.manifest_digest != resolved.manifest_digest()
+        || published.config_digest != resolved.config_digest()
+        || published.layer_digest != resolved.layer_digest()
+    {
+        return Err(RegistryError::Local(format!(
+            "published identities do not match the resolved metadata ({})",
+            resolved.manifest_digest()
+        )));
+    }
+    Ok(ImportOutcome {
+        source_digest: resolved.source_digest.clone(),
+        source_media_type: resolved.source_media_type.clone(),
+        manifest_digest: published.manifest_digest,
+        config_digest: published.config_digest,
+        layer_digest: published.layer_digest,
+        platform: resolved.platform.clone(),
         previous_tag_digest: published.previous_tag_digest,
     })
 }

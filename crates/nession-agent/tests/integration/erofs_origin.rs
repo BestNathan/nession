@@ -172,6 +172,7 @@ mod helpers {
                         path: format!("/v2/{TEST_REPO}/blobs/{}", self.layer.digest()),
                     },
                 ],
+                sources: Vec::new(),
             }
         }
     }

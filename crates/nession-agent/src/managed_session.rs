@@ -25,7 +25,8 @@ use nession_protocol::contracts::session::v1::{ManagedImageGrant, ManagedImageRo
 use std::path::{Path, PathBuf};
 
 use crate::erofs_cache::{
-    resolve_grant_image, ErofsCache, ResolvedManifestBinding, ServerHttpOrigin,
+    resolve_grant_image_with_policy, ErofsCache, ErofsFetchPolicy, ResolvedManifestBinding,
+    ServerHttpOrigin,
 };
 
 /// The sandbox path the initial Pane starts in. The composed root exposes the
@@ -57,7 +58,7 @@ pub struct PreparedManagedSession {
     pub manifests: Vec<ResolvedManifestBinding>,
 }
 
-/// Prepare one Managed Session's cache and composition.
+/// Prepare one Managed Session's cache and composition using default `[erofs.registry]`.
 pub async fn prepare(
     cache: &ErofsCache,
     images: &[ManagedImageGrant],
@@ -65,7 +66,41 @@ pub async fn prepare(
     server_auth_token: &str,
     state_dir: &Path,
 ) -> Result<PreparedManagedSession> {
-    let origin = ServerHttpOrigin::from_server_url(server_url)?;
+    let registry = crate::config::ErofsRegistryConfig::default();
+    let fetcher = nession_erofs::cache::discovery::SourceFetcher::new();
+    prepare_with_registry(
+        cache,
+        images,
+        server_url,
+        server_auth_token,
+        state_dir,
+        &registry,
+        None,
+        &fetcher,
+    )
+    .await
+}
+
+/// Prepare one Managed Session's cache and composition honoring `[erofs.registry]` (#5845).
+#[allow(clippy::too_many_arguments)]
+pub async fn prepare_with_registry(
+    cache: &ErofsCache,
+    images: &[ManagedImageGrant],
+    server_url: &str,
+    server_auth_token: &str,
+    state_dir: &Path,
+    registry: &crate::config::ErofsRegistryConfig,
+    server_ca_path: Option<&Path>,
+    fetcher: &nession_erofs::cache::discovery::SourceFetcher,
+) -> Result<PreparedManagedSession> {
+    let origin = ServerHttpOrigin::from_server_url(server_url).ok();
+    let fetch_policy = ErofsFetchPolicy {
+        registry,
+        server_origin: origin.as_ref(),
+        server_auth_token,
+        server_ca_path,
+        fetcher,
+    };
 
     // Validate the grant set before touching the cache or the filesystem.
     let mut base: Option<&ManagedImageGrant> = None;
@@ -107,7 +142,7 @@ pub async fn prepare(
         .into_iter()
         .chain(toolchains.iter().copied())
     {
-        let resolved_image = resolve_grant_image(cache, image, &origin, server_auth_token)
+        let resolved_image = resolve_grant_image_with_policy(cache, image, &fetch_policy)
             .await
             .with_context(|| format!("cannot prepare the {:?} image", image.role))?;
         crate::sandbox_images::reject_referenced_composite(&resolved_image)?;
@@ -278,6 +313,7 @@ mod tests {
             path: format!("/images/blobs/{digest}"),
             target: target.map(str::to_string),
             objects: Vec::new(),
+            sources: Vec::new(),
         }
     }
 
@@ -644,6 +680,7 @@ mod tests {
             path: format!("/images/blobs/{manifest_digest}"),
             target: target.map(str::to_string),
             objects,
+            sources: Vec::new(),
         }
     }
 

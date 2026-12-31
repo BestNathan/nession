@@ -32,6 +32,7 @@ repo-metrics-selftest
 runtime-image-tools
 mcp-image-default
 probe-proxy-contract
+oci-v2-proxy-contract
 mcp-standalone-image
 compose-storage-contract
 gitops-storage-contract

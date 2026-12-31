@@ -1310,6 +1310,65 @@ fn unknown_managed_fields_are_refused() {
     );
 }
 
+#[test]
+fn managed_image_grant_sources_are_additive_and_forbid_credentials() {
+    let legacy: ManagedImageGrant = serde_json::from_value(serde_json::json!({
+        "role": "base",
+        "digest": DIGEST_A,
+        "path": "/v2/team/app/manifests/sha256:aaa"
+    }))
+    .expect("legacy grant without sources must deserialize");
+    assert!(legacy.sources.is_empty());
+
+    let multi: ManagedImageGrant = serde_json::from_value(serde_json::json!({
+        "role": "toolchain",
+        "digest": DIGEST_A,
+        "path": "/v2/bestnathan/nession-toolchain/manifests/sha256:aaa",
+        "sources": [
+            {
+                "kind": "server_registry",
+                "repository": "bestnathan/nession-toolchain",
+                "auth_mode": "server_token"
+            },
+            {
+                "kind": "oci_registry",
+                "origin": "https://ghcr.io",
+                "repository": "bestnathan/nession-toolchain",
+                "auth_mode": "anonymous",
+                "redirect_hosts": ["pkg-containers.githubusercontent.com"]
+            }
+        ]
+    }))
+    .expect("multi-source grant must deserialize");
+    assert_eq!(multi.sources.len(), 2);
+    assert_eq!(
+        multi.sources[0].kind,
+        ImageDistributionSourceKind::ServerRegistry
+    );
+    assert_eq!(
+        multi.sources[1].kind,
+        ImageDistributionSourceKind::OciRegistry
+    );
+    assert_eq!(
+        multi.sources[1].auth_mode,
+        ImageDistributionAuthMode::Anonymous
+    );
+
+    for bad_key in ["token", "authorization", "password", "credential_ref"] {
+        let mut obj = serde_json::json!({
+            "kind": "oci_registry",
+            "origin": "https://ghcr.io",
+            "repository": "bestnathan/nession-toolchain",
+            "auth_mode": "anonymous"
+        });
+        obj[bad_key] = serde_json::json!("secret-value");
+        assert!(
+            serde_json::from_value::<ImageDistributionSource>(obj).is_err(),
+            "credential key {bad_key:?} must be refused"
+        );
+    }
+}
+
 /// #3796: the prepare request carries the user's explicit intent instead of
 /// inferring a download from an observation read, and an unknown field is a
 /// contract error rather than a silently ignored hint.

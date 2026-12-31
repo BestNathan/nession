@@ -42,6 +42,7 @@ struct ManagedImageGrantIdentity {
     digest: String,
     path: String,
     objects: Vec<ManagedImageObjectGrant>,
+    sources: Vec<nession_protocol::contracts::session::v1::ImageDistributionSource>,
 }
 
 /// Canonical Git repository identity for comparing a Project declaration with
@@ -2166,6 +2167,7 @@ impl ConnectionHandler {
                         digest: access.manifest_digest,
                         path,
                         objects,
+                        sources: access.sources,
                     },
                     binding,
                 ))
@@ -2182,6 +2184,7 @@ impl ConnectionHandler {
                         digest: digest.to_string(),
                         path: grant.path,
                         objects: Vec::new(),
+                        sources: Vec::new(),
                     },
                     binding,
                 ))
@@ -2288,6 +2291,7 @@ impl ConnectionHandler {
                 path: base_grant.path,
                 target: None,
                 objects: base_grant.objects,
+                sources: base_grant.sources,
             },
             ManagedImageGrant {
                 role: ManagedImageRole::Workspace,
@@ -2295,6 +2299,7 @@ impl ConnectionHandler {
                 path: workspace_grant.path,
                 target: None,
                 objects: workspace_grant.objects,
+                sources: workspace_grant.sources,
             },
         ];
         let mut resolved_images = vec![base_binding, workspace_binding];
@@ -2317,6 +2322,7 @@ impl ConnectionHandler {
                 path: grant.path,
                 target: toolchain.target.clone(),
                 objects: grant.objects,
+                sources: grant.sources,
             });
             resolved_images.push(binding);
         }

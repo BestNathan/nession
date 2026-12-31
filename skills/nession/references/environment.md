@@ -82,7 +82,15 @@ Workflow:
 - Use `nession_server_image_pull_policy_get` (`{}`) to inspect the Server's
   non-secret OCI pull allowlist, redirect hosts, and proxy configuration status.
 - Use `nession_server_image_list` and `nession_server_image_pull` (per their
-  advertised schemas) to inspect and pull authorized immutable images.
+  live advertised schemas) to inspect and pull authorized immutable images.
+  `nession_server_image_pull` accepts optional
+  `storage_mode="cache_on_server"|"reference_only"`, where Phase 1
+  `reference_only` registers public/anonymous external OCI metadata without
+  downloading the EROFS blob to Server CAS.
+- `nession_agent_mount` accepts either a Server catalog `image_digest` or a
+  direct public OCI `image_ref` (explicit registry like `ghcr.io/...` or
+  `192.168.2.123:2233/aaa/jq:1.5.1`, or unqualified ref resolved via Agent
+  `[erofs.registry] default_registry`).
 - Images are global, digest-addressed, and **read-only**. Updating an
   environment means building or pulling a new digest and updating references.
 - A Project references an `image_digest`; deleting a Project never deletes

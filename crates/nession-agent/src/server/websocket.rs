@@ -2514,12 +2514,15 @@ p2p_routes! { ctx, msg_type, payload_value;
                                 "this Agent has no EROFS cache configured; refusing Managed creation",
                             );
                         };
-                        match crate::managed_session::prepare(
+                        match crate::managed_session::prepare_with_registry(
                             &cache,
                             &images.images,
                             ctx.tmux.server_url(),
                             ctx.tmux.server_auth_token(),
                             runtime.settings().state_dir.as_path(),
+                            &runtime.erofs_registry(),
+                            runtime.erofs_server_ca_path().as_deref(),
+                            &runtime.source_fetcher(),
                         )
                         .await
                         {
@@ -4511,7 +4514,7 @@ p2p_routes! { ctx, msg_type, payload_value;
                             image_digest: payload.image_digest,
                             image_ref: payload.image_ref,
                             resolved_manifest_digest: payload.resolved_manifest_digest,
-                            grant: Some(payload.grant),
+                            grant: payload.grant,
                             alias: payload.alias,
                             replace: payload.replace,
                             expected_revision: payload.expected_revision,

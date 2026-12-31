@@ -439,6 +439,22 @@ pub const AGENT_FIELDS: &[FieldSpec] = &[
         kind: FieldKind::OptionalString,
     },
     FieldSpec {
+        key: "erofs.registry.default_registry",
+        kind: FieldKind::String,
+    },
+    FieldSpec {
+        key: "erofs.registry.insecure_registries",
+        kind: FieldKind::StringList,
+    },
+    FieldSpec {
+        key: "erofs.registry.redirect_hosts",
+        kind: FieldKind::StringList,
+    },
+    FieldSpec {
+        key: "erofs.registry.allowed_registries",
+        kind: FieldKind::StringList,
+    },
+    FieldSpec {
         key: "codex_version",
         kind: FieldKind::OptionalString,
     },
@@ -1479,8 +1495,19 @@ mod tests {
             .get("erofs")
             .and_then(toml::Value::as_table)
             .expect("agent erofs table");
-        for key in agent_erofs.keys() {
+        for key in agent_erofs.keys().filter(|key| *key != "registry") {
             let dotted = format!("erofs.{key}");
+            assert!(
+                AGENT_FIELDS.iter().any(|field| field.key == dotted),
+                "AgentConfig field '{dotted}' is missing from AGENT_FIELDS"
+            );
+        }
+        let agent_erofs_registry = agent_erofs
+            .get("registry")
+            .and_then(toml::Value::as_table)
+            .expect("agent erofs registry table");
+        for key in agent_erofs_registry.keys() {
+            let dotted = format!("erofs.registry.{key}");
             assert!(
                 AGENT_FIELDS.iter().any(|field| field.key == dotted),
                 "AgentConfig field '{dotted}' is missing from AGENT_FIELDS"

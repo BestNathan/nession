@@ -5,7 +5,7 @@
 
 use async_trait::async_trait;
 use nession_protocol::contracts::image::v1::{
-    ImagePullOperation, ImagePullResolvePayload, ImagePullSubmitPayload,
+    ImagePullOperation, ImagePullResolvePayload, ImagePullStorageMode, ImagePullSubmitPayload,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -33,6 +33,12 @@ struct Arguments {
     /// Explicit idempotency request_id for pull submission.
     #[serde(default)]
     request_id: Option<String>,
+    /// Server storage mode: "cache_on_server" (default, downloads and caches EROFS blob in Server
+    /// CAS) or "reference_only" (validates remote metadata and persists durable remote OCI source
+    /// locations in SQLite without downloading the EROFS blob; Phase 1 supports public/anonymous
+    /// external OCI registries only).
+    #[serde(default)]
+    storage_mode: Option<ImagePullStorageMode>,
 }
 
 /// Typed summary of an OCI pull operation (#4930, #5791).
@@ -63,6 +69,9 @@ pub struct PullOperationSummary {
     pub platform: String,
     /// Whether the artifact was already cached in the Server store.
     pub already_present: bool,
+    /// Server storage mode ("cache_on_server" or "reference_only").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_mode: Option<String>,
     /// Operation error message if failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -82,6 +91,10 @@ impl From<ImagePullOperation> for PullOperationSummary {
             layer_digest: op.layer_digest,
             platform: op.platform,
             already_present: op.already_present,
+            storage_mode: op.storage_mode.map(|m| match m {
+                ImagePullStorageMode::CacheOnServer => "cache_on_server".to_string(),
+                ImagePullStorageMode::ReferenceOnly => "reference_only".to_string(),
+            }),
             error: op.error,
         }
     }
@@ -110,8 +123,10 @@ impl ToolHandler for NessionServerImagePull {
     }
 
     fn description(&self) -> &'static str {
-        "Submit an OCI EROFS image pull into the Nession Server catalog (passing oci_ref), or \
-         query the status of an existing pull operation (passing operation_id). Pull credentials \
+        "Submit an OCI EROFS image pull or reference-only registration into the Nession Server \
+         catalog (passing oci_ref and optional storage_mode='cache_on_server'|'reference_only'), \
+         or query the status of an existing pull operation (passing operation_id). Phase 1 \
+         reference_only supports public/anonymous external OCI registries only. Pull credentials \
          and origin policy remain strictly on the Server."
     }
 
@@ -191,6 +206,7 @@ impl ToolHandler for NessionServerImagePull {
                         local_repository: res.suggested_repository,
                         local_tag: args.local_tag.unwrap_or(res.suggested_tag),
                         expected_tag_digest: res.existing_tag_digest,
+                        storage_mode: args.storage_mode,
                     })
                     .await?;
                 let out = ImagePullOutput {
