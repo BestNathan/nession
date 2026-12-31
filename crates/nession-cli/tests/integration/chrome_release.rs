@@ -17,7 +17,7 @@ fn fixture(root: &Path, payload: &str) -> anyhow::Result<String> {
         .compression_method(CompressionMethod::Stored)
         .unix_permissions(0o644);
     let manifest =
-        json!({"manifest_version":3,"key":release.public_key(),"version":"0.1.0"}).to_string();
+        json!({"manifest_version":3,"key":release.public_key(),"version":VERSION}).to_string();
     for file in [
         "manifest.json",
         "background.js",
@@ -34,7 +34,7 @@ fn fixture(root: &Path, payload: &str) -> anyhow::Result<String> {
     }
     let bytes = zip.finish()?.into_inner();
     let metadata = serde_json::to_vec(&json!({
-        "schema":1,"tag":format!("v{VERSION}"),"commit":"1".repeat(40),"extension_version":"0.1.0",
+        "schema":1,"tag":format!("v{VERSION}"),"commit":"1".repeat(40),"extension_version":VERSION,
         "extension_id":release.id,"compatible_nession":VERSION,"archive":name,"size":bytes.len(),
         "sha256":format!("{:x}",Sha256::digest(&bytes))
     }))?;

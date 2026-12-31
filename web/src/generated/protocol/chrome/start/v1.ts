@@ -201,8 +201,28 @@ allowed_domains: Array<string>,
 /**
  * Number of Agent-owned tabs currently open in this profile.
  */
-owned_tab_count: number, };
-export type ChromeRemoteReadiness = "ready" | "local_setup_required" | "manual_only" | "offline" | "unpaired" | "unsupported";
+owned_tab_count: number, 
+/**
+ * Reported Chrome extension version string, when provided by the paired build.
+ */
+extension_version?: string | null, 
+/**
+ * Compatible Nession version range reported by the paired extension build.
+ */
+compatible_nession?: string | null, 
+/**
+ * Bridge protocol version reported by the paired extension build.
+ */
+bridge_protocol_version?: number | null, 
+/**
+ * Bridge protocol version expected by this Agent build.
+ */
+expected_bridge_protocol_version?: number | null, 
+/**
+ * Agent software version reporting this capability view.
+ */
+agent_version?: string | null, };
+export type ChromeRemoteReadiness = "ready" | "local_setup_required" | "manual_only" | "upgrade_required" | "offline" | "unpaired" | "unsupported";
 
 // ── Operations ──
 

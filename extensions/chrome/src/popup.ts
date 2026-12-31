@@ -5,6 +5,8 @@ function element<T extends HTMLElement>(id: string) {
 }
 
 const connection = element("connection");
+const versionMeta = element("version-meta");
+const compatibilityWarning = element("compatibility-warning");
 const agent = element("agent");
 const retry = element<HTMLButtonElement>("retry");
 const pairing = element<HTMLFormElement>("pairing");
@@ -61,6 +63,20 @@ async function refresh() {
     const reply = await chrome.runtime.sendMessage<PopupCommand, PopupState>({ type: "status", tab_id: tab?.id });
     if (!reply) return;
     state = reply;
+    const extVer = reply.extension_version || "unknown";
+    const compatText = reply.compatibility === "compatible"
+      ? `Compatible with Agent v${reply.agent_version ?? reply.compatible_nession}`
+      : reply.compatibility === "upgrade_required"
+        ? `Incompatible with Agent ${reply.agent_version ? `v${reply.agent_version}` : "(older version)"}`
+        : "Agent version not connected";
+    versionMeta.textContent = `Extension v${extVer} · ${compatText}`;
+    if (reply.compatibility === "upgrade_required") {
+      compatibilityWarning.hidden = false;
+      compatibilityWarning.textContent = "Upgrade required: extension and Agent protocol versions do not match. Run `nession chrome upgrade`, then click Reload in chrome://extensions.";
+    } else {
+      compatibilityWarning.hidden = true;
+      compatibilityWarning.textContent = "";
+    }
     connection.textContent = {
       offline: "Local Agent offline. Start the Agent and check the Chrome bridge installation.",
       unpaired: "This profile is ready to pair.",
@@ -85,7 +101,9 @@ async function refresh() {
     domainInput.disabled = busy;
     domainAddBtn.disabled = busy;
     renderDomains(Array.isArray(reply.allowed_domains) ? reply.allowed_domains : []);
-    if (!reply.chrome_permissions_ready) {
+    if (reply.compatibility === "upgrade_required") {
+      remoteStatus.textContent = "Upgrade required: remote background access paused until extension and Agent versions match.";
+    } else if (!reply.chrome_permissions_ready) {
       remoteStatus.textContent = "Local setup required: Chrome permissions missing.";
     } else if (reply.remote_control_enabled) {
       const mode = reply.domain_allowlist_enabled

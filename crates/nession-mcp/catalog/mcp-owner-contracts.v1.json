@@ -1558,8 +1558,19 @@
                     "remote_control": {
                       "anyOf": [
                         {
-                          "description": "Projected remote-control capability and optional domain allowlist summary for one\nexternal Chrome profile (#5767).",
+                          "description": "Projected remote-control capability and optional domain allowlist summary for one\nexternal Chrome profile (#5767, #5818).",
                           "properties": {
+                            "agent_version": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "Agent software version reporting this capability view."
+                            },
                             "allowed_domains": {
                               "default": [],
                               "description": "Allowed domains when `domain_allowlist_enabled` is true.",
@@ -1568,9 +1579,32 @@
                               },
                               "type": "array"
                             },
+                            "bridge_protocol_version": {
+                              "anyOf": [
+                                {
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "Bridge protocol version reported by the paired extension build."
+                            },
                             "chrome_permissions_ready": {
                               "description": "Whether Chrome granted required extension permissions.",
                               "type": "boolean"
+                            },
+                            "compatible_nession": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "Compatible Nession version range reported by the paired extension build."
                             },
                             "default_profile": {
                               "description": "Whether this profile is the default paired profile.",
@@ -1580,6 +1614,29 @@
                               "default": false,
                               "description": "Whether an optional domain allowlist restricts remote navigation.",
                               "type": "boolean"
+                            },
+                            "expected_bridge_protocol_version": {
+                              "anyOf": [
+                                {
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "Bridge protocol version expected by this Agent build."
+                            },
+                            "extension_version": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "Reported Chrome extension version string, when provided by the paired build."
                             },
                             "opt_in_enabled": {
                               "description": "Whether the user enabled remote access in the Chrome extension popup.",
@@ -1596,6 +1653,7 @@
                                 "ready",
                                 "local_setup_required",
                                 "manual_only",
+                                "upgrade_required",
                                 "offline",
                                 "unpaired",
                                 "unsupported"
@@ -1989,8 +2047,19 @@
                       "remote_control": {
                         "anyOf": [
                           {
-                            "description": "Projected remote-control capability and optional domain allowlist summary for one\nexternal Chrome profile (#5767).",
+                            "description": "Projected remote-control capability and optional domain allowlist summary for one\nexternal Chrome profile (#5767, #5818).",
                             "properties": {
+                              "agent_version": {
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "description": "Agent software version reporting this capability view."
+                              },
                               "allowed_domains": {
                                 "default": [],
                                 "description": "Allowed domains when `domain_allowlist_enabled` is true.",
@@ -1999,9 +2068,32 @@
                                 },
                                 "type": "array"
                               },
+                              "bridge_protocol_version": {
+                                "anyOf": [
+                                  {
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "description": "Bridge protocol version reported by the paired extension build."
+                              },
                               "chrome_permissions_ready": {
                                 "description": "Whether Chrome granted required extension permissions.",
                                 "type": "boolean"
+                              },
+                              "compatible_nession": {
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "description": "Compatible Nession version range reported by the paired extension build."
                               },
                               "default_profile": {
                                 "description": "Whether this profile is the default paired profile.",
@@ -2011,6 +2103,29 @@
                                 "default": false,
                                 "description": "Whether an optional domain allowlist restricts remote navigation.",
                                 "type": "boolean"
+                              },
+                              "expected_bridge_protocol_version": {
+                                "anyOf": [
+                                  {
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "description": "Bridge protocol version expected by this Agent build."
+                              },
+                              "extension_version": {
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "description": "Reported Chrome extension version string, when provided by the paired build."
                               },
                               "opt_in_enabled": {
                                 "description": "Whether the user enabled remote access in the Chrome extension popup.",
@@ -2027,6 +2142,7 @@
                                   "ready",
                                   "local_setup_required",
                                   "manual_only",
+                                  "upgrade_required",
                                   "offline",
                                   "unpaired",
                                   "unsupported"
@@ -2389,8 +2505,19 @@
                       "remote_control": {
                         "anyOf": [
                           {
-                            "description": "Projected remote-control capability and optional domain allowlist summary for one\nexternal Chrome profile (#5767).",
+                            "description": "Projected remote-control capability and optional domain allowlist summary for one\nexternal Chrome profile (#5767, #5818).",
                             "properties": {
+                              "agent_version": {
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "description": "Agent software version reporting this capability view."
+                              },
                               "allowed_domains": {
                                 "default": [],
                                 "description": "Allowed domains when `domain_allowlist_enabled` is true.",
@@ -2399,9 +2526,32 @@
                                 },
                                 "type": "array"
                               },
+                              "bridge_protocol_version": {
+                                "anyOf": [
+                                  {
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "description": "Bridge protocol version reported by the paired extension build."
+                              },
                               "chrome_permissions_ready": {
                                 "description": "Whether Chrome granted required extension permissions.",
                                 "type": "boolean"
+                              },
+                              "compatible_nession": {
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "description": "Compatible Nession version range reported by the paired extension build."
                               },
                               "default_profile": {
                                 "description": "Whether this profile is the default paired profile.",
@@ -2411,6 +2561,29 @@
                                 "default": false,
                                 "description": "Whether an optional domain allowlist restricts remote navigation.",
                                 "type": "boolean"
+                              },
+                              "expected_bridge_protocol_version": {
+                                "anyOf": [
+                                  {
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "description": "Bridge protocol version expected by this Agent build."
+                              },
+                              "extension_version": {
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "description": "Reported Chrome extension version string, when provided by the paired build."
                               },
                               "opt_in_enabled": {
                                 "description": "Whether the user enabled remote access in the Chrome extension popup.",
@@ -2427,6 +2600,7 @@
                                   "ready",
                                   "local_setup_required",
                                   "manual_only",
+                                  "upgrade_required",
                                   "offline",
                                   "unpaired",
                                   "unsupported"
@@ -2775,8 +2949,19 @@
                       "remote_control": {
                         "anyOf": [
                           {
-                            "description": "Projected remote-control capability and optional domain allowlist summary for one\nexternal Chrome profile (#5767).",
+                            "description": "Projected remote-control capability and optional domain allowlist summary for one\nexternal Chrome profile (#5767, #5818).",
                             "properties": {
+                              "agent_version": {
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "description": "Agent software version reporting this capability view."
+                              },
                               "allowed_domains": {
                                 "default": [],
                                 "description": "Allowed domains when `domain_allowlist_enabled` is true.",
@@ -2785,9 +2970,32 @@
                                 },
                                 "type": "array"
                               },
+                              "bridge_protocol_version": {
+                                "anyOf": [
+                                  {
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "description": "Bridge protocol version reported by the paired extension build."
+                              },
                               "chrome_permissions_ready": {
                                 "description": "Whether Chrome granted required extension permissions.",
                                 "type": "boolean"
+                              },
+                              "compatible_nession": {
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "description": "Compatible Nession version range reported by the paired extension build."
                               },
                               "default_profile": {
                                 "description": "Whether this profile is the default paired profile.",
@@ -2797,6 +3005,29 @@
                                 "default": false,
                                 "description": "Whether an optional domain allowlist restricts remote navigation.",
                                 "type": "boolean"
+                              },
+                              "expected_bridge_protocol_version": {
+                                "anyOf": [
+                                  {
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "description": "Bridge protocol version expected by this Agent build."
+                              },
+                              "extension_version": {
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "description": "Reported Chrome extension version string, when provided by the paired build."
                               },
                               "opt_in_enabled": {
                                 "description": "Whether the user enabled remote access in the Chrome extension popup.",
@@ -2813,6 +3044,7 @@
                                   "ready",
                                   "local_setup_required",
                                   "manual_only",
+                                  "upgrade_required",
                                   "offline",
                                   "unpaired",
                                   "unsupported"
@@ -3161,8 +3393,19 @@
                       "remote_control": {
                         "anyOf": [
                           {
-                            "description": "Projected remote-control capability and optional domain allowlist summary for one\nexternal Chrome profile (#5767).",
+                            "description": "Projected remote-control capability and optional domain allowlist summary for one\nexternal Chrome profile (#5767, #5818).",
                             "properties": {
+                              "agent_version": {
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "description": "Agent software version reporting this capability view."
+                              },
                               "allowed_domains": {
                                 "default": [],
                                 "description": "Allowed domains when `domain_allowlist_enabled` is true.",
@@ -3171,9 +3414,32 @@
                                 },
                                 "type": "array"
                               },
+                              "bridge_protocol_version": {
+                                "anyOf": [
+                                  {
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "description": "Bridge protocol version reported by the paired extension build."
+                              },
                               "chrome_permissions_ready": {
                                 "description": "Whether Chrome granted required extension permissions.",
                                 "type": "boolean"
+                              },
+                              "compatible_nession": {
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "description": "Compatible Nession version range reported by the paired extension build."
                               },
                               "default_profile": {
                                 "description": "Whether this profile is the default paired profile.",
@@ -3183,6 +3449,29 @@
                                 "default": false,
                                 "description": "Whether an optional domain allowlist restricts remote navigation.",
                                 "type": "boolean"
+                              },
+                              "expected_bridge_protocol_version": {
+                                "anyOf": [
+                                  {
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "description": "Bridge protocol version expected by this Agent build."
+                              },
+                              "extension_version": {
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "description": "Reported Chrome extension version string, when provided by the paired build."
                               },
                               "opt_in_enabled": {
                                 "description": "Whether the user enabled remote access in the Chrome extension popup.",
@@ -3199,6 +3488,7 @@
                                   "ready",
                                   "local_setup_required",
                                   "manual_only",
+                                  "upgrade_required",
                                   "offline",
                                   "unpaired",
                                   "unsupported"
@@ -3642,8 +3932,19 @@
                       "remote_control": {
                         "anyOf": [
                           {
-                            "description": "Projected remote-control capability and optional domain allowlist summary for one\nexternal Chrome profile (#5767).",
+                            "description": "Projected remote-control capability and optional domain allowlist summary for one\nexternal Chrome profile (#5767, #5818).",
                             "properties": {
+                              "agent_version": {
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "description": "Agent software version reporting this capability view."
+                              },
                               "allowed_domains": {
                                 "default": [],
                                 "description": "Allowed domains when `domain_allowlist_enabled` is true.",
@@ -3652,9 +3953,32 @@
                                 },
                                 "type": "array"
                               },
+                              "bridge_protocol_version": {
+                                "anyOf": [
+                                  {
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "description": "Bridge protocol version reported by the paired extension build."
+                              },
                               "chrome_permissions_ready": {
                                 "description": "Whether Chrome granted required extension permissions.",
                                 "type": "boolean"
+                              },
+                              "compatible_nession": {
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "description": "Compatible Nession version range reported by the paired extension build."
                               },
                               "default_profile": {
                                 "description": "Whether this profile is the default paired profile.",
@@ -3664,6 +3988,29 @@
                                 "default": false,
                                 "description": "Whether an optional domain allowlist restricts remote navigation.",
                                 "type": "boolean"
+                              },
+                              "expected_bridge_protocol_version": {
+                                "anyOf": [
+                                  {
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "description": "Bridge protocol version expected by this Agent build."
+                              },
+                              "extension_version": {
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "description": "Reported Chrome extension version string, when provided by the paired build."
                               },
                               "opt_in_enabled": {
                                 "description": "Whether the user enabled remote access in the Chrome extension popup.",
@@ -3680,6 +4027,7 @@
                                   "ready",
                                   "local_setup_required",
                                   "manual_only",
+                                  "upgrade_required",
                                   "offline",
                                   "unpaired",
                                   "unsupported"
@@ -7316,8 +7664,19 @@
               "remote_control": {
                 "anyOf": [
                   {
-                    "description": "Projected remote-control capability and optional domain allowlist summary for one\nexternal Chrome profile (#5767).",
+                    "description": "Projected remote-control capability and optional domain allowlist summary for one\nexternal Chrome profile (#5767, #5818).",
                     "properties": {
+                      "agent_version": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Agent software version reporting this capability view."
+                      },
                       "allowed_domains": {
                         "default": [],
                         "description": "Allowed domains when `domain_allowlist_enabled` is true.",
@@ -7326,9 +7685,32 @@
                         },
                         "type": "array"
                       },
+                      "bridge_protocol_version": {
+                        "anyOf": [
+                          {
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Bridge protocol version reported by the paired extension build."
+                      },
                       "chrome_permissions_ready": {
                         "description": "Whether Chrome granted required extension permissions.",
                         "type": "boolean"
+                      },
+                      "compatible_nession": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Compatible Nession version range reported by the paired extension build."
                       },
                       "default_profile": {
                         "description": "Whether this profile is the default paired profile.",
@@ -7338,6 +7720,29 @@
                         "default": false,
                         "description": "Whether an optional domain allowlist restricts remote navigation.",
                         "type": "boolean"
+                      },
+                      "expected_bridge_protocol_version": {
+                        "anyOf": [
+                          {
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Bridge protocol version expected by this Agent build."
+                      },
+                      "extension_version": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Reported Chrome extension version string, when provided by the paired build."
                       },
                       "opt_in_enabled": {
                         "description": "Whether the user enabled remote access in the Chrome extension popup.",
@@ -7354,6 +7759,7 @@
                           "ready",
                           "local_setup_required",
                           "manual_only",
+                          "upgrade_required",
                           "offline",
                           "unpaired",
                           "unsupported"
