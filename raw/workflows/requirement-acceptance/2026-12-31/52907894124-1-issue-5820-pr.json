@@ -1,0 +1,112 @@
+{
+  "schema_version": 1,
+  "kind": "agent_workflow_run",
+  "identity": {
+    "workflow_id": "requirement-acceptance",
+    "github_workflow": "Acceptance / Orchestrator",
+    "github_run_id": 52907894124,
+    "github_run_attempt": 1,
+    "job": "execute",
+    "repository": "BestNathan/nession",
+    "event": "pull_request_target",
+    "unique_run_name": "52907894124-1-issue-5820-pr"
+  },
+  "task": {
+    "id": "issue-5820-pr",
+    "type": "acceptance",
+    "issue": 5820,
+    "stage": "pr",
+    "target_ref": "89892ea2cdf08215e09557d2147609d197ccfa27",
+    "deployment": null
+  },
+  "agent": {
+    "provider": "claude-code",
+    "id": "legacy-acceptance-claude-code",
+    "role": "acceptor",
+    "harness_sha256": null,
+    "checkpoint_id": null,
+    "model": {
+      "id": "qwen3.7-plus",
+      "request_model": "qwen3.7-plus",
+      "backend_mapping": "qwen-configured-gateway"
+    },
+    "run_id": "700ba277-909a-41f8-bbbb-abb0de8f642f",
+    "request_id": null,
+    "status": "finished",
+    "prompt": {
+      "id": "acceptance",
+      "version": "v5",
+      "sha256": "f1d900f94c8a76cfacb398f99c8b938b290de554e8ea539d5cf50b525d8fdb74"
+    }
+  },
+  "execution": {
+    "turns": 24,
+    "model_requests": null,
+    "tools": {
+      "observed": false,
+      "total": null,
+      "unique": null,
+      "by_name": null
+    }
+  },
+  "tokens": {
+    "input": 72,
+    "output": 8037,
+    "cache_read": 1511082,
+    "cache_write": 87300,
+    "reasoning": null,
+    "total": 1606491
+  },
+  "cost": {
+    "raw_usd": null,
+    "charged_usd": null,
+    "estimated_usd": null
+  },
+  "timing": {
+    "started_at": "2026-12-31T05:25:29.201Z",
+    "finished_at": "2026-12-31T05:27:03.676Z",
+    "agent_duration_ms": 93383,
+    "workflow_duration_ms": null
+  },
+  "result": {
+    "status": "completed",
+    "pass": 8,
+    "pending": 0,
+    "fail": 0,
+    "na": 0
+  },
+  "attempts": [
+    {
+      "attempt": 1,
+      "status": "invalid-result",
+      "error": "SC-01 Pass requires concrete evidence",
+      "started_at": "2026-12-31T05:22:33.712Z",
+      "finished_at": "2026-12-31T05:25:29.201Z",
+      "turns": 1,
+      "tokens": {
+        "input": 6,
+        "output": 1393,
+        "cache_read": 126785,
+        "cache_write": 19397,
+        "reasoning": null,
+        "total": null
+      }
+    },
+    {
+      "attempt": 2,
+      "status": "valid",
+      "error": null,
+      "started_at": "2026-12-31T05:25:29.201Z",
+      "finished_at": "2026-12-31T05:27:03.677Z",
+      "turns": 24,
+      "tokens": {
+        "input": 66,
+        "output": 6644,
+        "cache_read": 1384297,
+        "cache_write": 67903,
+        "reasoning": null,
+        "total": null
+      }
+    }
+  ]
+}
