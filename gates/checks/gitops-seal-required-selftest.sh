@@ -10,8 +10,12 @@ GATE_SUCCESS='every registered environment Secret is mandatory; malformed or mis
 GATE_FAILURE='a required Secret, strict ciphertext identity, or atomic publication safety check failed'
 GATE_REPAIR='repair scripts/ci/seal-gitops-secret.mjs and its deterministic positive/negative tests'
 GATE_OWNER='scripts/ci/seal-gitops-secret.mjs'
-GATE_MATCH_MODE='loose'
-GATE_INPUTS=('scripts/ci/seal-gitops-secret.mjs' 'scripts/ci/seal-gitops-secret.test.mjs')
+GATE_MATCH_MODE='strict'
+GATE_INPUTS=(
+  'scripts/ci/seal-gitops-secret.mjs'
+  'scripts/ci/seal-gitops-secret.test.mjs'
+  'scripts/development-environment-topology.mjs'
+)
 GATE_REQUIRES=('node')
 
 gate_check() {

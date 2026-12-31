@@ -9,7 +9,7 @@ GATE_SUCCESS='Shadow mode, loopback binding, durable SQLite, separate App env fi
 GATE_FAILURE='Unsafe Compose default enables live dispatch, exposes HTTP or loses durable Inbox'
 GATE_REPAIR='repair deploy/acceptance-relay/compose.yaml and its operator README'
 GATE_OWNER='deploy/acceptance-relay/compose.yaml'
-GATE_MATCH_MODE='loose'
+GATE_MATCH_MODE='strict'
 GATE_INPUTS=(
   'deploy/acceptance-relay/compose.yaml'
   'scripts/acceptance-event-deployment-selftest.mjs'

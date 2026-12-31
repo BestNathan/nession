@@ -11,8 +11,20 @@ GATE_SUCCESS='repository metrics generator self-tests pass'
 GATE_FAILURE='repository metrics generation no longer satisfies its self-test contract'
 GATE_REPAIR='fix the generator/fixture before publishing repository metrics'
 GATE_OWNER='scripts/generate-repo-metrics.mjs'
-GATE_MATCH_MODE='loose'
-GATE_INPUTS=('scripts/generate-repo-metrics.mjs' 'scripts/collect-repo-health.mjs' 'scripts/repository-health-applicability.mjs')
+GATE_MATCH_MODE='strict'
+GATE_INPUTS=(
+  'scripts/generate-repo-metrics.mjs'
+  'scripts/collect-repo-health.mjs'
+  'scripts/repository-health-applicability.mjs'
+  'scripts/repository-analytics/**'
+  'pages/scripts/**'
+  'gates/lib/**'
+  'scripts/repository-analytics/*.test.mjs'
+  'scripts/e2e-full-applicability.mjs'
+  'scripts/run-store-cas-push.mjs'
+  'scripts/run-store-integrity.mjs'
+  'scripts/run-store-receipt-verify.mjs'
+)
 GATE_REQUIRES=('git' 'node')
 
 gate_check() {

@@ -11,7 +11,7 @@ GATE_SUCCESS='issue contract, verification tier and event admission self-tests p
 GATE_FAILURE='issue contract parsing/validation failed its deterministic fixtures'
 GATE_REPAIR='fix the issue contract validator or fixture without weakening the requirement format'
 GATE_OWNER='scripts/issue-contract.mjs and scripts/issue-audit-admission.mjs'
-GATE_MATCH_MODE='loose'
+GATE_MATCH_MODE='strict'
 GATE_INPUTS=(
   'scripts/acceptance-plan.mjs'
   'scripts/issue-audit-admission.mjs'

@@ -11,8 +11,10 @@ GATE_SUCCESS='reusable Issue E2E modules import safely and direct CLI self-tests
 GATE_FAILURE='Issue E2E module import accidentally executed CLI or CLI behavior regressed'
 GATE_REPAIR='guard executable CLI entrypoints with import.meta.url and retain self-tests'
 GATE_OWNER='scripts/issue-e2e-import-selftest.mjs'
-GATE_MATCH_MODE='loose'
-GATE_INPUTS=('scripts/issue-e2e-import-selftest.mjs')
+GATE_MATCH_MODE='strict'
+GATE_INPUTS=(
+  'scripts/issue-e2e-import-selftest.mjs'
+)
 GATE_REQUIRES=('node')
 
 gate_check() {

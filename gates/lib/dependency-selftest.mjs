@@ -132,7 +132,7 @@ test('removing actual embedded, imported, package or negative-fixture inputs is 
   }
 });
 
-test('test-isolation-selftest preserves declared inputs and covers its owner files while test-isolation retains full coverage', () => {
+test('test-isolation-selftest covers its owner files and excludes unrelated business code while test-isolation retains full coverage', () => {
   const selftest = gate('test-isolation-selftest');
   assert.equal(selftest.mode, 'strict');
   registered(selftest, [
@@ -142,20 +142,13 @@ test('test-isolation-selftest preserves declared inputs and covers its owner fil
     'scripts/test-runtime.sh',
     'scripts/sweep-test-sessions.sh',
     'scripts/test-runtime-inventory.mjs',
+    'scripts/tmux-run-socket.sh',
     'e2e/acceptance/shared/control-mode-cases.cjs',
     'docs/engineering/test-runtime-inventory.json',
   ]);
-  for (const declared of [
-    'crates/**',
-    'scripts/**',
-    'e2e/**',
-    '.github/**',
-    'web/src/**',
-    'docs/engineering/test-runtime-inventory.json',
-    'scripts/check-test-isolation.mjs',
-  ]) {
-    assert.ok(selftest.inputs.includes(declared),
-      'test-isolation-selftest must preserve declared input ' + declared);
+  for (const unrelated of ['crates/nession-cli/src/main.rs', 'web/src/App.tsx']) {
+    assert.ok(!selftest.inputs.some(pattern => matchesPattern(pattern, unrelated)),
+      'test-isolation-selftest must exclude unrelated business path ' + unrelated);
   }
   const checker = gate('test-isolation');
   assert.equal(checker.mode, 'strict');
@@ -167,6 +160,26 @@ test('test-isolation-selftest preserves declared inputs and covers its owner fil
   ]);
 });
 
+test('SC-01 selftest/contract Gates exclude unrelated business code while retaining checker, fixture, and contract inputs', () => {
+  const unrelated = ['crates/nession-cli/src/main.rs', 'web/src/App.tsx'];
+  const sc01 = {
+    'gate-runtime-contract': ['gates/run', 'scripts/gate-router-selftest.mjs', 'Cargo.toml', 'web/eslint.config.js'],
+    'test-isolation-selftest': ['scripts/check-test-isolation-selftest.sh', 'scripts/check-test-isolation.mjs', 'docs/engineering/test-runtime-inventory.json'],
+    'tmux-socket-isolation-selftest': ['scripts/check-tmux-socket-selftest.sh', 'scripts/check-tmux-socket.sh', 'scripts/check-tmux-socket.mjs'],
+    'design-token-boundary-selftest': ['scripts/check-design-tokens-selftest.sh', 'web/eslint-plugin-nession/index.js', 'design/generated/lint-metadata.json'],
+    'protocol-json-contract': ['scripts/protocol-gate.mjs', 'web/src/generated/protocol/claude-code/conversations/v1.ts', 'crates/nession-server/src/server/handler/routes.rs'],
+  };
+  for (const [id, positive] of Object.entries(sc01)) {
+    const check = gate(id);
+    assert.equal(check.mode, 'strict', id);
+    registered(check, positive);
+    for (const path of unrelated) {
+      assert.ok(!check.inputs.some(pattern => matchesPattern(pattern, path)),
+        `${id} must exclude unrelated business path ${path}`);
+    }
+  }
+});
+
 test('strict Gates retain audited positive targets and exclude unrelated repository paths', () => {
   // Independent examples from the programs these Gates execute. A move to
   // strict needs at least one checked target here beyond the adapter itself.
@@ -175,7 +188,8 @@ test('strict Gates retain audited positive targets and exclude unrelated reposit
     ['web-eslint web-typecheck web-test-unit web-test-integration web-coverage', 'web/src/platform/terminal-runtime/DeviceProfile.ts'],
     ['design-system-fast design-system-full design-token-boundary-selftest', 'web/eslint-plugin-nession/index.js'],
     ['test-isolation test-isolation-selftest', 'docs/engineering/test-runtime-inventory.json'],
-    ['tmux-socket-isolation tmux-socket-isolation-selftest', 'justfile'],
+    ['tmux-socket-isolation', 'justfile'],
+    ['tmux-socket-isolation-selftest', 'scripts/check-tmux-socket-selftest.sh'],
     ['protocol-integrity protocol-json-contract', 'web/src/generated/protocol/claude-code/conversations/v1.ts'],
     ['protocol-codegen-drift', 'crates/nession-protocol-codegen/src/lib.rs'],
     ['protocol-integrity-selftest', 'crates/nession-client/src/wire.rs'],

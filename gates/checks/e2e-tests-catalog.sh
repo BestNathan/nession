@@ -11,8 +11,14 @@ GATE_SUCCESS='E2E regression file IDs are unique, deterministic and discoverable
 GATE_FAILURE='E2E file IDs conflict, are unsafe or the tests catalog is empty'
 GATE_REPAIR='repair e2e/tests file naming and the canonical e2e/runner/test-catalog.cjs owner'
 GATE_OWNER='e2e/runner/test-catalog.cjs'
-GATE_MATCH_MODE='loose'
-GATE_INPUTS=('e2e/run' 'e2e/runner/test-catalog-selftest.cjs' 'e2e/runner/test-catalog.cjs')
+GATE_MATCH_MODE='strict'
+GATE_INPUTS=(
+  'e2e/run'
+  'e2e/runner/test-catalog-selftest.cjs'
+  'e2e/runner/test-catalog.cjs'
+  'e2e/tests/**'
+  'e2e/runner/**'
+)
 GATE_REQUIRES=('node')
 
 gate_check() {

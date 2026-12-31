@@ -11,7 +11,7 @@ GATE_SUCCESS='the deterministic E2E contract and negative fixtures pass'
 GATE_FAILURE='the selected E2E contract has invalid or falsely accepted inputs'
 GATE_REPAIR='repair the canonical source script; do not bypass negative fixtures'
 GATE_OWNER='e2e/runner/selected-report.mjs'
-GATE_MATCH_MODE='loose'
+GATE_MATCH_MODE='strict'
 GATE_INPUTS=(
   'e2e/runner/e2e-full-per-id-receipt.mjs'
   'e2e/runner/selected-report.mjs'
@@ -26,6 +26,8 @@ GATE_INPUTS=(
   'scripts/e2e-visual-selection.mjs'
   'scripts/issue-e2e-collect.mjs'
   'scripts/verification-full-regression-evidence.mjs'
+  'scripts/issue-e2e-contract.mjs'
+  'scripts/issue-e2e-plan.mjs'
 )
 GATE_REQUIRES=('node')
 

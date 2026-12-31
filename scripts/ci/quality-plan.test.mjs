@@ -1789,11 +1789,22 @@ test('APPROVED_GATE_MIGRATIONS and evaluateGateMigration fail closed on unapprov
 
 test('compareBundles enforces APPROVED_GATE_MIGRATIONS while preserving capability, Gate, suite and architecture blockers (#5837)', t => {
   const { source, write, commit } = policyFixture(t);
+  const taskRunnerFile = 'gates/checks/task-runner-selftest.sh';
+  const taskRunnerOrig = fs.readFileSync(path.join(source, taskRunnerFile), 'utf8')
+    .replace("GATE_MATCH_MODE='strict'", "GATE_MATCH_MODE='loose'");
+  const tmuxFile = 'gates/checks/tmux-socket-isolation-selftest.sh';
+  const tmuxMigration = APPROVED_GATE_MIGRATIONS['tmux-socket-isolation-selftest'];
+  const tmuxBroadInputs = [...tmuxMigration.removeInputs, 'scripts/check-tmux-socket.mjs'];
+  const tmuxOrig = fs.readFileSync(path.join(source, tmuxFile), 'utf8').replace(
+    /GATE_INPUTS=\([\s\S]*?\)/m,
+    `GATE_INPUTS=(\n${tmuxBroadInputs.map(input => `  '${input}'`).join('\n')}\n)`,
+  );
+  // Seed pre-migration baseline explicitly so this contract test stays valid after #5837 merges.
+  write(taskRunnerFile, taskRunnerOrig);
+  write(tmuxFile, tmuxOrig);
   const baseline = commit();
 
   // 1. Approved loose -> strict passes cleanly.
-  const taskRunnerFile = 'gates/checks/task-runner-selftest.sh';
-  const taskRunnerOrig = fs.readFileSync(path.join(source, taskRunnerFile), 'utf8');
   write(taskRunnerFile, taskRunnerOrig.replace("GATE_MATCH_MODE='loose'", "GATE_MATCH_MODE='strict'"));
   assert.deepEqual(compareBundles(source, baseline, commit()).blockers, []);
 
@@ -1808,8 +1819,6 @@ test('compareBundles enforces APPROVED_GATE_MIGRATIONS while preserving capabili
   write(instrFile, instrOrig);
 
   // 3. Approved SC-01 narrowing with all required replacement inputs passes cleanly.
-  const tmuxFile = 'gates/checks/tmux-socket-isolation-selftest.sh';
-  const tmuxOrig = fs.readFileSync(path.join(source, tmuxFile), 'utf8');
   const narrowedTmux = tmuxOrig.replace(
     /GATE_INPUTS=\([\s\S]*?\)/m,
     "GATE_INPUTS=(\n  'scripts/check-tmux-socket-selftest.sh'\n  'scripts/check-tmux-socket.sh'\n  'scripts/check-tmux-socket.mjs'\n)",
