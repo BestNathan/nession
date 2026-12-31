@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_run",
+  "target_sha": "546fc4b68892acb67258054fd9a1bac3a591fa62",
+  "run_id": 52928407315,
+  "run_attempt": 1,
+  "plan_digest": "d2ddea8c2cdd2476a5b0b9e138780fcc0a03fcf458938ab032240bd8008c8148",
+  "artifact_digest": "sha256:89c468dd6739fff3b74f0e8ef7c4ae100047a88522db34e32dc0803758da3387",
+  "results": [
+    {
+      "id": "agy-account-manager",
+      "result": "Pass",
+      "discovered": 5,
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 65
+    }
+  ]
+}
