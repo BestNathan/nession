@@ -69,7 +69,15 @@ location_id?: string | null,
  */
 workspace_binding?: SessionWorkspaceBinding | null, };
 export type SessionCreateContextError = "PROJECT_CONTEXT_REQUIRED" | "PROJECT_CONTEXT_CONFLICT";
-export type SessionCreateScope = { "kind": "project", project_id: string, } | { "kind": "standalone", reason: string, };
+export type SessionCreateScope = { "kind": "project", 
+/**
+ * Server-minted Project identity (`project-<uuid>`).
+ */
+project_id: string, } | { "kind": "standalone", 
+/**
+ * Concise human-readable reason (no credentials) why this Session is independent.
+ */
+reason: string, };
 export type SessionRef = { 
 /**
  * The canonical Session address.
@@ -155,7 +163,27 @@ created_at?: number | null,
  * Unix seconds of the last committed revision.
  */
 updated_at?: number | null, };
-export type SessionCheckoutIntent = { "mode": "direct" } | { "mode": "new_worktree", branch: string, base_ref?: string | null, slug?: string | null, cleanup_policy: WorktreeCleanupPolicy, } | { "mode": "attach_worktree", worktree_path: string, };
+export type SessionCheckoutIntent = { "mode": "direct" } | { "mode": "new_worktree", 
+/**
+ * Git branch name to create or check out for the new worktree.
+ */
+branch: string, 
+/**
+ * Optional base Git ref (branch, tag, or commit SHA) for the new worktree.
+ */
+base_ref?: string | null, 
+/**
+ * Optional short directory slug under the managed worktree root.
+ */
+slug?: string | null, 
+/**
+ * Cleanup policy applied when the Session bound to this worktree terminates.
+ */
+cleanup_policy: WorktreeCleanupPolicy, } | { "mode": "attach_worktree", 
+/**
+ * Absolute path to an existing Git worktree sharing the Location's repository.
+ */
+worktree_path: string, };
 export type SessionCheckoutMode = "direct" | "worktree";
 export type SessionWorktreeBinding = { path: string, branch?: string | null, base_ref?: string | null, base_sha?: string | null, ownership: WorktreeOwnership, cleanup_policy: WorktreeCleanupPolicy, };
 export type SessionWorkspaceBinding = { project_id: string, location_id: string, checkout_mode: SessionCheckoutMode, 

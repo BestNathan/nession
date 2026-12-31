@@ -468,7 +468,7 @@ fn build_snapshot(
 /// Compute a deterministic content-addressed `sha256:` fingerprint over every
 /// advertised tool's name, normalized schemas, deprecation metadata, and
 /// behavior annotations (`#5677`).
-fn catalog_fingerprint(registry: &ToolRegistry) -> String {
+pub(crate) fn catalog_fingerprint(registry: &ToolRegistry) -> String {
     let mut tools = registry.list();
     tools.sort_by(|left, right| left.name.cmp(&right.name));
     let entries: Vec<Value> = tools
@@ -606,16 +606,38 @@ fn collect_handlers(
                     owners: format!("{existing} and provider `{provider_name}`"),
                 });
             }
+            let handler_input =
+                Value::Object(crate::contract_metadata::apply_input_contract_enrichment(
+                    contribution.handler.name(),
+                    crate::schema_normalize::normalize_input_schema(
+                        contribution.handler.input_schema(),
+                    ),
+                ));
+            let descriptor_input = descriptor
+                .input_schema
+                .as_object()
+                .map(|m| {
+                    Value::Object(crate::contract_metadata::apply_input_contract_enrichment(
+                        &descriptor.name,
+                        crate::schema_normalize::normalize_input_schema(m.clone()),
+                    ))
+                })
+                .unwrap_or_else(|| descriptor.input_schema.clone());
+            let handler_output = Value::Object(crate::schema_normalize::normalize_output_schema(
+                contribution.handler.output_schema(),
+            ));
+            let descriptor_output = descriptor
+                .output_schema
+                .as_object()
+                .map(|m| Value::Object(crate::schema_normalize::normalize_output_schema(m.clone())))
+                .unwrap_or_else(|| descriptor.output_schema.clone());
             let mismatch = if contribution.handler.name() != descriptor.name {
                 Some("name")
             } else if contribution.handler.description() != descriptor.description {
                 Some("description")
-            } else if Value::Object(contribution.handler.input_schema()) != descriptor.input_schema
-            {
+            } else if handler_input != descriptor_input {
                 Some("input schema")
-            } else if Value::Object(contribution.handler.output_schema())
-                != descriptor.output_schema
-            {
+            } else if handler_output != descriptor_output {
                 Some("output schema")
             } else {
                 None

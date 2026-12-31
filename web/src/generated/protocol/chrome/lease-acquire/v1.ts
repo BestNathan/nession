@@ -21,17 +21,145 @@ export const VERSION = 1;
 
 // ── Shapes ──
 
-export type ChromeLeaseAcquireRequestV1 = { agent_id?: string | null, chrome_id: string, expected_instance_id: string, tab_id: string, holder_id: string, holder_kind: ChromeLeaseHolderKind, ttl_ms?: number | null, takeover: boolean, };
-export type ChromeLeaseAcquireResponseV1 = { outcome: ChromeOutcomeCode, agent_id: string, lease?: ChromeLeaseView | null, current_holder?: ChromeLeaseView | null, error?: string | null, };
+export type ChromeLeaseAcquireRequestV1 = { 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id?: string | null, 
+/**
+ * Persistent Agent-scoped Chrome resource ID (from `nession_chrome_list`).
+ */
+chrome_id: string, 
+/**
+ * Active Chrome process/connection generation ID (from `nession_chrome_status` or `nession_chrome_list`).
+ */
+expected_instance_id: string, 
+/**
+ * Opaque authorized tab identifier within this Chrome generation (from `nession_chrome_tabs`).
+ */
+tab_id: string, 
+/**
+ * Caller-supplied identifier for the principal acquiring the exclusive tab lease.
+ */
+holder_id: string, 
+/**
+ * Principal category acquiring the lease (`agent`, `human`, or `cli`).
+ */
+holder_kind: ChromeLeaseHolderKind, 
+/**
+ * Optional lease duration in milliseconds (1000..=600000).
+ */
+ttl_ms?: number | null, 
+/**
+ * Force-takeover an existing lease held by another controller (default `false`; requires authorization).
+ */
+takeover: boolean, };
+export type ChromeLeaseAcquireResponseV1 = { 
+/**
+ * Typed operation outcome code.
+ */
+outcome: ChromeOutcomeCode, 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id: string, 
+/**
+ * Acquired or active exclusive tab mutation lease view.
+ */
+lease?: ChromeLeaseView | null, 
+/**
+ * Current lease holder view when acquisition was refused due to an active lease.
+ */
+current_holder?: ChromeLeaseView | null, 
+/**
+ * Redacted error description when `outcome` is not `ok`.
+ */
+error?: string | null, };
 export type ChromeOutcomeCode = "ok" | "unsupported" | "offline" | "conflict" | "stale" | "unavailable" | "not_found" | "invalid_request" | "quota_exceeded" | "confirmation_required" | "permission_denied";
-export type ChromeLeaseView = { lease_id: string, lease_generation: number, holder_id: string, holder_kind: ChromeLeaseHolderKind, acquired_at_ms: number, expires_at_ms: number, };
+export type ChromeLeaseView = { 
+/**
+ * Opaque lease identifier returned by `nession_chrome_lease_acquire`.
+ */
+lease_id: string, 
+/**
+ * Monotonic lease generation fence.
+ */
+lease_generation: number, 
+/**
+ * Identifier of the principal holding the lease.
+ */
+holder_id: string, 
+/**
+ * Category of principal holding the lease.
+ */
+holder_kind: ChromeLeaseHolderKind, 
+/**
+ * Unix timestamp (ms) when the lease was acquired.
+ */
+acquired_at_ms: number, 
+/**
+ * Unix timestamp (ms) when the lease expires.
+ */
+expires_at_ms: number, };
 export type ChromeLeaseHolderKind = "human" | "agent" | "cli";
 
 // ── Operations ──
 
 /** The payload a caller sends. */
-export type ChromeRequest = { agent_id?: string | null, chrome_id: string, expected_instance_id: string, tab_id: string, holder_id: string, holder_kind: ChromeLeaseHolderKind, ttl_ms?: number | null, takeover: boolean, };
+export type ChromeRequest = { 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id?: string | null, 
+/**
+ * Persistent Agent-scoped Chrome resource ID (from `nession_chrome_list`).
+ */
+chrome_id: string, 
+/**
+ * Active Chrome process/connection generation ID (from `nession_chrome_status` or `nession_chrome_list`).
+ */
+expected_instance_id: string, 
+/**
+ * Opaque authorized tab identifier within this Chrome generation (from `nession_chrome_tabs`).
+ */
+tab_id: string, 
+/**
+ * Caller-supplied identifier for the principal acquiring the exclusive tab lease.
+ */
+holder_id: string, 
+/**
+ * Principal category acquiring the lease (`agent`, `human`, or `cli`).
+ */
+holder_kind: ChromeLeaseHolderKind, 
+/**
+ * Optional lease duration in milliseconds (1000..=600000).
+ */
+ttl_ms?: number | null, 
+/**
+ * Force-takeover an existing lease held by another controller (default `false`; requires authorization).
+ */
+takeover: boolean, };
 
 /** The payload the provider answers with. */
-export type ChromeResponse = { outcome: ChromeOutcomeCode, agent_id: string, lease?: ChromeLeaseView | null, current_holder?: ChromeLeaseView | null, error?: string | null, };
+export type ChromeResponse = { 
+/**
+ * Typed operation outcome code.
+ */
+outcome: ChromeOutcomeCode, 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id: string, 
+/**
+ * Acquired or active exclusive tab mutation lease view.
+ */
+lease?: ChromeLeaseView | null, 
+/**
+ * Current lease holder view when acquisition was refused due to an active lease.
+ */
+current_holder?: ChromeLeaseView | null, 
+/**
+ * Redacted error description when `outcome` is not `ok`.
+ */
+error?: string | null, };
 

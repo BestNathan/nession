@@ -22,19 +22,135 @@ export const VERSION = 1;
 // ── Shapes ──
 
 export type EnterAction = "new" | "resume";
-export type EnterOutcome = { "outcome": "entered", runtime_ref: RuntimeRef, conversation_ref: ConversationRef | null, } | { "outcome": "pending" } | { "outcome": "indeterminate" };
-export type RuntimeRef = { target: SessionRef, session_instance_id: string, runtime_instance_id: string, provider_id: string, };
-export type SessionRef = { agent_id: string, session: string, };
-export type ConversationRef = { scope: HistoryScope, provider_conversation_id: string, };
-export type HistoryScope = { agent_id: string, provider_id: string, storage_scope_id: string, };
+export type EnterOutcome = { "outcome": "entered", 
+/**
+ * Newly entered live runtime identity.
+ */
+runtime_ref: RuntimeRef, 
+/**
+ * Verified conversation reference, if already bound.
+ */
+conversation_ref: ConversationRef | null, } | { "outcome": "pending" } | { "outcome": "indeterminate" };
+export type RuntimeRef = { 
+/**
+ * Owning Agent and Session identity.
+ */
+target: SessionRef, 
+/**
+ * Durable tmux Session incarnation ID (`instance_id`).
+ */
+session_instance_id: string, 
+/**
+ * Live Coding Agent runtime process instance ID.
+ */
+runtime_instance_id: string, 
+/**
+ * Coding Agent provider identifier.
+ */
+provider_id: string, };
+export type SessionRef = { 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id: string, 
+/**
+ * Bare tmux Session name on that Agent.
+ */
+session: string, };
+export type ConversationRef = { 
+/**
+ * Authorized provider history storage scope owning the conversation.
+ */
+scope: HistoryScope, 
+/**
+ * Native provider-issued conversation identifier.
+ */
+provider_conversation_id: string, };
+export type HistoryScope = { 
+/**
+ * Owning Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id: string, 
+/**
+ * Registered Coding Agent provider ID (from `nession_coding_agent_list_providers`).
+ */
+provider_id: string, 
+/**
+ * Authorized opaque storage scope ID returned by list/status.
+ */
+storage_scope_id: string, };
 export type RuntimeControlTransport = "native_acp" | "native_app_server" | "native_stream_json" | "managed_pty" | "observed_pty" | "observation_only";
-export type EnterRequestV1 = { contract_version: number, agent_id: string, session: string, expected_session_instance_id: string, provider_id: string, operation_request_id: string, mode: EnterAction, conversation_ref?: ConversationRef | null, control_transport?: RuntimeControlTransport | null, };
+export type EnterRequestV1 = { contract_version: number, 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id: string, 
+/**
+ * Target Session (`<session_name>` or matching `<agent_id>:<session_name>` from `nession_agent_list_sessions`).
+ */
+session: string, 
+/**
+ * Observed durable Session incarnation ID (`instance_id` from `nession_agent_list_sessions` or `nession_session_create`).
+ */
+expected_session_instance_id: string, 
+/**
+ * Registered provider ID (from `nession_coding_agent_list_providers`).
+ */
+provider_id: string, 
+/**
+ * Caller-supplied idempotency key; reuse verbatim when reconciling an uncertain outcome.
+ */
+operation_request_id: string, 
+/**
+ * Launch mode: `new` starts a fresh conversation; `resume` requires `conversation_ref`.
+ */
+mode: EnterAction, 
+/**
+ * Conversation reference (from `nession_coding_agent_list_conversations`). Required when `mode="resume"`; omitted when `mode="new"`.
+ */
+conversation_ref?: ConversationRef | null, 
+/**
+ * Optional transport override (e.g. `managed_pty` default for AGY, or explicit `native_acp`).
+ */
+control_transport?: RuntimeControlTransport | null, };
 export type EnterResponseV1 = { contract_version: number, result: EnterOutcome, };
 
 // ── Operations ──
 
 /** The payload a caller sends. */
-export type EnterRequest = { contract_version: number, agent_id: string, session: string, expected_session_instance_id: string, provider_id: string, operation_request_id: string, mode: EnterAction, conversation_ref?: ConversationRef | null, control_transport?: RuntimeControlTransport | null, };
+export type EnterRequest = { contract_version: number, 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id: string, 
+/**
+ * Target Session (`<session_name>` or matching `<agent_id>:<session_name>` from `nession_agent_list_sessions`).
+ */
+session: string, 
+/**
+ * Observed durable Session incarnation ID (`instance_id` from `nession_agent_list_sessions` or `nession_session_create`).
+ */
+expected_session_instance_id: string, 
+/**
+ * Registered provider ID (from `nession_coding_agent_list_providers`).
+ */
+provider_id: string, 
+/**
+ * Caller-supplied idempotency key; reuse verbatim when reconciling an uncertain outcome.
+ */
+operation_request_id: string, 
+/**
+ * Launch mode: `new` starts a fresh conversation; `resume` requires `conversation_ref`.
+ */
+mode: EnterAction, 
+/**
+ * Conversation reference (from `nession_coding_agent_list_conversations`). Required when `mode="resume"`; omitted when `mode="new"`.
+ */
+conversation_ref?: ConversationRef | null, 
+/**
+ * Optional transport override (e.g. `managed_pty` default for AGY, or explicit `native_acp`).
+ */
+control_transport?: RuntimeControlTransport | null, };
 
 /** The payload the provider answers with. */
 export type EnterResponse = { contract_version: number, result: EnterOutcome, };

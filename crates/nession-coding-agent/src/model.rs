@@ -6,7 +6,9 @@ use serde::{Deserialize, Serialize};
 #[derive(schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SessionRef {
+    /// Target Agent identifier (from `nession_server_list_agents`).
     pub agent_id: String,
+    /// Bare tmux Session name on that Agent.
     pub session: String,
 }
 
@@ -15,8 +17,11 @@ pub struct SessionRef {
 #[derive(schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HistoryScope {
+    /// Owning Agent identifier (from `nession_server_list_agents`).
     pub agent_id: String,
+    /// Registered Coding Agent provider ID (from `nession_coding_agent_list_providers`).
     pub provider_id: String,
+    /// Authorized opaque storage scope ID returned by list/status.
     pub storage_scope_id: String,
 }
 
@@ -25,7 +30,9 @@ pub struct HistoryScope {
 #[derive(schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ConversationRef {
+    /// Authorized provider history storage scope owning the conversation.
     pub scope: HistoryScope,
+    /// Native provider-issued conversation identifier.
     pub provider_conversation_id: String,
 }
 
@@ -34,9 +41,13 @@ pub struct ConversationRef {
 #[derive(schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeRef {
+    /// Owning Agent and Session identity.
     pub target: SessionRef,
+    /// Durable tmux Session incarnation ID (`instance_id`).
     pub session_instance_id: String,
+    /// Live Coding Agent runtime process instance ID.
     pub runtime_instance_id: String,
+    /// Coding Agent provider identifier.
     pub provider_id: String,
 }
 
@@ -45,7 +56,9 @@ pub struct RuntimeRef {
 #[derive(schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderDescriptor {
+    /// Stable provider identifier passed as `provider_id`.
     pub provider_id: String,
+    /// Human-readable display name for this provider.
     pub display_name: String,
 }
 
@@ -85,10 +98,18 @@ pub enum RuntimeActivity {
 #[derive(schemars::JsonSchema)]
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Binding {
-    Verified { conversation_ref: ConversationRef },
+    /// Conversation binding verified by authoritative provider evidence.
+    Verified {
+        /// Exact verified conversation reference.
+        conversation_ref: ConversationRef,
+    },
+    /// No verified live conversation binding exists yet.
     Unbound,
+    /// Prior binding evidence no longer matches the current runtime.
     Stale,
+    /// Multiple candidate conversations matched; cannot pick one safely.
     Ambiguous,
+    /// This provider/mode cannot prove live conversation binding.
     Unsupported,
 }
 
@@ -162,25 +183,40 @@ pub enum DeliveryGuarantee {
 #[derive(schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeObservation {
+    /// Exact Session and runtime identity observed.
     pub runtime_ref: RuntimeRef,
+    /// Whether the provider process is running in the Session.
     pub process: ProcessPresence,
+    /// Observed interactive activity state.
     pub activity: RuntimeActivity,
+    /// Reason the runtime is waiting, when `activity` is `waiting`.
     pub waiting_reason: Option<String>,
+    /// Current native turn identifier, when exposed by the provider.
     pub native_turn_ref: Option<String>,
+    /// Current verified or unbound conversation binding state.
     pub binding: Binding,
+    /// UTC timestamp when this observation was captured.
     pub observed_at: DateTime<Utc>,
+    /// Authoritative source used to produce this observation.
     pub source: ObservationSource,
+    /// Freshness classification of this observation.
     pub freshness: Freshness,
+    /// Whether the runtime is natively managed or observation-only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control_mode: Option<RuntimeControlMode>,
+    /// Recommended operator recovery hint, when applicable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery_hint: Option<RecoveryHint>,
+    /// Control transport driving this runtime (`managed_pty`, `native_acp`, etc.).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control_transport: Option<RuntimeControlTransport>,
+    /// Delivery guarantee provided by this transport.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery_guarantee: Option<DeliveryGuarantee>,
+    /// Diagnostic reason when `binding` is not `verified`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub binding_reason: Option<String>,
+    /// Last verified historical conversation reference for this Session incarnation (not live authority).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_verified_conversation_ref: Option<ConversationRef>,
 }
@@ -215,13 +251,19 @@ pub fn normalize_session_target(agent_id: &str, raw_session: &str) -> Result<Str
 #[derive(schemars::JsonSchema)]
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Discovery {
+    /// No provider runtime is present in this Session.
     Absent,
+    /// One unambiguous provider runtime was observed.
     Present {
+        /// The observed live runtime state.
         observation: Box<RuntimeObservation>,
     },
+    /// Multiple candidate runtimes were observed; cannot pick one safely.
     Ambiguous {
+        /// All candidate runtime observations.
         observations: Vec<RuntimeObservation>,
     },
+    /// Runtime presence could not be determined truthfully.
     Unknown,
 }
 
@@ -241,12 +283,19 @@ pub enum Completeness {
 #[derive(schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ConversationSummary {
+    /// Durable address of this conversation.
     pub conversation_ref: ConversationRef,
+    /// Optional conversation title.
     pub title: Option<String>,
+    /// Working directory recorded for the conversation, when known.
     pub cwd: Option<String>,
+    /// UTC creation timestamp, when known.
     pub created_at: Option<DateTime<Utc>>,
+    /// UTC timestamp of the latest recorded activity, when known.
     pub last_activity_at: Option<DateTime<Utc>>,
+    /// Bounded preview of the latest message, when available.
     pub last_message_preview: Option<String>,
+    /// Whether the conversation is currently active or inactive.
     pub activity: Activity,
 }
 
@@ -255,9 +304,13 @@ pub struct ConversationSummary {
 #[derive(schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HistoryQuery {
+    /// Authorized storage scope to query.
     pub scope: HistoryScope,
+    /// Optional working directory filter.
     pub cwd: Option<String>,
+    /// Optional opaque pagination cursor from a previous `next_cursor`.
     pub cursor: Option<String>,
+    /// Optional page size bound.
     pub limit: Option<u16>,
 }
 
@@ -266,8 +319,11 @@ pub struct HistoryQuery {
 #[derive(schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HistoryPage {
+    /// Conversation summaries on this page.
     pub items: Vec<ConversationSummary>,
+    /// Opaque continuation cursor when more items exist.
     pub next_cursor: Option<String>,
+    /// Whether the listing covers the full authorized storage scope.
     pub completeness: Completeness,
 }
 
@@ -308,14 +364,21 @@ pub struct GuardedRuntime {
 #[derive(schemars::JsonSchema)]
 #[serde(tag = "outcome", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SubmitOutcome {
+    /// Refused before any bytes or RPC crossed to the provider.
     RefusedBeforeSend {
+        /// Typed refusal classification.
         reason: Refusal,
     },
+    /// Input was dispatched to the runtime; read back conversation to confirm acceptance.
     InputDispatched,
+    /// Provider accepted the prompt into the named conversation.
     Accepted {
+        /// Conversation that accepted the prompt.
         conversation_ref: ConversationRef,
+        /// Optional provider-assigned turn reference.
         native_turn_ref: Option<String>,
     },
+    /// Outcome could not be confirmed; reconcile before retrying.
     Indeterminate,
 }
 
@@ -336,18 +399,28 @@ pub enum MessageKind {
 #[derive(schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum MessageBlock {
+    /// Plain text content block.
     Text {
+        /// Text body.
         text: String,
     },
+    /// Tool invocation block.
     ToolCall {
+        /// Invoked tool name.
         name: String,
+        /// Optional provider-native call identifier.
         native_reference: Option<String>,
     },
+    /// Tool output block.
     ToolResult {
+        /// Rendered result text, when available.
         text: Option<String>,
+        /// Optional provider-native result identifier.
         native_reference: Option<String>,
     },
+    /// Provider-specific block not modeled in the common projection.
     Unknown {
+        /// Original provider block kind label.
         native_kind: String,
     },
 }
@@ -357,11 +430,17 @@ pub enum MessageBlock {
 #[derive(schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MessageRecord {
+    /// Stable message identifier within the conversation.
     pub message_id: String,
+    /// Semantic message role/kind.
     pub kind: MessageKind,
+    /// UTC timestamp when the message was recorded, when known.
     pub created_at: Option<DateTime<Utc>>,
+    /// Ordered content blocks composing this message.
     pub blocks: Vec<MessageBlock>,
+    /// Optional provider-native turn identifier.
     pub native_turn_ref: Option<String>,
+    /// Optional provider-native item identifier.
     pub native_item_ref: Option<String>,
 }
 
@@ -370,8 +449,11 @@ pub struct MessageRecord {
 #[derive(schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MessageQuery {
+    /// Durable conversation address to read.
     pub conversation_ref: ConversationRef,
+    /// Optional opaque cursor from a previous `next_cursor`.
     pub cursor: Option<String>,
+    /// Optional page size bound.
     pub limit: Option<u16>,
 }
 
@@ -380,9 +462,13 @@ pub struct MessageQuery {
 #[derive(schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MessagePage {
+    /// Summary metadata of the read conversation.
     pub conversation: ConversationSummary,
+    /// Ordered messages on this page.
     pub items: Vec<MessageRecord>,
+    /// Opaque continuation cursor when more messages exist.
     pub next_cursor: Option<String>,
+    /// Completeness status of the returned message projection.
     pub completeness: Completeness,
 }
 
@@ -413,11 +499,16 @@ pub struct EnterTarget {
 #[derive(schemars::JsonSchema)]
 #[serde(tag = "outcome", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EnterOutcome {
+    /// Runtime entered and was observed.
     Entered {
+        /// Newly entered live runtime identity.
         runtime_ref: Box<RuntimeRef>,
+        /// Verified conversation reference, if already bound.
         conversation_ref: Option<ConversationRef>,
     },
+    /// Launch was initiated and is awaiting confirmation.
     Pending,
+    /// Outcome could not be confirmed; inspect status before retrying.
     Indeterminate,
 }
 

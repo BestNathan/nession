@@ -21,22 +21,190 @@ export const VERSION = 1;
 
 // ── Shapes ──
 
-export type ChromeTabActivateRequestV1 = { agent_id?: string | null, chrome_id: string, expected_instance_id: string, tab_id: string, request_id?: string | null, };
-export type ChromeTabActivateResponseV1 = { outcome: ChromeOutcomeCode, agent_id: string, tab?: ChromeTabView | null, error?: string | null, };
+export type ChromeTabActivateRequestV1 = { 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id?: string | null, 
+/**
+ * Persistent Agent-scoped Chrome resource ID (from `nession_chrome_list`).
+ */
+chrome_id: string, 
+/**
+ * Active Chrome process/connection generation ID (from `nession_chrome_status` or `nession_chrome_list`).
+ */
+expected_instance_id: string, 
+/**
+ * Opaque authorized tab identifier within this Chrome generation (from `nession_chrome_tabs`).
+ */
+tab_id: string, 
+/**
+ * Optional caller-supplied idempotency key used to deduplicate retried mutations.
+ */
+request_id?: string | null, };
+export type ChromeTabActivateResponseV1 = { 
+/**
+ * Typed operation outcome code.
+ */
+outcome: ChromeOutcomeCode, 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id: string, 
+/**
+ * Created or updated authorized tab view, when available.
+ */
+tab?: ChromeTabView | null, 
+/**
+ * Redacted error description when `outcome` is not `ok`.
+ */
+error?: string | null, };
 export type ChromeOutcomeCode = "ok" | "unsupported" | "offline" | "conflict" | "stale" | "unavailable" | "not_found" | "invalid_request" | "quota_exceeded" | "confirmation_required" | "permission_denied";
-export type ChromeTabView = { handle: ChromeTabHandle, url: string, origin: string, title: string, active: boolean, access: ChromeTabAccess, tab_ownership: ChromeTabOwnership, document_epoch: number, lease?: ChromeLeaseView | null, viewport?: ChromeViewportMetrics | null, };
-export type ChromeTabHandle = { chrome_id: string, instance_id: string, tab_id: string, };
+export type ChromeTabView = { 
+/**
+ * Opaque handle identifying this tab and instance generation.
+ */
+handle: ChromeTabHandle, 
+/**
+ * Current tab URL.
+ */
+url: string, 
+/**
+ * Security origin of the current document.
+ */
+origin: string, 
+/**
+ * Current document title.
+ */
+title: string, 
+/**
+ * Whether this tab is currently focused/active in the browser.
+ */
+active: boolean, 
+/**
+ * Access level granted to this tab (`read_only` or `interactive`).
+ */
+access: ChromeTabAccess, 
+/**
+ * Ownership mode (`manual` or `owned`).
+ */
+tab_ownership: ChromeTabOwnership, 
+/**
+ * Current document epoch incremented on navigation.
+ */
+document_epoch: number, 
+/**
+ * Active exclusive mutation lease, if one is currently held.
+ */
+lease?: ChromeLeaseView | null, 
+/**
+ * CSS viewport geometry, when reported.
+ */
+viewport?: ChromeViewportMetrics | null, };
+export type ChromeTabHandle = { 
+/**
+ * Persistent Agent-scoped Chrome instance ID.
+ */
+chrome_id: string, 
+/**
+ * Active Chrome process/connection generation ID.
+ */
+instance_id: string, 
+/**
+ * Opaque authorized tab identifier within this Chrome generation.
+ */
+tab_id: string, };
 export type ChromeTabAccess = "read_only" | "interactive";
 export type ChromeTabOwnership = "manual" | "owned";
-export type ChromeLeaseView = { lease_id: string, lease_generation: number, holder_id: string, holder_kind: ChromeLeaseHolderKind, acquired_at_ms: number, expires_at_ms: number, };
+export type ChromeLeaseView = { 
+/**
+ * Opaque lease identifier returned by `nession_chrome_lease_acquire`.
+ */
+lease_id: string, 
+/**
+ * Monotonic lease generation fence.
+ */
+lease_generation: number, 
+/**
+ * Identifier of the principal holding the lease.
+ */
+holder_id: string, 
+/**
+ * Category of principal holding the lease.
+ */
+holder_kind: ChromeLeaseHolderKind, 
+/**
+ * Unix timestamp (ms) when the lease was acquired.
+ */
+acquired_at_ms: number, 
+/**
+ * Unix timestamp (ms) when the lease expires.
+ */
+expires_at_ms: number, };
 export type ChromeLeaseHolderKind = "human" | "agent" | "cli";
-export type ChromeViewportMetrics = { width: number, height: number, scroll_x: number, scroll_y: number, device_scale_factor: number, };
+export type ChromeViewportMetrics = { 
+/**
+ * CSS viewport width in pixels.
+ */
+width: number, 
+/**
+ * CSS viewport height in pixels.
+ */
+height: number, 
+/**
+ * Horizontal scroll offset in CSS pixels.
+ */
+scroll_x: number, 
+/**
+ * Vertical scroll offset in CSS pixels.
+ */
+scroll_y: number, 
+/**
+ * Device pixel ratio (`window.devicePixelRatio`).
+ */
+device_scale_factor: number, };
 
 // ── Operations ──
 
 /** The payload a caller sends. */
-export type ChromeRequest = { agent_id?: string | null, chrome_id: string, expected_instance_id: string, tab_id: string, request_id?: string | null, };
+export type ChromeRequest = { 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id?: string | null, 
+/**
+ * Persistent Agent-scoped Chrome resource ID (from `nession_chrome_list`).
+ */
+chrome_id: string, 
+/**
+ * Active Chrome process/connection generation ID (from `nession_chrome_status` or `nession_chrome_list`).
+ */
+expected_instance_id: string, 
+/**
+ * Opaque authorized tab identifier within this Chrome generation (from `nession_chrome_tabs`).
+ */
+tab_id: string, 
+/**
+ * Optional caller-supplied idempotency key used to deduplicate retried mutations.
+ */
+request_id?: string | null, };
 
 /** The payload the provider answers with. */
-export type ChromeResponse = { outcome: ChromeOutcomeCode, agent_id: string, tab?: ChromeTabView | null, error?: string | null, };
+export type ChromeResponse = { 
+/**
+ * Typed operation outcome code.
+ */
+outcome: ChromeOutcomeCode, 
+/**
+ * Target Agent identifier (from `nession_server_list_agents`).
+ */
+agent_id: string, 
+/**
+ * Created or updated authorized tab view, when available.
+ */
+tab?: ChromeTabView | null, 
+/**
+ * Redacted error description when `outcome` is not `ok`.
+ */
+error?: string | null, };
 

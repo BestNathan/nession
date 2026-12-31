@@ -152,8 +152,11 @@ pub enum ChromeOutcomeCode {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "codegen", derive(TS))]
 pub struct ChromeTabHandle {
+    /// Persistent Agent-scoped Chrome instance ID.
     pub chrome_id: String,
+    /// Active Chrome process/connection generation ID.
     pub instance_id: String,
+    /// Opaque authorized tab identifier within this Chrome generation.
     pub tab_id: String,
 }
 
@@ -197,24 +200,37 @@ pub enum ChromeRemoteReadiness {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "codegen", derive(TS))]
 pub struct ChromeRemoteControlView {
+    /// Whether remote browser control is supported by this paired extension build.
     pub supported: bool,
+    /// Whether the user enabled remote access in the Chrome extension popup.
     pub opt_in_enabled: bool,
+    /// Whether Chrome granted required extension permissions.
     pub chrome_permissions_ready: bool,
+    /// Whether this profile is the default paired profile.
     pub default_profile: bool,
+    /// Effective remote control readiness classification.
     pub readiness: ChromeRemoteReadiness,
+    /// Whether an optional domain allowlist restricts remote navigation.
     #[serde(default)]
     pub domain_allowlist_enabled: bool,
+    /// Allowed domains when `domain_allowlist_enabled` is true.
     #[serde(default)]
     pub allowed_domains: Vec<String>,
+    /// Number of Agent-owned tabs currently open in this profile.
     pub owned_tab_count: u32,
+    /// Reported Chrome extension version string, when provided by the paired build.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extension_version: Option<String>,
+    /// Compatible Nession version range reported by the paired extension build.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compatible_nession: Option<String>,
+    /// Bridge protocol version reported by the paired extension build.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bridge_protocol_version: Option<u32>,
+    /// Bridge protocol version expected by this Agent build.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_bridge_protocol_version: Option<u32>,
+    /// Agent software version reporting this capability view.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_version: Option<String>,
 }
@@ -222,9 +238,13 @@ pub struct ChromeRemoteControlView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "codegen", derive(TS))]
 pub struct ChromeSharedTab {
+    /// Opaque handle of the shared tab.
     pub handle: ChromeTabHandle,
+    /// Origin URL of the shared tab.
     pub origin: String,
+    /// Access level granted to this tab.
     pub access: ChromeTabAccess,
+    /// Ownership mode (`manual` or `owned`).
     #[serde(default)]
     pub tab_ownership: ChromeTabOwnership,
 }
@@ -233,10 +253,15 @@ pub struct ChromeSharedTab {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "codegen", derive(TS))]
 pub struct ChromeViewportMetrics {
+    /// CSS viewport width in pixels.
     pub width: f64,
+    /// CSS viewport height in pixels.
     pub height: f64,
+    /// Horizontal scroll offset in CSS pixels.
     pub scroll_x: f64,
+    /// Vertical scroll offset in CSS pixels.
     pub scroll_y: f64,
+    /// Device pixel ratio (`window.devicePixelRatio`).
     pub device_scale_factor: f64,
 }
 
@@ -244,9 +269,13 @@ pub struct ChromeViewportMetrics {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "codegen", derive(TS))]
 pub struct ChromeElementBounds {
+    /// Left edge in CSS pixels.
     pub x: f64,
+    /// Top edge in CSS pixels.
     pub y: f64,
+    /// Element width in CSS pixels.
     pub width: f64,
+    /// Element height in CSS pixels.
     pub height: f64,
 }
 
@@ -264,11 +293,17 @@ pub enum ChromeLeaseHolderKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "codegen", derive(TS))]
 pub struct ChromeLeaseView {
+    /// Opaque lease identifier returned by `nession_chrome_lease_acquire`.
     pub lease_id: String,
+    /// Monotonic lease generation fence.
     pub lease_generation: u64,
+    /// Identifier of the principal holding the lease.
     pub holder_id: String,
+    /// Category of principal holding the lease.
     pub holder_kind: ChromeLeaseHolderKind,
+    /// Unix timestamp (ms) when the lease was acquired.
     pub acquired_at_ms: i64,
+    /// Unix timestamp (ms) when the lease expires.
     pub expires_at_ms: i64,
 }
 
@@ -276,17 +311,27 @@ pub struct ChromeLeaseView {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "codegen", derive(TS))]
 pub struct ChromeTabView {
+    /// Opaque handle identifying this tab and instance generation.
     pub handle: ChromeTabHandle,
+    /// Current tab URL.
     pub url: String,
+    /// Security origin of the current document.
     pub origin: String,
+    /// Current document title.
     pub title: String,
+    /// Whether this tab is currently focused/active in the browser.
     pub active: bool,
+    /// Access level granted to this tab (`read_only` or `interactive`).
     pub access: ChromeTabAccess,
+    /// Ownership mode (`manual` or `owned`).
     #[serde(default)]
     pub tab_ownership: ChromeTabOwnership,
+    /// Current document epoch incremented on navigation.
     pub document_epoch: u64,
+    /// Active exclusive mutation lease, if one is currently held.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lease: Option<ChromeLeaseView>,
+    /// CSS viewport geometry, when reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viewport: Option<ChromeViewportMetrics>,
 }
@@ -298,16 +343,25 @@ pub struct ChromeTabView {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "codegen", derive(TS))]
 pub struct ChromeSnapshotElement {
+    /// Opaque element ref scoped to the containing `snapshot_id`.
     pub ref_id: String,
+    /// Semantic ARIA/accessibility role.
     pub role: String,
+    /// Accessible name or label (redacted for secrets).
     pub name: String,
+    /// HTML tag name, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tag: Option<String>,
+    /// Whether the element accepts user interaction.
     pub interactive: bool,
+    /// Whether the element is disabled.
     pub disabled: bool,
+    /// True when sensitive value/label content was redacted.
     pub redacted: bool,
+    /// Optional frame identifier owning this element.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame_id: Option<String>,
+    /// Optional CSS bounding box.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bounds: Option<ChromeElementBounds>,
 }
@@ -318,21 +372,34 @@ pub struct ChromeSnapshotElement {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "codegen", derive(TS))]
 pub struct ChromeSnapshotView {
+    /// Opaque handle of the snapshotted tab.
     pub handle: ChromeTabHandle,
+    /// Snapshot identifier required when targeting `element_ref` actions.
     pub snapshot_id: String,
+    /// Document epoch at snapshot capture time.
     pub document_epoch: u64,
+    /// Document URL at snapshot capture time.
     pub url: String,
+    /// Security origin at snapshot capture time.
     pub origin: String,
+    /// Document title at snapshot capture time.
     pub title: String,
+    /// Optional CSS viewport metrics.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viewport: Option<ChromeViewportMetrics>,
+    /// Bounded semantic/interactive elements with stable `ref_id`s.
     pub elements: Vec<ChromeSnapshotElement>,
+    /// Bounded extracted readable page text (untrusted data).
     pub readable_text: String,
+    /// True when elements or text were truncated to stay within bounds.
     pub truncated: bool,
+    /// Effective element cap applied to this snapshot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effective_max_elements: Option<u32>,
+    /// Effective text byte cap applied to this snapshot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effective_max_text_bytes: Option<u32>,
+    /// Reason why truncation occurred, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub truncation_reason: Option<String>,
 }
@@ -357,25 +424,37 @@ pub struct ChromeScreenshotView {
 /// Frame-bound CSS coordinate target for pointer actions (#5309).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "codegen", derive(TS))]
+#[serde(deny_unknown_fields)]
 pub struct ChromeCoordinateTarget {
+    /// Horizontal CSS pixel coordinate within the viewport.
     pub x: f64,
+    /// Vertical CSS pixel coordinate within the viewport.
     pub y: f64,
+    /// Monotonic frame sequence number the coordinate was measured against.
     pub frame_seq: u64,
+    /// Observed viewport width in CSS pixels.
     pub viewport_width: f64,
+    /// Observed viewport height in CSS pixels.
     pub viewport_height: f64,
+    /// Observed device pixel ratio.
     pub device_scale_factor: f64,
 }
 
 /// Target selector for DOM or coordinate actions (#5309).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "codegen", derive(TS))]
+#[serde(deny_unknown_fields)]
 pub struct ChromeActionTarget {
+    /// Snapshot ID from `nession_chrome_snapshot` (required with `element_ref`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot_id: Option<String>,
+    /// Element ref ID returned inside `nession_chrome_snapshot.elements[].ref_id`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub element_ref: Option<String>,
+    /// Optional frame ID owning the targeted element.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame_id: Option<String>,
+    /// Frame-bound CSS coordinate target (alternative to `snapshot_id` + `element_ref`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coordinate: Option<ChromeCoordinateTarget>,
 }
@@ -384,10 +463,15 @@ pub struct ChromeActionTarget {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "codegen", derive(TS))]
 pub struct ChromeActionReceipt {
+    /// Handle of the mutated tab.
     pub handle: ChromeTabHandle,
+    /// Resulting document epoch after the action.
     pub document_epoch: u64,
+    /// Resulting tab URL.
     pub url: String,
+    /// Resulting document origin.
     pub origin: String,
+    /// True when the action was deduplicated by `request_id`.
     pub deduplicated: bool,
 }
 
@@ -452,10 +536,15 @@ pub struct ChromeEvent {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "codegen", derive(TS))]
 pub struct ChromeDiagnostics {
+    /// OS process ID of the managed Chrome process, when running.
     pub pid: Option<u32>,
+    /// Unix timestamp (ms) when the instance started.
     pub started_at_ms: Option<i64>,
+    /// Detected Chrome browser version string, when known.
     pub executable_version: Option<String>,
+    /// Whether Chrome sandboxing is enabled for this instance.
     pub sandbox_enabled: bool,
+    /// Last redacted diagnostic error message, if any.
     pub last_error: Option<String>,
 }
 
@@ -466,11 +555,17 @@ pub struct ChromeDiagnostics {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "codegen", derive(TS))]
 pub struct ChromeRuntimeAvailability {
+    /// Whether a compatible Chrome executable was found on the Agent node.
     pub executable_found: bool,
+    /// Detected Chrome version string, when found.
     pub executable_version: Option<String>,
+    /// Whether headless launch prerequisites are satisfied.
     pub headless_supported: bool,
+    /// Whether headful launch prerequisites are satisfied.
     pub headful_supported: bool,
+    /// Whether browser sandboxing prerequisites are satisfied.
     pub sandbox_supported: bool,
+    /// Redacted diagnostic issues preventing launch, if any.
     pub issues: Vec<String>,
 }
 
@@ -478,19 +573,33 @@ pub struct ChromeRuntimeAvailability {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "codegen", derive(TS))]
 pub struct ChromeInstanceView {
+    /// Owning Agent identifier.
     pub agent_id: String,
+    /// Persistent Agent-scoped Chrome resource ID.
     pub chrome_id: String,
+    /// Active process/connection generation ID, if running/connected.
     pub instance_id: Option<String>,
+    /// Human-readable instance display name.
     pub display_name: String,
+    /// Ownership mode (`managed` or `external`).
     pub ownership: ChromeOwnership,
+    /// Launch/display mode (`headful`, `headless`, or `unknown`).
     pub mode: ChromeMode,
+    /// Control transport (`extension` or `cdp`).
     pub transport: ChromeTransport,
+    /// Profile storage persistence policy.
     pub persistence: ChromePersistence,
+    /// Current process lifecycle state.
     pub lifecycle: ChromeLifecycleState,
+    /// Current transport connection state.
     pub connection: ChromeConnectionState,
+    /// Lifecycle operations currently permitted on this instance.
     pub supported_operations: Vec<ChromeOperation>,
+    /// Authorized tabs currently exposed by this instance.
     pub shared_tabs: Vec<ChromeSharedTab>,
+    /// Redacted process and runtime diagnostics.
     pub diagnostics: ChromeDiagnostics,
+    /// Remote-control readiness summary for paired external instances.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_control: Option<ChromeRemoteControlView>,
 }

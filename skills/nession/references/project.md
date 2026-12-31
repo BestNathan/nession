@@ -46,7 +46,20 @@ Inspect `tools/list` for authoritative schemas:
   optional `force`): list Sessions currently associated with the Project plus
   `stale_agents` for any Agent that did not answer a forced refresh.
 - `nession_session_create`: create a Project-scoped Session (`scope: {"kind": "project", "project_id": "..."}`, stable UUID `attempt_id`, `agent_id`,
-  `name`, `target`, optional `environment`, optional `metadata`).
+  `name`, `target` or `location_id`, optional `checkout` (`direct` | `new_worktree` | `attach_worktree`), optional `environment`, optional `metadata`, optional `parent`).
+
+Example Project Session create with `location_id` and `new_worktree`:
+
+```json
+{
+  "scope": { "kind": "project", "project_id": "project-123e4567-e89b-42d3-a456-426614174000" },
+  "attempt_id": "11111111-1111-4111-8111-111111111111",
+  "agent_id": "agent-1",
+  "name": "wt-task",
+  "location_id": "loc-00000000-0000-4000-8000-000000000001",
+  "checkout": { "mode": "new_worktree", "branch": "feat/example", "cleanup_policy": "retain" }
+}
+```
 
 ## Standard operating procedure: Project-scoped Session creation
 

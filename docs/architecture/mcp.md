@@ -28,7 +28,14 @@ MCP client ── Streamable HTTP /mcp ──▶ nession-mcp
 
 ## Tools
 
-The baseline catalog has nineteen Tools:
+The canonical live catalog contains **64 Tools**: **25 baseline** Tools plus
+**39 Extension-contributed** Tools (5 `claude-code`, 10 `nession-coding-agent`,
+24 `nession-chrome`), tracked with 11 retired tombstones in
+`crates/nession-mcp/catalog/mcp-tool-lifecycle.v1.json` and exported as a single
+source of truth in `crates/nession-mcp/catalog/mcp-canonical-catalog.v1.json`
+(`#5819`).
+
+The baseline catalog has twenty-five Tools (24 active + 1 deprecated alias):
 
 | Semantic owner | Tool | Operation |
 |---|---|---|
@@ -36,7 +43,8 @@ The baseline catalog has nineteen Tools:
 | Server | `nession_server_project_list` | `server.project.list` (Project discovery) |
 | Server | `nession_server_project_get` | `server.project.get` (canonical declaration) |
 | Server | `nession_server_project_session_list` | `server.session.list` filtered by current Project association |
-| Server | `nession_session_create` | `server.session.create` with Project validation and association |
+| Server | `nession_session_create` | `server.session.create` with explicit `scope` (`project`/`standalone`), Project validation and association |
+| Server | `nession_server_project_session_create` | `[DEPRECATED since 1.6.0; removal 1.11.0]` alias delegating directly to `nession_session_create` with Project scope |
 | Server | `nession_server_env_list` | `server.env.list` (Server and online-Agent file metadata) |
 | Server | `nession_server_env_get` | `server.env.get` (read raw file content) |
 | Server | `nession_server_env_write` | `server.env.write` (create/overwrite with in-use guards) |
@@ -46,12 +54,16 @@ The baseline catalog has nineteen Tools:
 | Server | `nession_server_session_env_binding_reapply` | `server.session.env.binding.reapply` (re-resolve at a new revision) |
 | Server | `nession_server_image_list` | `server.image.library.list` / `server.image.library.get` (canonical catalog read model across Web, CLI, and MCP; legacy `server.image.list`/`get` are superseded, #5791) |
 | Server | `nession_server_image_pull` | `server.image.pull.{resolve,submit,get}` (reports `local_repository`, `local_tag`, `layer_digest`, and `manifest_digest`, #4930, #5791) |
+| Server | `nession_server_image_pull_policy_get` | `server.image.pull.policy.get` (read-only redacted OCI pull policy, #5790) |
 | Agent | `nession_agent_list_sessions` | the named Agent's live Session state |
 | Agent | `nession_agent_kill_session` | `agent.session.kill` on the named Agent, bound to the caller-observed instance |
-| Agent | `nession_agent_get_session_metadata` | Agent-owned Session work context (title/description/tags/revision + instance identity) |
-| Agent | `nession_agent_update_session_metadata` | Agent-owned partial metadata update with incarnation + revision preconditions |
 | Agent | `nession_agent_session_capture` | read the named Agent's active Session pane as normalized text, a deterministic PNG, or both from one snapshot |
 | Agent | `nession_agent_session_input` | ordered literal text and allowlisted key actions through the Session's ControlLease lane |
+| Agent | `nession_agent_get_session_metadata` | Agent-owned Session work context (title/description/tags/revision + instance identity) |
+| Agent | `nession_agent_update_session_metadata` | Agent-owned partial metadata update with incarnation + revision preconditions |
+| Agent | `nession_agent_mount` | mount an approved OCI image onto the named Agent or Session |
+| Agent | `nession_agent_mounts` | inspect mounted image bindings and physical mount status on the named Agent |
+| Agent | `nession_agent_unmount` | unmount an existing image binding from the named Agent or Session |
 
 A host that composes Extension contributions (`#3778`) advertises them after
 these under the same typed contract.
@@ -635,36 +647,64 @@ and a provider is never reached by side-effect registration. Live runtime state
 — a Session appearing, an Extension switching between idle and busy, a
 transient disconnect — is not a catalog mutation.
 
-#### The source-pinned canonical owner catalog (`#4825`)
+#### The source-pinned canonical owner catalog (`#4825`, `#5819`)
 
 A public Tool name has **one approved typed contract**, selected by a generated,
 release-bound owner inventory — never by connection order, node count,
-lexicographic order or an Agent's software version. The inventory is
-`crates/nession-mcp/catalog/mcp-owner-contracts.v1.json`; it is generated from
-each capability owner's composed `ToolHandler` descriptors with
-`cargo run -p nession-claude-code --bin nession-claude-mcp-inventory` and
-checked in. `CanonicalOwnerCatalog::builtin()` embeds it with `include_str!`.
-It is **data, not a crate dependency**: `nession-server` and `nession-mcp`
-stay extension-agnostic and never name Claude. A new extension contract is
-published only by regenerating and reviewing that inventory under the owner's
-change; a newer Agent cannot silently change a public contract on its own.
+lexicographic order or an Agent's software version. Two checked-in artifacts
+are exported from the same typed owner definitions:
+
+1. **`crates/nession-mcp/catalog/mcp-owner-contracts.v1.json`** (39 extension
+   tools across `claude-code`, `nession-chrome`, and `nession-coding-agent`),
+   generated with:
+   `cargo run -p nession-protocol-codegen --bin nession-mcp-inventory -- --write crates/nession-mcp/catalog/mcp-owner-contracts.v1.json`
+2. **`crates/nession-mcp/catalog/mcp-canonical-catalog.v1.json`** (all 64 live
+   baseline + extension tools plus 11 retired tombstones, normalized schemas,
+   lifecycle metadata, annotations, prerequisites, and valid call examples),
+   generated with:
+   `cargo run -p nession-mcp --bin nession-mcp-schema -- --write crates/nession-mcp/catalog/mcp-canonical-catalog.v1.json`
+
+`CanonicalOwnerCatalog::builtin()` embeds the owner inventory with
+`include_str!`. It is **data, not a crate dependency**: `nession-server` and
+`nession-mcp` stay extension-agnostic and never name concrete provider crates.
+A new extension contract is published only by regenerating and reviewing both
+artifacts with `--check`; a newer Agent cannot silently change a public
+contract on its own.
 
 The inventory also owns retirement. `retired_tools` names are never published
-or routed, even when an old Agent still announces them. The current retirement
-is `nession_claude_get_transcript` (`#4767`); the Claude conversation surface
-is five Tools (status, enter, submit, list, get).
+or routed, even when an old Agent still announces them. Retired extension
+identities include `nession_claude_get_transcript` (`#4767`) and
+`nession_chrome_auth_request` (`#5767`).
+
+#### Connector-safe schema normalization (`#5819`)
+
+Every advertised `inputSchema` and `outputSchema` passes through
+`crates/nession-mcp/src/schema_normalize.rs` and
+`crates/nession-mcp/src/contract_metadata.rs`:
+
+- **Full `$ref`/`$defs` expansion**: zero `$defs`, `definitions`, or `$ref`
+  remain in published schemas (fails closed on cycles or unresolved refs).
+- **Strict connector compatibility**: eliminates `const`, `oneOf`, array
+  `type`, double-nested `anyOf`, and non-standard Rust numeric `format`
+  strings (`uint64`, `double`, `int32`, etc.). Nullable schemas normalize
+  uniformly to `anyOf: [<T>, {"type": "null"}]`.
+- **Closed input objects**: every root and nested input object schema emits
+  explicit `properties`, `required`, and `additionalProperties: false`,
+  matching runtime `#[serde(deny_unknown_fields)]` validation.
+- **Documentation & examples**: every input and output property carries a
+  non-empty `description`; every live tool declares `prerequisites` and
+  schema-validated `examples`.
 
 Compatibility is decided **per Tool, per target**: the semantic owner
 (`provider`), public name and routing must agree, and the input and output
-schemas must be equal after normalization. JSON object key order is immaterial;
+schemas must be equal after normalization (`normalize_for_compatibility` /
+`input_schemas_compatible`). JSON object key order is immaterial;
 annotation-only keywords (`description`, `title`, `$schema`, `$comment`,
-`examples`) are ignored. `default`, `required`, types, enums, bounds,
-`additionalProperties` and every other keyword remain semantic, so a
-description-only edit is compatible while a new optional parameter, a changed
-output or a changed routing is not. Compatibility is never inferred from a
-name or input alone, a release number, JSON Schema subtyping or a schema union.
-The derived `sha256:` contract fingerprint is the contract identity a caller
-may name on a call.
+`examples`) are ignored, and additive server-side input string tightening
+(`minLength: 1`, `pattern`, `format`) remains compatible for release-pinned
+targets (such as `v1.1.0`) without weakening structural, `default`, `enum`,
+field, or output checks. The derived `sha256:` contract fingerprint is the
+contract identity a caller may name on a call.
 
 #### Per-Agent capability facts and dispatch
 
@@ -786,10 +826,24 @@ by `mcp-tool-compatibility` (`scripts/mcp-compat-gate.mjs`) and its selftest.
   through the exact same canonical resolver, validation pipeline, Project
   Context Resolver, and authorization checks as its replacement. For example,
   `nession_server_project_session_create` (deprecated `1.6.0` -> scheduled
-  removal `1.10.0`, extended past the 2-release minimum while clients migrate)
+  removal `1.11.0`, extended past the 2-release minimum while clients migrate)
   translates its explicit `project_id` into
   `scope: { kind: "project", project_id }` and delegates directly to
   `nession_session_create`.
+- **Cross-family MCP parameter aliases (`#5819`):** `nession_coding_agent_*`
+  tools accept deprecated `session_id` (remapped to canonical `session`) and
+  `cancel` / `permission_respond` accept `expected_turn_ref` <->
+  `expected_native_turn_ref` at the MCP layer only (keeping WebSocket
+  contracts strict). Supplying conflicting dual values is refused; using an
+  alias emits a structured `ProtocolHint` deprecation notice in
+  `_meta["nession/hints"]`.
+- **Overdue deprecation enforcement (`#5819`):** `mcp-tool-compatibility`
+  (`scripts/mcp-compat-gate.mjs`) fails closed on overdue deprecations
+  (`removal_version < workspace_version` without an approved
+  `security_exception`), 64-tool SSOT drift against
+  `mcp-canonical-catalog.v1.json`, connector-incompatible or undocumented
+  schemas, invalid call examples, and Skills zero-drift across
+  `skills/nession/**` and `crates/*/skills/**`.
 - **Retirement tombstones:** retired identities stay in the ledger
   (`nession_agent_create_session` under security exception `#5546`,
   `nession_claude_get_transcript` under `#4767`, and the pre-1.0 `#3264`
@@ -1308,8 +1362,12 @@ and the TLS fields are standalone-only and ignored by an embedding host.
 - Request bodies are bounded (4 MiB), request heads are read with a deadline,
   and tool execution is bounded by `tool_timeout_secs` and
   `max_concurrent_calls`. A backend refusal is a `tools/call` result with
-  `isError: true` whose text is `{"error":{"kind":…,"message":…}}` — the same
-  shape in every hosting mode — not a JSON-RPC transport error.
+  `isError: true` whose text is
+  `{"error":{"kind":…,"reason":…,"message":…}}` — lowercase `kind`, bounded
+  `snake_case` `reason`, and actionable remediation `message`, with
+  `structuredContent` omitted and non-business `ProtocolHint`s strictly in
+  `_meta["nession/hints"]` — the same shape in every hosting mode, never a
+  JSON-RPC transport error.
 - Tokens never appear in a Tool schema, argument, result or log.
 
 ## Configuration limits
@@ -1439,13 +1497,15 @@ MCP and owner execution boundaries on every call.
 
 ### Handler behavior inventory
 
-The table is a source audit of the baseline handlers in
-`crates/nession-mcp/src/tools/`, Claude and Coding Agent contributions in
-their respective `src/tools/` directories, and the AGY contribution
-provider. The names have the common prefix `nession_`. All entries use
-`idempotentHint=false` (read-only convention and conservative retry
-classification for mutations). The remaining columns are explicitly
-serialized in the same order as the standard flags.
+The table is a source audit of the 25 baseline handlers in
+`crates/nession-mcp/src/tools/` and the 39 canonical Extension contributions
+across `claude-code` (5), `nession-coding-agent` (10), and `nession-chrome`
+(24). AGY capability operations route through `nession_coding_agent_*` with
+`provider_id="agy"` (the standalone legacy `AgyToolProvider` is not part of the
+canonical 64-tool catalog). The names have the common prefix `nession_`. All
+entries use `idempotentHint=false` (read-only convention and conservative retry
+classification for mutations). The remaining columns are explicitly serialized
+in the same order as the standard flags.
 
 | Tools | readOnlyHint | destructiveHint | openWorldHint | Reachable effects / source owner |
 | --- | --- | --- | --- | --- |
@@ -1465,7 +1525,7 @@ serialized in the same order as the standard flags.
 | server_env_write, server_env_delete | false | true | false | ENV content overwrite/delete and in-use policy |
 | server_session_env_binding_set, server_session_env_binding_reapply | false | true | false | Replace desired binding or reapply environment |
 | agent_unmount | false | true | false | Removes Session image mount |
-| session_create | false | true | true | Launch path can run user-controlled programs and prepare project/environment state |
+| session_create, server_project_session_create | false | true | true | Launch path can run user-controlled programs and prepare project/environment state (`server_project_session_create` is a deprecated alias delegating to `session_create`) |
 | agent_mount, server_image_pull | false | true | true | Mount preparation and image acquisition; pull also has a status-only mode |
 | agent_session_input | false | true | true | Arbitrary terminal input under fenced control lease |
 | claude_status, claude_get_conversation | false | true | true | Session-local observation can reach the user CLI probe (`claude_control.rs`), including optional Session selector |
@@ -1473,10 +1533,10 @@ serialized in the same order as the standard flags.
 | claude_enter, claude_submit | false | true | true | Enter launches/resumes provider; submit delivers arbitrary prompt |
 | coding_agent_list_providers | true | false | false | Provider descriptor enumeration |
 | coding_agent_get_conversation | true | false | false | Authorized provider history message snapshot |
-| coding_agent_status, coding_agent_list_conversations | false | true | true | Provider dispatch; AGY history list can invoke native CLI, status can probe provider processes |
-| coding_agent_enter, coding_agent_submit, coding_agent_cancel, coding_agent_exit | false | true | true | Provider runtime lifecycle and arbitrary prompt effects |
-| agy_accounts | false | true | true | List/get plus enroll, reconcile and remove in `agent.rs`, `accounts.rs` |
-| agy_status, agy_list_conversations, agy_get_conversation | false | true | true | Native CLI/provider resolution and account/root setup, conservatively classified pending isolation proof |
+| coding_agent_status, coding_agent_list_conversations, coding_agent_permissions | false | true | true | Provider dispatch; AGY history list can invoke native CLI, status and permission queries probe provider runtimes |
+| coding_agent_enter, coding_agent_submit, coding_agent_cancel, coding_agent_exit, coding_agent_permission_respond | false | true | true | Provider runtime lifecycle, permission responses, and arbitrary prompt effects |
+| chrome_list, chrome_status, chrome_auth_status, chrome_tabs, chrome_snapshot, chrome_screenshot | true / conservative | false / conservative | true / conservative | Browser inventory, authorization status, accessibility snapshot, and screenshot capture (exact per-tool flags live in `mcp-canonical-catalog.v1.json`) |
+| chrome_create, chrome_start, chrome_stop, chrome_delete, chrome_disconnect, chrome_tab_open, chrome_tab_close, chrome_tab_activate, chrome_navigate, chrome_reload, chrome_back, chrome_forward, chrome_click, chrome_type, chrome_press, chrome_scroll, chrome_lease_acquire, chrome_lease_release | false | true | true | Browser lifecycle, tab/lease mutation, navigation, and input automation |
 
 ### Scoped observation boundary
 

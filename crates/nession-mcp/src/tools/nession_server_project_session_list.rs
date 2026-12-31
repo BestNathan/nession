@@ -305,8 +305,8 @@ mod tests {
         assert_eq!(schema["additionalProperties"], false);
         assert_eq!(schema["required"], json!(["project_id"]));
         assert_eq!(
-            schema["properties"]["agent_id"]["type"],
-            json!(["string", "null"])
+            schema["properties"]["agent_id"]["anyOf"],
+            json!([{ "type": "string" }, { "type": "null" }])
         );
         assert_eq!(schema["properties"]["force"]["type"], "boolean");
     }

@@ -7,6 +7,7 @@ use crate::ProviderDescriptor;
 pub use super::v1::WIRE;
 
 request!(2, ProvidersRequestV2, ProvidersArguments, {
+    /// Target Agent identifier (from `nession_server_list_agents`).
     agent_id: String,
 });
 
