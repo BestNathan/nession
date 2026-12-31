@@ -3,7 +3,7 @@ import test from 'node:test';
 import { digest } from '../../gates/lib/impact.mjs';
 import { mergedQualityPreflight } from '../evidence/providers/ci-actions.mjs';
 import { readAttemptJobs } from '../evidence/reader.mjs';
-import { authenticatePolicy, observedAtomicGateJobs, readQualityAttemptJobs, readQualifiedQualityAttemptJobs } from '../evidence/quality-attempt.mjs';
+import { authenticatePolicy, observedAtomicGateJobs, observedSealedQualityPlan, readQualityAttemptJobs, readQualifiedQualityAttemptJobs } from '../evidence/quality-attempt.mjs';
 import { automaticWorkflowReceipt } from '../evidence/quality-preflight.mjs';
 import { readProtectedPreflightReplay } from '../evidence/quality-preflight-replay.mjs';
 import { resolveAttemptArtifact, resolvePlanArtifact } from './quality-impact-receipts.mjs';
@@ -1694,4 +1694,393 @@ test('runner producer preflight admission verifies exact step, mode, repo, and f
     await authenticateLiveWorkflowChange({...liveInput,pr:{...pr,base:{...pr.base,ref:'staging'}}},makeRead()),
     false,
   );
+});
+
+test('Loose-mode open PR with advanced protected base verifies exact sealed merge-base and fails closed on invalid lineage or tampering (#5856)', async () => {
+  const f = fixture();
+  const { roots, read: readObjects } = sourceReads(f);
+  const { repo, base: sealedBase, head, policySha } = f.expected;
+  const observedBase = policySha;
+  const newerBase = id('5');
+  const tip = id('b');
+  const actualMergeBase = id('8');
+  const route = 'actions/runs/100/attempts/2/jobs?per_page=100';
+  const repository = { full_name: repo };
+  const mappingRepository = { id: 1, name: repo.split('/')[1], url: 'https://api.github.com/repos/' + repo };
+  const mapping = {
+    number: 5856,
+    head: { sha: head, ref: 'fix/open-pr-loose', repo: mappingRepository },
+    base: { sha: observedBase, ref: 'main', repo: mappingRepository },
+  };
+  const pr = {
+    number: 5856,
+    state: 'open',
+    created_at: '2026-12-01T11:00:00Z',
+    merged_at: null,
+    head: { sha: head, ref: 'fix/open-pr-loose', repo: repository },
+    base: { sha: observedBase, ref: 'main', repo: repository },
+  };
+  Object.assign(f.run, {
+    status: 'completed',
+    conclusion: 'success',
+    head_repository: repository,
+    head_branch: pr.head.ref,
+    created_at: '2026-12-01T12:00:00Z',
+    pull_requests: [mapping],
+  });
+  f.jobs[0].steps.unshift({ ...f.jobs[0].steps[0], name: 'Bind protected Quality policy [' + policySha + ']' });
+  const artifact = {
+    id: 50,
+    name: 'quality-impact-100-2',
+    expired: false,
+    size_in_bytes: 128,
+    created_at: '2026-12-01T12:01:00Z',
+    digest: 'sha256:' + 'e'.repeat(64),
+    workflow_run: { id: 100, head_sha: head },
+  };
+  const compare = (left, right) => 'compare/' + left + '...' + right + '?per_page=1&page=2';
+  const makeReads = (overrides = {}) => ({
+    [route]: { total_count: f.jobs.length, jobs: f.jobs },
+    ['pulls/' + pr.number]: pr,
+    ['commits/' + head + '/pulls?per_page=100']: [pr],
+    'branches/main': { name: 'main', protected: true, commit: { sha: tip } },
+    [compare(observedBase, head)]: {
+      status: 'diverged', ahead_by: 1, behind_by: 1, merge_base_commit: { sha: sealedBase },
+    },
+    [compare(observedBase, tip)]: { merge_base_commit: { sha: observedBase } },
+    [compare(observedBase, newerBase)]: { merge_base_commit: { sha: observedBase } },
+    [compare(newerBase, tip)]: { merge_base_commit: { sha: newerBase } },
+    [compare(newerBase, head)]: {
+      status: 'diverged', ahead_by: 1, behind_by: 2, merge_base_commit: { sha: sealedBase },
+    },
+    'actions/runs/100/artifacts?per_page=100': { total_count: 1, artifacts: [artifact] },
+    ...overrides,
+  });
+  const prefix = '/repos/' + repo + '/';
+  const makeRequest = (reads, seen = []) => async url => {
+    assert.ok(url.startsWith(prefix));
+    const resource = url.slice(prefix.length);
+    seen.push(resource);
+    if (Object.hasOwn(reads, resource)) {
+      const value = reads[resource];
+      if (value instanceof Error) throw value;
+      return value;
+    }
+    return readObjects(repo, resource);
+  };
+  const loadPlan = (item, filename) => {
+    assert.equal(item.id, artifact.id);
+    assert.equal(filename, 'quality-impact.json');
+    return f.report;
+  };
+  const observe = (reads = makeReads(), loader = loadPlan, run = f.run) =>
+    readQualifiedQualityAttemptJobs(makeRequest(reads), run, prefix + route, loader, []);
+
+  // Positive 1 (SC-01): exact-base open PR stays unchanged with zero extra lineage API calls.
+  const exactReportPayload = {
+    schemaVersion: 1, enforcement: 'atomic', ...f.expected,
+    base: observedBase,
+    selectedIds: ['alpha', 'beta'],
+    baseline: { repo, base: observedBase, head, selectedIds: ['alpha', 'beta'], policySha },
+    candidate: { repo, base: observedBase, head, selectedIds: ['alpha', 'beta'], policySha: head },
+    comparison: { blockers: [], changes: [] },
+    matrix: { include: ['alpha', 'beta'].map(gate => ({ kind: 'gate', ids: [gate], id: gate, runsOn: 'ubuntu-24.04' })) },
+    inline: [{ id: 'web-aggregate', job: 'web-check', steps: ['Enforce results'], decision: 'required' }],
+  };
+  delete exactReportPayload.reportDigest;
+  const exactDigest = digest(exactReportPayload);
+  const exactReport = { ...exactReportPayload, reportDigest: exactDigest };
+  const exactJobs = f.jobs.map(job => ({
+    ...job,
+    name: job.name.replace(f.expected.reportDigest, exactDigest),
+    steps: job.steps.map(step => ({ ...step, name: step.name.replace(f.expected.reportDigest, exactDigest) })),
+  }));
+  const exactSeen = [];
+  const exactReads = makeReads({ [route]: { total_count: exactJobs.length, jobs: exactJobs } });
+  const exactOk = await readQualifiedQualityAttemptJobs(
+    makeRequest(exactReads, exactSeen), f.run, prefix + route, () => exactReport, []);
+  assert.equal(observedSealedQualityPlan(f.run, exactOk.jobs).base, observedBase);
+  assert.equal(exactSeen.some(r => r.startsWith('pulls/') || r.startsWith('branches/') ||
+    r === compare(observedBase, head)), false, 'exact-base open PR must not make extra lineage calls');
+
+  // Positive 2 (SC-01): Loose-mode open PR (pr.base.sha === observedBase) verifies sealed merge-base.
+  const ok = await observe();
+  assert.deepEqual(observedAtomicGateJobs(f.run, ok.jobs).gates.map(g => g.id), ['alpha', 'beta']);
+  assert.equal(observedSealedQualityPlan(f.run, ok.jobs).base, sealedBase);
+
+  // Positive 3 (SC-01): live pr.base.sha advanced further (observedBase <= newerBase <= tip) still verifies.
+  const advancedPr = { ...pr, base: { ...pr.base, sha: newerBase } };
+  const advancedOk = await observe(makeReads({
+    ['pulls/' + pr.number]: advancedPr,
+    ['commits/' + head + '/pulls?per_page=100']: [advancedPr],
+  }));
+  assert.equal(observedSealedQualityPlan(f.run, advancedOk.jobs).base, sealedBase);
+
+  // Negative 1 (SC-02): non-exact older common ancestor rejected (actual merge-base differs).
+  await assert.rejects(observe(makeReads({
+    [compare(observedBase, head)]: {
+      status: 'diverged', ahead_by: 2, behind_by: 2, merge_base_commit: { sha: actualMergeBase },
+    },
+  })), /not the exact merge-base/);
+
+  // Negative 2 (SC-02): non-behind PR (merge-base === observedBase) rejected.
+  await assert.rejects(observe(makeReads({
+    [compare(observedBase, head)]: {
+      status: 'ahead', ahead_by: 1, behind_by: 0, merge_base_commit: { sha: observedBase },
+    },
+  })), /not the exact merge-base/);
+
+  // Negative 3 (SC-02): unrelated base (compare throws or lacks merge_base_commit) rejected.
+  await assert.rejects(observe(makeReads({
+    [compare(observedBase, head)]: new Error('HTTP 404 Not Found'),
+  })), /404/);
+  await assert.rejects(observe(makeReads({
+    [compare(observedBase, head)]: { status: 'diverged', ahead_by: 1, behind_by: 1 },
+  })), /not the exact merge-base/);
+
+  // Negative 4 (SC-02): reversed base (status behind, ahead_by=0, behind_by=0, sealedBase === head) rejected.
+  await assert.rejects(observe(makeReads({
+    [compare(observedBase, head)]: {
+      status: 'behind', ahead_by: 0, behind_by: 1, merge_base_commit: { sha: sealedBase },
+    },
+  })), /not diverged/);
+  await assert.rejects(observe(makeReads({
+    [compare(observedBase, head)]: {
+      status: 'diverged', ahead_by: 0, behind_by: 1, merge_base_commit: { sha: sealedBase },
+    },
+  })), /not ahead of sealed merge-base/);
+  await assert.rejects(observe(makeReads({
+    [compare(observedBase, head)]: {
+      status: 'diverged', ahead_by: 1, behind_by: 0, merge_base_commit: { sha: sealedBase },
+    },
+  })), /observed base is not ahead/);
+  const reversedPayload = { ...exactReportPayload, base: head };
+  const reversedDigest = digest(reversedPayload);
+  const reversedReport = { ...reversedPayload, reportDigest: reversedDigest };
+  const reversedJobs = f.jobs.map(job => ({
+    ...job,
+    name: job.name.replace(f.expected.reportDigest, reversedDigest),
+    steps: job.steps.map(step => ({ ...step, name: step.name.replace(f.expected.reportDigest, reversedDigest) })),
+  }));
+  await assert.rejects(
+    readQualifiedQualityAttemptJobs(
+      makeRequest(makeReads({ [route]: { total_count: reversedJobs.length, jobs: reversedJobs } })),
+      f.run, prefix + route, () => reversedReport, []),
+    /sealed base equals head/);
+
+  // Negative 5 (SC-02): reversed live pr.base.sha (not descended from observedBase) rejected.
+  await assert.rejects(observe(makeReads({
+    ['pulls/' + pr.number]: advancedPr,
+    ['commits/' + head + '/pulls?per_page=100']: [advancedPr],
+    [compare(observedBase, newerBase)]: { merge_base_commit: { sha: sealedBase } },
+  })), /does not descend from observed base/);
+
+  // Negative 6 (SC-02): observedBase outside protected target branch rejected.
+  await assert.rejects(observe(makeReads({
+    [compare(observedBase, tip)]: { merge_base_commit: { sha: sealedBase } },
+  })), /observed base is outside protected target/);
+
+  // Negative 7 (SC-02): unprotected target branch rejected.
+  await assert.rejects(observe(makeReads({
+    'branches/main': { name: 'main', protected: false, commit: { sha: tip } },
+  })), /unprotected/);
+
+  // Negative 8 (SC-02): wrong PR head, branch, repo, closed-unmerged, merged, lifetime, and missing association rejected.
+  await assert.rejects(observe(makeReads({
+    ['pulls/' + pr.number]: { ...pr, head: { ...pr.head, sha: id('9') } },
+  })), /open PR head differs/);
+  await assert.rejects(observe(makeReads({
+    ['pulls/' + pr.number]: { ...pr, head: { ...pr.head, ref: 'feat/other' } },
+  })), /open PR head branch differs/);
+  await assert.rejects(observe(makeReads({
+    ['pulls/' + pr.number]: { ...pr, head: { ...pr.head, repo: { full_name: 'other/repo' } } },
+  })), /foreign open PR head repository/);
+  await assert.rejects(observe(makeReads(), loadPlan, { ...f.run, head_repository: { full_name: 'other/repo' } }),
+    /foreign open-PR Quality run/);
+  await assert.rejects(observe(makeReads({
+    ['pulls/' + pr.number]: { ...pr, state: 'closed', merged_at: null },
+  })), /requires an open PR/);
+  await assert.rejects(observe(makeReads({
+    ['pulls/' + pr.number]: { ...pr, state: 'closed', merged_at: '2026-12-01T12:05:00Z' },
+  })), /requires an open PR/);
+  await assert.rejects(observe(makeReads(), loadPlan, { ...f.run, created_at: '2026-12-01T10:00:00Z' }),
+    /before the PR/);
+  await assert.rejects(observe(makeReads({
+    ['commits/' + head + '/pulls?per_page=100']: [],
+  })), /missing verified open PR association/);
+
+  // Negative 9 (SC-02): missing or expired artifact rejected.
+  await assert.rejects(observe(makeReads({
+    'actions/runs/100/artifacts?per_page=100': { total_count: 0, artifacts: [] },
+  })), /artifact/);
+  await assert.rejects(observe(makeReads({
+    'actions/runs/100/artifacts?per_page=100': { total_count: 1, artifacts: [{ ...artifact, expired: true }] },
+  })), /artifact/);
+
+  // Negative 10 (SC-02): tampered report payload or forged reportDigest rejected.
+  await assert.rejects(observe(makeReads(), () => ({ ...f.report, base: tip })), /corrupt plan/);
+  await assert.rejects(observe(makeReads(), () => ({ ...f.report, reportDigest: 'f'.repeat(64) })),
+    /plan does not match trusted reportDigest/);
+
+  // Negative 11 (SC-02): policy/producer mismatch rejected BEFORE verifyOpenPlan runs.
+  const wrongPolicyPayload = { ...exactReportPayload, base: sealedBase, policySha: id('9'),
+    baseline: { ...exactReportPayload.baseline, base: sealedBase, policySha: id('9') },
+    candidate: { ...exactReportPayload.candidate, base: sealedBase } };
+  const wrongPolicyReport = { ...wrongPolicyPayload, reportDigest: digest(wrongPolicyPayload) };
+  await assert.rejects(observe(makeReads(), () => wrongPolicyReport),
+    /plan does not match trusted reportDigest/);
+  const wrongPolicyJobs = f.jobs.map(job => ({
+    ...job,
+    name: job.name.replace(f.expected.reportDigest, wrongPolicyReport.reportDigest),
+    steps: job.steps.map(step => ({ ...step, name: step.name.replace(f.expected.reportDigest, wrongPolicyReport.reportDigest) })),
+  }));
+  await assert.rejects(
+    readQualifiedQualityAttemptJobs(
+      makeRequest(makeReads({ [route]: { total_count: wrongPolicyJobs.length, jobs: wrongPolicyJobs } })),
+      f.run, prefix + route, () => wrongPolicyReport, []),
+    /plan does not match trusted policySha/);
+  const workflowTree = roots.get(id('e')).tree[0];
+  const savedWorkflowSha = workflowTree.sha;
+  workflowTree.sha = id('f');
+  await assert.rejects(
+    readQualityAttemptJobs(makeRequest(makeReads()), f.run, prefix + route, [], {
+      readArtifact: () => {
+        throw new Error('verifyOpenPlan must not run before authenticatePolicy succeeds');
+      },
+      verifyOpenPlan: () => {
+        throw new Error('verifyOpenPlan must not run before authenticatePolicy succeeds');
+      },
+    }),
+    /unreviewed Quality producer/);
+  workflowTree.sha = savedWorkflowSha;
+
+  // Negative 12 (SC-02): attempt mismatch rejected.
+  await assert.rejects(observe(makeReads(), () => ({ ...f.report, attempt: '1' })),
+    /plan does not match trusted attempt/);
+  await assert.rejects(observe(makeReads({
+    'actions/runs/100/artifacts?per_page=100': {
+      total_count: 1, artifacts: [{ ...artifact, name: 'quality-impact-100-1' }],
+    },
+  })), /plan does not match trusted attempt/);
+});
+
+test('deterministic replay of PR #5852 / Issue #5850 Loose-mode open-PR Quality attempt qualifies exact-HEAD acceptance without rebase (#5856)', async () => {
+  const { attestPrRequiredQuality, attestPrWebQuality, validWebQualityReceipt } =
+    await import('../acceptance-pr-web-quality-receipt.mjs');
+  const repo = 'BestNathan/nession';
+  const repository = { full_name: repo };
+  const mappingRepository = { id: 1, name: 'nession', url: 'https://api.github.com/repos/' + repo };
+  const head = '632b7bc71745a1fe83fda1bd2e230835bb617d9f';
+  const sealedBase = '950732e46a6d33e839d53ef3bb991b4da6028d38';
+  const observedBase = '9b893e7f69b43e74ec0766110eab799ca2d715ea';
+  const policySha = observedBase;
+  const runId = 52973217499;
+  const selectedIds = ['design-system-full', 'web-eslint', 'web-typecheck', 'web-test-unit', 'web-test-integration'];
+  const webCheckStep = 'Enforce applicable Quality results at the stable check name';
+  const reportPayload = {
+    schemaVersion: 1, enforcement: 'atomic', repo, event: 'pull_request',
+    base: sealedBase, head, policySha, runId: String(runId), attempt: '1',
+    selectedIds,
+    baseline: { repo, base: sealedBase, head, selectedIds, policySha },
+    candidate: { repo, base: sealedBase, head, selectedIds, policySha: head },
+    comparison: { blockers: [], changes: [] },
+    matrix: { include: selectedIds.map(gate => ({ kind: 'gate', ids: [gate], id: gate, runsOn: 'ubuntu-24.04' })) },
+    inline: [{ id: 'web-aggregate', job: 'web-check', steps: [webCheckStep], decision: 'required' }],
+  };
+  const reportDigest = digest(reportPayload);
+  const report = { ...reportPayload, reportDigest };
+  const expected = { repo, event: 'pull_request', base: sealedBase, head, policySha, runId: String(runId), attempt: '1', reportDigest };
+  const makeStep = (name, number) => ({
+    name, number, status: 'completed', conclusion: 'success',
+    started_at: '2026-12-31T13:29:00Z', completed_at: '2026-12-31T13:30:00Z',
+  });
+  const makeJob = (jid, name, steps) => ({
+    id: jid, name, run_id: runId, run_attempt: 1, head_sha: head,
+    status: 'completed', conclusion: 'success', labels: ['ubuntu-24.04'],
+    started_at: '2026-12-31T13:29:00Z', completed_at: '2026-12-31T13:31:00Z',
+    steps: steps.map((s, i) => makeStep(s, i + 1)),
+  });
+  const makeSkippedJob = (jid, name) => ({
+    id: jid, name, run_id: runId, run_attempt: 1, head_sha: head,
+    status: 'completed', conclusion: 'skipped', labels: ['ubuntu-24.04'],
+    started_at: '2026-12-31T13:31:00Z', completed_at: '2026-12-31T13:31:00Z',
+    steps: [],
+  });
+  const jobs = [
+    makeJob(164014042188, 'scope', [
+      'Bind protected Quality policy [' + policySha + ']',
+      'Classify the exact PR or main-push change',
+      'Plan exact-source Quality Gates and producers',
+      'Preserve exact-source Quality plan [' + reportDigest + ']',
+    ]),
+    ...selectedIds.map((gate, i) =>
+      makeJob(164015000000 + i, 'Gate ' + gate + ' [' + reportDigest + ']',
+        ['Verify required execution capabilities', 'Execute Gate ' + gate])),
+    makeJob(164016807415, 'atomic-receipts', ['Authenticate planned Gate jobs']),
+    makeSkippedJob(164016850001, 'instruction-check'),
+    makeSkippedJob(164016850002, 'workflow-check'),
+    makeSkippedJob(164016850003, 'rust-check'),
+    makeSkippedJob(164016850004, 'tooling-check'),
+    makeJob(164016900000, 'web-tests', ['Confirm selected Web Gate outcomes']),
+    makeJob(164017000000, 'web-check', [webCheckStep]),
+  ];
+  const pr = {
+    number: 5852, state: 'open', created_at: '2026-12-31T13:28:53Z', merged_at: null,
+    head: { sha: head, ref: 'feat/5850-project-select', repo: repository },
+    base: { sha: observedBase, ref: 'main', repo: repository },
+  };
+  const mapping = {
+    number: 5852,
+    head: { sha: head, ref: 'feat/5850-project-select', repo: mappingRepository },
+    base: { sha: observedBase, ref: 'main', repo: mappingRepository },
+  };
+  const run = {
+    id: runId, run_attempt: 1, name: 'CI / Quality Gate', path: '.github/workflows/ci-quality.yml',
+    event: 'pull_request', head_sha: head, head_branch: pr.head.ref,
+    created_at: '2026-12-31T13:28:57Z', status: 'completed', conclusion: 'success',
+    repository, head_repository: repository, pull_requests: [mapping],
+  };
+  const artifact = {
+    id: 18333158282, name: 'quality-impact-' + runId + '-1', expired: false, size_in_bytes: 2048,
+    created_at: '2026-12-31T13:29:30Z',
+    digest: 'sha256:c541737759af6f27ce49ce45a13cea1842f44fe40e4e05e667cd54d9b6d4824d',
+    workflow_run: { id: runId, head_sha: head },
+  };
+  const { read: readObjects } = sourceReads({ expected });
+  const route = 'actions/runs/' + runId + '/attempts/1/jobs?per_page=100';
+  const compare = (left, right) => 'compare/' + left + '...' + right + '?per_page=1&page=2';
+  const reads = {
+    [route]: { total_count: jobs.length, jobs },
+    ['pulls/' + pr.number]: pr,
+    ['commits/' + head + '/pulls?per_page=100']: [pr],
+    'branches/main': { name: 'main', protected: true, commit: { sha: observedBase } },
+    [compare(observedBase, head)]: {
+      status: 'diverged', ahead_by: 1, behind_by: 1, merge_base_commit: { sha: sealedBase },
+    },
+    ['actions/runs/' + runId + '/artifacts?per_page=100']: { total_count: 1, artifacts: [artifact] },
+  };
+  const prefix = '/repos/' + repo + '/';
+  const request = async url => {
+    assert.ok(url.startsWith(prefix));
+    const resource = url.slice(prefix.length);
+    return Object.hasOwn(reads, resource) ? reads[resource] : readObjects(repo, resource);
+  };
+  const checked = await readQualifiedQualityAttemptJobs(request, run, prefix + route, () => report, []);
+  const sealed = observedSealedQualityPlan(run, checked.jobs);
+  assert.equal(sealed.base, sealedBase);
+  assert.equal(observedAtomicGateJobs(run, checked.jobs).verifierId, 164016807415);
+
+  const reqQuality = attestPrRequiredQuality(head, { workflow_runs: [run] }, checked);
+  assert.equal(reqQuality.status, 'pass');
+  const webQuality = attestPrWebQuality(head, { workflow_runs: [run] }, checked);
+  assert.equal(webQuality.status, 'pass');
+  assert.equal(validWebQualityReceipt(webQuality.receipt, head), true);
+
+  // Negative replay control: if compare returns a different merge-base, #5852 fails closed.
+  reads[compare(observedBase, head)] = {
+    status: 'diverged', ahead_by: 1, behind_by: 1, merge_base_commit: { sha: id('8') },
+  };
+  await assert.rejects(
+    readQualifiedQualityAttemptJobs(request, run, prefix + route, () => report, []),
+    /not the exact merge-base/);
 });
