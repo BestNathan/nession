@@ -239,6 +239,8 @@ pub struct SessionImageMountManager {
     erofs_cache: Option<Arc<ErofsCache>>,
     #[cfg(target_os = "linux")]
     mount_manager: Option<Arc<nession_erofs::mount_manager::MountManager>>,
+    #[cfg(target_os = "linux")]
+    dev_fuse_path: PathBuf,
     leases: Mutex<LeaseTable>,
     alias_locks: Mutex<AliasLockMap>,
     corrupted_state_count: AtomicUsize,
@@ -273,10 +275,58 @@ impl SessionImageMountManager {
             store,
             erofs_cache,
             mount_manager,
+            dev_fuse_path: PathBuf::from("/dev/fuse"),
             leases: Mutex::new(table),
             alias_locks: Mutex::new(HashMap::new()),
             corrupted_state_count: AtomicUsize::new(0),
         })
+    }
+
+    #[cfg(all(target_os = "linux", test))]
+    fn new_with_dev_fuse(
+        state_dir: PathBuf,
+        erofs_cache: Option<Arc<ErofsCache>>,
+        mount_manager: Option<Arc<nession_erofs::mount_manager::MountManager>>,
+        dev_fuse_path: PathBuf,
+    ) -> Arc<Self> {
+        let mgr = Self::new(state_dir, erofs_cache, mount_manager);
+        let inner = Arc::try_unwrap(mgr).unwrap_or_else(|_| panic!("fresh Arc must be unique"));
+        Arc::new(Self {
+            dev_fuse_path,
+            ..inner
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn probe_mount_readiness(&self) -> crate::erofs_readiness::ErofsFuseDiagnostics {
+        match &self.mount_manager {
+            Some(manager) => crate::erofs_readiness::probe_erofs_fuse_with_dev_fuse(
+                manager.settings(),
+                &self.dev_fuse_path,
+            ),
+            None => {
+                let settings = nession_erofs::mount::default_settings();
+                let mut diag = crate::erofs_readiness::probe_erofs_fuse_with_dev_fuse(
+                    &settings,
+                    &self.dev_fuse_path,
+                );
+                if diag.mount_runtime_ready {
+                    diag.mount_runtime_ready = false;
+                    diag.mount_runtime_reason = Some(
+                        "EROFS mount manager is unavailable (check EROFS cache storage configuration)"
+                            .to_string(),
+                    );
+                }
+                diag
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn preflight_mount_runtime(
+        &self,
+    ) -> std::result::Result<(), (SessionImageMountErrorKind, String)> {
+        classify_mount_readiness_preflight(&self.probe_mount_readiness())
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -490,10 +540,13 @@ impl SessionImageMountManager {
 
         #[cfg(target_os = "linux")]
         {
+            if let Err((kind, msg)) = self.preflight_mount_runtime() {
+                return mount_err(kind, msg);
+            }
             let Some(manager) = self.mount_manager.clone() else {
                 return mount_err(
-                    SessionImageMountErrorKind::Unsupported,
-                    "shared EROFS mount manager is unavailable on this Agent (missing FUSE or image root)",
+                    SessionImageMountErrorKind::Unavailable,
+                    "shared EROFS mount manager is unavailable (check EROFS cache storage configuration)",
                 );
             };
             let Some(cache) = self.erofs_cache.clone() else {
@@ -524,60 +577,23 @@ impl SessionImageMountManager {
             let mount_id = format!("mnt-{}", uuid::Uuid::new_v4());
             let consumer_id = format!("manual:{session_instance_id}:{mount_id}");
 
-            // 3. Acquire physical mount off Tokio executor.
-            let manager_for_acquire = Arc::clone(&manager);
-            let consumer_for_acquire = consumer_id.clone();
-            let resolved_for_acquire = resolved.clone();
-            let acquired = tokio::task::spawn_blocking(move || {
-                if let Some(comp) = resolved_for_acquire.composite {
-                    let metadata = nession_erofs::mount_manager::VerifiedImage::new(
-                        comp.metadata_digest,
-                        comp.metadata_path,
-                    )?;
-                    let devices: Vec<nession_erofs::mount_manager::VerifiedImage> = comp
-                        .device_digests
-                        .into_iter()
-                        .zip(comp.device_paths)
-                        .map(|(d, p)| nession_erofs::mount_manager::VerifiedImage::new(d, p))
-                        .collect::<Result<Vec<_>>>()?;
-                    let composite = nession_erofs::mount_manager::VerifiedComposite::new(
-                        comp.descriptor_digest,
-                        metadata,
-                        devices,
-                    )?;
-                    let lease =
-                        manager_for_acquire.acquire_composite(&composite, &consumer_for_acquire)?;
-                    let info = extract_lease_info(&lease);
-                    // Detach Drop so manager retains the consumer until explicit release_consumers.
-                    std::mem::forget(lease);
-                    Ok::<_, anyhow::Error>(info)
-                } else {
-                    let verified = nession_erofs::mount_manager::VerifiedImage::new(
-                        resolved_for_acquire.layer_digest,
-                        resolved_for_acquire.layer_path,
-                    )?;
-                    let lease = manager_for_acquire.acquire(&verified, &consumer_for_acquire)?;
-                    let info = extract_lease_info(&lease);
-                    std::mem::forget(lease);
-                    Ok::<_, anyhow::Error>(info)
-                }
-            })
-            .await;
-
-            let (mount_digest, component_digests, generation, physical_path) = match acquired {
-                Ok(Ok(info)) => info,
-                Ok(Err(error)) => {
-                    let msg = format!("{error:#}");
-                    let kind = classify_mount_error(&msg);
-                    return mount_err(kind, msg);
-                }
-                Err(join_err) => {
-                    return mount_err(
-                        SessionImageMountErrorKind::Failed,
-                        format!("mount worker failed: {join_err}"),
-                    );
-                }
-            };
+            // 3. Acquire physical mount off Tokio executor through the single shared helper
+            //    so failed unused attempts are reaped consistently across all mount paths.
+            let (mount_digest, component_digests, generation, physical_path) =
+                match acquire_resolved_on_blocking(
+                    Arc::clone(&manager),
+                    resolved.clone(),
+                    consumer_id.clone(),
+                )
+                .await
+                {
+                    Ok(info) => info,
+                    Err(error) => {
+                        let msg = format!("{error:#}");
+                        let kind = classify_mount_error(&msg);
+                        return mount_err(kind, msg);
+                    }
+                };
 
             // 4. Verify same-user readability of the canonical mounted directory.
             if let Err(error) = std::fs::read_dir(&physical_path) {
@@ -1259,6 +1275,10 @@ impl SessionImageMountManager {
                 );
             }
         }
+        #[cfg(target_os = "linux")]
+        if let Some(manager) = self.mount_manager.clone() {
+            let _ = tokio::task::spawn_blocking(move || manager.reap_failed_unused()).await;
+        }
     }
 
     /// Startup reconciliation: adopt ONLY generation+consumer-verified receipts
@@ -1374,6 +1394,11 @@ impl SessionImageMountManager {
         // crash-recovery journals into the same protected digest barrier.
         let durable_protected = self.reconcile_durable_bindings(live_sessions);
         protected.extend(durable_protected);
+
+        #[cfg(target_os = "linux")]
+        if let Some(manager) = &self.mount_manager {
+            let _ = manager.reap_failed_unused();
+        }
 
         protected
     }
@@ -1761,6 +1786,9 @@ impl SessionImageMountManager {
 
         #[cfg(target_os = "linux")]
         {
+            if let Err((kind, msg)) = self.preflight_mount_runtime() {
+                return agent_mount_err(kind, msg);
+            }
             let Some(cache) = self.erofs_cache.clone() else {
                 return agent_mount_err(
                     SessionImageMountErrorKind::Unavailable,
@@ -1770,7 +1798,7 @@ impl SessionImageMountManager {
             let Some(manager) = self.mount_manager.clone() else {
                 return agent_mount_err(
                     SessionImageMountErrorKind::Unavailable,
-                    "shared EROFS mount manager is unavailable (FUSE/erofsfuse missing)",
+                    "shared EROFS mount manager is unavailable (check EROFS cache storage configuration)",
                 );
             };
 
@@ -2215,6 +2243,7 @@ impl SessionImageMountManager {
         #[cfg(target_os = "linux")]
         let (manager_available, snapshots_by_digest) = match &self.mount_manager {
             Some(manager) => {
+                let _ = manager.reap_failed_unused();
                 let map: HashMap<String, nession_erofs::mount_manager::MountSnapshot> = manager
                     .snapshot()
                     .into_iter()
@@ -2308,20 +2337,7 @@ impl SessionImageMountManager {
         };
 
         #[cfg(target_os = "linux")]
-        let readiness = match &self.mount_manager {
-            Some(manager) => crate::erofs_readiness::probe_erofs_fuse(manager.settings()),
-            None => {
-                let mut diag = crate::erofs_readiness::probe_default_erofs_fuse();
-                if diag.mount_runtime_ready {
-                    diag.mount_runtime_ready = false;
-                    diag.mount_runtime_reason = Some(
-                        "EROFS mount manager is unavailable (check EROFS cache storage configuration)"
-                            .to_string(),
-                    );
-                }
-                diag
-            }
-        };
+        let readiness = self.probe_mount_readiness();
         #[cfg(not(target_os = "linux"))]
         let readiness = crate::erofs_readiness::probe_default_erofs_fuse();
 
@@ -2613,6 +2629,9 @@ impl SessionImageMountManager {
 
         #[cfg(target_os = "linux")]
         {
+            if let Err((kind, msg)) = self.preflight_mount_runtime() {
+                return mount_err(kind, msg);
+            }
             let Some(cache) = self.erofs_cache.clone() else {
                 return mount_err(
                     SessionImageMountErrorKind::Unavailable,
@@ -2622,7 +2641,7 @@ impl SessionImageMountManager {
             let Some(manager) = self.mount_manager.clone() else {
                 return mount_err(
                     SessionImageMountErrorKind::Unavailable,
-                    "shared EROFS mount manager is unavailable (FUSE/erofsfuse missing)",
+                    "shared EROFS mount manager is unavailable (check EROFS cache storage configuration)",
                 );
             };
 
@@ -3386,6 +3405,39 @@ fn agent_unmount_err(
     }
 }
 
+/// Canonical mount readiness preflight classifier shared across all mount paths (#5817).
+///
+/// Missing host FUSE prerequisites (such as `/dev/fuse`, `erofsfuse`, or
+/// `fusermount3`) or unsupported platforms fail fast as `Unsupported` with the
+/// exact missing prerequisite list before any `/v2/` download or mount record is
+/// created. When host prerequisites are ready but the mount manager itself was
+/// not initialized, return `Unavailable`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn classify_mount_readiness_preflight(
+    diag: &crate::erofs_readiness::ErofsFuseDiagnostics,
+) -> std::result::Result<(), (SessionImageMountErrorKind, String)> {
+    if diag.mount_runtime_ready {
+        return Ok(());
+    }
+    let kind = if !diag.missing_prerequisites.is_empty() || !diag.platform_supported {
+        SessionImageMountErrorKind::Unsupported
+    } else {
+        SessionImageMountErrorKind::Unavailable
+    };
+    let reason = diag
+        .mount_runtime_reason
+        .as_deref()
+        .unwrap_or("mount runtime prerequisites are unavailable");
+    let msg = if !diag.missing_prerequisites.is_empty() {
+        let missing_json =
+            serde_json::to_string(&diag.missing_prerequisites).unwrap_or_else(|_| "[]".to_string());
+        format!("EROFS FUSE mount runtime is not ready (missing: {missing_json}): {reason}")
+    } else {
+        format!("EROFS FUSE mount runtime is not ready: {reason}")
+    };
+    Err((kind, msg))
+}
+
 #[cfg(target_os = "linux")]
 async fn acquire_resolved_on_blocking(
     manager: Arc<nession_erofs::mount_manager::MountManager>,
@@ -3393,36 +3445,43 @@ async fn acquire_resolved_on_blocking(
     consumer_id: String,
 ) -> Result<(String, Vec<String>, String, PathBuf)> {
     tokio::task::spawn_blocking(move || {
-        if let Some(comp) = resolved.composite {
-            let metadata = nession_erofs::mount_manager::VerifiedImage::new(
-                comp.metadata_digest,
-                comp.metadata_path,
-            )?;
-            let devices: Vec<nession_erofs::mount_manager::VerifiedImage> = comp
-                .device_digests
-                .into_iter()
-                .zip(comp.device_paths)
-                .map(|(d, p)| nession_erofs::mount_manager::VerifiedImage::new(d, p))
-                .collect::<Result<Vec<_>>>()?;
-            let composite = nession_erofs::mount_manager::VerifiedComposite::new(
-                comp.descriptor_digest,
-                metadata,
-                devices,
-            )?;
-            let lease = manager.acquire_composite(&composite, &consumer_id)?;
-            let info = extract_lease_info(&lease);
-            std::mem::forget(lease);
-            Ok(info)
-        } else {
-            let verified = nession_erofs::mount_manager::VerifiedImage::new(
-                resolved.layer_digest,
-                resolved.layer_path,
-            )?;
-            let lease = manager.acquire(&verified, &consumer_id)?;
-            let info = extract_lease_info(&lease);
-            std::mem::forget(lease);
-            Ok(info)
+        let outcome: Result<(String, Vec<String>, String, PathBuf)> = (|| {
+            if let Some(comp) = resolved.composite {
+                let metadata = nession_erofs::mount_manager::VerifiedImage::new(
+                    comp.metadata_digest,
+                    comp.metadata_path,
+                )?;
+                let devices: Vec<nession_erofs::mount_manager::VerifiedImage> = comp
+                    .device_digests
+                    .into_iter()
+                    .zip(comp.device_paths)
+                    .map(|(d, p)| nession_erofs::mount_manager::VerifiedImage::new(d, p))
+                    .collect::<Result<Vec<_>>>()?;
+                let composite = nession_erofs::mount_manager::VerifiedComposite::new(
+                    comp.descriptor_digest,
+                    metadata,
+                    devices,
+                )?;
+                let lease = manager.acquire_composite(&composite, &consumer_id)?;
+                let info = extract_lease_info(&lease);
+                // Detach Drop so manager retains the consumer until explicit release_consumers.
+                std::mem::forget(lease);
+                Ok(info)
+            } else {
+                let verified = nession_erofs::mount_manager::VerifiedImage::new(
+                    resolved.layer_digest,
+                    resolved.layer_path,
+                )?;
+                let lease = manager.acquire(&verified, &consumer_id)?;
+                let info = extract_lease_info(&lease);
+                std::mem::forget(lease);
+                Ok(info)
+            }
+        })();
+        if outcome.is_err() {
+            let _ = manager.reap_failed_unused();
         }
+        outcome
     })
     .await
     .map_err(|e| anyhow::anyhow!("mount worker failed: {e}"))?
@@ -4092,5 +4151,334 @@ mod cross_platform_coverage_tests {
             .unwrap()
             .iter()
             .any(|p| p.contains("missing-fusermount3")));
+    }
+
+    #[test]
+    fn classify_mount_readiness_preflight_reports_missing_dev_fuse_as_unsupported() {
+        let missing_fuse = crate::erofs_readiness::ErofsFuseDiagnostics::from_linux_probe(
+            false,
+            Some("/dev/fuse is not readable and writable: No such file or directory".to_string()),
+            vec!["/dev/fuse".to_string()],
+            "erofsfuse".to_string(),
+            true,
+            "fusermount3".to_string(),
+            true,
+            "/dev/fuse".to_string(),
+            false,
+            Some("No such file or directory".to_string()),
+        );
+        let (kind, msg) = classify_mount_readiness_preflight(&missing_fuse).unwrap_err();
+        assert_eq!(kind, SessionImageMountErrorKind::Unsupported);
+        assert!(msg.contains(r#"missing: ["/dev/fuse"]"#), "{msg}");
+        assert!(msg.contains("/dev/fuse"), "{msg}");
+
+        let ready = crate::erofs_readiness::ErofsFuseDiagnostics::from_linux_probe(
+            true,
+            None,
+            Vec::new(),
+            "erofsfuse".to_string(),
+            true,
+            "fusermount3".to_string(),
+            true,
+            "/dev/fuse".to_string(),
+            true,
+            None,
+        );
+        assert!(classify_mount_readiness_preflight(&ready).is_ok());
+
+        let manager_missing = crate::erofs_readiness::ErofsFuseDiagnostics::from_linux_probe(
+            false,
+            Some("EROFS mount manager is unavailable".to_string()),
+            Vec::new(),
+            "erofsfuse".to_string(),
+            true,
+            "fusermount3".to_string(),
+            true,
+            "/dev/fuse".to_string(),
+            true,
+            None,
+        );
+        let (kind, msg) = classify_mount_readiness_preflight(&manager_missing).unwrap_err();
+        assert_eq!(kind, SessionImageMountErrorKind::Unavailable);
+        assert!(msg.contains("mount manager is unavailable"), "{msg}");
+
+        let unsupported_os =
+            crate::erofs_readiness::ErofsFuseDiagnostics::unsupported_platform("macos");
+        let (kind, _) = classify_mount_readiness_preflight(&unsupported_os).unwrap_err();
+        assert_eq!(kind, SessionImageMountErrorKind::Unsupported);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn mount_preflight_fails_fast_when_dev_fuse_missing_without_v2_download_or_stale_records()
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_for_task = Arc::clone(&hits);
+        let server_task = tokio::spawn(async move {
+            while let Ok((_stream, _)) = listener.accept().await {
+                hits_for_task.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+
+        let cache_root = dir.path().join("erofs-cache");
+        let cache = Arc::new(
+            ErofsCache::open_with_probe(
+                &cache_root,
+                "agent-preflight-test",
+                false,
+                &nession_erofs::cache::ProcMountsProbe,
+            )
+            .await
+            .unwrap(),
+        );
+        let image_root = cache_root.clone();
+        let erofsfuse = dir.path().join("erofsfuse");
+        let fusermount = dir.path().join("fusermount3");
+        std::fs::write(&erofsfuse, b"#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&erofsfuse, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(&fusermount, b"#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&fusermount, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let missing_dev_fuse = dir.path().join("missing-dev-fuse");
+        let manager = open_shared_mount_manager(
+            dir.path(),
+            Some(&image_root),
+            &erofsfuse,
+            &fusermount,
+            Some(Arc::clone(&cache)),
+        )
+        .expect("MountManager opens even when /dev/fuse is missing");
+        let session_mounts = SessionImageMountManager::new_with_dev_fuse(
+            dir.path().to_path_buf(),
+            Some(Arc::clone(&cache)),
+            Some(manager),
+            missing_dev_fuse.clone(),
+        );
+
+        let obs = session_mounts.observe_agent_mounts();
+        assert_eq!(obs.mount_runtime_ready, Some(false));
+        let missing_str = missing_dev_fuse.display().to_string();
+        assert!(
+            obs.mount_runtime_missing
+                .as_deref()
+                .is_some_and(|list| list.contains(&missing_str)),
+            "{obs:?}"
+        );
+
+        let manifest_digest = format!("sha256:{}", "1".repeat(64));
+        let grant = ManagedImageGrant {
+            role: nession_protocol::contracts::session::v1::ManagedImageRole::Toolchain,
+            digest: manifest_digest.clone(),
+            path: format!("/v2/test-repo/manifests/{manifest_digest}"),
+            target: None,
+            objects: Vec::new(),
+        };
+        let origin =
+            ServerHttpOrigin::from_server_url(&format!("ws://127.0.0.1:{}/ws", addr.port()))
+                .unwrap();
+
+        let started = std::time::Instant::now();
+        let agent_resp = session_mounts
+            .mount_agent_binding(AgentMountOptions {
+                request_id: "req-agent-preflight".to_string(),
+                image_digest: manifest_digest.clone(),
+                image_ref: None,
+                resolved_manifest_digest: None,
+                grant: Some(grant.clone()),
+                alias: "jq".to_string(),
+                replace: false,
+                expected_revision: None,
+                lifecycle: MountLifecycle::Durable,
+                created_via: None,
+                server_origin: Some(origin.clone()),
+                auth_token: "test-token".to_string(),
+            })
+            .await;
+        let session_durable_resp = session_mounts
+            .mount_session_binding(SessionMountOptions {
+                session_name: "sess-a".to_string(),
+                session_instance_id: "inst-a".to_string(),
+                request_id: "req-sess-durable-preflight".to_string(),
+                image_digest: manifest_digest.clone(),
+                image_ref: None,
+                resolved_manifest_digest: None,
+                grant: Some(grant.clone()),
+                alias: Some("jq-durable".to_string()),
+                replace: false,
+                expected_revision: None,
+                lifecycle: MountLifecycle::Durable,
+                activate_env: false,
+                created_via: None,
+                server_origin: Some(origin.clone()),
+                auth_token: "test-token".to_string(),
+            })
+            .await;
+        let session_manual_resp = session_mounts
+            .mount_session_binding(SessionMountOptions {
+                session_name: "sess-a".to_string(),
+                session_instance_id: "inst-a".to_string(),
+                request_id: "req-sess-manual-preflight".to_string(),
+                image_digest: manifest_digest.clone(),
+                image_ref: None,
+                resolved_manifest_digest: None,
+                grant: Some(grant),
+                alias: Some("jq-manual".to_string()),
+                replace: false,
+                expected_revision: None,
+                lifecycle: MountLifecycle::Temporary,
+                activate_env: false,
+                created_via: None,
+                server_origin: Some(origin),
+                auth_token: "test-token".to_string(),
+            })
+            .await;
+        let elapsed = started.elapsed();
+
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "preflight must fail fast without 10s FUSE wait: {elapsed:?}"
+        );
+        for (name, success, error_kind, error) in [
+            (
+                "mount_agent_binding",
+                agent_resp.success,
+                agent_resp.error_kind,
+                agent_resp.error,
+            ),
+            (
+                "mount_session_binding(durable)",
+                session_durable_resp.success,
+                session_durable_resp.error_kind,
+                session_durable_resp.error,
+            ),
+            (
+                "mount_session_binding(manual)",
+                session_manual_resp.success,
+                session_manual_resp.error_kind,
+                session_manual_resp.error,
+            ),
+        ] {
+            assert!(!success, "{name} must fail when /dev/fuse is missing");
+            assert_eq!(
+                error_kind,
+                Some(SessionImageMountErrorKind::Unsupported),
+                "{name} must return Unsupported"
+            );
+            let msg = error.unwrap_or_default();
+            assert!(msg.contains("missing:"), "{name}: {msg}");
+            assert!(msg.contains(&missing_str), "{name}: {msg}");
+        }
+
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "preflight must reject BEFORE any /v2/ download attempt"
+        );
+        assert!(session_mounts
+            .observe_agent_mounts()
+            .physical_mounts
+            .is_empty());
+        assert!(session_mounts.store().load_journals().is_empty());
+
+        server_task.abort();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn failed_mount_attempt_is_reaped_and_observe_cleans_stale_zero_consumer_entries() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let cache_root = dir.path().join("erofs-cache");
+        let cache = Arc::new(
+            ErofsCache::open_with_probe(
+                &cache_root,
+                "agent-reap-test",
+                false,
+                &nession_erofs::cache::ProcMountsProbe,
+            )
+            .await
+            .unwrap(),
+        );
+        let payload = b"fake erofs payload";
+        let digest = nession_erofs::digest_of_bytes(payload);
+        let blob_path = cache.blob_path(&digest).unwrap();
+        std::fs::create_dir_all(blob_path.parent().unwrap()).unwrap();
+        std::fs::write(&blob_path, payload).unwrap();
+        let image_root = blob_path.parent().unwrap().parent().unwrap().to_path_buf();
+        let image_root = std::fs::canonicalize(&image_root).unwrap_or(image_root);
+
+        let erofsfuse = dir.path().join("erofsfuse");
+        let fusermount = dir.path().join("fusermount3");
+        std::fs::write(&erofsfuse, b"#!/bin/sh\necho 'fuse denied' >&2\nexit 1\n").unwrap();
+        std::fs::set_permissions(&erofsfuse, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(&fusermount, b"#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&fusermount, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let dev_fuse = dir.path().join("dev-fuse");
+        std::fs::write(&dev_fuse, b"").unwrap();
+
+        let manager = open_shared_mount_manager(
+            dir.path(),
+            Some(&image_root),
+            &erofsfuse,
+            &fusermount,
+            Some(Arc::clone(&cache)),
+        )
+        .expect("MountManager opens");
+        let session_mounts = SessionImageMountManager::new_with_dev_fuse(
+            dir.path().to_path_buf(),
+            Some(Arc::clone(&cache)),
+            Some(Arc::clone(&manager)),
+            dev_fuse,
+        );
+
+        let resp = session_mounts
+            .mount_agent_binding(AgentMountOptions {
+                request_id: "req-fail-reap".to_string(),
+                image_digest: digest.clone(),
+                image_ref: None,
+                resolved_manifest_digest: None,
+                grant: None,
+                alias: "broken-tool".to_string(),
+                replace: false,
+                expected_revision: None,
+                lifecycle: MountLifecycle::Durable,
+                created_via: None,
+                server_origin: None,
+                auth_token: String::new(),
+            })
+            .await;
+        assert!(!resp.success);
+        assert!(manager.lookup(&digest).is_none());
+        assert!(session_mounts
+            .observe_agent_mounts()
+            .physical_mounts
+            .is_empty());
+
+        // Simulate an external caller leaving an unmounted zero-consumer Failed entry.
+        let bad_digest = nession_erofs::digest_of_bytes(b"different expected bytes");
+        let verified =
+            nession_erofs::mount_manager::VerifiedImage::new(bad_digest.clone(), blob_path)
+                .unwrap();
+        assert!(manager.acquire(&verified, "external-caller").is_err());
+        let stale = manager
+            .lookup(&bad_digest)
+            .expect("direct acquire records Failed");
+        assert_eq!(
+            stale.state,
+            nession_erofs::mount_manager::MountState::Failed
+        );
+        assert_eq!(stale.consumers, 0);
+        assert!(!stale.mounted);
+
+        let obs = session_mounts.observe_agent_mounts();
+        assert!(obs.physical_mounts.is_empty());
+        assert!(manager.lookup(&bad_digest).is_none());
     }
 }

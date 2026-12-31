@@ -660,4 +660,202 @@ mod tests {
             fixture.layer.digest(),
         );
     }
+
+    #[test]
+    fn packaged_nginx_forwards_v2_registry_without_spa_fallback() {
+        fn extract_blocks<'a>(text: &'a str, location: &str) -> Vec<&'a str> {
+            let needle = format!("location {location} {{");
+            let mut blocks = Vec::new();
+            let mut offset = 0;
+            while let Some(pos) = text[offset..].find(&needle) {
+                let start = offset + pos + needle.len();
+                let mut depth = 1usize;
+                let mut prev = '\0';
+                let mut end = None;
+                for (rel, ch) in text[start..].char_indices() {
+                    if ch == '{' && prev != '$' {
+                        depth += 1;
+                    } else if ch == '}' {
+                        // Ignore `${VAR}` shell interpolation braces inside heredoc blocks.
+                        let prefix = &text[start..start + rel];
+                        let is_shell_var = prefix
+                            .rfind("${")
+                            .is_some_and(|open| !prefix[open + 2..].contains(['\n', '}']));
+                        if !is_shell_var {
+                            depth -= 1;
+                            if depth == 0 {
+                                end = Some(rel);
+                                break;
+                            }
+                        }
+                    }
+                    prev = ch;
+                }
+                let end = end.expect("nginx location block must close");
+                blocks.push(&text[start..start + end]);
+                offset = start + end + 1;
+            }
+            blocks
+        }
+
+        fn validate_v2_config(
+            config: &str,
+            label: &str,
+            proxy_pass: &str,
+            dollar: &str,
+            spa_marker: &str,
+        ) -> Result<(), String> {
+            let spa_pos = config
+                .find(spa_marker)
+                .ok_or_else(|| format!("{label}: missing SPA fallback marker `{spa_marker}`"))?;
+            for location in ["= /v2", "^~ /v2/"] {
+                let blocks = extract_blocks(config, location);
+                if blocks.len() != 1 {
+                    return Err(format!(
+                        "{label}: expected exactly one `location {location}` block, found {}",
+                        blocks.len()
+                    ));
+                }
+                let loc_pos = config
+                    .find(&format!("location {location} {{"))
+                    .expect("block exists");
+                if loc_pos >= spa_pos {
+                    return Err(format!(
+                        "{label}: `location {location}` must appear ahead of the SPA fallback"
+                    ));
+                }
+                let block = blocks[0];
+                let required = [
+                    format!("proxy_pass {proxy_pass};"),
+                    "proxy_http_version 1.1;".to_string(),
+                    "proxy_set_header Connection \"\";".to_string(),
+                    format!("proxy_set_header Host {dollar}host;"),
+                    format!("proxy_set_header Authorization {dollar}http_authorization;"),
+                    format!(
+                        "proxy_set_header Docker-Content-Digest {dollar}http_docker_content_digest;"
+                    ),
+                    "proxy_buffering off;".to_string(),
+                    "proxy_request_buffering off;".to_string(),
+                    "proxy_cache off;".to_string(),
+                    "proxy_redirect off;".to_string(),
+                    "proxy_read_timeout 1800s;".to_string(),
+                    "proxy_send_timeout 1800s;".to_string(),
+                ];
+                for directive in &required {
+                    if !block.contains(directive.as_str()) {
+                        return Err(format!(
+                            "{label}: `location {location}` is missing `{directive}`"
+                        ));
+                    }
+                }
+                for forbidden in ["try_files", "return ", "root ", "index "] {
+                    if block.contains(forbidden) {
+                        return Err(format!(
+                            "{label}: `location {location}` must not contain `{}`",
+                            forbidden.trim()
+                        ));
+                    }
+                }
+            }
+            Ok(())
+        }
+
+        let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let template = std::fs::read_to_string(repo_root.join("deploy/nginx.conf.template"))
+            .expect("read deploy/nginx.conf.template");
+        validate_v2_config(
+            &template,
+            "deploy/nginx.conf.template",
+            "http://nession_backend",
+            "$",
+            "location / {",
+        )
+        .expect("plain HTTP nginx template must forward /v2 and /v2/");
+
+        let entrypoint = std::fs::read_to_string(repo_root.join("deploy/entrypoint-server.sh"))
+            .expect("read deploy/entrypoint-server.sh");
+        let tls_start = entrypoint
+            .find("cat >> /etc/nginx/conf.d/default.conf <<NGINX")
+            .expect("TLS server heredoc start");
+        let tls_end = entrypoint[tls_start..]
+            .find("\nNGINX")
+            .expect("TLS server heredoc end");
+        let tls_block = &entrypoint[tls_start..tls_start + tls_end];
+        validate_v2_config(
+            tls_block,
+            "deploy/entrypoint-server.sh (TLS)",
+            "https://${SERVER_BACKEND}",
+            "\\$",
+            "try_files",
+        )
+        .expect("TLS nginx server block must forward /v2 and /v2/");
+
+        for dockerfile in [
+            "Dockerfile.server",
+            "Dockerfile.server.prebuilt",
+            "Dockerfile.agent",
+            "Dockerfile.agent.prebuilt",
+        ] {
+            let content = std::fs::read_to_string(repo_root.join(dockerfile))
+                .unwrap_or_else(|e| panic!("read {dockerfile}: {e}"));
+            assert!(
+                content.contains(
+                    "COPY deploy/nginx.conf.template /etc/nginx/templates/default.conf.template"
+                ),
+                "{dockerfile} must package deploy/nginx.conf.template"
+            );
+            if dockerfile.starts_with("Dockerfile.server") {
+                assert!(
+                    content.contains("COPY deploy/entrypoint-server.sh /entrypoint.sh"),
+                    "{dockerfile} must package deploy/entrypoint-server.sh"
+                );
+            }
+        }
+
+        // Negative fixtures: confirm the contract rejects missing, misordered,
+        // or SPA-falling-back `/v2/` blocks.
+        let missing = template.replace("location ^~ /v2/ {", "location ^~ /removed-v2/ {");
+        assert!(
+            validate_v2_config(
+                &missing,
+                "missing",
+                "http://nession_backend",
+                "$",
+                "location / {"
+            )
+            .is_err(),
+            "missing /v2/ block must be rejected"
+        );
+        let with_try_files = template.replace(
+            "location ^~ /v2/ {",
+            "location ^~ /v2/ {\n        try_files $uri /index.html;",
+        );
+        assert!(
+            validate_v2_config(
+                &with_try_files,
+                "try_files",
+                "http://nession_backend",
+                "$",
+                "location / {"
+            )
+            .is_err(),
+            "try_files inside /v2/ must be rejected"
+        );
+        let reordered = format!(
+            "{}\n{}",
+            &template[template.find("location / {").unwrap()..],
+            &template[..template.find("location / {").unwrap()]
+        );
+        assert!(
+            validate_v2_config(
+                &reordered,
+                "reordered",
+                "http://nession_backend",
+                "$",
+                "location / {"
+            )
+            .is_err(),
+            "/v2/ block placed after SPA fallback must be rejected"
+        );
+    }
 }
