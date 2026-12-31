@@ -52,6 +52,17 @@ kept next to the executable owner that consumes them.
   [`4867/`](4867/). Consumed by the PR-stage `Acceptance / Orchestrator` Agent;
   developer evidence, not a trusted CI receipt.
 
+- [`5858-ci-store-cost-comparison.md`](5858-ci-store-cost-comparison.md) —
+  **present (2026-12-31).** Equivalent-workload before-vs-after CI / Store
+  workflow convergence cost comparison and cutover readback for
+  [#5858](https://github.com/BestNathan/nession/issues/5858) (PR `#5864`,
+  merged `main` `78d4508a1adcd097e6ccd2b45ceb8b17e35b34ce`, `scheduler` rev
+  15–19): anchored to the post-`#5848` baseline (`256 → 199` runs, `4.9%`
+  normalized key downstream drop), documenting eliminated PR skipped
+  `CI / Web Dist Reuse Proof` runs, retired `#5451` and governance drill/CAS
+  duplicate steps, live Sigstore SAN verifications, live EventBridge deliveries,
+  and zero new HTTP 403 rate-limiting failures.
+
 Rules: receipts contain public facts only (revisions, gateway identity,
 certificate serial/SAN/expiry, probe outcomes, Run/Attempt). Never record tokens,
 private keys or sealed material. A receipt is a point-in-time attestation; when
