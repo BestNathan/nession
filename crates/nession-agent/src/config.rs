@@ -892,6 +892,10 @@ pub struct AgentConfig {
     /// Disabled by default (`enabled = false`): zero background tasks or egress.
     #[serde(default)]
     pub telemetry: nession_telemetry::TelemetryRuntimeConfig,
+    /// Opt-in Memory P0 durable incremental conversation sync (`#5860`).
+    /// Disabled by default (`enabled = false`): zero reads, commits, or egress.
+    #[serde(default)]
+    pub memory: nession_memory::MemorySyncConfig,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -942,6 +946,7 @@ impl Default for AgentConfig {
             codex_version: None,
             chrome: ChromeConfig::default(),
             telemetry: nession_telemetry::TelemetryRuntimeConfig::default(),
+            memory: nession_memory::MemorySyncConfig::default(),
         }
     }
 }
@@ -2148,5 +2153,33 @@ mod erofs_tests {
             };
             assert!(cfg.validate().is_err(), "expected invalid: {bad}");
         }
+    }
+
+    #[test]
+    fn memory_sync_config_defaults_disabled_and_lossless() {
+        let default_cfg = AgentConfig::default();
+        assert!(!default_cfg.memory.enabled);
+        assert!(!default_cfg.memory.strip_telemetry);
+        assert!(!default_cfg.memory.strip_encrypted_content);
+        assert!(!default_cfg.memory.s3_enabled);
+        assert_eq!(default_cfg.memory.segment_max_bytes, 16 * 1024 * 1024);
+        assert_eq!(default_cfg.memory.batch_interval_secs, 3600);
+
+        let parsed: AgentConfig = toml::from_str(
+            r#"
+            server_url = "ws://localhost:8443"
+            auth_token = ""
+            [memory]
+            enabled = true
+            agent_id = "agent-test"
+            allowlisted_repos = ["BestNathan/nession"]
+            "#,
+        )
+        .expect("memory config parses");
+        assert!(parsed.memory.enabled);
+        assert_eq!(parsed.memory.agent_id, "agent-test");
+        assert_eq!(parsed.memory.allowlisted_repos, vec!["BestNathan/nession"]);
+        assert!(!parsed.memory.strip_telemetry);
+        assert!(!parsed.memory.strip_encrypted_content);
     }
 }

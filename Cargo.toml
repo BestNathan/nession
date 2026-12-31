@@ -11,6 +11,7 @@ members = [
     "crates/nession-git",
     "crates/nession-github",
     "crates/nession-mcp",
+    "crates/nession-memory",
     "crates/nession-protocol",
     "crates/nession-protocol-codegen",
     "crates/nession-runtime",
@@ -82,6 +83,7 @@ sha2 = "0.10"
 # dependency graph; declared here so the reusable EROFS crate uses one version.
 tar = "0.4"
 flate2 = "1.0"
+zstd = "0.13"
 # Deterministic headless bitmap font for terminal Snapshot images (#4860).
 # Public-domain glyph data (dhepper/font8x8), no browser/X server/GPU.
 font8x8 = "0.3"

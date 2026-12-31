@@ -30,6 +30,7 @@ nession-chrome = { path = "../nession-chrome" }
 nession-chrome-bridge = { path = "../nession-chrome-bridge" }
 nession-git = { path = "../nession-git" }
 nession-github = { path = "../nession-github" }
+nession-memory = { path = "../nession-memory" }
 nession-sandbox = { path = "../nession-sandbox" }
 # The reusable EROFS cache mechanics (#3303). The Agent adapter supplies the
 # configured root and identity; the crate owns download/verify/publish/pin.
