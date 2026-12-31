@@ -2018,6 +2018,9 @@ test.describe('Terminal file references', () => {
     }
 
     await resetMouseAndAlt();
+    // Clear leftover base64 installer rows restored after alt-screen exit so
+    // the printed reference is not fused with trailing characters on the row.
+    await runFileLinkCommand(page, expect, "printf '\\033[2J\\033[H'");
     await printFileReference(page, expect, '~/.claude/settings.json');
     const refPt = await fileReferencePoint(page, '~/.claude/settings.json');
     await startPtyProbe(page, 'mouse-sgr');
