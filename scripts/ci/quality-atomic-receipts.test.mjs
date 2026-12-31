@@ -525,7 +525,7 @@ test('an ancestor PR base may have an older workflow when its exact merged tree 
   assert.throws(()=>authenticatePolicy(f.expected,sources,withLineage()),/unreviewed Quality producer gates/);
 });
 
-test('exact producer approval is consulted only for the changed workflow', async () => {
+test('exact producer approval is consulted only for workflow and gates/run, never common.sh', async () => {
   const f=fixture();
   const {roots,read}=sourceReads(f);
   const newFile={path:'ci-quality.yml',type:'blob',mode:'100644',sha:id('2')};
@@ -534,15 +534,46 @@ test('exact producer approval is consulted only for the changed workflow', async
   roots.get(f.expected.head).tree[0].sha=id('0');
   roots.set(id('0'),{truncated:false,tree:[{path:'workflows',type:'tree',mode:'040000',sha:id('1')}]});
   roots.set(id('1'),{truncated:false,tree:[newFile]});
-  const authorize=async ({head,policySha,approved,actual})=>{
+  const seen=[];
+  const authorize=async ({file,head,policySha,approved,actual})=>{
+    seen.push(file);
     assert.equal(head,f.expected.head);
     assert.equal(policySha,f.expected.policySha);
-    return approved==='100644 '+oldFile.sha && actual==='100644 '+newFile.sha;
+    if (file==='.github/workflows/ci-quality.yml') {
+      return approved==='100644 '+oldFile.sha && actual==='100644 '+newFile.sha;
+    }
+    if (file==='gates/run') {
+      return approved==='100755 '+id('7') && actual==='100755 '+id('f');
+    }
+    return false;
   };
   assert.equal(await authenticatePolicy(f.expected,f.expected.head,read,authorize),f.expected.policySha);
-  await assert.rejects(authenticatePolicy(f.expected,f.expected.head,read,async()=>false),/unreviewed Quality producer/);
+  assert.deepEqual(seen,['.github/workflows/ci-quality.yml']);
+  await assert.rejects(authenticatePolicy(f.expected,f.expected.head,read,async()=>false),/unreviewed Quality producer \.github\/workflows\/ci-quality\.yml/);
+
+  // Changed gates/run consults authorize and rejects when unapproved.
   roots.get(id('e')).tree[0].sha=id('f');
-  assert.throws(()=>authenticatePolicy(f.expected,f.expected.head,read,authorize),/unreviewed Quality producer gates/);
+  seen.length=0;
+  assert.equal(await authenticatePolicy(f.expected,f.expected.head,read,authorize),f.expected.policySha);
+  assert.deepEqual(seen,['.github/workflows/ci-quality.yml','gates/run']);
+  await assert.rejects(
+    authenticatePolicy(f.expected,f.expected.head,read,async({file})=>file==='.github/workflows/ci-quality.yml'),
+    /unreviewed Quality producer gates\/run/,
+  );
+
+  // Changed gates/lib/common.sh NEVER consults authorize and fails closed synchronously.
+  roots.get(id('e')).tree[0].sha=id('7');
+  roots.get(id('e')).tree[1].sha=id('4');
+  roots.set(id('4'),{truncated:false,tree:[{path:'common.sh',type:'blob',mode:'100755',sha:id('5')}]});
+  let commonConsulted=false;
+  assert.throws(
+    ()=>authenticatePolicy(f.expected,f.expected.head,read,async args=>{
+      if (args.file==='gates/lib/common.sh') commonConsulted=true;
+      return true;
+    }),
+    /unreviewed Quality producer gates\/lib\/common\.sh/,
+  );
+  assert.equal(commonConsulted,false);
 });
 
 test('Acceptance observes Gate execution only after independent producer verification', async () => {
@@ -1545,4 +1576,122 @@ test('force-pushed predecessor PR Quality recovery verifies complete GraphQL cha
   // Negative 9: tampered sealed artifact digest fails closed.
   await assert.rejects(runWith({prNumber:5800,headSha:finalHead,readTimeline:async()=>validTimeline},
     async()=>({...f.report,base:tip})),/corrupt force-pushed Quality plan/);
+});
+
+test('runner producer preflight admission verifies exact step, mode, repo, and fails closed on common.sh', async () => {
+  const { approveAutomaticallyQualifiedWorkflow } = await import('../evidence/quality-preflight.mjs');
+  const { authenticateLiveWorkflowChange } = await import('./quality-atomic-receipts.mjs');
+  const { runnerProducer } = await import('./quality-workflow-admission.mjs');
+  const repoName='BestNathan/nession';
+  const repository={full_name:repoName};
+  const base=id('1'), head=id('2'), oldRunner=id('7'), newRunner=id('8');
+  const workflowPath='.github/workflows/release-staging-convergence.yml';
+  const reusablePath=repoName+'/.github/workflows/ci-quality-policy-preflight.yml';
+  const pr={number:5836,state:'open',merged_at:null,
+    head:{sha:head,ref:'feat/5836-parallel-runner',repo:repository},
+    base:{sha:base,ref:'main',repo:repository}};
+  const qualityRun={id:200,run_attempt:1,head_sha:head,repository,event:'pull_request',
+    pull_requests:[{number:5836,head:{sha:head},base:{sha:base}}]};
+  const preflightRun={id:101,run_attempt:1,event:'pull_request_target',path:workflowPath,workflow_id:44,
+    repository,head_repository:repository,head_branch:pr.head.ref,head_sha:head,
+    status:'completed',conclusion:'success',pull_requests:[pr],
+    referenced_workflows:[{path:reusablePath+'@'+base,ref:'refs/heads/main',sha:base}]};
+  const status={context:'nession/convergence-qualification',state:'success',
+    description:'Independent Quality workflow preflight passed',
+    target_url:'https://github.com/'+repoName+'/actions/runs/101'};
+  const makeStep=(name,number)=>({name,number,status:'completed',conclusion:'success',
+    started_at:'2026-12-01T12:00:00Z',completed_at:'2026-12-01T12:00:10Z'});
+  const makeJob=(jid,name,steps)=>({id:jid,name,run_id:101,run_attempt:1,head_sha:head,
+    status:'completed',conclusion:'success',labels:['ubuntu-24.04'],
+    started_at:'2026-12-01T12:00:00Z',completed_at:'2026-12-01T12:01:00Z',
+    steps:steps.map((s,i)=>makeStep(s,i+1))});
+  const baseInspectSteps=['Authenticate observed planner outputs','Preserve authenticated planner exercise'];
+  const jobsWithRunner=[
+    makeJob(1,'quality_preflight / inspect',[...baseInspectSteps,'Verify candidate Gate runner contract']),
+    makeJob(2,'quality_preflight / automatic_result',['Require the complete protected preflight']),
+    makeJob(3,'finish_quality_preflight',['Publish the independent Quality preflight verdict']),
+  ];
+  const jobsWithoutRunner=[
+    makeJob(1,'quality_preflight / inspect',baseInspectSteps),
+    ...jobsWithRunner.slice(1),
+  ];
+  const proofPayload={schemaVersion:1,kind:'quality-planner-qualification',repository:repoName,
+    runId:'101',attempt:'1',control:base,active:base,base,candidate:head,source:head,
+    workloadRequested:false,selected:1,selectedIds:['alpha'],inline:[],
+    matrix:{include:[{kind:'gate',id:'alpha',ids:['alpha'],runsOn:'ubuntu-24.04'}]}};
+  const proof={...proofPayload,qualificationDigest:digest(proofPayload)};
+  const artifact={id:88,name:'quality-planner-qualification-101-1',expired:false,size_in_bytes:128,
+    created_at:'2026-12-01T12:00:30Z',digest:'sha256:'+'c'.repeat(64),
+    workflow_run:{id:101,head_sha:head}};
+  const tree=entries=>({truncated:false,tree:entries});
+  const trees=new Map([
+    [base,tree([{path:'gates',type:'tree',mode:'040000',sha:id('d')}])],
+    [head,tree([{path:'gates',type:'tree',mode:'040000',sha:id('e')}])],
+    [id('d'),tree([{path:'run',type:'blob',mode:'100755',sha:oldRunner}])],
+    [id('e'),tree([{path:'run',type:'blob',mode:'100755',sha:newRunner}])],
+  ]);
+  const makeRead=(jobsList=jobsWithRunner,statusList=[status])=>{
+    const table={
+      ['pulls/5836']:pr,
+      ['commits/'+head+'/statuses?per_page=100']:statusList,
+      ['actions/runs/101']:preflightRun,
+      ['actions/runs/101/attempts/1']:preflightRun,
+      ['actions/workflows/release-staging-convergence.yml']:{id:44,path:workflowPath},
+      ['branches/main']:{protected:true,commit:{sha:base}},
+      ['compare/'+base+'...main?per_page=1']:{merge_base_commit:{sha:base}},
+      ['compare/'+base+'...'+head+'?per_page=1&page=2']:{merge_base_commit:{sha:base}},
+      ['actions/runs/101/attempts/1/jobs?per_page=100']:{total_count:jobsList.length,jobs:jobsList},
+      ['actions/runs/101/artifacts?per_page=100']:{total_count:1,artifacts:[artifact]},
+    };
+    return async resource=>{
+      if (Object.hasOwn(table,resource)) return table[resource];
+      const key=resource.slice(resource.lastIndexOf('/')+1);
+      assert.ok(trees.has(key),'unexpected route '+resource);
+      return trees.get(key);
+    };
+  };
+  const loadArtifact=(a,filename)=>{
+    assert.equal(a.id,artifact.id);
+    assert.equal(filename,'quality-planner-qualification.json');
+    return proof;
+  };
+  const approve=approveAutomaticallyQualifiedWorkflow(qualityRun,makeRead(),loadArtifact);
+  const req={file:runnerProducer,head,approved:'100755 '+oldRunner,actual:'100755 '+newRunner,source:head};
+  assert.equal(await approve(req),true);
+  assert.equal(await approve({...req,approved:'100755 '+id('9')}),false);
+  assert.equal(await approve({...req,actual:'100755 '+id('9')}),false);
+  assert.equal(await approve({...req,source:base,actual:'100755 '+oldRunner}),false);
+  assert.equal(await approve({...req,file:'gates/lib/common.sh'}),false);
+
+  // Missing runner contract step in preflight fails closed when requireRunnerContract is true.
+  const approveMissingStep=approveAutomaticallyQualifiedWorkflow(
+    qualityRun,makeRead(jobsWithoutRunner),loadArtifact);
+  await assert.rejects(approveMissingStep(req),/Verify candidate Gate runner contract/);
+
+  // automaticWorkflowReceipt succeeds without the runner step for workflow-only callers.
+  const workflowOnly=await automaticWorkflowReceipt(
+    {repo:repoName,head,base},pr,makeRead(jobsWithoutRunner),loadArtifact);
+  assert.equal(workflowOnly.contractOnly,true);
+  await assert.rejects(
+    automaticWorkflowReceipt({repo:repoName,head,base,requireRunnerContract:true},
+      pr,makeRead(jobsWithoutRunner),loadArtifact),
+    /Verify candidate Gate runner contract/,
+  );
+
+  // authenticateLiveWorkflowChange supports gates/run with exact mode, approved/actual, and merge base.
+  const liveExpected={repo:repoName,event:'pull_request',head,base};
+  const liveInput={expected:liveExpected,run:qualityRun,pr,workflowSha:id('f'),
+    file:runnerProducer,approved:'100755 '+oldRunner,actual:'100755 '+newRunner};
+  assert.equal(await authenticateLiveWorkflowChange(liveInput,makeRead()),true);
+  assert.equal(await authenticateLiveWorkflowChange({...liveInput,approved:'100755 '+id('9')},makeRead()),false);
+  assert.equal(await authenticateLiveWorkflowChange({...liveInput,actual:'100755 '+id('9')},makeRead()),false);
+  assert.equal(await authenticateLiveWorkflowChange({...liveInput,file:'gates/lib/common.sh'},makeRead()),false);
+  await assert.rejects(
+    authenticateLiveWorkflowChange({...liveInput,expected:{...liveExpected,base:id('9')}},makeRead()),
+    /wrong Quality plan merge base/,
+  );
+  assert.equal(
+    await authenticateLiveWorkflowChange({...liveInput,pr:{...pr,base:{...pr.base,ref:'staging'}}},makeRead()),
+    false,
+  );
 });

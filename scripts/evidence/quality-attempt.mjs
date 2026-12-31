@@ -141,8 +141,8 @@ export function authenticatePolicy(expected, workflowShas, read, approveWorkflow
         all([lookup(policySha,parts),lookup(source,parts)], ([approved,actual]) => {
           if (actual===approved) return;
           const requireReview = () => {
-            if (file===workflow && approveWorkflow) {
-              return then(approveWorkflow({head,policySha,approved,actual,source}), allowed => {
+            if ((file===workflow || file==='gates/run') && approveWorkflow) {
+              return then(approveWorkflow({file,head,policySha,approved,actual,source}), allowed => {
                 assert.equal(allowed,true,'unreviewed Quality producer '+file);
               });
             }
