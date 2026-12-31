@@ -9,8 +9,11 @@ GATE_SUCCESS='canonical trusted-case-discovery-selftest contract passes its chec
 GATE_FAILURE='canonical trusted-case-discovery-selftest invariant or fixture failed'
 GATE_REPAIR='fix scripts/trusted-case-discovery-selftest.mjs and its fixtures; do not bypass the detection'
 GATE_OWNER='scripts/trusted-case-discovery-selftest.mjs'
-GATE_MATCH_MODE='loose'
-GATE_INPUTS=('e2e/acceptance/contract/cases.mjs' 'scripts/trusted-case-discovery-selftest.mjs')
+GATE_MATCH_MODE='strict'
+GATE_INPUTS=(
+  'e2e/acceptance/contract/cases.mjs'
+  'scripts/trusted-case-discovery-selftest.mjs'
+)
 GATE_REQUIRES=('node')
 gate_check() {
   gate_require_command node "Install Node.js to evaluate this Gate." || return $?

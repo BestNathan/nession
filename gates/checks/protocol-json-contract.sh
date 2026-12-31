@@ -11,11 +11,21 @@ GATE_REPAIR='fix scripts/protocol-gate.mjs and its fixtures; do not bypass the d
 GATE_OWNER='scripts/protocol-gate.mjs'
 GATE_MATCH_MODE='strict'
 GATE_INPUTS=(
-  'crates/**/*.rs'
-  'crates/**/*.ts'
-  'crates/**/*.tsx'
-  'web/src/**'
   'scripts/protocol-gate.mjs'
+  'web/src/generated/protocol/**'
+  'crates/nession-protocol/**'
+  'crates/nession-protocol-codegen/**'
+  'crates/nession-server/src/server/handler/routes.rs'
+  'crates/nession-server/src/server/handler/mod.rs'
+  'crates/nession-server/src/server/web_client_registry.rs'
+  'crates/nession-agent/src/connection/server_client.rs'
+  'crates/nession-agent/src/server/websocket.rs'
+  'crates/nession-agent/src/extension.rs'
+  'crates/nession-agy/src/agent.rs'
+  'crates/nession-chrome/src/agent.rs'
+  'crates/nession-claude-code/src/agent.rs'
+  'crates/nession-git/src/agent.rs'
+  'crates/nession-github/src/agent.rs'
 )
 GATE_REQUIRES=('node')
 gate_check() {
