@@ -72,6 +72,9 @@ pub enum MemoryError {
     #[error("memory index error: {0}")]
     Index(String),
 
+    #[error("extraction budget exceeded for {month}: {reason}")]
+    BudgetExceeded { month: String, reason: String },
+
     #[error("io error: {context}: {source}")]
     Io {
         context: String,
