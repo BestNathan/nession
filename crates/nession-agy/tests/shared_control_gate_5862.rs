@@ -410,11 +410,33 @@ fn sc01_a_help_probe_and_legacy_deserialization_default_fail_closed_unsupported(
     );
 }
 
+/// Install fake executables via a child `cp` so this test process never holds a
+/// writable descriptor on the executed inode when sibling threads fork/exec
+/// (prevents Linux `ETXTBSY`, see `crates/nession-agent/tests/integration/main.rs`).
+#[cfg(unix)]
+fn write_executable(path: &std::path::Path, body: &str) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let src = path.with_extension("src");
+    fs::write(&src, body)?;
+    let copy = std::process::Command::new("cp")
+        .arg(&src)
+        .arg(path)
+        .output();
+    let _ = fs::remove_file(&src);
+    let copy = copy?;
+    if !copy.status.success() {
+        return Err(std::io::Error::other(format!(
+            "failed to install fake executable {}: {}",
+            path.display(),
+            String::from_utf8_lossy(&copy.stderr)
+        )));
+    }
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn sc01_a_probe_session_runtime_reports_1_6_7_shared_control_unsupported() {
-    use std::os::unix::fs::PermissionsExt;
-
     let bin_dir = tempfile::tempdir().expect("create temp bin dir");
     let agy_path = bin_dir.path().join("agy");
     let script = format!(
@@ -438,12 +460,7 @@ fi
 exit 1
 "#
     );
-    fs::write(&agy_path, script).expect("write fake agy binary");
-    let mut perms = fs::metadata(&agy_path)
-        .expect("stat fake agy")
-        .permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(&agy_path, perms).expect("chmod fake agy");
+    write_executable(&agy_path, &script).expect("install fake agy binary");
 
     let ctx = SessionExecutionContext {
         effective_path: Some(bin_dir.path().to_string_lossy().to_string()),
@@ -690,8 +707,6 @@ async fn sc01_c_managed_pty_remains_default_and_d_cancel_exit_never_stop_server(
 #[cfg(unix)]
 #[tokio::test]
 async fn sc01_c_native_acp_explicit_mode_and_d_cancel_exit_never_invoke_server_stop() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = tempfile::tempdir().expect("tempdir");
     let log_path = dir.path().join("agy-invocations.log");
     let script_path = dir.path().join("mock-agy");
@@ -757,12 +772,7 @@ if len(sys.argv) >= 2 and sys.argv[1] == "acp":
             print(json.dumps({{"jsonrpc": "2.0", "id": mid, "result": {{}}}}), flush=True)
 "#
     );
-    fs::write(&script_path, script).expect("write mock acp script");
-    let mut perms = fs::metadata(&script_path)
-        .expect("stat script")
-        .permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(&script_path, perms).expect("chmod script");
+    write_executable(&script_path, &script).expect("install mock acp script");
 
     let host = Arc::new(GateFakeHost::new(
         dir.path().to_path_buf(),

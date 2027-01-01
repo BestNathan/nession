@@ -5,7 +5,7 @@
   "summary": {
     "crates": 24,
     "entries": 2499,
-    "references": 1586,
+    "references": 1588,
     "unresolved": 0
   },
   "crates": [
@@ -15533,6 +15533,24 @@
       "effect": "execute",
       "disposition": "test-runtime-root",
       "reference": "let first = tokio::spawn(async move {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-agy/tests/shared_control_gate_5862.rs",
+      "line": 421,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let copy = std::process::Command::new(\"cp\")",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-agy/tests/shared_control_gate_5862.rs",
+      "line": 425,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "test-runtime-root",
+      "reference": "let _ = fs::remove_file(&src);",
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {
