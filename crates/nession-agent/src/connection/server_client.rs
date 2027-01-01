@@ -6062,6 +6062,122 @@ core_routes!(agent, msg, responses;
                         }
                     }
     }
+    "agent.memory.record.stage" => "agent.memory.record.stage" => 1 => Key(ResourceKey::Memory) => {
+                    let request_id = str_field(&msg.payload, "request_id");
+                    match serde_json::from_value::<
+                        nession_protocol::contracts::memory::v1::AgentMemoryRecordStagePayload,
+                    >(msg.payload.clone())
+                    {
+                        Ok(payload) => {
+                            let reply = agent.memory_runtime.stage_record(payload).await;
+                            send_extension_command_reply(
+                                responses,
+                                request_id,
+                                nession_protocol::contracts::memory::v1::AGENT_MEMORY_RECORD_STAGE_WIRE,
+                                reply,
+                            )
+                            .await?;
+                        }
+                        Err(e) => {
+                            send_extension_command_reply(
+                                responses,
+                                request_id,
+                                nession_protocol::contracts::memory::v1::AGENT_MEMORY_RECORD_STAGE_WIRE,
+                                nession_protocol::encode_extension_error_result(format!(
+                                    "malformed agent.memory.record.stage payload: {e}"
+                                )),
+                            )
+                            .await?;
+                        }
+                    }
+    }
+    "agent.memory.record.promote" => "agent.memory.record.promote" => 1 => Key(ResourceKey::Memory) => {
+                    let request_id = str_field(&msg.payload, "request_id");
+                    match serde_json::from_value::<
+                        nession_protocol::contracts::memory::v1::AgentMemoryRecordPromotePayload,
+                    >(msg.payload.clone())
+                    {
+                        Ok(payload) => {
+                            let reply = agent.memory_runtime.promote_record(payload).await;
+                            send_extension_command_reply(
+                                responses,
+                                request_id,
+                                nession_protocol::contracts::memory::v1::AGENT_MEMORY_RECORD_PROMOTE_WIRE,
+                                reply,
+                            )
+                            .await?;
+                        }
+                        Err(e) => {
+                            send_extension_command_reply(
+                                responses,
+                                request_id,
+                                nession_protocol::contracts::memory::v1::AGENT_MEMORY_RECORD_PROMOTE_WIRE,
+                                nession_protocol::encode_extension_error_result(format!(
+                                    "malformed agent.memory.record.promote payload: {e}"
+                                )),
+                            )
+                            .await?;
+                        }
+                    }
+    }
+    "agent.memory.record.resolve" => "agent.memory.record.resolve" => 1 => Key(ResourceKey::Memory) => {
+                    let request_id = str_field(&msg.payload, "request_id");
+                    match serde_json::from_value::<
+                        nession_protocol::contracts::memory::v1::AgentMemoryRecordResolvePayload,
+                    >(msg.payload.clone())
+                    {
+                        Ok(payload) => {
+                            let reply = agent.memory_runtime.resolve_record(payload).await;
+                            send_extension_command_reply(
+                                responses,
+                                request_id,
+                                nession_protocol::contracts::memory::v1::AGENT_MEMORY_RECORD_RESOLVE_WIRE,
+                                reply,
+                            )
+                            .await?;
+                        }
+                        Err(e) => {
+                            send_extension_command_reply(
+                                responses,
+                                request_id,
+                                nession_protocol::contracts::memory::v1::AGENT_MEMORY_RECORD_RESOLVE_WIRE,
+                                nession_protocol::encode_extension_error_result(format!(
+                                    "malformed agent.memory.record.resolve payload: {e}"
+                                )),
+                            )
+                            .await?;
+                        }
+                    }
+    }
+    "agent.memory.record.retract" => "agent.memory.record.retract" => 1 => Key(ResourceKey::Memory) => {
+                    let request_id = str_field(&msg.payload, "request_id");
+                    match serde_json::from_value::<
+                        nession_protocol::contracts::memory::v1::AgentMemoryRecordRetractPayload,
+                    >(msg.payload.clone())
+                    {
+                        Ok(payload) => {
+                            let reply = agent.memory_runtime.retract_record(payload).await;
+                            send_extension_command_reply(
+                                responses,
+                                request_id,
+                                nession_protocol::contracts::memory::v1::AGENT_MEMORY_RECORD_RETRACT_WIRE,
+                                reply,
+                            )
+                            .await?;
+                        }
+                        Err(e) => {
+                            send_extension_command_reply(
+                                responses,
+                                request_id,
+                                nession_protocol::contracts::memory::v1::AGENT_MEMORY_RECORD_RETRACT_WIRE,
+                                nession_protocol::encode_extension_error_result(format!(
+                                    "malformed agent.memory.record.retract payload: {e}"
+                                )),
+                            )
+                            .await?;
+                        }
+                    }
+    }
     "agent.session.env.binding.set" => "agent.session.env.binding.set" => 1 => Key(session_by_name(&msg.payload)) => {
                     let payload: ServerSessionEnvBindingSetPayload =
                         match serde_json::from_value(msg.payload.clone()) {

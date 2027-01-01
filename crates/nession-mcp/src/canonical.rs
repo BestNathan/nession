@@ -890,8 +890,8 @@ mod tests {
         let tools = rendered["tools"].as_array().expect("tools array");
         assert_eq!(
             tools.len(),
-            95,
-            "expected 95 live tools (55 baseline + 40 extension)"
+            100,
+            "expected 100 live tools (60 baseline + 40 extension)"
         );
         let retired = rendered["retired_tools"]
             .as_array()

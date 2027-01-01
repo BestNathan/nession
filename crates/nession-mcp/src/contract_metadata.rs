@@ -1853,6 +1853,128 @@ pub fn metadata_for_tool(name: &str) -> Option<ToolContractMetadata> {
                 }),
             )],
         ),
+        "nession_memory_status" => meta(
+            name,
+            &[],
+            vec![
+                ex(
+                    "cluster_status",
+                    "Inspect all persisted Project Memory policies and Agent runtime statuses.",
+                    json!({}),
+                ),
+                ex(
+                    "project_status",
+                    "Inspect one Project's opt-in Memory policy and rolling shard catalog.",
+                    json!({ "project_id": EXAMPLE_PROJECT_ID }),
+                ),
+            ],
+        ),
+        "nession_memory_search" => meta(
+            name,
+            &["nession_memory_status"],
+            vec![
+                ex(
+                    "search_active",
+                    "Search active curated Memory records across registered Agents using offline SQLite FTS5.",
+                    json!({ "text": "SQLite WAL", "limit": 10 }),
+                ),
+                ex(
+                    "search_scoped_cjk",
+                    "Search Chinese/English technical decisions on one explicit Agent.",
+                    json!({
+                        "agent_id": EXAMPLE_AGENT_ID,
+                        "text": "中文决策",
+                        "kinds": ["technical_decision"]
+                    }),
+                ),
+            ],
+        ),
+        "nession_memory_retrieve" => meta(
+            name,
+            &["nession_memory_status"],
+            vec![
+                ex(
+                    "default_hot_retrieve",
+                    "Retrieve active curated records plus <=7d hot-window conversation slices without fetching cold archive.",
+                    json!({ "query_text": "WAL", "hot_window_days": 7 }),
+                ),
+                ex(
+                    "provenance_drill_down",
+                    "Explicitly drill down into one provenance-anchored cold archive segment slice.",
+                    json!({
+                        "agent_id": EXAMPLE_AGENT_ID,
+                        "cold_fetch": {
+                            "trigger_kind": "provenance_drill_down",
+                            "memory_id": "mem-1",
+                            "provenance_index": 0
+                        }
+                    }),
+                ),
+            ],
+        ),
+        "nession_memory_curate" => meta(
+            name,
+            &["nession_memory_status", "nession_memory_search"],
+            vec![
+                ex(
+                    "stage_candidate",
+                    "Stage a candidate Memory record onto `staging` before provenance verification.",
+                    json!({
+                        "action": "stage",
+                        "agent_id": EXAMPLE_AGENT_ID,
+                        "memory_id": "mem-wal-1",
+                        "kind": "technical_decision",
+                        "scope": "global",
+                        "claim_key": "memory.sqlite.journal_mode",
+                        "title": "Use SQLite WAL mode",
+                        "tags": ["sqlite"],
+                        "body_md": "Checkpoints use SQLite WAL with synchronous FULL."
+                    }),
+                ),
+                ex(
+                    "promote_with_provenance",
+                    "Promote a validated record onto `main` with mandatory P0 provenance.",
+                    json!({
+                        "action": "promote",
+                        "agent_id": EXAMPLE_AGENT_ID,
+                        "memory_id": "mem-wal-1",
+                        "kind": "technical_decision",
+                        "scope": "global",
+                        "claim_key": "memory.sqlite.journal_mode",
+                        "title": "Use SQLite WAL mode",
+                        "provenance": [{
+                            "provider_id": "codex",
+                            "storage_scope_id": "local",
+                            "conversation_id": "conv-1",
+                            "source_generation": 1,
+                            "segment_seq": 0,
+                            "start_line": 1,
+                            "end_line": 3,
+                            "source_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                            "extracted_at": "2027-01-01T00:00:00Z",
+                            "extractor_version": "manual-v1",
+                            "confidence": 0.95
+                        }],
+                        "body_md": "Checkpoints use SQLite WAL with synchronous FULL."
+                    }),
+                ),
+            ],
+        ),
+        "nession_memory_retract" => meta(
+            name,
+            &["nession_memory_search"],
+            vec![ex(
+                "retract_record",
+                "Logically retract a curated Memory record and immediately exclude it from default FTS5 search.",
+                json!({
+                    "agent_id": EXAMPLE_AGENT_ID,
+                    "memory_id": "mem-wal-1",
+                    "reason": "superseded by policy update",
+                    "retracted_by": "operator",
+                    "scrub_body": true
+                }),
+            )],
+        ),
         _ => return None,
     })
 }

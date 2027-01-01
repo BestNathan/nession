@@ -558,6 +558,93 @@ pub trait ClusterBackend: Send + Sync {
             "this MCP host cannot cancel Timer runs on the Server",
         ))
     }
+
+    /// `nession_memory_status` — read Memory policy, shard catalog, and node status (#5894).
+    async fn memory_status(
+        &self,
+        _payload: nession_protocol::contracts::memory::v1::ServerMemoryStatusPayload,
+    ) -> Result<nession_protocol::contracts::memory::v1::ServerMemoryStatusResponsePayload, ToolError>
+    {
+        Err(ToolError::unavailable(
+            "this MCP host cannot query Memory status on the Server",
+        ))
+    }
+
+    /// `nession_memory_search` — search active curated Memory across nodes (#5894).
+    async fn memory_search(
+        &self,
+        _payload: nession_protocol::contracts::memory::v1::ServerMemorySearchPayload,
+    ) -> Result<nession_protocol::contracts::memory::v1::ServerMemorySearchResponsePayload, ToolError>
+    {
+        Err(ToolError::unavailable(
+            "this MCP host cannot search Memory on the Server",
+        ))
+    }
+
+    /// `nession_memory_retrieve` — tiered hot/curated retrieval and explicit cold fetch (#5894).
+    async fn memory_retrieve(
+        &self,
+        _payload: nession_protocol::contracts::memory::v1::ServerMemoryRetrievePayload,
+    ) -> Result<
+        nession_protocol::contracts::memory::v1::ServerMemoryRetrieveResponsePayload,
+        ToolError,
+    > {
+        Err(ToolError::unavailable(
+            "this MCP host cannot retrieve Memory on the Server",
+        ))
+    }
+
+    /// `nession_memory_curate` (stage) — stage a candidate curated record on an Agent (#5894).
+    async fn memory_record_stage(
+        &self,
+        _payload: nession_protocol::contracts::memory::v1::ServerMemoryRecordStagePayload,
+    ) -> Result<
+        nession_protocol::contracts::memory::v1::ServerMemoryRecordMutationResponsePayload,
+        ToolError,
+    > {
+        Err(ToolError::unavailable(
+            "this MCP host cannot stage Memory records on the Server",
+        ))
+    }
+
+    /// `nession_memory_curate` (promote) — promote a curated record to `main` on an Agent (#5894).
+    async fn memory_record_promote(
+        &self,
+        _payload: nession_protocol::contracts::memory::v1::ServerMemoryRecordPromotePayload,
+    ) -> Result<
+        nession_protocol::contracts::memory::v1::ServerMemoryRecordMutationResponsePayload,
+        ToolError,
+    > {
+        Err(ToolError::unavailable(
+            "this MCP host cannot promote Memory records on the Server",
+        ))
+    }
+
+    /// `nession_memory_curate` (resolve) — resolve a contested claim into `version + 1` (#5894).
+    async fn memory_record_resolve(
+        &self,
+        _payload: nession_protocol::contracts::memory::v1::ServerMemoryRecordResolvePayload,
+    ) -> Result<
+        nession_protocol::contracts::memory::v1::ServerMemoryRecordMutationResponsePayload,
+        ToolError,
+    > {
+        Err(ToolError::unavailable(
+            "this MCP host cannot resolve contested Memory records on the Server",
+        ))
+    }
+
+    /// `nession_memory_retract` — logically retract a curated record and hide from FTS5 (#5894).
+    async fn memory_record_retract(
+        &self,
+        _payload: nession_protocol::contracts::memory::v1::ServerMemoryRecordRetractPayload,
+    ) -> Result<
+        nession_protocol::contracts::memory::v1::ServerMemoryRecordRetractResponsePayload,
+        ToolError,
+    > {
+        Err(ToolError::unavailable(
+            "this MCP host cannot retract Memory records on the Server",
+        ))
+    }
 }
 
 /// One explicitly named Agent node's real Session state.

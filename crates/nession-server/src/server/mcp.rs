@@ -849,6 +849,122 @@ impl ClusterBackend for ServerClusterBackend {
         )
         .await
     }
+
+    async fn memory_status(
+        &self,
+        payload: nession_protocol::contracts::memory::v1::ServerMemoryStatusPayload,
+    ) -> Result<nession_protocol::contracts::memory::v1::ServerMemoryStatusResponsePayload, ToolError>
+    {
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        dispatch_typed(self.handler.clone(), "server.memory.status", payload).await
+    }
+
+    async fn memory_search(
+        &self,
+        payload: nession_protocol::contracts::memory::v1::ServerMemorySearchPayload,
+    ) -> Result<nession_protocol::contracts::memory::v1::ServerMemorySearchResponsePayload, ToolError>
+    {
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        dispatch_typed(self.handler.clone(), "server.memory.search", payload).await
+    }
+
+    async fn memory_retrieve(
+        &self,
+        payload: nession_protocol::contracts::memory::v1::ServerMemoryRetrievePayload,
+    ) -> Result<
+        nession_protocol::contracts::memory::v1::ServerMemoryRetrieveResponsePayload,
+        ToolError,
+    > {
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        dispatch_typed(self.handler.clone(), "server.memory.retrieve", payload).await
+    }
+
+    async fn memory_record_stage(
+        &self,
+        payload: nession_protocol::contracts::memory::v1::ServerMemoryRecordStagePayload,
+    ) -> Result<
+        nession_protocol::contracts::memory::v1::ServerMemoryRecordMutationResponsePayload,
+        ToolError,
+    > {
+        let key = ResourceKey::MemoryAgent(payload.agent_id.clone());
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        run_keyed(
+            &self.mutations,
+            key,
+            dispatch_typed(self.handler.clone(), "server.memory.record.stage", payload),
+        )
+        .await
+    }
+
+    async fn memory_record_promote(
+        &self,
+        payload: nession_protocol::contracts::memory::v1::ServerMemoryRecordPromotePayload,
+    ) -> Result<
+        nession_protocol::contracts::memory::v1::ServerMemoryRecordMutationResponsePayload,
+        ToolError,
+    > {
+        let key = ResourceKey::MemoryAgent(payload.agent_id.clone());
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        run_keyed(
+            &self.mutations,
+            key,
+            dispatch_typed(
+                self.handler.clone(),
+                "server.memory.record.promote",
+                payload,
+            ),
+        )
+        .await
+    }
+
+    async fn memory_record_resolve(
+        &self,
+        payload: nession_protocol::contracts::memory::v1::ServerMemoryRecordResolvePayload,
+    ) -> Result<
+        nession_protocol::contracts::memory::v1::ServerMemoryRecordMutationResponsePayload,
+        ToolError,
+    > {
+        let key = ResourceKey::MemoryAgent(payload.agent_id.clone());
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        run_keyed(
+            &self.mutations,
+            key,
+            dispatch_typed(
+                self.handler.clone(),
+                "server.memory.record.resolve",
+                payload,
+            ),
+        )
+        .await
+    }
+
+    async fn memory_record_retract(
+        &self,
+        payload: nession_protocol::contracts::memory::v1::ServerMemoryRecordRetractPayload,
+    ) -> Result<
+        nession_protocol::contracts::memory::v1::ServerMemoryRecordRetractResponsePayload,
+        ToolError,
+    > {
+        let key = ResourceKey::MemoryAgent(payload.agent_id.clone());
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        run_keyed(
+            &self.mutations,
+            key,
+            dispatch_typed(
+                self.handler.clone(),
+                "server.memory.record.retract",
+                payload,
+            ),
+        )
+        .await
+    }
 }
 
 struct ServerNodeBackend {

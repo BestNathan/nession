@@ -332,6 +332,17 @@ pub const SERVER_WORKER_LIST: &str = "server.worker.list";
 pub const SERVER_WORKER_UPDATE: &str = "server.worker.update";
 pub const SERVER_WORKER_RUN: &str = "server.worker.run";
 
+/// Server-owned Memory Runtime P2b policy & orchestration units (#5894).
+pub const SERVER_MEMORY_CONFIG_GET: &str = "server.memory.config.get";
+pub const SERVER_MEMORY_CONFIG_UPDATE: &str = "server.memory.config.update";
+pub const SERVER_MEMORY_STATUS: &str = "server.memory.status";
+pub const SERVER_MEMORY_SEARCH: &str = "server.memory.search";
+pub const SERVER_MEMORY_RETRIEVE: &str = "server.memory.retrieve";
+pub const SERVER_MEMORY_RECORD_STAGE: &str = "server.memory.record.stage";
+pub const SERVER_MEMORY_RECORD_PROMOTE: &str = "server.memory.record.promote";
+pub const SERVER_MEMORY_RECORD_RESOLVE: &str = "server.memory.record.resolve";
+pub const SERVER_MEMORY_RECORD_RETRACT: &str = "server.memory.record.retract";
+
 /// Unified Coding Agent Protocol P0 units (#5710).
 pub const AGENT_CODING_AGENT_PROVIDERS: &str = "agent.coding-agent.providers";
 pub const AGENT_CODING_AGENT_STATUS: &str = "agent.coding-agent.status";

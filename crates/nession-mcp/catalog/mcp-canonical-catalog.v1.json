@@ -1,5 +1,5 @@
 {
-  "catalog_fingerprint": "sha256:9f63c02504d8688f788244c8e29b3d159ddedae5129b5d57626845c9fbaa6581",
+  "catalog_fingerprint": "sha256:470e5483486afb2ed9b2d85cd0398689f3481906c7716e87d6a6ac13b71cedf3",
   "protocol_versions": [
     "2026-07-28",
     "2025-03-26"
@@ -116,7 +116,7 @@
     }
   ],
   "schema_version": 1,
-  "tool_count": 95,
+  "tool_count": 100,
   "tools": [
     {
       "annotations": {
@@ -22394,6 +22394,2595 @@
       "owner": "baseline",
       "prerequisites": [
         "nession_server_timer_runs"
+      ],
+      "routing": "agent"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Inspect per-Project opt-in Memory policy (default `enabled: false`), rolling shard catalog metadata (`catalog/shards.json`), and Agent Memory runtime sync/FTS5 statuses (read-only). Never returns raw credentials or transcript contents.",
+      "examples": [
+        {
+          "arguments": {},
+          "description": "Inspect all persisted Project Memory policies and Agent runtime statuses.",
+          "label": "cluster_status"
+        },
+        {
+          "arguments": {
+            "project_id": "project-123e4567-e89b-42d3-a456-426614174000"
+          },
+          "description": "Inspect one Project's opt-in Memory policy and rolling shard catalog.",
+          "label": "project_status"
+        }
+      ],
+      "inputSchema": {
+        "additionalProperties": false,
+        "examples": [
+          {},
+          {
+            "project_id": "project-123e4567-e89b-42d3-a456-426614174000"
+          },
+          {
+            "agent_id": "agent-1"
+          }
+        ],
+        "properties": {
+          "agent_id": {
+            "anyOf": [
+              {
+                "description": "Canonical Agent node identifier.",
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional explicit Agent id to inspect its live Memory runtime status."
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "description": "Server-minted Project identifier (`project-<uuid>`).",
+                "maxLength": 44,
+                "minLength": 1,
+                "pattern": "^project-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional Project id (`project-<uuid>`) to inspect its opt-in Memory policy and shard catalog."
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "lifecycle": {
+        "name": "nession_memory_status",
+        "owner": "baseline",
+        "since": "1.10.0",
+        "status": "active"
+      },
+      "name": "nession_memory_status",
+      "outputSchema": {
+        "additionalProperties": false,
+        "description": "The success reply of `nession_memory_status`.",
+        "properties": {
+          "agents": {
+            "description": "Live Agent Memory runtime observations (online and offline coverage).",
+            "items": {
+              "additionalProperties": false,
+              "description": "Per-Agent status observation aggregated by `server.memory.status`.",
+              "properties": {
+                "agent_id": {
+                  "description": "Canonical Agent node identifier.",
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "error": {
+                  "anyOf": [
+                    {
+                      "description": "Non-secret diagnostic error message when an observation or operation failed.",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Non-secret diagnostic error message when an observation or operation failed."
+                },
+                "online": {
+                  "description": "Whether the Agent is currently connected to the Server.",
+                  "type": "boolean"
+                },
+                "reachable": {
+                  "description": "Whether the Agent answered the Memory RPC probe within the timeout.",
+                  "type": "boolean"
+                },
+                "status": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "description": "Observed lifecycle status of the Agent-owned managed Workspace.",
+                      "properties": {
+                        "agent_id": {
+                          "description": "Canonical Agent node identifier.",
+                          "maxLength": 128,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "background_task_running": {
+                          "description": "Whether the Agent's periodic Memory sync scheduler task is active.",
+                          "type": "boolean"
+                        },
+                        "batch_interval_secs": {
+                          "description": "Minimum interval in seconds between scheduled Memory sync pushes.",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "checkpoints_db_path": {
+                          "description": "Agent-local SQLite WAL checkpoint database path.",
+                          "type": "string"
+                        },
+                        "enabled": {
+                          "description": "Whether Memory runtime or Project policy is opted in.",
+                          "type": "boolean"
+                        },
+                        "fts_db_path": {
+                          "description": "Agent-local offline SQLite FTS5 derived index path.",
+                          "type": "string"
+                        },
+                        "last_batch_outcome": {
+                          "anyOf": [
+                            {
+                              "description": "Outcome of a scheduled or on-demand Memory sync batch evaluation.",
+                              "enum": [
+                                "disabled",
+                                "interval_not_elapsed",
+                                "skipped_no_op",
+                                "flushed"
+                              ],
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Outcome of a scheduled or on-demand Memory sync batch evaluation."
+                        },
+                        "last_commit_oid": {
+                          "anyOf": [
+                            {
+                              "description": "Git commit OID produced by the most recent flushed Memory sync.",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Git commit OID produced by the most recent flushed Memory sync."
+                        },
+                        "last_error": {
+                          "anyOf": [
+                            {
+                              "description": "Most recent non-secret sync or FTS error recorded on the Agent.",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Most recent non-secret sync or FTS error recorded on the Agent."
+                        },
+                        "last_fts_rebuild": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "description": "Deterministic summary of a local SQLite FTS5 index rebuild.",
+                              "properties": {
+                                "active_indexed": {
+                                  "description": "Count of active curated records indexed in local SQLite FTS5.",
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "elapsed_ms": {
+                                  "description": "Wall-clock duration of the FTS5 rebuild in milliseconds.",
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "files_scanned": {
+                                  "description": "Total curated Markdown files scanned during the FTS5 rebuild.",
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "index_digest": {
+                                  "description": "Deterministic SHA-256 digest of the rebuilt FTS5 index.",
+                                  "type": "string"
+                                },
+                                "max_file_bytes": {
+                                  "description": "Largest scanned curated Markdown file size in bytes (must be < 350 KiB).",
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "other_status_indexed": {
+                                  "description": "Count of non-active, non-retracted records indexed for audit lookups.",
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "retracted_tombstones": {
+                                  "description": "Count of retracted tombstone records excluded from default search.",
+                                  "minimum": 0,
+                                  "type": "integer"
+                                }
+                              },
+                              "required": [
+                                "files_scanned",
+                                "active_indexed",
+                                "other_status_indexed",
+                                "retracted_tombstones",
+                                "max_file_bytes",
+                                "index_digest",
+                                "elapsed_ms"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Deterministic summary of a local SQLite FTS5 index rebuild."
+                        },
+                        "last_sync_at": {
+                          "anyOf": [
+                            {
+                              "description": "RFC 3339 timestamp of the most recent sync attempt.",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "RFC 3339 timestamp of the most recent sync attempt."
+                        },
+                        "sqlite_opened": {
+                          "description": "Whether the Agent has opened its local Memory SQLite database.",
+                          "type": "boolean"
+                        },
+                        "storage_root": {
+                          "description": "Agent-local root directory holding Memory runtime files.",
+                          "type": "string"
+                        },
+                        "target_ref": {
+                          "description": "Isolated per-node Git ref targeted by Agent sync (`refs/memory/nodes/<agent_id>`).",
+                          "type": "string"
+                        },
+                        "total_sync_runs": {
+                          "description": "Total number of sync cycles attempted by the Agent process.",
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "enabled",
+                        "agent_id",
+                        "target_ref",
+                        "background_task_running",
+                        "sqlite_opened",
+                        "batch_interval_secs",
+                        "storage_root",
+                        "checkpoints_db_path",
+                        "fts_db_path",
+                        "total_sync_runs"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Observed lifecycle status of the Agent-owned managed Workspace."
+                }
+              },
+              "required": [
+                "agent_id",
+                "online",
+                "reachable"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "policies": {
+            "description": "Summary of all persisted Project Memory policies on the Server.",
+            "items": {
+              "additionalProperties": false,
+              "description": "Compact summary row returned by `server.memory.status`.",
+              "properties": {
+                "active_shard": {
+                  "anyOf": [
+                    {
+                      "description": "Name of the currently writable rolling raw archive shard.",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Name of the currently writable rolling raw archive shard."
+                },
+                "enabled": {
+                  "description": "Whether Memory runtime or Project policy is opted in.",
+                  "type": "boolean"
+                },
+                "project_id": {
+                  "description": "Server-minted Project identifier (`project-<uuid>`).",
+                  "maxLength": 44,
+                  "minLength": 1,
+                  "pattern": "^project-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                  "type": "string"
+                },
+                "revision": {
+                  "description": "Monotonic CAS revision number of the Project Memory policy.",
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "shard_count": {
+                  "description": "Number of rolling shard entries registered in the shard catalog.",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "target_repo_url": {
+                  "anyOf": [
+                    {
+                      "description": "Dedicated private Memory repository URL (never `BestNathan/nession`, never contains credentials).",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Dedicated private Memory repository URL (never `BestNathan/nession`, never contains credentials)."
+                },
+                "updated_at_ms": {
+                  "description": "Last update timestamp in Unix epoch milliseconds.",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "project_id",
+                "enabled",
+                "revision",
+                "shard_count",
+                "updated_at_ms"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "policy": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "description": "Per-Project opt-in Memory policy persisted on the Server (never stores credentials).",
+                "properties": {
+                  "archive_branch": {
+                    "description": "Superseded/retracted snapshot archive branch name (defaults to `archive`; never `knowledge`).",
+                    "type": "string"
+                  },
+                  "batch_interval_secs": {
+                    "description": "Minimum interval in seconds between scheduled Memory sync pushes.",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "created_at_ms": {
+                    "description": "Creation timestamp in Unix epoch milliseconds.",
+                    "type": "integer"
+                  },
+                  "enabled": {
+                    "description": "Whether Memory runtime or Project policy is opted in.",
+                    "type": "boolean"
+                  },
+                  "hot_window_days": {
+                    "description": "Default hot-window horizon in days (`<= 7`).",
+                    "maximum": 7,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "main_branch": {
+                    "description": "Curated active Memory branch name (defaults to `main`; never `knowledge`).",
+                    "type": "string"
+                  },
+                  "project_id": {
+                    "description": "Server-minted Project identifier (`project-<uuid>`).",
+                    "maxLength": 44,
+                    "minLength": 1,
+                    "pattern": "^project-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                    "type": "string"
+                  },
+                  "revision": {
+                    "description": "Monotonic CAS revision number of the Project Memory policy.",
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "staging_branch": {
+                    "description": "Candidate and conflict review branch name (defaults to `staging`; never `knowledge`).",
+                    "type": "string"
+                  },
+                  "strip_encrypted_content": {
+                    "description": "Optional opt-in flag to strip incompressible encrypted blobs during P0 ingest (default `false`).",
+                    "type": "boolean"
+                  },
+                  "strip_telemetry": {
+                    "description": "Optional opt-in flag to strip provider telemetry events during P0 ingest (default `false`).",
+                    "type": "boolean"
+                  },
+                  "target_repo_url": {
+                    "anyOf": [
+                      {
+                        "description": "Dedicated private Memory repository URL (never `BestNathan/nession`, never contains credentials).",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Dedicated private Memory repository URL (never `BestNathan/nession`, never contains credentials)."
+                  },
+                  "updated_at_ms": {
+                    "description": "Last update timestamp in Unix epoch milliseconds.",
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "project_id",
+                  "enabled",
+                  "revision",
+                  "main_branch",
+                  "staging_branch",
+                  "archive_branch",
+                  "hot_window_days",
+                  "batch_interval_secs",
+                  "strip_telemetry",
+                  "strip_encrypted_content",
+                  "created_at_ms",
+                  "updated_at_ms"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Selected Project's opt-in Memory policy (defaults to `enabled: false` when unconfigured)."
+          },
+          "shard_catalog": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "description": "Central shard catalog metadata stored per Project on the Server.",
+                "properties": {
+                  "active_shard": {
+                    "description": "Name of the currently writable rolling raw archive shard.",
+                    "type": "string"
+                  },
+                  "policy": {
+                    "additionalProperties": false,
+                    "description": "Rolling shard rollover policy stored as metadata on the Server.",
+                    "properties": {
+                      "hard_rollover_bytes": {
+                        "description": "Hard shard rollover threshold in packed bytes (default 3.5 GiB).",
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "repo_prefix": {
+                        "description": "Rolling shard repository naming prefix (default `nession-memory`).",
+                        "type": "string"
+                      },
+                      "soft_warn_bytes": {
+                        "description": "Soft shard warning threshold in packed bytes (default 3.0 GiB).",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "repo_prefix",
+                      "soft_warn_bytes",
+                      "hard_rollover_bytes"
+                    ],
+                    "type": "object"
+                  },
+                  "schema_version": {
+                    "description": "Shard catalog schema version.",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "shards": {
+                    "default": [],
+                    "description": "Rolling shard entries tracked in `catalog/shards.json`.",
+                    "items": {
+                      "additionalProperties": false,
+                      "description": "One shard metadata entry from `catalog/shards.json`.",
+                      "properties": {
+                        "created_at": {
+                          "description": "RFC 3339 creation timestamp.",
+                          "type": "string"
+                        },
+                        "name": {
+                          "description": "Rolling shard repository name.",
+                          "maxLength": 120,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "packed_bytes": {
+                          "description": "Observed packed Git object size of the shard in bytes.",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "part": {
+                          "description": "1-based overflow part number within the half-year period.",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "period": {
+                          "description": "Half-year rolling shard period (`YYYYH1` or `YYYYH2`).",
+                          "type": "string"
+                        },
+                        "sealed": {
+                          "description": "Whether the shard is sealed read-only after rollover.",
+                          "type": "boolean"
+                        },
+                        "updated_at": {
+                          "description": "RFC 3339 last update timestamp.",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "period",
+                        "part",
+                        "packed_bytes",
+                        "sealed",
+                        "created_at",
+                        "updated_at"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "schema_version",
+                  "policy",
+                  "active_shard"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Selected Project's rolling shard catalog metadata (`catalog/shards.json`)."
+          }
+        },
+        "required": [
+          "policies",
+          "agents"
+        ],
+        "type": "object"
+      },
+      "owner": "baseline",
+      "prerequisites": [],
+      "routing": "agent"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Search active curated Memory records across Agent nodes via offline SQLite FTS5 (read-only, supports Chinese and English). Retracted records are immediately excluded from search results. Never automatically fetches cold `>7d` raw transcript archives; use `nession_memory_retrieve` with an explicit `cold_fetch` trigger for drill-down.",
+      "examples": [
+        {
+          "arguments": {
+            "limit": 10,
+            "text": "SQLite WAL"
+          },
+          "description": "Search active curated Memory records across registered Agents using offline SQLite FTS5.",
+          "label": "search_active"
+        },
+        {
+          "arguments": {
+            "agent_id": "agent-1",
+            "kinds": [
+              "technical_decision"
+            ],
+            "text": "中文决策"
+          },
+          "description": "Search Chinese/English technical decisions on one explicit Agent.",
+          "label": "search_scoped_cjk"
+        }
+      ],
+      "inputSchema": {
+        "additionalProperties": false,
+        "examples": [
+          {
+            "limit": 10,
+            "text": "SQLite WAL"
+          },
+          {
+            "agent_id": "agent-1",
+            "kinds": [
+              "technical_decision"
+            ],
+            "text": "中文决策"
+          }
+        ],
+        "properties": {
+          "agent_id": {
+            "anyOf": [
+              {
+                "description": "Canonical Agent node identifier.",
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional explicit Agent id; omit to fan out across up to 32 registered Agents."
+          },
+          "kinds": {
+            "default": [],
+            "description": "Optional curated record kind filters.",
+            "items": {
+              "description": "Six first-class curated Memory record kinds (mirrors `nession-memory`).",
+              "enum": [
+                "fact",
+                "preference",
+                "technical_decision",
+                "domain_knowledge",
+                "concept",
+                "experience"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "maximum": 100,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Maximum hits to return (`1..=100`; defaults to `20`)."
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "description": "Server-minted Project identifier (`project-<uuid>`).",
+                "maxLength": 44,
+                "minLength": 1,
+                "pattern": "^project-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional Project id filter (`project-<uuid>`). When set, enforces that Project's opt-in Memory policy."
+          },
+          "rebuild_index": {
+            "default": false,
+            "description": "Rebuild local offline FTS5 index from `< 350 KiB` curated `main` files before searching.",
+            "type": "boolean"
+          },
+          "scopes": {
+            "default": [],
+            "description": "Optional authority scope filters.",
+            "items": {
+              "description": "Authority scope of a curated Memory record.",
+              "enum": [
+                "project",
+                "user",
+                "global"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "statuses": {
+            "default": [],
+            "description": "Optional lifecycle status filters (defaults strictly to `active`; retracted records are always excluded).",
+            "items": {
+              "description": "Lifecycle status of a curated Memory record.",
+              "enum": [
+                "active",
+                "superseded",
+                "contested",
+                "retracted"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "text": {
+            "default": "",
+            "description": "Full-text search query (supports English and Chinese/CJK). Empty returns filtered active records.",
+            "type": "string"
+          },
+          "updated_after": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional RFC 3339 lower bound on `updated_at`."
+          },
+          "updated_before": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional RFC 3339 upper bound on `updated_at`."
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "lifecycle": {
+        "name": "nession_memory_search",
+        "owner": "baseline",
+        "since": "1.10.0",
+        "status": "active"
+      },
+      "name": "nession_memory_search",
+      "outputSchema": {
+        "additionalProperties": false,
+        "description": "The success reply of `nession_memory_search`.",
+        "properties": {
+          "complete": {
+            "description": "True only when every candidate Agent returned a complete search answer.",
+            "type": "boolean"
+          },
+          "coverage": {
+            "description": "Per-Agent search coverage rows (`searched`, `unavailable`, `disabled`, `unsupported`, `error`).",
+            "items": {
+              "additionalProperties": false,
+              "description": "Per-Agent coverage row returned by cross-node `server.memory.search` / `retrieve`.",
+              "properties": {
+                "agent_id": {
+                  "description": "Canonical Agent node identifier.",
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "detail": {
+                  "anyOf": [
+                    {
+                      "description": "Optional human-readable diagnostic detail from live observation.",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Optional human-readable diagnostic detail from live observation."
+                },
+                "result_count": {
+                  "description": "Number of results returned by this Agent.",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "state": {
+                  "description": "Per-Agent coverage state (`searched`, `retrieved`, `unavailable`, `disabled`, `unsupported`, or `error`).",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "agent_id",
+                "state",
+                "result_count"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "hits": {
+            "description": "Ranked active curated Memory hits attributed by `agent_id`.",
+            "items": {
+              "additionalProperties": false,
+              "description": "Agent-attributed search hit returned by `server.memory.search`.",
+              "properties": {
+                "agent_id": {
+                  "description": "Canonical Agent node identifier.",
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "claim_key": {
+                  "description": "Canonical claim key used to detect competing claims.",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "kind": {
+                  "description": "Six first-class curated Memory record kinds (mirrors `nession-memory`).",
+                  "enum": [
+                    "fact",
+                    "preference",
+                    "technical_decision",
+                    "domain_knowledge",
+                    "concept",
+                    "experience"
+                  ],
+                  "type": "string"
+                },
+                "memory_id": {
+                  "description": "Unique curated Memory record identifier.",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "project_id": {
+                  "anyOf": [
+                    {
+                      "description": "Server-minted Project identifier (`project-<uuid>`).",
+                      "maxLength": 44,
+                      "minLength": 1,
+                      "pattern": "^project-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Server-minted Project identifier (`project-<uuid>`)."
+                },
+                "scope": {
+                  "description": "Authority scope of a curated Memory record.",
+                  "enum": [
+                    "project",
+                    "user",
+                    "global"
+                  ],
+                  "type": "string"
+                },
+                "score": {
+                  "description": "BM25 relevance score from offline SQLite FTS5 search.",
+                  "type": "number"
+                },
+                "snippet": {
+                  "description": "Bounded matched text snippet from the curated record.",
+                  "type": "string"
+                },
+                "status": {
+                  "description": "Lifecycle status of a curated Memory record.",
+                  "enum": [
+                    "active",
+                    "superseded",
+                    "contested",
+                    "retracted"
+                  ],
+                  "type": "string"
+                },
+                "title": {
+                  "description": "Optional human-readable title of the curated record.",
+                  "type": "string"
+                },
+                "updated_at": {
+                  "description": "RFC 3339 last update timestamp.",
+                  "type": "string"
+                },
+                "version": {
+                  "description": "Monotonic curated record version number (`>= 1`).",
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "agent_id",
+                "memory_id",
+                "kind",
+                "scope",
+                "claim_key",
+                "version",
+                "status",
+                "title",
+                "updated_at",
+                "score",
+                "snippet"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "hits",
+          "coverage",
+          "complete"
+        ],
+        "type": "object"
+      },
+      "owner": "baseline",
+      "prerequisites": [
+        "nession_memory_status"
+      ],
+      "routing": "agent"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Retrieve active curated Memory records plus bounded `<=7d` hot-window conversation context (read-only). Cold `>7d` archive segments are NEVER fetched automatically (`cold_segments_fetched: 0`); pass an explicit `cold_fetch` trigger (`explicit_request` or `provenance_drill_down`) for bounded on-demand drill-down (`<= 256 KiB` relay cap).",
+      "examples": [
+        {
+          "arguments": {
+            "hot_window_days": 7,
+            "query_text": "WAL"
+          },
+          "description": "Retrieve active curated records plus <=7d hot-window conversation slices without fetching cold archive.",
+          "label": "default_hot_retrieve"
+        },
+        {
+          "arguments": {
+            "agent_id": "agent-1",
+            "cold_fetch": {
+              "memory_id": "mem-1",
+              "provenance_index": 0,
+              "trigger_kind": "provenance_drill_down"
+            }
+          },
+          "description": "Explicitly drill down into one provenance-anchored cold archive segment slice.",
+          "label": "provenance_drill_down"
+        }
+      ],
+      "inputSchema": {
+        "additionalProperties": false,
+        "examples": [
+          {
+            "hot_window_days": 7,
+            "query_text": "WAL"
+          },
+          {
+            "agent_id": "agent-1",
+            "cold_fetch": {
+              "memory_id": "mem-1",
+              "provenance_index": 0,
+              "trigger_kind": "provenance_drill_down"
+            }
+          }
+        ],
+        "properties": {
+          "agent_id": {
+            "anyOf": [
+              {
+                "description": "Canonical Agent node identifier.",
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional explicit Agent id; omit to fan out across up to 32 registered Agents."
+          },
+          "cold_fetch": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "description": "Connector-safe explicit cold archive fetch trigger argument.",
+                "properties": {
+                  "conversation_id": {
+                    "anyOf": [
+                      {
+                        "description": "Canonical conversation identifier.",
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Source conversation id for `explicit_request`."
+                  },
+                  "end_line": {
+                    "anyOf": [
+                      {
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Optional inclusive 1-based end line slice."
+                  },
+                  "expected_sha256": {
+                    "anyOf": [
+                      {
+                        "pattern": "^[0-9a-f]{64}$",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Optional expected lowercase 64-hex SHA-256 segment digest."
+                  },
+                  "memory_id": {
+                    "anyOf": [
+                      {
+                        "description": "Unique curated Memory record identifier.",
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Curated record id required when `trigger_kind` is `provenance_drill_down`."
+                  },
+                  "month": {
+                    "anyOf": [
+                      {
+                        "description": "Archive month (`1..=12`).",
+                        "maximum": 12,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Archive month (`1..=12`) for `explicit_request`."
+                  },
+                  "preferred_shard": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Optional preferred shard name from `catalog/shards.json`."
+                  },
+                  "provenance_index": {
+                    "anyOf": [
+                      {
+                        "description": "Zero-based index into the record's `provenance[]` array.",
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Zero-based provenance index for `provenance_drill_down` (defaults to `0`)."
+                  },
+                  "provider_id": {
+                    "anyOf": [
+                      {
+                        "description": "Coding agent provider identifier (`claude`, `codex`, or `agy`).",
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Source provider id for `explicit_request`."
+                  },
+                  "reason": {
+                    "anyOf": [
+                      {
+                        "description": "Non-empty human-readable reason for the explicit cold fetch or retraction.",
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Non-empty reason required when `trigger_kind` is `explicit_request`."
+                  },
+                  "segment_seq": {
+                    "anyOf": [
+                      {
+                        "description": "Zero-based immutable P0 segment sequence number.",
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Segment sequence number for `explicit_request`."
+                  },
+                  "source_generation": {
+                    "anyOf": [
+                      {
+                        "description": "Monotonic P0 source generation (`>= 1`).",
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Source generation (`>= 1`) for `explicit_request`."
+                  },
+                  "start_line": {
+                    "anyOf": [
+                      {
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Optional inclusive 1-based start line slice."
+                  },
+                  "storage_scope_id": {
+                    "anyOf": [
+                      {
+                        "description": "Logical storage scope identifier (e.g. `local`).",
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Source storage scope id for `explicit_request`."
+                  },
+                  "trigger_kind": {
+                    "description": "Trigger kind (`explicit_request` or `provenance_drill_down`).",
+                    "enum": [
+                      "explicit_request",
+                      "provenance_drill_down"
+                    ],
+                    "type": "string"
+                  },
+                  "year": {
+                    "anyOf": [
+                      {
+                        "description": "Archive year (e.g. `2027`).",
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Archive year for `explicit_request`."
+                  }
+                },
+                "required": [
+                  "trigger_kind"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Explicit authorization trigger to fetch one bounded `>7d` cold segment or provenance slice."
+          },
+          "conversation_id": {
+            "anyOf": [
+              {
+                "description": "Canonical conversation identifier.",
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional conversation id filter for hot-window conversation slices."
+          },
+          "hot_window_days": {
+            "anyOf": [
+              {
+                "description": "Default hot-window horizon in days (`<= 7`).",
+                "maximum": 7,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Hot-window horizon in days (`0..=7`; defaults to `7`). Cold `>7d` segments require `cold_fetch`."
+          },
+          "kinds": {
+            "default": [],
+            "description": "Optional curated record kind filters.",
+            "items": {
+              "description": "Six first-class curated Memory record kinds (mirrors `nession-memory`).",
+              "enum": [
+                "fact",
+                "preference",
+                "technical_decision",
+                "domain_knowledge",
+                "concept",
+                "experience"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "max_curated_records": {
+            "anyOf": [
+              {
+                "maximum": 100,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Maximum active curated records returned (`1..=100`)."
+          },
+          "max_hot_bytes": {
+            "anyOf": [
+              {
+                "maximum": 262144,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Byte cap for hot/cold relayed transcript slices (`0..=262144`; defaults to `262144`)."
+          },
+          "max_hot_tokens": {
+            "anyOf": [
+              {
+                "maximum": 64000,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Estimated token cap for hot-window conversation slices (`0..=64000`)."
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "description": "Server-minted Project identifier (`project-<uuid>`).",
+                "maxLength": 44,
+                "minLength": 1,
+                "pattern": "^project-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional Project id (`project-<uuid>`). When set, enforces that Project's opt-in Memory policy."
+          },
+          "provider_id": {
+            "anyOf": [
+              {
+                "description": "Coding agent provider identifier (`claude`, `codex`, or `agy`).",
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional provider id filter for hot-window conversation slices."
+          },
+          "query_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional FTS5 query text to filter active curated records."
+          },
+          "scopes": {
+            "default": [],
+            "description": "Optional authority scope filters.",
+            "items": {
+              "description": "Authority scope of a curated Memory record.",
+              "enum": [
+                "project",
+                "user",
+                "global"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "storage_scope_id": {
+            "anyOf": [
+              {
+                "description": "Logical storage scope identifier (e.g. `local`).",
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional storage scope id filter for hot-window conversation slices."
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "lifecycle": {
+        "name": "nession_memory_retrieve",
+        "owner": "baseline",
+        "since": "1.10.0",
+        "status": "active"
+      },
+      "name": "nession_memory_retrieve",
+      "outputSchema": {
+        "additionalProperties": false,
+        "description": "The success reply of `nession_memory_retrieve`.",
+        "properties": {
+          "agents": {
+            "description": "Per-Agent retrieval coverage rows.",
+            "items": {
+              "additionalProperties": false,
+              "description": "Per-Agent coverage row returned by cross-node `server.memory.search` / `retrieve`.",
+              "properties": {
+                "agent_id": {
+                  "description": "Canonical Agent node identifier.",
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "detail": {
+                  "anyOf": [
+                    {
+                      "description": "Optional human-readable diagnostic detail from live observation.",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Optional human-readable diagnostic detail from live observation."
+                },
+                "result_count": {
+                  "description": "Number of results returned by this Agent.",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "state": {
+                  "description": "Per-Agent coverage state (`searched`, `retrieved`, `unavailable`, `disabled`, `unsupported`, or `error`).",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "agent_id",
+                "state",
+                "result_count"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "cold_archive_omitted": {
+            "description": "Pointers to cold `>7d` archive conversations omitted from default retrieval.",
+            "items": {
+              "additionalProperties": false,
+              "description": "Agent-attributed cold archive pointer returned by `server.memory.retrieve`.",
+              "properties": {
+                "agent_id": {
+                  "description": "Canonical Agent node identifier.",
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "conversation_id": {
+                  "description": "Canonical conversation identifier.",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "last_activity_at": {
+                  "description": "RFC 3339 timestamp of the conversation's last recorded activity.",
+                  "type": "string"
+                },
+                "month": {
+                  "description": "Archive month (`1..=12`).",
+                  "maximum": 12,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "provider_id": {
+                  "description": "Coding agent provider identifier (`claude`, `codex`, or `agy`).",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "resolved_shard": {
+                  "anyOf": [
+                    {
+                      "description": "Rolling shard repository name resolved from `catalog/shards.json`.",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Rolling shard repository name resolved from `catalog/shards.json`."
+                },
+                "source_generation": {
+                  "description": "Monotonic P0 source generation (`>= 1`).",
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "storage_scope_id": {
+                  "description": "Logical storage scope identifier (e.g. `local`).",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "year": {
+                  "description": "Archive year (e.g. `2027`).",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "agent_id",
+                "provider_id",
+                "storage_scope_id",
+                "conversation_id",
+                "last_activity_at",
+                "source_generation",
+                "year",
+                "month"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "cold_fetch_results": {
+            "description": "Bounded slices fetched only when an explicit `cold_fetch` trigger was supplied.",
+            "items": {
+              "additionalProperties": false,
+              "description": "Result of an explicit bounded cold archive fetch or provenance drill-down.",
+              "properties": {
+                "bytes_returned": {
+                  "description": "Total UTF-8 bytes returned in this transcript slice.",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "conversation_id": {
+                  "description": "Canonical conversation identifier.",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "coverage_state": {
+                  "description": "Coverage classification for the fetched cold segment slice.",
+                  "type": "string"
+                },
+                "lines": {
+                  "default": [],
+                  "description": "Bounded UTF-8 transcript lines returned for this slice.",
+                  "items": {
+                    "description": "Bounded UTF-8 transcript lines returned for this slice.",
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "provider_id": {
+                  "description": "Coding agent provider identifier (`claude`, `codex`, or `agy`).",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "resolved_shard": {
+                  "anyOf": [
+                    {
+                      "description": "Rolling shard repository name resolved from `catalog/shards.json`.",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Rolling shard repository name resolved from `catalog/shards.json`."
+                },
+                "segment_seq": {
+                  "description": "Zero-based immutable P0 segment sequence number.",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "source_generation": {
+                  "description": "Monotonic P0 source generation (`>= 1`).",
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "storage_scope_id": {
+                  "description": "Logical storage scope identifier (e.g. `local`).",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "trigger": {
+                  "additionalProperties": false,
+                  "description": "Flat connector-safe trigger descriptor for on-demand cold archive fetches.",
+                  "properties": {
+                    "kind": {
+                      "description": "Kind of explicit authorization trigger for fetching a `>7d` cold segment.",
+                      "enum": [
+                        "explicit_request",
+                        "provenance_drill_down"
+                      ],
+                      "type": "string"
+                    },
+                    "memory_id": {
+                      "anyOf": [
+                        {
+                          "description": "Unique curated Memory record identifier.",
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Unique curated Memory record identifier."
+                    },
+                    "provenance_index": {
+                      "anyOf": [
+                        {
+                          "description": "Zero-based index into the record's `provenance[]` array.",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Zero-based index into the record's `provenance[]` array."
+                    },
+                    "reason": {
+                      "anyOf": [
+                        {
+                          "description": "Non-empty human-readable reason for the explicit cold fetch or retraction.",
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Non-empty human-readable reason for the explicit cold fetch or retraction."
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ],
+                  "type": "object"
+                },
+                "truncated": {
+                  "default": false,
+                  "description": "True when lines were truncated to stay within the bounded relay byte cap.",
+                  "type": "boolean"
+                },
+                "verified_sha256": {
+                  "anyOf": [
+                    {
+                      "description": "Verified lowercase 64-hex SHA-256 digest of the fetched segment.",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Verified lowercase 64-hex SHA-256 digest of the fetched segment."
+                }
+              },
+              "required": [
+                "trigger",
+                "provider_id",
+                "storage_scope_id",
+                "conversation_id",
+                "source_generation",
+                "segment_seq",
+                "coverage_state",
+                "bytes_returned"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "complete": {
+            "description": "True only when every candidate Agent returned a complete retrieval answer.",
+            "type": "boolean"
+          },
+          "coverage": {
+            "additionalProperties": false,
+            "description": "Aggregate coverage accounting (including `cold_segments_fetched`).",
+            "properties": {
+              "absent_or_empty": {
+                "description": "Count of requested conversations absent or without transcripts.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "cold_filtered": {
+                "description": "Count of cold `>7d` conversations omitted from default retrieval.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "cold_segments_fetched": {
+                "description": "Number of cold archive segments fetched (0 on default retrieval).",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "hot_budget_truncated": {
+                "description": "Count of hot-window conversations truncated by byte/token budgets.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "hot_included": {
+                "description": "Count of `<=7d` hot-window conversations included in the response.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "pruned_or_unavailable": {
+                "description": "Count of conversations pruned by provider retention or unavailable.",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "hot_included",
+              "hot_budget_truncated",
+              "cold_filtered",
+              "pruned_or_unavailable",
+              "absent_or_empty",
+              "cold_segments_fetched"
+            ],
+            "type": "object"
+          },
+          "curated_records": {
+            "description": "Active curated Memory records from `main`.",
+            "items": {
+              "additionalProperties": false,
+              "description": "Agent-attributed curated record returned by `server.memory.retrieve`.",
+              "properties": {
+                "agent_id": {
+                  "description": "Canonical Agent node identifier.",
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "body_md": {
+                  "description": "Markdown body of the curated Memory record (strictly < 350 KiB).",
+                  "maxLength": 358399,
+                  "type": "string"
+                },
+                "claim_key": {
+                  "description": "Canonical claim key used to detect competing claims.",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "kind": {
+                  "description": "Six first-class curated Memory record kinds (mirrors `nession-memory`).",
+                  "enum": [
+                    "fact",
+                    "preference",
+                    "technical_decision",
+                    "domain_knowledge",
+                    "concept",
+                    "experience"
+                  ],
+                  "type": "string"
+                },
+                "memory_id": {
+                  "description": "Unique curated Memory record identifier.",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "project_id": {
+                  "anyOf": [
+                    {
+                      "description": "Server-minted Project identifier (`project-<uuid>`).",
+                      "maxLength": 44,
+                      "minLength": 1,
+                      "pattern": "^project-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Server-minted Project identifier (`project-<uuid>`)."
+                },
+                "provenance_count": {
+                  "description": "Number of P0 provenance anchors attached to the curated record.",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "scope": {
+                  "description": "Authority scope of a curated Memory record.",
+                  "enum": [
+                    "project",
+                    "user",
+                    "global"
+                  ],
+                  "type": "string"
+                },
+                "status": {
+                  "description": "Lifecycle status of a curated Memory record.",
+                  "enum": [
+                    "active",
+                    "superseded",
+                    "contested",
+                    "retracted"
+                  ],
+                  "type": "string"
+                },
+                "tags": {
+                  "default": [],
+                  "description": "Categorization tags associated with the curated record.",
+                  "items": {
+                    "description": "Categorization tags associated with the curated record.",
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "title": {
+                  "anyOf": [
+                    {
+                      "description": "Optional human-readable title of the curated record.",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Optional human-readable title of the curated record."
+                },
+                "updated_at": {
+                  "description": "RFC 3339 last update timestamp.",
+                  "type": "string"
+                },
+                "version": {
+                  "description": "Monotonic curated record version number (`>= 1`).",
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "agent_id",
+                "memory_id",
+                "kind",
+                "scope",
+                "claim_key",
+                "version",
+                "status",
+                "body_md",
+                "updated_at",
+                "provenance_count"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "hot_conversations": {
+            "description": "Bounded `<=7d` hot-window conversation slices.",
+            "items": {
+              "additionalProperties": false,
+              "description": "Agent-attributed hot-window conversation slice returned by `server.memory.retrieve`.",
+              "properties": {
+                "agent_id": {
+                  "description": "Canonical Agent node identifier.",
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "bytes_returned": {
+                  "description": "Total UTF-8 bytes returned in this transcript slice.",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "conversation_id": {
+                  "description": "Canonical conversation identifier.",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "estimated_tokens": {
+                  "description": "Estimated token count of the returned hot-window conversation slice.",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "last_activity_at": {
+                  "description": "RFC 3339 timestamp of the conversation's last recorded activity.",
+                  "type": "string"
+                },
+                "lines": {
+                  "default": [],
+                  "description": "Bounded UTF-8 transcript lines returned for this slice.",
+                  "items": {
+                    "description": "Bounded UTF-8 transcript lines returned for this slice.",
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "provider_id": {
+                  "description": "Coding agent provider identifier (`claude`, `codex`, or `agy`).",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "storage_scope_id": {
+                  "description": "Logical storage scope identifier (e.g. `local`).",
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "agent_id",
+                "provider_id",
+                "storage_scope_id",
+                "conversation_id",
+                "last_activity_at",
+                "bytes_returned",
+                "estimated_tokens"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "curated_records",
+          "hot_conversations",
+          "cold_archive_omitted",
+          "cold_fetch_results",
+          "coverage",
+          "agents",
+          "complete"
+        ],
+        "type": "object"
+      },
+      "owner": "baseline",
+      "prerequisites": [
+        "nession_memory_status"
+      ],
+      "routing": "agent"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Stage, promote, or explicitly resolve a curated Memory record on an Agent node (non-destructive write). Enforces fail-closed `RedactionGate` secret scanning, strict `< 350 KiB` Markdown file cap, and mandatory P0 `provenance[]` on `main` (`promote` and `resolve`). Refuses silent overwrite of competing claims: conflicting `promote` calls transition records to `contested`, write a review proposal to `staging/conflicts/`, and return a conflict error requiring explicit `action: \"resolve\"`.",
+      "examples": [
+        {
+          "arguments": {
+            "action": "stage",
+            "agent_id": "agent-1",
+            "body_md": "Checkpoints use SQLite WAL with synchronous FULL.",
+            "claim_key": "memory.sqlite.journal_mode",
+            "kind": "technical_decision",
+            "memory_id": "mem-wal-1",
+            "scope": "global",
+            "tags": [
+              "sqlite"
+            ],
+            "title": "Use SQLite WAL mode"
+          },
+          "description": "Stage a candidate Memory record onto `staging` before provenance verification.",
+          "label": "stage_candidate"
+        },
+        {
+          "arguments": {
+            "action": "promote",
+            "agent_id": "agent-1",
+            "body_md": "Checkpoints use SQLite WAL with synchronous FULL.",
+            "claim_key": "memory.sqlite.journal_mode",
+            "kind": "technical_decision",
+            "memory_id": "mem-wal-1",
+            "provenance": [
+              {
+                "confidence": 0.95,
+                "conversation_id": "conv-1",
+                "end_line": 3,
+                "extracted_at": "2027-01-01T00:00:00Z",
+                "extractor_version": "manual-v1",
+                "provider_id": "codex",
+                "segment_seq": 0,
+                "source_generation": 1,
+                "source_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                "start_line": 1,
+                "storage_scope_id": "local"
+              }
+            ],
+            "scope": "global",
+            "title": "Use SQLite WAL mode"
+          },
+          "description": "Promote a validated record onto `main` with mandatory P0 provenance.",
+          "label": "promote_with_provenance"
+        }
+      ],
+      "inputSchema": {
+        "additionalProperties": false,
+        "examples": [
+          {
+            "action": "stage",
+            "agent_id": "agent-1",
+            "body_md": "Checkpoints use SQLite WAL with synchronous FULL.",
+            "claim_key": "memory.sqlite.journal_mode",
+            "kind": "technical_decision",
+            "memory_id": "mem-wal-1",
+            "scope": "global",
+            "tags": [
+              "sqlite"
+            ],
+            "title": "Use SQLite WAL mode"
+          },
+          {
+            "action": "promote",
+            "agent_id": "agent-1",
+            "body_md": "Checkpoints use SQLite WAL with synchronous FULL.",
+            "claim_key": "memory.sqlite.journal_mode",
+            "kind": "technical_decision",
+            "memory_id": "mem-wal-1",
+            "provenance": [
+              {
+                "confidence": 0.95,
+                "conversation_id": "conv-1",
+                "end_line": 3,
+                "extracted_at": "2027-01-01T00:00:00Z",
+                "extractor_version": "manual-v1",
+                "provider_id": "codex",
+                "segment_seq": 0,
+                "source_generation": 1,
+                "source_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                "start_line": 1,
+                "storage_scope_id": "local"
+              }
+            ],
+            "scope": "global",
+            "title": "Use SQLite WAL mode"
+          }
+        ],
+        "properties": {
+          "action": {
+            "description": "Curated Memory mutation action (`stage`, `promote`, or `resolve`).",
+            "enum": [
+              "stage",
+              "promote",
+              "resolve"
+            ],
+            "type": "string"
+          },
+          "agent_id": {
+            "description": "Target Agent id owning the curated Memory branch store.",
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "body_md": {
+            "description": "Markdown body content (strictly `< 358400` bytes / 350 KiB; scanned fail-closed by `RedactionGate`).",
+            "maxLength": 358399,
+            "type": "string"
+          },
+          "claim_key": {
+            "description": "Canonical claim key used for conflict detection across `(claim_key, scope, project_id)`.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "kind": {
+            "description": "Curated Memory record kind.",
+            "enum": [
+              "fact",
+              "preference",
+              "technical_decision",
+              "domain_knowledge",
+              "concept",
+              "experience"
+            ],
+            "type": "string"
+          },
+          "memory_id": {
+            "description": "Unique record identifier (used as `new_memory_id` for `resolve`).",
+            "minLength": 1,
+            "type": "string"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "description": "Server-minted Project identifier (`project-<uuid>`).",
+                "maxLength": 44,
+                "minLength": 1,
+                "pattern": "^project-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional Project id (`project-<uuid>`); required for `project` scope, forbidden for `global`."
+          },
+          "provenance": {
+            "default": [],
+            "description": "P0 provenance anchors (mandatory and non-empty for `promote` and `resolve`).",
+            "items": {
+              "additionalProperties": false,
+              "description": "Connector-safe provenance input mirroring `MemoryProvenanceDto`.",
+              "properties": {
+                "confidence": {
+                  "description": "Extraction confidence in `0.0..=1.0`.",
+                  "maximum": 1.0,
+                  "minimum": 0.0,
+                  "type": "number"
+                },
+                "conversation_id": {
+                  "description": "Canonical conversation id.",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "end_line": {
+                  "description": "Inclusive 1-based end line (`>= start_line`) within the P0 segment.",
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "extracted_at": {
+                  "description": "RFC 3339 extraction timestamp.",
+                  "type": "string"
+                },
+                "extractor_version": {
+                  "description": "Extractor version identifier.",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "month": {
+                  "anyOf": [
+                    {
+                      "description": "Archive month (`1..=12`).",
+                      "maximum": 12,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Optional archive month (`1..=12`)."
+                },
+                "provider_id": {
+                  "description": "Source provider id (`claude`, `codex`, `agy`).",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "segment_seq": {
+                  "description": "Zero-based immutable segment sequence number.",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "shard_name": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Optional shard repository name from `catalog/shards.json`."
+                },
+                "source_generation": {
+                  "description": "Monotonic source generation (`>= 1`).",
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "source_sha256": {
+                  "description": "Lowercase 64-hex SHA-256 digest of the source P0 segment.",
+                  "pattern": "^[0-9a-f]{64}$",
+                  "type": "string"
+                },
+                "start_line": {
+                  "description": "Inclusive 1-based start line within the P0 segment.",
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "storage_scope_id": {
+                  "description": "Storage scope id (e.g. `local`).",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "year": {
+                  "anyOf": [
+                    {
+                      "description": "Archive year (e.g. `2027`).",
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Optional archive year (e.g. `2027`)."
+                }
+              },
+              "required": [
+                "provider_id",
+                "storage_scope_id",
+                "conversation_id",
+                "source_generation",
+                "segment_seq",
+                "start_line",
+                "end_line",
+                "source_sha256",
+                "extracted_at",
+                "extractor_version",
+                "confidence"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "scope": {
+            "description": "Authority scope (`project`, `user`, or `global`).",
+            "enum": [
+              "project",
+              "user",
+              "global"
+            ],
+            "type": "string"
+          },
+          "tags": {
+            "default": [],
+            "description": "Optional categorization tags.",
+            "items": {
+              "description": "Categorization tags associated with the curated record.",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "description": "Optional human-readable title of the curated record.",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional human-readable record title."
+          },
+          "verify_provenance": {
+            "default": false,
+            "description": "When `action` is `promote`, verify each provenance anchor exists with matching SHA-256 in P0 storage.",
+            "type": "boolean"
+          },
+          "version": {
+            "default": 1,
+            "description": "Monotonic version for `stage`/`promote` (ignored on `resolve`, which computes `max + 1`).",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "action",
+          "agent_id",
+          "memory_id",
+          "kind",
+          "scope",
+          "claim_key",
+          "body_md"
+        ],
+        "type": "object"
+      },
+      "lifecycle": {
+        "name": "nession_memory_curate",
+        "owner": "baseline",
+        "since": "1.10.0",
+        "status": "active"
+      },
+      "name": "nession_memory_curate",
+      "outputSchema": {
+        "additionalProperties": false,
+        "description": "The success reply of `nession_memory_curate`.",
+        "properties": {
+          "agent_id": {
+            "description": "Agent id where the mutation ran.",
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "fts_rebuilt": {
+            "description": "True when the Agent rebuilt its offline SQLite FTS5 index after the mutation.",
+            "type": "boolean"
+          },
+          "outcome": {
+            "description": "Outcome (`staged`, `activated`, `unchanged`, or `resolved`).",
+            "enum": [
+              "staged",
+              "activated",
+              "unchanged",
+              "contested",
+              "resolved"
+            ],
+            "type": "string"
+          },
+          "record": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "description": "Curated active Memory record returned by tiered retrieval.",
+                "properties": {
+                  "body_md": {
+                    "description": "Markdown body of the curated Memory record (strictly < 350 KiB).",
+                    "maxLength": 358399,
+                    "type": "string"
+                  },
+                  "claim_key": {
+                    "description": "Canonical claim key used to detect competing claims.",
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "kind": {
+                    "description": "Six first-class curated Memory record kinds (mirrors `nession-memory`).",
+                    "enum": [
+                      "fact",
+                      "preference",
+                      "technical_decision",
+                      "domain_knowledge",
+                      "concept",
+                      "experience"
+                    ],
+                    "type": "string"
+                  },
+                  "memory_id": {
+                    "description": "Unique curated Memory record identifier.",
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "project_id": {
+                    "anyOf": [
+                      {
+                        "description": "Server-minted Project identifier (`project-<uuid>`).",
+                        "maxLength": 44,
+                        "minLength": 1,
+                        "pattern": "^project-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Server-minted Project identifier (`project-<uuid>`)."
+                  },
+                  "provenance_count": {
+                    "description": "Number of P0 provenance anchors attached to the curated record.",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "scope": {
+                    "description": "Authority scope of a curated Memory record.",
+                    "enum": [
+                      "project",
+                      "user",
+                      "global"
+                    ],
+                    "type": "string"
+                  },
+                  "status": {
+                    "description": "Lifecycle status of a curated Memory record.",
+                    "enum": [
+                      "active",
+                      "superseded",
+                      "contested",
+                      "retracted"
+                    ],
+                    "type": "string"
+                  },
+                  "tags": {
+                    "default": [],
+                    "description": "Categorization tags associated with the curated record.",
+                    "items": {
+                      "description": "Categorization tags associated with the curated record.",
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "title": {
+                    "anyOf": [
+                      {
+                        "description": "Optional human-readable title of the curated record.",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Optional human-readable title of the curated record."
+                  },
+                  "updated_at": {
+                    "description": "RFC 3339 last update timestamp.",
+                    "type": "string"
+                  },
+                  "version": {
+                    "description": "Monotonic curated record version number (`>= 1`).",
+                    "minimum": 1,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "memory_id",
+                  "kind",
+                  "scope",
+                  "claim_key",
+                  "version",
+                  "status",
+                  "body_md",
+                  "updated_at",
+                  "provenance_count"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Persisted curated record summary."
+          },
+          "superseded_ids": {
+            "description": "Prior record ids archived and marked `superseded` during `resolve`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "agent_id",
+          "outcome",
+          "superseded_ids",
+          "fts_rebuilt"
+        ],
+        "type": "object"
+      },
+      "owner": "baseline",
+      "prerequisites": [
+        "nession_memory_status",
+        "nession_memory_search"
+      ],
+      "routing": "agent"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Logically retract a curated Memory record by writing a tombstone on `main` and `archive` (destructive write). Immediately excludes the retracted record from default search/FTS5 queries while preserving non-sensitive audit tombstone metadata. Optionally scrubs `body_md` (default `true`).",
+      "examples": [
+        {
+          "arguments": {
+            "agent_id": "agent-1",
+            "memory_id": "mem-wal-1",
+            "reason": "superseded by policy update",
+            "retracted_by": "operator",
+            "scrub_body": true
+          },
+          "description": "Logically retract a curated Memory record and immediately exclude it from default FTS5 search.",
+          "label": "retract_record"
+        }
+      ],
+      "inputSchema": {
+        "additionalProperties": false,
+        "examples": [
+          {
+            "agent_id": "agent-1",
+            "memory_id": "mem-wal-1",
+            "reason": "superseded by policy update",
+            "retracted_by": "operator",
+            "scrub_body": true
+          }
+        ],
+        "properties": {
+          "agent_id": {
+            "description": "Target Agent id owning the curated Memory store.",
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "memory_id": {
+            "description": "Identifier of the curated Memory record to retract.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "description": "Server-minted Project identifier (`project-<uuid>`).",
+                "maxLength": 44,
+                "minLength": 1,
+                "pattern": "^project-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional Project id (`project-<uuid>`) to enforce that Project's opt-in Memory policy."
+          },
+          "purge_scheduled_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional RFC 3339 timestamp when physical purge is scheduled."
+          },
+          "reason": {
+            "description": "Non-empty audit reason for retraction.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "retracted_by": {
+            "description": "Identifier of the operator or workflow performing the retraction.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "scrub_body": {
+            "default": true,
+            "description": "Whether to scrub `body_md` content in the tombstone record (defaults to `true`).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "agent_id",
+          "memory_id",
+          "reason",
+          "retracted_by"
+        ],
+        "type": "object"
+      },
+      "lifecycle": {
+        "name": "nession_memory_retract",
+        "owner": "baseline",
+        "since": "1.10.0",
+        "status": "active"
+      },
+      "name": "nession_memory_retract",
+      "outputSchema": {
+        "additionalProperties": false,
+        "description": "The success reply of `nession_memory_retract`.",
+        "properties": {
+          "agent_id": {
+            "description": "Agent id where retraction was applied.",
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "fts_removed": {
+            "description": "True when the record was immediately removed from the Agent's local SQLite FTS5 index.",
+            "type": "boolean"
+          },
+          "memory_id": {
+            "description": "Retracted record id.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "description": "Non-empty human-readable reason for the explicit cold fetch or retraction.",
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Audit reason recorded on the retraction tombstone."
+          },
+          "retracted_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "RFC 3339 timestamp when the retraction tombstone was committed."
+          },
+          "retracted_by": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Actor recorded on the retraction tombstone."
+          },
+          "status": {
+            "description": "Resulting lifecycle status (`retracted`).",
+            "enum": [
+              "active",
+              "superseded",
+              "contested",
+              "retracted"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent_id",
+          "memory_id",
+          "status",
+          "fts_removed"
+        ],
+        "type": "object"
+      },
+      "owner": "baseline",
+      "prerequisites": [
+        "nession_memory_search"
       ],
       "routing": "agent"
     },

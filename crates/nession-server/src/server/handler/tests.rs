@@ -2062,6 +2062,7 @@ mod server_env_get_v1;
 mod server_env_list_v1;
 mod server_env_write_v1;
 mod server_image_build_lifecycle_v1;
+mod server_memory_v1;
 mod server_project_create_v1;
 mod server_project_delete_v1;
 mod server_project_get_v1;

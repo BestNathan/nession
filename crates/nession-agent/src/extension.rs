@@ -1591,9 +1591,11 @@ mod tests {
         // serve Server-managed AGY multi-account login, host observation/sync, and activation.
         // Up by four for #5893: `agent.memory.{status,sync,search,retrieve}`
         // serve the Agent-owned Memory Runtime P2a host over canonical ExtensionCommandResponse<T>.
+        // Up by four for #5894: `agent.memory.record.{stage,promote,resolve,retract}`
+        // serve curated Memory record mutations with fail-closed validation and FTS5 sync.
         assert_eq!(
             manifest.protocols.len(),
-            104,
+            108,
             "the surface is {:?}",
             manifest.protocols.keys().collect::<Vec<_>>()
         );

@@ -33,6 +33,7 @@ mod m024_timer_multi_execution;
 mod m025_project_locations_and_workspace_bindings;
 mod m026_project_revision_and_idempotency;
 mod m027_agy_accounts;
+mod m028_memory_policies;
 
 pub struct Migrator;
 
@@ -67,6 +68,7 @@ impl MigratorTrait for Migrator {
             Box::new(m025_project_locations_and_workspace_bindings::Migration),
             Box::new(m026_project_revision_and_idempotency::Migration),
             Box::new(m027_agy_accounts::Migration),
+            Box::new(m028_memory_policies::Migration),
         ]
     }
 }

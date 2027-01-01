@@ -12,9 +12,12 @@ use nession_protocol::contracts::coding_agent::commands::{
     ExitResponseV2, SubmitRequestV2, SubmitResponseV2,
 };
 use nession_protocol::contracts::memory::v1::{
-    AgentMemoryRetrievePayload, AgentMemoryRetrieveResponse, AgentMemorySearchPayload,
-    AgentMemorySearchResponse, AgentMemoryStatusPayload, AgentMemoryStatusResponse,
-    AgentMemorySyncPayload, AgentMemorySyncResponse,
+    AgentMemoryRecordMutationResponse, AgentMemoryRecordPromotePayload,
+    AgentMemoryRecordResolvePayload, AgentMemoryRecordRetractPayload,
+    AgentMemoryRecordRetractResponse, AgentMemoryRecordStagePayload, AgentMemoryRetrievePayload,
+    AgentMemoryRetrieveResponse, AgentMemorySearchPayload, AgentMemorySearchResponse,
+    AgentMemoryStatusPayload, AgentMemoryStatusResponse, AgentMemorySyncPayload,
+    AgentMemorySyncResponse,
 };
 use nession_protocol::contracts::sandbox::v1::{SandboxActionResult, SandboxExecutionReport};
 use nession_protocol::contracts::session::v1::{
@@ -374,6 +377,48 @@ impl AgentCommandSpec for AgentMemoryRetrieveSpec {
     const FRAMING: CommandResponseFraming = CommandResponseFraming::ExtensionWrapped;
     type Request = AgentMemoryRetrievePayload;
     type Response = AgentMemoryRetrieveResponse;
+}
+
+// ── Memory Runtime P2b (`ExtensionWrapped`, #5894) ──────────────────────────
+
+/// `agent.memory.record.stage` v1 specification.
+pub struct AgentMemoryRecordStageSpec;
+
+impl AgentCommandSpec for AgentMemoryRecordStageSpec {
+    const WIRE: &'static str = "agent.memory.record.stage";
+    const FRAMING: CommandResponseFraming = CommandResponseFraming::ExtensionWrapped;
+    type Request = AgentMemoryRecordStagePayload;
+    type Response = AgentMemoryRecordMutationResponse;
+}
+
+/// `agent.memory.record.promote` v1 specification.
+pub struct AgentMemoryRecordPromoteSpec;
+
+impl AgentCommandSpec for AgentMemoryRecordPromoteSpec {
+    const WIRE: &'static str = "agent.memory.record.promote";
+    const FRAMING: CommandResponseFraming = CommandResponseFraming::ExtensionWrapped;
+    type Request = AgentMemoryRecordPromotePayload;
+    type Response = AgentMemoryRecordMutationResponse;
+}
+
+/// `agent.memory.record.resolve` v1 specification.
+pub struct AgentMemoryRecordResolveSpec;
+
+impl AgentCommandSpec for AgentMemoryRecordResolveSpec {
+    const WIRE: &'static str = "agent.memory.record.resolve";
+    const FRAMING: CommandResponseFraming = CommandResponseFraming::ExtensionWrapped;
+    type Request = AgentMemoryRecordResolvePayload;
+    type Response = AgentMemoryRecordMutationResponse;
+}
+
+/// `agent.memory.record.retract` v1 specification.
+pub struct AgentMemoryRecordRetractSpec;
+
+impl AgentCommandSpec for AgentMemoryRecordRetractSpec {
+    const WIRE: &'static str = "agent.memory.record.retract";
+    const FRAMING: CommandResponseFraming = CommandResponseFraming::ExtensionWrapped;
+    type Request = AgentMemoryRecordRetractPayload;
+    type Response = AgentMemoryRecordRetractResponse;
 }
 
 #[cfg(test)]
@@ -870,6 +915,7 @@ mod tests {
             hot_conversations: Vec::new(),
             cold_archive_omitted: Vec::new(),
             coverage: MemoryRetrievalCoverageDto::default(),
+            cold_fetch_result: None,
             error: None,
         };
         let wire =
