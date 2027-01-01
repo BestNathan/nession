@@ -1,0 +1,74 @@
+{
+  "schema_version": 1,
+  "kind": "e2e_test_run",
+  "mode": "test",
+  "target_sha": "a584e3dac61c9ce873eef573598c3d0d8c48e06e",
+  "source_tree_sha": "f92f5dca7c90b9c756a6a1d97e2b2f8816b9edff",
+  "run_id": 53190912994,
+  "run_attempt": 1,
+  "source": {
+    "repository": "BestNathan/nession",
+    "workflow_id": 382193593,
+    "run_id": 53190912994,
+    "run_attempt": 1,
+    "head_sha": "a584e3dac61c9ce873eef573598c3d0d8c48e06e",
+    "head_branch": "main",
+    "event": "push"
+  },
+  "started_at": "2027-01-01T19:53:21Z",
+  "status": "Completed",
+  "evaluation": null,
+  "test_scope": "selected",
+  "test_scope_receipt": {
+    "kind": "verified_e2e_selected_run",
+    "run_id": 53190912994,
+    "run_attempt": 1,
+    "sha": "a584e3dac61c9ce873eef573598c3d0d8c48e06e",
+    "event": "push",
+    "branch": "main",
+    "selected_ids": [
+      "chrome-workspace",
+      "timer-workspace"
+    ],
+    "selected_count": 2,
+    "provisioned_runtimes": 1,
+    "reused_full": null,
+    "one_runtime_for_selected_run": true,
+    "evidence": "GitHub API Run/Attempt/job/step outcomes + exact original selected E2E job log receipt emitted by the measured run"
+  },
+  "test_scope_assertion": {
+    "scope": "selected",
+    "target_sha": "a584e3dac61c9ce873eef573598c3d0d8c48e06e",
+    "run_id": 53190912994,
+    "run_attempt": 1,
+    "verified_ids": [
+      "chrome-workspace",
+      "timer-workspace"
+    ],
+    "plan_digest": "58b1da59c4b3402322f5cf68a3e18b9dc95f94e9e9e2c05b213fdfb3f4b7d88e",
+    "evidence": "authenticated SHA256 artifact + independent per-ID assertions"
+  },
+  "selected_e2e_artifact": {
+    "artifact_id": 18423198539,
+    "name": "issue-e2e-verification",
+    "size_bytes": 46383,
+    "sha256": "e34fca9a9227e32f1ca400fbdf83287201d7158ea6169a571c128e8d34745649",
+    "expires_at": "2027-01-15T20:17:23Z",
+    "durability": "GitHub Actions artifact; time-limited, not indefinitely archived"
+  },
+  "test_job": {
+    "job_id": 164715823262,
+    "name": "e2e",
+    "conclusion": "success",
+    "run_attempt": 1
+  },
+  "evidence": {
+    "artifact_id": 18423198539,
+    "name": "issue-e2e-verification",
+    "size_bytes": 46383,
+    "sha256": "e34fca9a9227e32f1ca400fbdf83287201d7158ea6169a571c128e8d34745649",
+    "expires_at": "2027-01-15T20:17:23Z",
+    "durability": "GitHub Actions artifact; time-limited, not indefinitely archived"
+  },
+  "execution_id": "3b81dd86dc7a41fa232367147049dc104e389725f48fe40f297446724fbde808"
+}
