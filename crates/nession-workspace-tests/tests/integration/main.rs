@@ -20,6 +20,7 @@ mod timer_multi_execution;
 mod timer_observability;
 mod timer_session_executor;
 mod typed_agent_rpc;
+mod worker_launcher_v2;
 
 // ── Shared helpers ───────────────────────────────────────────────────────────
 
