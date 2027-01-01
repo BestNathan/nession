@@ -108,6 +108,7 @@ describe('AgyWorkspace Accounts tab (#5393)', () => {
           resume_flag: 'available',
           headless_stream_json: 'available',
           hooks_supported: 'unobservable',
+          shared_bidirectional_control: 'unsupported',
         },
       },
       binding: { state: 'unbound', reason: 'not running' },

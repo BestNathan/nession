@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 24,
-    "entries": 2478,
+    "entries": 2479,
     "references": 1567,
     "unresolved": 0
   },
@@ -957,7 +957,7 @@
       "file": "crates/nession-agy/src/compat.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 398
+      "line": 421
     },
     {
       "file": "crates/nession-agy/src/conversations.rs",
@@ -1075,6 +1075,12 @@
     },
     {
       "file": "crates/nession-agy/tests/server_accounts_5835.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 1
+    },
+    {
+      "file": "crates/nession-agy/tests/shared_control_gate_5862.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 1

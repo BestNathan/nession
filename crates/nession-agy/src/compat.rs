@@ -64,6 +64,10 @@ pub struct SessionExecutionContext {
     pub env_provenance: Option<EnvProvenance>,
 }
 
+fn default_unsupported_availability() -> AvailabilityState {
+    AvailabilityState::Unsupported
+}
+
 /// Probed feature capabilities of a discovered `agy` binary.
 ///
 /// Each field is derived from observed CLI help/probe output, never guessed
@@ -78,6 +82,12 @@ pub struct ProbedCapabilities {
     pub resume_flag: AvailabilityState,
     pub headless_stream_json: AvailabilityState,
     pub hooks_supported: AvailabilityState,
+    /// Real-time bidirectional shared control (upstream #2906: authenticated
+    /// scoped live-attach, single-writer arbitration, and structured approval
+    /// arbitration). Defaults fail-closed to `Unsupported` when absent from
+    /// legacy serialized reports.
+    #[serde(default = "default_unsupported_availability")]
+    pub shared_bidirectional_control: AvailabilityState,
 }
 
 impl ProbedCapabilities {
@@ -89,6 +99,7 @@ impl ProbedCapabilities {
             resume_flag: state,
             headless_stream_json: state,
             hooks_supported: state,
+            shared_bidirectional_control: state,
         }
     }
 }
@@ -224,6 +235,11 @@ pub fn parse_capabilities_from_help(
     // Unobservable until verified via captured hook payload or explicit hook probe.
     let hooks_supported = AvailabilityState::Unobservable;
 
+    // Real-time bidirectional shared control (upstream #2906) cannot be inferred
+    // from `--help` output or version strings; remain fail-closed Unsupported
+    // until all required upstream capabilities are explicitly proven.
+    let shared_bidirectional_control = AvailabilityState::Unsupported;
+
     ProbedCapabilities {
         conversations_list,
         conversations_list_limit_zero,
@@ -231,6 +247,7 @@ pub fn parse_capabilities_from_help(
         resume_flag,
         headless_stream_json,
         hooks_supported,
+        shared_bidirectional_control,
     }
 }
 
@@ -323,6 +340,12 @@ pub async fn probe_session_runtime(ctx: &SessionExecutionContext) -> Compatibili
     }
     if capabilities.conversations_list != AvailabilityState::Available {
         limitations.push("agy conversations list subcommand not confirmed available".to_string());
+    }
+    if capabilities.shared_bidirectional_control != AvailabilityState::Available {
+        limitations.push(
+            "real-time bidirectional shared control is unsupported (awaiting upstream #2906)"
+                .to_string(),
+        );
     }
 
     let safe_error = version_out.err().map(|e| sanitize_error_message(&e));
@@ -453,6 +476,10 @@ Flags:
         assert_eq!(caps.resume_flag, AvailabilityState::Available);
         assert_eq!(caps.headless_stream_json, AvailabilityState::Available);
         assert_eq!(caps.hooks_supported, AvailabilityState::Unobservable);
+        assert_eq!(
+            caps.shared_bidirectional_control,
+            AvailabilityState::Unsupported
+        );
     }
 
     #[tokio::test]
