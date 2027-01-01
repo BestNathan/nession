@@ -79,6 +79,7 @@ pub const SESSION_SUBMIT_EXECUTOR_TYPE: &str = "session_submit_execution";
 pub const SESSION_SUBMIT_EXECUTOR_VERSION: u32 = 1;
 pub const SESSION_SUBMIT_EXECUTOR_PERMISSION: &str = "timer.executor.session_submit.run";
 
+use crate::contracts::coding_agent::CodingAgentProviderId;
 use crate::contracts::env::v1::EnvSnapshot;
 use crate::contracts::worker::prompt_composer::ResolvedWorkContext;
 use crate::contracts::worker::v1::{
@@ -1461,36 +1462,38 @@ pub struct TimerProviderCapabilitySpec {
 }
 
 /// Single authoritative capability matrix for the P0 `session` v1 Executor.
+///
+/// Accepts both canonical (`"claude"`) and legacy (`"claude-code"`) inputs via
+/// [`CodingAgentProviderId::parse_legacy_compat_exact`] and always reports the
+/// canonical provider ID.
 pub const fn supported_provider_capabilities(
     provider_id: &str,
 ) -> Option<TimerProviderCapabilitySpec> {
-    let bytes = provider_id.as_bytes();
-    if matches!(bytes, b"claude-code") {
-        Some(TimerProviderCapabilitySpec {
-            provider_id: "claude-code",
+    let Some(canonical) = CodingAgentProviderId::parse_legacy_compat_exact(provider_id) else {
+        return None;
+    };
+    match canonical {
+        CodingAgentProviderId::Claude => Some(TimerProviderCapabilitySpec {
+            provider_id: CodingAgentProviderId::Claude.as_str(),
             supports_sandbox_override: true,
             supports_model_override: true,
             supports_account_ref: true,
             supports_read_only_enforcement: true,
-        })
-    } else if matches!(bytes, b"codex") {
-        Some(TimerProviderCapabilitySpec {
-            provider_id: "codex",
+        }),
+        CodingAgentProviderId::Codex => Some(TimerProviderCapabilitySpec {
+            provider_id: CodingAgentProviderId::Codex.as_str(),
             supports_sandbox_override: true,
             supports_model_override: true,
             supports_account_ref: true,
             supports_read_only_enforcement: true,
-        })
-    } else if matches!(bytes, b"agy") {
-        Some(TimerProviderCapabilitySpec {
-            provider_id: "agy",
+        }),
+        CodingAgentProviderId::Agy => Some(TimerProviderCapabilitySpec {
+            provider_id: CodingAgentProviderId::Agy.as_str(),
             supports_sandbox_override: false,
             supports_model_override: true,
             supports_account_ref: true,
             supports_read_only_enforcement: true,
-        })
-    } else {
-        None
+        }),
     }
 }
 

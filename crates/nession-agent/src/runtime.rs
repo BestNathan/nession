@@ -2097,7 +2097,7 @@ mod tests {
         );
         let ids: Vec<&'static str> = providers.iter().map(|provider| provider.id()).collect();
 
-        for expected in ["claude-code", "agy", "osc7501", "shell"] {
+        for expected in ["claude", "agy", "osc7501", "shell"] {
             assert_eq!(
                 ids.iter().filter(|id| **id == expected).count(),
                 1,

@@ -893,7 +893,7 @@ async fn managed_pty_permission_workflow_registers_responds_and_enforces_fences(
         operation: CodingAgentOperation::PermissionRespond,
         session_ref: wire_session.clone(),
         expected_session_instance_id: "inst-1".into(),
-        provider_id: AGY_PROVIDER_ID.into(),
+        provider_id: nession_protocol::contracts::coding_agent::CodingAgentProviderId::Agy,
         expected_runtime_generation: Some(1),
         expected_conversation_ref: None,
         expected_turn_ref: None,

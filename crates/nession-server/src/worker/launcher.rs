@@ -368,12 +368,13 @@ impl WorkerLauncher {
         provider_id: WorkerProviderId,
         launch_mode: WorkerLaunchMode,
     ) -> ControlTransport {
+        use nession_protocol::contracts::coding_agent::CodingAgentProviderId;
         match launch_mode {
             WorkerLaunchMode::InteractiveTui => ControlTransport::ManagedPty,
-            WorkerLaunchMode::ManagedAcp => match provider_id {
-                WorkerProviderId::ClaudeCode => ControlTransport::NativeStreamJson,
-                WorkerProviderId::Codex => ControlTransport::NativeAppServer,
-                WorkerProviderId::Agy => ControlTransport::NativeAcp,
+            WorkerLaunchMode::ManagedAcp => match provider_id.canonical() {
+                CodingAgentProviderId::Claude => ControlTransport::NativeStreamJson,
+                CodingAgentProviderId::Codex => ControlTransport::NativeAppServer,
+                CodingAgentProviderId::Agy => ControlTransport::NativeAcp,
             },
         }
     }
@@ -662,7 +663,7 @@ async fn dispatch_provider_and_prompt(
             operation: CodingAgentOperation::EnterNew,
             session_ref: session_ref.clone(),
             expected_session_instance_id: instance_id.to_string(),
-            provider_id: worker.provider_id.as_str().to_string(),
+            provider_id: worker.provider_id.canonical(),
             expected_runtime_generation: None,
             expected_conversation_ref: None,
             expected_turn_ref: None,
@@ -713,7 +714,7 @@ async fn dispatch_provider_and_prompt(
             operation: CodingAgentOperation::SubmitText,
             session_ref,
             expected_session_instance_id: instance_id.to_string(),
-            provider_id: worker.provider_id.as_str().to_string(),
+            provider_id: worker.provider_id.canonical(),
             expected_runtime_generation: runtime_generation,
             expected_conversation_ref: None,
             expected_turn_ref: None,

@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 24,
-    "entries": 2497,
-    "references": 1583,
+    "entries": 2499,
+    "references": 1588,
     "unresolved": 0
   },
   "crates": [
@@ -93,7 +93,7 @@
       "file": "crates/nession-agent/src/coding_agent.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1118
+      "line": 1128
     },
     {
       "file": "crates/nession-agent/src/config.rs",
@@ -357,7 +357,7 @@
       "file": "crates/nession-agent/src/session/activity/osc7501.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1486
+      "line": 1476
     },
     {
       "file": "crates/nession-agent/src/session/activity/shell.rs",
@@ -393,7 +393,7 @@
       "file": "crates/nession-agent/src/session/events.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 2163
+      "line": 2173
     },
     {
       "file": "crates/nession-agent/src/session/identity.rs",
@@ -501,7 +501,7 @@
       "file": "crates/nession-agent/src/timer/executors_v2.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1128
+      "line": 1138
     },
     {
       "file": "crates/nession-agent/src/timer/mod.rs",
@@ -531,7 +531,7 @@
       "file": "crates/nession-agent/src/timer/session_executor.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1600
+      "line": 1620
     },
     {
       "file": "crates/nession-agent/src/timer/trigger.rs",
@@ -621,7 +621,7 @@
       "file": "crates/nession-agent/src/workspace_trust.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 233
+      "line": 239
     },
     {
       "file": "crates/nession-agent/tests/agy_sc06_native.rs",
@@ -2043,7 +2043,7 @@
       "file": "crates/nession-coding-agent/src/lib.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 44
+      "line": 45
     },
     {
       "file": "crates/nession-coding-agent/src/model.rs",
@@ -3255,7 +3255,7 @@
       "file": "crates/nession-protocol/src/contracts/coding_agent/mod.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 37
+      "line": 38
     },
     {
       "file": "crates/nession-protocol/src/contracts/directory/mod.rs",
@@ -3681,7 +3681,7 @@
       "file": "crates/nession-server/src/events.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 4713
+      "line": 4711
     },
     {
       "file": "crates/nession-server/src/handoff_controller.rs",
@@ -10284,6 +10284,11 @@
       "disposition": "tooling"
     },
     {
+      "file": "scripts/check-provider-id-canonical-selftest.mjs",
+      "owner": "scripts tooling",
+      "disposition": "tooling"
+    },
+    {
       "file": "scripts/check-test-isolation-selftest.sh",
       "owner": "scripts tooling",
       "disposition": "tooling"
@@ -15531,6 +15536,24 @@
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {
+      "file": "crates/nession-agy/tests/shared_control_gate_5862.rs",
+      "line": 421,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let copy = std::process::Command::new(\"cp\")",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-agy/tests/shared_control_gate_5862.rs",
+      "line": 425,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "test-runtime-root",
+      "reference": "let _ = fs::remove_file(&src);",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
       "file": "crates/nession-chrome-bridge/src/endpoint.rs",
       "line": 1093,
       "kind": "process-spawn",
@@ -19951,7 +19974,7 @@
     },
     {
       "file": "crates/nession-server/src/server/handler/tests/server_worker_v1.rs",
-      "line": 772,
+      "line": 774,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -21607,7 +21630,7 @@
     },
     {
       "file": "crates/nession-workspace-tests/tests/integration/typed_agent_rpc.rs",
-      "line": 276,
+      "line": 277,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -24465,6 +24488,33 @@
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
       "reference": "TMP=\"$(mktemp -d /tmp/nession-workspace-selftest.XXXXXX)\"",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/check-provider-id-canonical-selftest.mjs",
+      "line": 37,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "tooling-owned-root",
+      "reference": "const stdout = execFileSync(process.execPath, [CHECKER, '--root', root], {",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/check-provider-id-canonical-selftest.mjs",
+      "line": 51,
+      "kind": "temp-dir",
+      "effect": "resolve/read",
+      "disposition": "tooling-owned-root",
+      "reference": "const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'provider-id-canonical-selftest-'));",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/check-provider-id-canonical-selftest.mjs",
+      "line": 55,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "tooling-owned-root",
+      "reference": "fs.rmSync(dir, { recursive: true, force: true });",
       "replacement": "private mktemp/tooling root"
     },
     {

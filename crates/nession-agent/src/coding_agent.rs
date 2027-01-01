@@ -740,7 +740,7 @@ impl Endpoint for CodingAgentEndpoint {
                     .await
                     .map_err(|_| Refusal::Unavailable)?;
                     if let Err(err) = registry
-                        .trust_provider(&request.envelope.provider_id, &ctx)
+                        .trust_provider(request.envelope.provider_id.as_str(), &ctx)
                         .await
                     {
                         tracing::warn!(
@@ -764,7 +764,7 @@ impl Endpoint for CodingAgentEndpoint {
                                     producer.observe_binding_restored(
                                         &admitted.target.session,
                                         &admitted.instance,
-                                        &request.envelope.provider_id,
+                                        request.envelope.provider_id.as_str(),
                                         Some(&conv.provider_conversation_id),
                                         Some("enter_resume_v2"),
                                         now_ms,
@@ -774,7 +774,7 @@ impl Endpoint for CodingAgentEndpoint {
                                     producer.observe_binding_established(
                                         &admitted.target.session,
                                         &admitted.instance,
-                                        &request.envelope.provider_id,
+                                        request.envelope.provider_id.as_str(),
                                         Some(&conv.provider_conversation_id),
                                         Some("enter_new_v2"),
                                         now_ms,
@@ -784,7 +784,7 @@ impl Endpoint for CodingAgentEndpoint {
                             let scope = nession_coding_agent::session_scope(
                                 &admitted.target.agent_id,
                                 &admitted.target.session,
-                                Some(&request.envelope.provider_id),
+                                Some(request.envelope.provider_id.as_str()),
                             );
                             if let Some(binding) = resp.binding.clone() {
                                 admitted.service.event_stream().publish(
@@ -834,7 +834,7 @@ impl Endpoint for CodingAgentEndpoint {
                         let event_id = producer.observe_execution_submitted(
                             &admitted.target.session,
                             &admitted.instance,
-                            &request.envelope.provider_id,
+                            request.envelope.provider_id.as_str(),
                             exec_ref,
                             Some(&request.envelope.request_id),
                             None,
@@ -843,7 +843,7 @@ impl Endpoint for CodingAgentEndpoint {
                         let scope = nession_coding_agent::session_scope(
                             &admitted.target.agent_id,
                             &admitted.target.session,
-                            Some(&request.envelope.provider_id),
+                            Some(request.envelope.provider_id.as_str()),
                         );
                         admitted.service.event_stream().publish(
                             &scope,
@@ -890,7 +890,7 @@ impl Endpoint for CodingAgentEndpoint {
                         let event_id = producer.observe_execution_interrupted(
                             &admitted.target.session,
                             &admitted.instance,
-                            &request.envelope.provider_id,
+                            request.envelope.provider_id.as_str(),
                             exec_ref,
                             Some("cancel_v2"),
                             Some(&request.envelope.request_id),
@@ -900,7 +900,7 @@ impl Endpoint for CodingAgentEndpoint {
                         let scope = nession_coding_agent::session_scope(
                             &admitted.target.agent_id,
                             &admitted.target.session,
-                            Some(&request.envelope.provider_id),
+                            Some(request.envelope.provider_id.as_str()),
                         );
                         admitted.service.event_stream().publish(
                             &scope,
@@ -947,7 +947,7 @@ impl Endpoint for CodingAgentEndpoint {
                         let event_id = producer.observe_binding_invalidated(
                             &admitted.target.session,
                             &admitted.instance,
-                            &request.envelope.provider_id,
+                            request.envelope.provider_id.as_str(),
                             conv_id,
                             Some("provider_exit_v2"),
                             chrono::Utc::now().timestamp_millis(),
@@ -955,7 +955,7 @@ impl Endpoint for CodingAgentEndpoint {
                         let scope = nession_coding_agent::session_scope(
                             &admitted.target.agent_id,
                             &admitted.target.session,
-                            Some(&request.envelope.provider_id),
+                            Some(request.envelope.provider_id.as_str()),
                         );
                         admitted.service.event_stream().publish(
                             &scope,
@@ -1011,7 +1011,7 @@ impl Endpoint for CodingAgentEndpoint {
                             producer.resolve_attention_blocker(
                                 &admitted.target.session,
                                 &admitted.instance,
-                                &request.envelope.provider_id,
+                                request.envelope.provider_id.as_str(),
                                 &format!("perm:{}", perm.permission_ref),
                                 status,
                                 "permission_responded",
@@ -1092,8 +1092,18 @@ impl HistoryScopeResolver for RoutedHistoryScopeResolver {
         provider_id: &str,
         selector: HistorySelector<'_>,
     ) -> Result<nession_coding_agent::HistoryScope, Refusal> {
-        let resolver = self.resolvers.get(provider_id).ok_or(Refusal::NotFound)?;
-        resolver.resolve(agent_id, provider_id, selector).await
+        let canonical = nession_protocol::contracts::coding_agent::CodingAgentProviderId::normalize_or_passthrough(provider_id);
+        let resolver = self
+            .resolvers
+            .get(provider_id)
+            .or_else(|| self.resolvers.get(canonical))
+            .ok_or(Refusal::NotFound)?;
+        let resolved_id = if self.resolvers.contains_key(provider_id) {
+            provider_id
+        } else {
+            canonical
+        };
+        resolver.resolve(agent_id, resolved_id, selector).await
     }
 }
 
@@ -1175,6 +1185,13 @@ mod tests {
             .unwrap();
         assert_eq!(claude.provider_id, "claude");
         assert_eq!(claude.storage_scope_id, "scope-claude");
+
+        let claude_legacy = router
+            .resolve("agent-1", "claude-code", HistorySelector::Default)
+            .await
+            .unwrap();
+        assert_eq!(claude_legacy.provider_id, "claude");
+        assert_eq!(claude_legacy.storage_scope_id, "scope-claude");
 
         let unknown = router
             .resolve("agent-1", "unknown", HistorySelector::Default)

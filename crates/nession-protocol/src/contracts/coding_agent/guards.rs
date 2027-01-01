@@ -21,6 +21,7 @@ use super::common::{
 use super::events::{
     CodingAgentEvent, CodingAgentEventPayload, PermissionOutcome, PermissionRequest,
 };
+use super::provider_id::CodingAgentProviderId;
 use super::queries::ReceiptLookupResponseV1;
 use super::read_model::{ConversationSnapshotV3, MessageBlockV3, MessageRecordV3, ResetReason};
 
@@ -54,7 +55,6 @@ pub fn validate_command_envelope(
         || envelope.session_ref.agent_id.trim().is_empty()
         || envelope.session_ref.session.trim().is_empty()
         || envelope.expected_session_instance_id.trim().is_empty()
-        || envelope.provider_id.trim().is_empty()
     {
         return Err(CodingAgentError::new(
             CodingAgentErrorCode::InvalidInput,
@@ -98,7 +98,8 @@ pub fn validate_command_envelope(
                 false,
             ));
         };
-        if rt.runtime_generation != expected_gen || rt.provider_id != envelope.provider_id {
+        if rt.runtime_generation != expected_gen || rt.provider_id != envelope.provider_id.as_str()
+        {
             return Err(CodingAgentError::new(
                 CodingAgentErrorCode::StaleBinding,
                 "expected_runtime_generation or provider_id does not match live runtime",
@@ -235,7 +236,7 @@ struct ScopeBarrierKey {
     agent_id: String,
     session: String,
     session_instance_id: String,
-    provider_id: String,
+    provider_id: CodingAgentProviderId,
 }
 
 /// Outcome of admitting a command against the receipt ledger contract.
@@ -289,7 +290,7 @@ impl ReceiptLedgerContract {
             agent_id: envelope.session_ref.agent_id.clone(),
             session: envelope.session_ref.session.clone(),
             session_instance_id: envelope.expected_session_instance_id.clone(),
-            provider_id: envelope.provider_id.clone(),
+            provider_id: envelope.provider_id,
         };
         if let Some(blocking_id) = self.unresolved_barriers.get(&barrier_key) {
             return Err(CodingAgentError::new(
@@ -353,7 +354,7 @@ impl ReceiptLedgerContract {
             agent_id: envelope.session_ref.agent_id.clone(),
             session: envelope.session_ref.session.clone(),
             session_instance_id: envelope.expected_session_instance_id.clone(),
-            provider_id: envelope.provider_id.clone(),
+            provider_id: envelope.provider_id,
         };
         if execution_outcome == ExecutionOutcome::Unknown {
             entry.reconciled = false;

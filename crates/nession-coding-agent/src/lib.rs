@@ -22,6 +22,7 @@ pub use endpoint::{dispatch_websocket, Endpoint};
 pub use event_stream::{conversation_scope, session_scope, CodingAgentEventStream};
 pub use history::{HistoryScopeResolver, HistorySelector};
 pub use model::*;
+pub use nession_protocol::contracts::coding_agent::CodingAgentProviderId;
 pub use provider::{HistorySnapshot, MessageSnapshot, Provider, RuntimeControlOperation};
 pub use pty::{
     InteractivePtyDriver, PtyKeyProfile, PtyReadbackBaseline, PtyReadbackConfirmation,

@@ -1897,7 +1897,7 @@ async fn coding_agent_v5710_units_roundtrip_wire_and_payloads() {
         operation: op,
         session_ref: sref.clone(),
         expected_session_instance_id: "inst-1".into(),
-        provider_id: "claude".into(),
+        provider_id: nession_protocol::contracts::coding_agent::CodingAgentProviderId::Claude,
         expected_runtime_generation: Some(1),
         expected_conversation_ref: Some(conv_ref.clone()),
         expected_turn_ref: None,

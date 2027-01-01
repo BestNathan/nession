@@ -14,6 +14,7 @@ use super::common::{
     CodingAgentSessionRef, CodingAgentTurnRef, ControlMode, ControlTransport,
 };
 use super::events::PermissionRequest;
+use super::provider_id::CodingAgentProviderId;
 
 // ── Command Envelope & Three-Stage Receipt ──────────────────────────────
 
@@ -27,7 +28,8 @@ pub struct CommandEnvelope {
     pub operation: CodingAgentOperation,
     pub session_ref: CodingAgentSessionRef,
     pub expected_session_instance_id: String,
-    pub provider_id: String,
+    #[cfg_attr(feature = "codegen", ts(type = "string"))]
+    pub provider_id: CodingAgentProviderId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_runtime_generation: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

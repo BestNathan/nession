@@ -9,6 +9,31 @@ owns the PTY, tmux, input ordering and control leases.
 
 ## Registry and runtime
 
+All Coding Agent provider routing identifies built-in providers through the
+single canonical [`CodingAgentProviderId`](../../crates/nession-protocol/src/contracts/coding_agent/provider_id.rs)
+owner (`"claude"`, `"codex"`, `"agy"`), with an explicit legacy-compatibility
+boundary accepting persisted/v1 `"claude-code"` inputs (#5886):
+
+- `CommandEnvelope.provider_id` is typed `CodingAgentProviderId` (serializing
+  canonically as `"claude"` while deserializing legacy `"claude-code"`).
+- `WorkerProviderId` (`contracts/worker/v1.rs`) wraps `CodingAgentProviderId`:
+  `as_str()` keeps Worker v1 wire and SQLite compatibility (`"claude-code"`),
+  while `canonical()` / `coding_agent_provider_id()` project canonical
+  `"claude"` for `WorkerLauncher` and Timer `WorkerExecutionHandler`.
+- Timer executors (`executors_v2.rs`, `session_executor.rs`),
+  `CodingAgentService` / `RoutedHistoryScopeResolver`, `WorkspaceTrustRegistry`,
+  `SessionEventProducer` (and Server `events.rs`), and `session/activity/`
+  (`claude.rs`, `agy.rs`, `osc7501.rs`) normalize aliases through
+  `CodingAgentProviderId::normalize_or_passthrough` and emit canonical provider
+  IDs. `CLAUDE_PROVIDER_ID`, `AGY_PROVIDER_ID`, and `CODEX_PROVIDER_ID` derive
+  directly from `CodingAgentProviderId`.
+- Static drift Gate `provider-id-canonical`
+  (`scripts/check-provider-id-canonical.mjs` + `provider-id-canonical-selftest`)
+  forbids new hardcoded `"claude-code"` routing literals or competing
+  provider-ID enums outside `provider_id.rs`, while permitting non-routing
+  crate/package names (`nession-claude-code`), `claude-code.*` unit IDs, CLI
+  binary names, skill/extension owner fields, and test fixtures.
+
 Listing providers reads registration metadata. Each adapter implements status,
 enter, submit, cancel, exit, conversations and messages. The addressed
 operation reports Unsupported when the adapter cannot provide its semantics.

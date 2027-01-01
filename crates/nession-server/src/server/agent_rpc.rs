@@ -343,6 +343,7 @@ mod tests {
         CodingAgentRuntimeRef, CodingAgentSessionRef, CodingAgentTurnRef, ControlMode,
         ControlTransport, TurnRefProvenance,
     };
+    use nession_protocol::contracts::coding_agent::CodingAgentProviderId;
     use nession_protocol::contracts::sandbox::v1::SandboxActionErrorKind;
     use nession_protocol::{
         encode_core_command_response, encode_extension_command_response,
@@ -424,7 +425,7 @@ mod tests {
                     session_instance_id: Some("inst-1".into()),
                 },
                 expected_session_instance_id: "inst-1".into(),
-                provider_id: "claude".into(),
+                provider_id: CodingAgentProviderId::Claude,
                 expected_runtime_generation: None,
                 expected_conversation_ref: None,
                 expected_turn_ref: None,
@@ -491,7 +492,7 @@ mod tests {
                     session_instance_id: Some("inst-1".into()),
                 },
                 expected_session_instance_id: "inst-1".into(),
-                provider_id: "claude".into(),
+                provider_id: CodingAgentProviderId::Claude,
                 expected_runtime_generation: Some(3),
                 expected_conversation_ref: None,
                 expected_turn_ref: None,

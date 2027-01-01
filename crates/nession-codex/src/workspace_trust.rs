@@ -16,7 +16,7 @@ use nession_coding_agent::workspace_trust::{
 };
 use toml_edit::{DocumentMut, Item, Table, Value};
 
-pub const CODEX_PROVIDER_ID: &str = "codex";
+pub const CODEX_PROVIDER_ID: &str = nession_coding_agent::CodingAgentProviderId::Codex.as_str();
 
 /// Codex implementation of [`WorkspaceTrustAdapter`].
 #[derive(Debug, Default, Clone)]

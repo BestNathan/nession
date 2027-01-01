@@ -1685,7 +1685,7 @@ mod tests {
 
         note_plugin_install_outcome(&observer, "agy", true, "ready");
         assert_eq!(observer.metrics().hook_install_failures, 0);
-        note_plugin_install_outcome(&observer, "claude-code", false, "missing binary");
+        note_plugin_install_outcome(&observer, "claude", false, "missing binary");
         assert_eq!(observer.metrics().hook_install_failures, 1);
     }
 

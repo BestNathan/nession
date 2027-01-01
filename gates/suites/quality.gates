@@ -8,6 +8,7 @@ rustc-wrapper
 worktree-target-seed
 build-cache-verifier
 tmux-socket-isolation
+provider-id-canonical
 protocol-integrity
 mcp-tool-compatibility
 domain-mcp-exposure-contract

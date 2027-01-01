@@ -364,7 +364,11 @@ fn make_envelope(
             session_instance_id: Some("inst-1".into()),
         },
         expected_session_instance_id: "inst-1".into(),
-        provider_id: provider_id.into(),
+        provider_id:
+            nession_protocol::contracts::coding_agent::CodingAgentProviderId::parse_legacy_compat(
+                provider_id,
+            )
+            .unwrap(),
         expected_runtime_generation: runtime_gen,
         expected_conversation_ref: conv,
         expected_turn_ref: None,
@@ -2001,10 +2005,68 @@ fn to_wire_message_record_expands_json_object_tool_parameters_with_redaction_and
         ..record
     };
     let plain_wire = crate::unified::to_wire_message_record(&plain_record);
+    assert_eq!(plain_wire.blocks.len(), 1);
     let MessageBlockV3::ToolCall { parameters, .. } = &plain_wire.blocks[0] else {
         panic!("expected ToolCall");
     };
     assert_eq!(parameters.len(), 1);
     assert_eq!(parameters[0].key, "input");
     assert_eq!(parameters[0].value_kind, SafeValueKind::String);
+}
+
+#[tokio::test]
+async fn legacy_claude_code_resolves_to_canonical_claude_in_service() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(ReceiptStore::open_file(dir.path().join("r.json")).unwrap());
+    let provider = StubProvider::new(
+        "claude",
+        "Claude Code",
+        present_obs(
+            "claude",
+            RuntimeActivity::Idle,
+            RuntimeControlMode::NativeManaged,
+            None,
+            None,
+        ),
+    );
+    let svc = CodingAgentService::with_receipt_store(
+        "agent-a",
+        vec![provider as Arc<dyn Provider>],
+        Arc::new(FixedScopeResolver),
+        store,
+    )
+    .unwrap();
+    let session = SessionRef {
+        agent_id: "agent-a".into(),
+        session: "work".into(),
+    };
+    let scope = svc
+        .resolve_history_scope("agent-a", "claude-code", HistorySelector::Default)
+        .await
+        .expect("legacy claude-code scope must resolve to canonical claude");
+    assert_eq!(scope.provider_id, "claude");
+
+    let status = svc
+        .status(&session, Some("claude-code"))
+        .await
+        .expect("legacy claude-code status must resolve to canonical claude");
+    assert_eq!(status.len(), 1);
+    assert_eq!(status[0].0, "claude");
+
+    let env_json = serde_json::json!({
+        "request_id": "req-legacy-svc",
+        "operation": "enter_new",
+        "session_ref": {
+            "agent_id": "agent-a",
+            "session": "work",
+            "session_instance_id": "inst-1"
+        },
+        "expected_session_instance_id": "inst-1",
+        "provider_id": "claude-code"
+    });
+    let env: CommandEnvelope = serde_json::from_value(env_json).unwrap();
+    assert_eq!(
+        env.provider_id,
+        nession_protocol::contracts::coding_agent::CodingAgentProviderId::Claude
+    );
 }

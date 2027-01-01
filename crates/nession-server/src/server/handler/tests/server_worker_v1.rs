@@ -494,7 +494,7 @@ async fn worker_run_project_mode_resolves_live_github_issue_without_caching_body
                             session_instance_id: "inst-worker-1".into(),
                             runtime_instance_id: "rt-1".into(),
                             runtime_generation: 7,
-                            provider_id: "claude-code".into(),
+                            provider_id: nession_protocol::contracts::coding_agent::CodingAgentProviderId::Claude.as_str().into(),
                         }),
                         binding: None,
                         control_mode: Some(ControlMode::NativeManaged),
@@ -598,12 +598,14 @@ async fn worker_run_project_mode_resolves_live_github_issue_without_caching_body
         .map(|(_, p)| p)
         .unwrap();
     assert_eq!(enter_cmd["control_transport"], "native_stream_json");
+    assert_eq!(enter_cmd["envelope"]["provider_id"], "claude");
 
     let submit_cmd = commands
         .iter()
         .find(|(t, _)| t == "agent.coding-agent.submit")
         .map(|(_, p)| p)
         .unwrap();
+    assert_eq!(submit_cmd["envelope"]["provider_id"], "claude");
     let submitted_text = submit_cmd["blocks"][0]["text"].as_str().unwrap();
     assert!(submitted_text.contains("GitHub Issue: BestNathan/nession#5770"));
     assert!(!submitted_text.contains("EPHEMERAL_SECRET_BODY_DO_NOT_CACHE_5770"));

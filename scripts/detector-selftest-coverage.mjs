@@ -19,6 +19,7 @@ const pairs = [
   ['cross-boundary-handshake-contract', ['cross-boundary-handshake-contract-selftest'], 'tooling'],
   ['test-isolation', ['test-isolation-selftest'], 'tooling'],
   ['tmux-socket-isolation', ['tmux-socket-isolation-selftest'], 'tooling'],
+  ['provider-id-canonical', ['provider-id-canonical-selftest'], 'tooling'],
   ['server-handler-locality', ['server-handler-locality-selftest', 'server-handler-concurrency-selftest'], 'tooling'],
   ['server-typed-agent-rpc', ['server-typed-agent-rpc-selftest'], 'tooling'],
   ['release-version-consistency', ['release-version-consistency-selftest'], 'rust'],

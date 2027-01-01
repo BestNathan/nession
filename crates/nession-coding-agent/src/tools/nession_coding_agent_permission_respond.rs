@@ -3,8 +3,8 @@ use nession_mcp::{
     ToolContext, ToolError,
 };
 use nession_protocol::contracts::coding_agent::{
-    CodingAgentConversationRef, CodingAgentOperation, CodingAgentSessionRef, CommandEnvelope,
-    PermissionRespondRequestV1, PermissionRespondResponseV1,
+    CodingAgentConversationRef, CodingAgentOperation, CodingAgentProviderId, CodingAgentSessionRef,
+    CommandEnvelope, PermissionRespondRequestV1, PermissionRespondResponseV1,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -109,7 +109,13 @@ impl ToolHandler for Tool {
                     session_instance_id: Some(args.expected_session_instance_id.clone()),
                 },
                 expected_session_instance_id: args.expected_session_instance_id,
-                provider_id: args.provider_id,
+                provider_id: CodingAgentProviderId::parse_legacy_compat(&args.provider_id)
+                    .ok_or_else(|| {
+                        ToolError::invalid_argument(format!(
+                            "unknown provider_id `{}`; expected one of: claude, codex, agy",
+                            args.provider_id
+                        ))
+                    })?,
                 expected_runtime_generation: args.expected_runtime_generation,
                 expected_conversation_ref: args.expected_conversation_ref,
                 expected_turn_ref: args.expected_turn_ref,

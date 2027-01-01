@@ -234,7 +234,7 @@ impl ClaudeActivityProvider {
 #[async_trait]
 impl SessionActivityProvider for ClaudeActivityProvider {
     fn id(&self) -> &'static str {
-        "claude-code"
+        nession_protocol::contracts::coding_agent::CodingAgentProviderId::Claude.as_str()
     }
 
     fn class(&self) -> WorkloadClass {
@@ -298,7 +298,7 @@ impl SessionActivityProvider for ClaudeActivityProvider {
                                                 &context.session_name,
                                                 &context.session_instance_id,
                                                 &context.pane_id,
-                                                "claude-code",
+                                                nession_protocol::contracts::coding_agent::CodingAgentProviderId::Claude.as_str(),
                                                 obs_time,
                                             );
                                             return Ok(Some(ActivityLevel {
@@ -636,7 +636,10 @@ mod tests {
             Arc::new(SessionManager::new()),
             Arc::new(NoControl),
         );
-        assert_eq!(provider.id(), "claude-code");
+        assert_eq!(
+            provider.id(),
+            nession_protocol::contracts::coding_agent::CodingAgentProviderId::Claude.as_str()
+        );
         assert_eq!(provider.class(), WorkloadClass::Specialized);
     }
 

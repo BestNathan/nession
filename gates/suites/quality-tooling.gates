@@ -80,6 +80,8 @@ test-isolation
 test-isolation-selftest
 tmux-socket-isolation
 tmux-socket-isolation-selftest
+provider-id-canonical
+provider-id-canonical-selftest
 server-handler-locality-selftest
 server-handler-concurrency-selftest
 server-typed-agent-rpc-selftest
