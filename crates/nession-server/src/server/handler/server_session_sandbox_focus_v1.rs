@@ -66,45 +66,49 @@ impl ConnectionHandler {
             agent_id, session_name, payload.pane_id
         );
         match self
-            .agent_command_with_timeout(
+            .call_agent_typed::<crate::server::agent_rpc::AgentSandboxFocusSpec>(
                 &agent_id,
-                "agent.session.sandbox.focus",
-                json!({ "session_name": session_name, "pane_id": payload.pane_id }),
+                &crate::server::agent_rpc::AgentSandboxFocusRequest {
+                    session_name,
+                    pane_id: payload.pane_id,
+                },
                 SANDBOX_FOCUS_TIMEOUT,
             )
             .await
         {
-            Ok(response)
-                if response.get("success").and_then(serde_json::Value::as_bool) == Some(true) =>
-            {
-                let result = response
-                    .get("result")
-                    .cloned()
-                    .and_then(|value| serde_json::from_value::<SandboxActionResult>(value).ok());
-                match result {
-                    Some(result) => Ok(reply_json(
-                        &id,
-                        "server.session.sandbox.focus",
-                        serde_json::to_value(result)
-                            .unwrap_or_else(|_| json!({ "success": false, "error": "refused" })),
-                    )),
-                    None => {
-                        warn!("Agent returned an unreadable Sandbox focus result");
-                        Ok(refuse(
-                            SandboxActionErrorKind::Failed,
-                            "Agent returned an unreadable Sandbox focus result",
-                        ))
-                    }
+            Ok(response) if response.success => match response.result {
+                Some(result) => Ok(reply_json(
+                    &id,
+                    "server.session.sandbox.focus",
+                    serde_json::to_value(result)
+                        .unwrap_or_else(|_| json!({ "success": false, "error": "refused" })),
+                )),
+                None => {
+                    warn!("Agent returned an unreadable Sandbox focus result");
+                    Ok(refuse(
+                        SandboxActionErrorKind::Failed,
+                        "Agent returned an unreadable Sandbox focus result",
+                    ))
                 }
-            }
+            },
             Ok(response) => {
                 let message = response
-                    .get("error")
-                    .and_then(serde_json::Value::as_str)
+                    .error
+                    .as_deref()
                     .unwrap_or("Agent could not focus the Sandbox Pane");
                 Ok(refuse(SandboxActionErrorKind::Failed, message))
             }
-            Err(error) => Ok(refuse(SandboxActionErrorKind::Unavailable, &error)),
+            Err(crate::server::agent_rpc::AgentRpcError::Response(err)) => {
+                warn!("Agent returned an unreadable Sandbox focus result: {err}");
+                Ok(refuse(
+                    SandboxActionErrorKind::Failed,
+                    "Agent returned an unreadable Sandbox focus result",
+                ))
+            }
+            Err(error) => Ok(refuse(
+                SandboxActionErrorKind::Unavailable,
+                &error.to_string(),
+            )),
         }
     }
 }

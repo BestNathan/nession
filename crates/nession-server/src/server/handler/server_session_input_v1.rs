@@ -2,9 +2,8 @@
 //! Route identity, version and execution policy are owned by routes.rs.
 
 use super::{
-    json, session_input_reply, session_relay_error_kind, ClientSessionInputPayload,
-    ConnectionHandler, Duration, HandlerAction, ProtocolMessage, SessionInputResponse,
-    WebSessionInputResponse,
+    session_input_reply, session_relay_error_kind, ClientSessionInputPayload, ConnectionHandler,
+    Duration, HandlerAction, ProtocolMessage, WebSessionInputResponse,
 };
 
 impl ConnectionHandler {
@@ -72,48 +71,30 @@ impl ConnectionHandler {
         // Agent bounds each write, so the relay's window is wider than a
         // prompt query but finite.
         let response = self
-            .agent_command_with_timeout(
+            .call_agent_typed::<crate::server::agent_rpc::AgentSessionInputSpec>(
                 &agent_id,
-                "agent.session.input",
-                json!({
-                    "name": session_name,
-                    "expected_instance_id": expected_instance_id,
-                    "actions": actions,
-                    "take_control": take_control,
-                }),
+                &crate::server::agent_rpc::AgentSessionInputRequest {
+                    name: session_name,
+                    expected_instance_id,
+                    actions,
+                    take_control,
+                },
                 Duration::from_secs(30),
             )
             .await;
 
         let payload = match response {
             Ok(response) => {
-                let success = response
-                    .get("success")
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(false);
-                let error = response
-                    .get("error")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_string);
-                let error_kind = response
-                    .get("error_kind")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_string);
-                if !success {
+                if !response.success {
                     WebSessionInputResponse {
                         success: false,
-                        error,
-                        error_kind,
+                        error: response.error,
+                        error_kind: response.error_kind,
                         input: None,
                     }
                 } else {
-                    match response
-                        .get("input")
-                        .filter(|value| !value.is_null())
-                        .cloned()
-                        .map(serde_json::from_value::<SessionInputResponse>)
-                    {
-                        Some(Ok(receipt)) => WebSessionInputResponse {
+                    match response.input {
+                        Some(receipt) => WebSessionInputResponse {
                             success: true,
                             // A refused or unproven delivery still carries its
                             // typed receipt and the owner's own explanation.
@@ -121,7 +102,7 @@ impl ConnectionHandler {
                             error_kind: receipt.error_kind.clone(),
                             input: Some(receipt),
                         },
-                        _ => WebSessionInputResponse {
+                        None => WebSessionInputResponse {
                             success: false,
                             error: Some("Agent answered without a typed input receipt".to_string()),
                             error_kind: Some("unavailable".to_string()),
@@ -130,12 +111,21 @@ impl ConnectionHandler {
                     }
                 }
             }
-            Err(error) => WebSessionInputResponse {
+            Err(crate::server::agent_rpc::AgentRpcError::Response(_)) => WebSessionInputResponse {
                 success: false,
-                error_kind: Some(session_relay_error_kind(&error).to_string()),
-                error: Some(error),
+                error: Some("Agent answered without a typed input receipt".to_string()),
+                error_kind: Some("unavailable".to_string()),
                 input: None,
             },
+            Err(error) => {
+                let text = error.to_string();
+                WebSessionInputResponse {
+                    success: false,
+                    error_kind: Some(session_relay_error_kind(&text).to_string()),
+                    error: Some(text),
+                    input: None,
+                }
+            }
         };
         Ok(session_input_reply(&msg.id, payload))
     }

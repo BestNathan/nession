@@ -9,6 +9,7 @@ tmux-socket-isolation
 protocol-integrity
 mcp-tool-compatibility
 server-handler-locality
+server-typed-agent-rpc
 protocol-codegen-drift
 rust-test-route-contract
 rust-test-unit

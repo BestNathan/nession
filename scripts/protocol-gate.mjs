@@ -665,6 +665,61 @@ function scanFile(file) {
     }
   }
 
+  // Typed Server -> Agent RPC specifications declare their wire as
+  // `impl AgentCommandSpec for Foo { const WIRE: &'static str = "..."; }`.
+  if (lang === 'rs') {
+    for (const m of whole.matchAll(/\bimpl\s+AgentCommandSpec\s+for\s+[\w:<>]+\s*\{/g)) {
+      const open = m.index + m[0].length - 1;
+      let depth = 0;
+      let close = -1;
+      for (let i = open; i < whole.length; i += 1) {
+        if (whole[i] === '{') depth += 1;
+        else if (whole[i] === '}') {
+          depth -= 1;
+          if (depth === 0) {
+            close = i;
+            break;
+          }
+        }
+      }
+      if (close < 0) continue;
+      const body = whole.slice(open + 1, close);
+      const wireMatch = /\bconst\s+WIRE\s*:\s*&(?:'static\s+)?str\s*=\s*"([^"]*)"/.exec(body);
+      if (!wireMatch) continue;
+      const wireOffset = open + 1 + wireMatch.index;
+      const line = whole.slice(0, wireOffset).split('\n').length;
+      if (exempt || excused(lines, line)) {
+        if (advertised.has(wireMatch[1]) && !callers.has(wireMatch[1])) {
+          callers.set(wireMatch[1], `${rel}:${line}`);
+        }
+        continue;
+      }
+      const wire = wireMatch[1];
+      const malformed = grammarError(wire);
+      if (malformed) {
+        report(
+          rel,
+          line,
+          `malformed protocol name (rule 1a): ${malformed}`,
+          lines[line - 1] ?? '',
+          'spell it the way `ProtocolId` will accept it — lowercase, digits and `-` between dots',
+        );
+        continue;
+      }
+      if (!advertised.has(wire)) {
+        report(
+          rel,
+          line,
+          `no runtime answers \`${wire}\` (rule 1b)`,
+          lines[line - 1] ?? '',
+          'check the wire against `just protocol-schema` — nothing will reply to this',
+        );
+        continue;
+      }
+      if (!callers.has(wire)) callers.set(wire, `${rel}:${line}`);
+    }
+  }
+
   for (const { fn, arg, lang: wanted, wireOnlyIfDotted } of CALLS) {
     if (wanted !== lang) continue;
     // `.agent_command(` is how every call site is written and `xproto_msg(`

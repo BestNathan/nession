@@ -65,45 +65,46 @@ impl ConnectionHandler {
             agent_id, session_name
         );
         match self
-            .agent_command_with_timeout(
+            .call_agent_typed::<crate::server::agent_rpc::AgentSandboxReturnToNativeSpec>(
                 &agent_id,
-                "agent.session.sandbox.return-to-native",
-                json!({ "session_name": session_name }),
+                &crate::server::agent_rpc::AgentSandboxReturnToNativeRequest { session_name },
                 SANDBOX_RETURN_TIMEOUT,
             )
             .await
         {
-            Ok(response)
-                if response.get("success").and_then(serde_json::Value::as_bool) == Some(true) =>
-            {
-                let result = response
-                    .get("result")
-                    .cloned()
-                    .and_then(|value| serde_json::from_value::<SandboxActionResult>(value).ok());
-                match result {
-                    Some(result) => Ok(reply_json(
-                        &id,
-                        "server.session.sandbox.return-to-native",
-                        serde_json::to_value(result)
-                            .unwrap_or_else(|_| json!({ "success": false, "error": "refused" })),
-                    )),
-                    None => {
-                        warn!("Agent returned an unreadable Return to Native result");
-                        Ok(refuse(
-                            SandboxActionErrorKind::Failed,
-                            "Agent returned an unreadable Return to Native result",
-                        ))
-                    }
+            Ok(response) if response.success => match response.result {
+                Some(result) => Ok(reply_json(
+                    &id,
+                    "server.session.sandbox.return-to-native",
+                    serde_json::to_value(result)
+                        .unwrap_or_else(|_| json!({ "success": false, "error": "refused" })),
+                )),
+                None => {
+                    warn!("Agent returned an unreadable Return to Native result");
+                    Ok(refuse(
+                        SandboxActionErrorKind::Failed,
+                        "Agent returned an unreadable Return to Native result",
+                    ))
                 }
-            }
+            },
             Ok(response) => {
                 let message = response
-                    .get("error")
-                    .and_then(serde_json::Value::as_str)
+                    .error
+                    .as_deref()
                     .unwrap_or("Agent could not return to the Native Pane");
                 Ok(refuse(SandboxActionErrorKind::Failed, message))
             }
-            Err(error) => Ok(refuse(SandboxActionErrorKind::Unavailable, &error)),
+            Err(crate::server::agent_rpc::AgentRpcError::Response(err)) => {
+                warn!("Agent returned an unreadable Return to Native result: {err}");
+                Ok(refuse(
+                    SandboxActionErrorKind::Failed,
+                    "Agent returned an unreadable Return to Native result",
+                ))
+            }
+            Err(error) => Ok(refuse(
+                SandboxActionErrorKind::Unavailable,
+                &error.to_string(),
+            )),
         }
     }
 }

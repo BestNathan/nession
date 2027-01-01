@@ -759,6 +759,58 @@ Lifecycle and migration guidance travel **outside** business `data` / `result` /
   pinned to its 4 fields (`msg_type`, `id`, `timestamp`, `payload`). No
   non-standard top-level JSON-RPC keys are introduced.
 
+### Command-response framing and typed Server → Agent RPC (`#5885`)
+
+`nession-agent` replies to Server-initiated commands on
+`server.agent.command-response` (`SERVER_AGENT_COMMAND_RESPONSE_WIRE`) in two
+distinct payload shapes:
+
+- **`CoreFlat`** — core handlers invoked through `core_routes!` place business
+  fields directly at the top level of `Message.payload` alongside `request_id`
+  and `command`.
+- **`ExtensionWrapped`** — handlers dispatched through `ExtensionRegistry`
+  wrap the inner contract payload inside `ExtensionCommandResponse<T>`
+  (`{ request_id, command, result }`). On handler error, `result` carries
+  `ExtensionHandlerErrorPayload` (`{ error, available: false }`).
+
+`crates/nession-protocol/src/kernel/command_response.rs` is the single
+canonical owner of `ExtensionCommandResponse<T>`, `CommandResponseFraming`,
+`CommandResponseError`, and the pure encode/decode helpers
+(`extension_command_response_message`, `encode_extension_command_response`,
+`encode_extension_error_result`, `encode_core_command_response`,
+`core_command_response_message`, `decode_command_response`,
+`decode_extension_command_response`, `decode_core_command_response`,
+`unwrap_extension_command_response_value`, and
+`unwrap_relayed_command_response`). Both `nession-agent`
+(`src/connection/server_client.rs`) and `nession-server` consume this single
+owner; duplicate wrapper definitions across crates are forbidden.
+
+- **Structured vs string error distinction.** When unwrapping
+  `ExtensionWrapped` responses, a top-level `success: false` or top-level
+  string `error` maps to `CommandResponseError::AgentRefused`, and a JSON
+  **string** `result.error` maps to `CommandResponseError::ExtensionError`.
+  Structured contract error objects (such as `CodingAgentError` on
+  `EnterResponseV2` / `SubmitResponseV2`) are preserved for typed contract
+  decoding.
+- **Typed Server → Agent RPC boundary.** New Server callers implement
+  `AgentCommandSpec` (`crates/nession-server/src/server/agent_rpc.rs`) binding
+  `const WIRE`, `const FRAMING`, `type Request`, and `type Response`, and call
+  `ConnectionHandler::call_agent_typed<Spec>`. `scripts/protocol-gate.mjs`
+  validates `AgentCommandSpec::WIRE` declarations under Rule 1 and counts them
+  as callers under Rule 2.
+- **Shared real-frame test encoders.** Server unit tests reuse
+  `encode_extension_command_response` / `encode_core_command_response` instead
+  of hand-crafting unwrapped contract mocks, and
+  `crates/nession-workspace-tests/tests/integration/typed_agent_rpc.rs` covers
+  non-mocked in-process Server + Agent loopback framing.
+- **Ratcheting static Gate.** `server-typed-agent-rpc` (with deterministic
+  mutation suite `server-typed-agent-rpc-selftest`) enforces the shrink-only
+  baseline `gates/baselines/server-typed-agent-rpc-baseline.json` over
+  production `crates/nession-server/src/` files. New raw
+  `agent_command_with_timeout` call sites, count increases, and stale baseline
+  entries all fail closed; migrate callers to `call_agent_typed<Spec>` and
+  shrink the baseline with `node scripts/server-typed-agent-rpc.mjs --ratchet`.
+
 ## Where the rules are enforced
 
 | Rule | Enforced by |
@@ -804,6 +856,7 @@ Lifecycle and migration guidance travel **outside** business `data` / `result` /
 | A generated file refers to nothing it does not declare | the same crate's `check_self_contained`, run by the generator *and* as a test |
 | The wire a *call site* names is one some runtime carries, in the direction that call site is on | `just check-protocol` (`scripts/protocol-gate.mjs`) — rule 1, over senders and subscribers alike |
 | Every advertised protocol has a caller | the same gate — rule 2 |
+| `server.agent.command-response` extension framing has one owner and no new untyped Server RPC calls enter | `crates/nession-protocol/src/kernel/command_response.rs`, `ConnectionHandler::call_agent_typed<Spec>`, and `server-typed-agent-rpc` (+ `server-typed-agent-rpc-selftest`) against `gates/baselines/server-typed-agent-rpc-baseline.json` |
 | A notification's first segment names the runtime that emits it | the same gate — rule 4, over the declared wires no generated binding carries |
 | Every control wire has a branch in every runtime | the same gate — rule 5, over the same set filtered by the `control.` prefix |
 | The gate still catches each of those | `just protocol-check-selftest` — each rule injected into a fixture tree, **with a negative case**, and the run must fail with that rule named |

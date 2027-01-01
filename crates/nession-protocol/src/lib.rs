@@ -66,10 +66,16 @@ pub mod kernel;
 // Flat re-exports for the handful of names almost every caller needs, so a
 // contract module does not open with five `use crate::kernel::…` lines.
 pub use kernel::{
-    resolve, select_version, CompositionError, ContractDescriptor, ContractSupport,
-    ContractVersion, DeprecationNotice, DescriptorError, IdentityError, Lifecycle, Message,
-    ProtocolDescriptor, ProtocolError, ProtocolHint, ProtocolHintKind, ProtocolId,
-    ProtocolManifest, ProtocolMessage, MAX_ID_LEN,
+    core_command_response_message, decode_command_response, decode_core_command_response,
+    decode_extension_command_response, encode_core_command_response,
+    encode_extension_command_response, encode_extension_error_result,
+    extension_command_response_message, resolve, select_version,
+    unwrap_extension_command_response_value, unwrap_relayed_command_response, CommandResponseError,
+    CommandResponseFraming, CompositionError, ContractDescriptor, ContractSupport, ContractVersion,
+    DeprecationNotice, DescriptorError, ExtensionCommandResponse, ExtensionHandlerErrorPayload,
+    IdentityError, Lifecycle, Message, ProtocolDescriptor, ProtocolError, ProtocolHint,
+    ProtocolHintKind, ProtocolId, ProtocolManifest, ProtocolMessage, MAX_ID_LEN,
+    SERVER_AGENT_COMMAND_RESPONSE_WIRE,
 };
 
 /// The version of the Kernel's *own* mechanism — not of any protocol.

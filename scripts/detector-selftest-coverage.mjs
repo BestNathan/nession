@@ -20,6 +20,7 @@ const pairs = [
   ['test-isolation', ['test-isolation-selftest'], 'tooling'],
   ['tmux-socket-isolation', ['tmux-socket-isolation-selftest'], 'tooling'],
   ['server-handler-locality', ['server-handler-locality-selftest', 'server-handler-concurrency-selftest'], 'tooling'],
+  ['server-typed-agent-rpc', ['server-typed-agent-rpc-selftest'], 'tooling'],
   ['release-version-consistency', ['release-version-consistency-selftest'], 'rust'],
   ['rust-coverage', ['coverage-classification-selftest'], 'rust'],
   // #4064: the required Rust route must keep its two execution Gates and the

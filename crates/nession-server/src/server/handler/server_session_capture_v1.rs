@@ -2,9 +2,8 @@
 //! Route identity, version and execution policy are owned by routes.rs.
 
 use super::{
-    json, session_capture_reply, session_relay_error_kind, ClientSessionCapturePayload,
-    ConnectionHandler, Duration, HandlerAction, ProtocolMessage, SessionCaptureResponse,
-    WebSessionCaptureResponse,
+    session_capture_reply, session_relay_error_kind, ClientSessionCapturePayload,
+    ConnectionHandler, Duration, HandlerAction, ProtocolMessage, WebSessionCaptureResponse,
 };
 
 impl ConnectionHandler {
@@ -72,57 +71,39 @@ impl ConnectionHandler {
         // Capture is a read; the Agent bounds its own tmux reads, so the
         // relay's deadline is only the transport ceiling.
         let response = self
-            .agent_command_with_timeout(
+            .call_agent_typed::<crate::server::agent_rpc::AgentSessionCaptureSpec>(
                 &agent_id,
-                "agent.session.capture",
-                json!({
-                    "name": session_name,
-                    "expected_instance_id": expected_instance_id,
-                    "mode": mode,
-                    "history_lines": history_lines,
-                }),
+                &crate::server::agent_rpc::AgentSessionCaptureRequest {
+                    name: session_name,
+                    expected_instance_id,
+                    mode,
+                    history_lines,
+                },
                 Duration::from_secs(15),
             )
             .await;
 
         let payload = match response {
             Ok(response) => {
-                let success = response
-                    .get("success")
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(false);
-                let error = response
-                    .get("error")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_string);
-                let error_kind = response
-                    .get("error_kind")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_string);
-                if !success {
+                if !response.success {
                     WebSessionCaptureResponse {
                         success: false,
-                        error,
-                        error_kind,
+                        error: response.error,
+                        error_kind: response.error_kind,
                         capture: None,
                     }
                 } else {
                     // The Agent's snapshot must satisfy its typed contract; an
                     // unreadable one is a backend failure, never a partial
                     // capture presented as success.
-                    match response
-                        .get("capture")
-                        .filter(|value| !value.is_null())
-                        .cloned()
-                        .map(serde_json::from_value::<SessionCaptureResponse>)
-                    {
-                        Some(Ok(capture)) => WebSessionCaptureResponse {
+                    match response.capture {
+                        Some(capture) => WebSessionCaptureResponse {
                             success: true,
                             error: None,
                             error_kind: None,
                             capture: Some(capture),
                         },
-                        _ => WebSessionCaptureResponse {
+                        None => WebSessionCaptureResponse {
                             success: false,
                             error: Some(
                                 "Agent answered without a typed capture snapshot".to_string(),
@@ -133,12 +114,23 @@ impl ConnectionHandler {
                     }
                 }
             }
-            Err(error) => WebSessionCaptureResponse {
-                success: false,
-                error_kind: Some(session_relay_error_kind(&error).to_string()),
-                error: Some(error),
-                capture: None,
-            },
+            Err(crate::server::agent_rpc::AgentRpcError::Response(_)) => {
+                WebSessionCaptureResponse {
+                    success: false,
+                    error: Some("Agent answered without a typed capture snapshot".to_string()),
+                    error_kind: Some("unavailable".to_string()),
+                    capture: None,
+                }
+            }
+            Err(error) => {
+                let text = error.to_string();
+                WebSessionCaptureResponse {
+                    success: false,
+                    error_kind: Some(session_relay_error_kind(&text).to_string()),
+                    error: Some(text),
+                    capture: None,
+                }
+            }
         };
         Ok(session_capture_reply(&msg.id, payload))
     }
