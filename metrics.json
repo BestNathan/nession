@@ -2,20 +2,20 @@
   "schema_version": 4,
   "health": {
     "rust-test-unit": {
-      "status": "fresh",
+      "status": "stale",
       "availability": {
         "state": "available",
         "reason": "verified_sample"
       },
       "revision": {
-        "relation": "exact"
+        "relation": "ancestor"
       },
       "applicability": {
-        "state": "current",
-        "reason": "exact_sha"
+        "state": "unchanged",
+        "reason": "inputs_unchanged"
       },
       "age": {
-        "hours": 3.9,
+        "hours": 7.9,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -57,20 +57,20 @@
       "discovery": "complete"
     },
     "rust-test-integration": {
-      "status": "fresh",
+      "status": "stale",
       "availability": {
         "state": "available",
         "reason": "verified_sample"
       },
       "revision": {
-        "relation": "exact"
+        "relation": "ancestor"
       },
       "applicability": {
-        "state": "current",
-        "reason": "exact_sha"
+        "state": "unchanged",
+        "reason": "inputs_unchanged"
       },
       "age": {
-        "hours": 3.9,
+        "hours": 7.9,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -112,20 +112,20 @@
       "discovery": "complete"
     },
     "rust-coverage": {
-      "status": "fresh",
+      "status": "stale",
       "availability": {
         "state": "available",
         "reason": "verified_sample"
       },
       "revision": {
-        "relation": "exact"
+        "relation": "ancestor"
       },
       "applicability": {
-        "state": "current",
-        "reason": "exact_sha"
+        "state": "unchanged",
+        "reason": "inputs_unchanged"
       },
       "age": {
-        "hours": 3.8,
+        "hours": 7.8,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -255,7 +255,7 @@
         "reason": "inputs_unchanged"
       },
       "age": {
-        "hours": 8.3,
+        "hours": 12.3,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -310,7 +310,7 @@
         "reason": "inputs_unchanged"
       },
       "age": {
-        "hours": 8.2,
+        "hours": 12.2,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -365,7 +365,7 @@
         "reason": "inputs_unchanged"
       },
       "age": {
-        "hours": 8.2,
+        "hours": 12.2,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -421,7 +421,7 @@
         "reason": "diff_budget_exceeded"
       },
       "age": {
-        "hours": 390.8,
+        "hours": 394.8,
         "expected_cadence_hours": 24,
         "overdue": true
       },
@@ -462,11 +462,11 @@
   },
   "repository_name": "BestNathan/nession",
   "branch": "main",
-  "commit_sha": "d2c032a2401e313c114c1b91a8172d6f909d6774",
-  "generated_at": "2027-01-01T00:18:30.809Z",
+  "commit_sha": "84be912077d19cd9d265c49904611a27e5b110a3",
+  "generated_at": "2027-01-01T04:18:48.548Z",
   "repository": {
     "source": {
-      "loc": 1416544,
+      "loc": 1416610,
       "files": 5464
     },
     "tests": {
@@ -695,7 +695,7 @@
       "inventory": {
         "status": "unavailable",
         "reason": "no_static_case_inventory",
-        "source_sha": "d2c032a2401e313c114c1b91a8172d6f909d6774"
+        "source_sha": "84be912077d19cd9d265c49904611a27e5b110a3"
       }
     },
     "execution": {
@@ -842,13 +842,13 @@
       "provenance": "reconstructed",
       "source_sha": "4dd37699e290311f49e637b8d8738d50b8037647",
       "source_digest": "b86a9d87442e992ca409da3fde607fe797458c9268728fd0d01618bf7a3f65d9",
-      "published_at": "2027-01-01T00:18:30.809Z",
+      "published_at": "2027-01-01T04:18:48.548Z",
       "freshness": {
         "state": "fresh",
         "expected_latest_date": "2026-12-31",
         "lag_days": 0,
         "stale_after_hours": 36,
-        "age_hours": 8.3
+        "age_hours": 12.3
       },
       "quality": {
         "status": "partial",
@@ -1306,43 +1306,43 @@
   },
   "efficiency": {
     "window": "7d",
-    "window_start": "2026-12-25T00:18:30.809Z",
-    "window_30d_start": "2026-12-02T00:18:30.809Z",
+    "window_start": "2026-12-25T04:18:48.548Z",
+    "window_30d_start": "2026-12-02T04:18:48.548Z",
     "source_churn": {
-      "additions": 275871,
-      "deletions": 37121,
-      "baseline": "af82a4b9a9aa66f2f1bff6fd455dc90e4151ce78"
+      "additions": 274832,
+      "deletions": 37427,
+      "baseline": "e16346afafef823138ee77e5a5d37ce8e0cb77d4"
     },
     "source_churn_30d": {
-      "additions": 579953,
-      "deletions": 42171,
-      "baseline": "a28d6879e45e1422d89f700348c9333fbcf2c91d"
+      "additions": 547111,
+      "deletions": 40930,
+      "baseline": "0c317a3baece95fcf426537135ec0b48a09b22fa"
     },
     "commits": {
-      "total": 15101,
+      "total": 15102,
       "last_7d": 114,
-      "last_30d": 1574
+      "last_30d": 1561
     },
     "issues": {
-      "total": 1448,
-      "open": 12,
-      "created_7d": 67,
-      "closed_7d": 85,
-      "created_30d": 264,
-      "closed_30d": 316
+      "total": 1451,
+      "open": 13,
+      "created_7d": 69,
+      "closed_7d": 84,
+      "created_30d": 262,
+      "closed_30d": 317
     },
     "pull_requests": {
-      "total": 4421,
-      "open": 0,
+      "total": 4424,
+      "open": 1,
       "created_7d": 108,
-      "merged_7d": 110,
-      "created_30d": 747,
-      "merged_30d": 719
+      "merged_7d": 111,
+      "created_30d": 744,
+      "merged_30d": 717
     },
     "workflow_runs": {
-      "total": 287498,
-      "last_7d": 19799,
-      "last_30d": 93586
+      "total": 287944,
+      "last_7d": 19845,
+      "last_30d": 93578
     }
   }
 }
