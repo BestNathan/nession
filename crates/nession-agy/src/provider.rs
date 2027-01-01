@@ -49,12 +49,14 @@ use crate::acp_client::{
     PendingPermissionRequest, PermissionDecision,
 };
 use crate::binding::{resolve_binding_and_activity_with_context, AgyBindingState, AgyHookEvidence};
+use crate::compat::CompatibilityReport;
 use crate::conversations::ParsedConversationList;
 use crate::history;
 use crate::process::{AgyActivityState, ObservedAgyProcess};
 use crate::pty::{AgyPtyDriver, AgyPtyLaunchSpec, AgyTranscriptReadbackVerifier};
 use crate::restart_state::{AgyManagedRestartRecord, AgyManagedTransport};
 use crate::security::is_full_conversation_id;
+use crate::shared_control::{SharedControlAdvertisedCapabilities, SharedControlCapabilityGate};
 
 /// Structured lifecycle events forwarded to the Agent's `#5581` `SessionEventProducer`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -771,6 +773,18 @@ impl AgyProvider {
             AgyActivityState::Waiting => RuntimeActivity::Waiting,
             AgyActivityState::Unknown => RuntimeActivity::Unknown,
         }
+    }
+
+    /// Evaluate and gate a request for real-time bidirectional shared control
+    /// (#5862 SC-01). Consumes the canonical [`SharedControlCapabilityGate`]
+    /// and fails closed with [`Refusal::Unsupported`] without falling back to
+    /// `managed_pty`, `native_acp`, or raw PTY `send-keys`.
+    pub fn request_shared_bidirectional_control(
+        &self,
+        report: &CompatibilityReport,
+        advertised: &SharedControlAdvertisedCapabilities,
+    ) -> Result<(), Refusal> {
+        SharedControlCapabilityGate::evaluate_report(report, advertised).into_result()
     }
 
     /// Inspect any pending server-initiated permission request on a live

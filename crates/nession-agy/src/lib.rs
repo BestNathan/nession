@@ -39,7 +39,13 @@ pub mod restart_state;
 pub mod security;
 pub mod server;
 pub mod session_context;
+pub mod shared_control;
 pub mod skill_assets;
 pub mod tools;
 pub mod transcript;
 pub mod workspace_trust;
+
+pub use shared_control::{
+    evaluate_shared_bidirectional_control, SharedControlAdvertisedCapabilities,
+    SharedControlCapabilityGate, SharedControlDecision, SharedControlRequirement,
+};

@@ -498,6 +498,7 @@ function handleFixtureAgyRead(scenario: FixtureAgyScenario, type: string): unkno
           resume_flag: 'available',
           headless_stream_json: 'available',
           hooks_supported: 'unobservable',
+          shared_bidirectional_control: 'unsupported',
         },
       },
       binding: { state: 'unbound', reason: 'no active agy process' },

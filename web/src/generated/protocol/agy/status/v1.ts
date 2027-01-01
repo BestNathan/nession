@@ -62,7 +62,14 @@ export type AgyActivityState = "busy" | "idle" | "waiting" | "unknown";
 export type CompatibilityReport = { availability: AvailabilityState, binary_name?: string | null, version?: string | null, effective_os_user?: string | null, effective_cwd?: string | null, sandbox_contained?: boolean | null, env_provenance: EnvProvenance, capabilities: ProbedCapabilities, limitations?: Array<string>, safe_error?: string | null, };
 export type AvailabilityState = "absent" | "unsupported" | "unobservable" | "available";
 export type EnvProvenance = "session_observed" | "unobservable";
-export type ProbedCapabilities = { conversations_list: AvailabilityState, conversations_list_limit_zero: AvailabilityState, acp_stdio: AvailabilityState, resume_flag: AvailabilityState, headless_stream_json: AvailabilityState, hooks_supported: AvailabilityState, };
+export type ProbedCapabilities = { conversations_list: AvailabilityState, conversations_list_limit_zero: AvailabilityState, acp_stdio: AvailabilityState, resume_flag: AvailabilityState, headless_stream_json: AvailabilityState, hooks_supported: AvailabilityState, 
+/**
+ * Real-time bidirectional shared control (upstream #2906: authenticated
+ * scoped live-attach, single-writer arbitration, and structured approval
+ * arbitration). Defaults fail-closed to `Unsupported` when absent from
+ * legacy serialized reports.
+ */
+shared_bidirectional_control: AvailabilityState, };
 export type AgyBindingState = { "state": "bound", binding: VerifiedAgyBinding, } | { "state": "unbound", reason: string, } | { "state": "ambiguous", reason: string, candidate_count: number, } | { "state": "stale", reason: string, } | { "state": "unsupported", reason: string, };
 export type VerifiedAgyBinding = { conversation_id: string, session_instance_id: string, model_name?: string | null, verified_pid?: number | null, observed_at_ms: number, 
 /**
