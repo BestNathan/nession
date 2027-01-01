@@ -1,5 +1,6 @@
-//! Memory P0: durable, lossless-by-default, incremental conversation sync and
-//! pluggable storage adapters (`#5860`).
+//! Memory P0 (`#5860`) and P1 (`#5861`): durable, lossless-by-default,
+//! incremental conversation sync, pluggable storage adapters, tiered retrieval,
+//! versioned provenance-backed curated Memory records, and local SQLite FTS5.
 //!
 //! Builds strictly on [`nession_coding_agent`] canonical conversation types
 //! (`#5709`) without forking provider transcript schemas.
@@ -10,10 +11,14 @@ pub mod config;
 pub mod credentials;
 pub mod discovery;
 pub mod error;
+pub mod fts;
 pub mod identity;
+pub mod record;
 pub mod redaction;
+pub mod retrieval;
 pub mod segmenter;
 pub mod shard;
+pub mod store;
 pub mod sync;
 
 pub use adapter::{
@@ -36,17 +41,38 @@ pub use discovery::{
     DiscoveryOptions, DiscoveryReport, DiscoveryStatus,
 };
 pub use error::MemoryError;
+pub use fts::{
+    FtsRebuildReport, FtsSearchHit, FtsSearchQuery, IndexedTombstone, LocalMemoryFtsIndex,
+    DEFAULT_FTS_SEARCH_LIMIT,
+};
 pub use identity::{
     CanonicalConversationIdentity, ConversationManifest, LineageMetadata, LosslessPolicySnapshot,
     PruningGapMarker, SealedSegmentMeta, SegmentIdempotencyKey, TombstoneRecord, TranscriptRole,
 };
+pub use record::{
+    MemoryBranch, MemoryKind, MemoryProvenance, MemoryRecord, MemoryScope, MemoryStatus,
+    RecordRange, RetractionMetadata, CURATED_FILE_MAX_BYTES, CURATED_FILE_TARGET_MAX_BYTES,
+    CURATED_FILE_TARGET_MIN_BYTES, MEMORY_RECORD_SCHEMA_VERSION,
+};
 pub use redaction::{
     is_denied_credential_path, RedactedSegment, RedactionGate, RedactionReport, SecretKind,
+};
+pub use retrieval::{
+    AbsentConversationItem, ColdArchivePointer, ColdFetchRequest, ColdFetchResult,
+    ColdFetchTrigger, ConversationCoverageState, DefaultRetrievalRequest, DefaultRetrievalResponse,
+    HotConversationItem, PrunedConversationItem, RetrievalCoverageSummary, ShardAdapterRegistry,
+    TieredRetrievalPolicy, TieredRetriever, DEFAULT_HOT_WINDOW_DAYS, DEFAULT_MAX_CURATED_RECORDS,
+    DEFAULT_MAX_HOT_BYTES, DEFAULT_MAX_HOT_TOKENS,
 };
 pub use segmenter::{seal_delta_segments, SealOptions, SealedSegment};
 pub use shard::{
     ShardAction, ShardCatalog, ShardDecision, ShardEntry, ShardRolloverPolicy,
     DEFAULT_SHARD_HARD_ROLLOVER_BYTES, DEFAULT_SHARD_SOFT_WARN_BYTES,
+};
+pub use store::{
+    verify_provenance_anchors, CuratedMemoryStore, MemoryBranchLayout, PhysicalPurgeReceipt,
+    PromoteOutcome, ResolutionOutcome, ResolveConflictRequest, RetractRecordRequest,
+    RetractionOutcome,
 };
 pub use sync::{
     BatchOutcome, MemorySyncCoordinator, SyncCycleReport, SyncCycleRequest, SyncCycleStats,

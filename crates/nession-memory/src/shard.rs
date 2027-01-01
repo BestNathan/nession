@@ -5,6 +5,9 @@
 //! - Soft warning threshold: **3.0 GiB**
 //! - Hard rollover threshold: **3.5 GiB** (strictly below GitHub's 5 GiB soft cap).
 
+use std::fs;
+use std::path::Path;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -279,5 +282,48 @@ impl ShardCatalog {
         self.shards
             .iter()
             .all(|s| s.packed_bytes < self.policy.hard_rollover_bytes)
+    }
+
+    /// Resolve all shards belonging to the half-year period containing `(year, month)`,
+    /// ordered deterministically by `part ASC`.
+    pub fn resolve_shards_for_date(
+        &self,
+        year: i32,
+        month: u32,
+    ) -> Result<Vec<&ShardEntry>, MemoryError> {
+        let period = ShardRolloverPolicy::half_year_bucket(year, month)?;
+        let mut entries: Vec<&ShardEntry> =
+            self.shards.iter().filter(|s| s.period == period).collect();
+        entries.sort_by_key(|s| s.part);
+        Ok(entries)
+    }
+
+    /// Look up one shard entry by exact repository/shard name.
+    pub fn resolve_shard_by_name(&self, name: &str) -> Option<&ShardEntry> {
+        self.shards.iter().find(|s| s.name == name)
+    }
+
+    /// Load a `ShardCatalog` from `catalog/shards.json`.
+    pub fn load_json(path: &Path) -> Result<Self, MemoryError> {
+        let bytes = fs::read(path).map_err(|e| MemoryError::io("read shard catalog", e))?;
+        let catalog: Self = serde_json::from_slice(&bytes)
+            .map_err(|e| MemoryError::Validation(format!("decode shard catalog: {e}")))?;
+        catalog.policy.validate()?;
+        Ok(catalog)
+    }
+
+    /// Atomically persist this `ShardCatalog` to `catalog/shards.json`.
+    pub fn save_json(&self, path: &Path) -> Result<(), MemoryError> {
+        self.policy.validate()?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| MemoryError::io("create shard catalog parent dir", e))?;
+        }
+        let bytes = serde_json::to_vec_pretty(self)
+            .map_err(|e| MemoryError::Storage(format!("serialize shard catalog: {e}")))?;
+        let tmp = path.with_extension(format!("tmp-{}", uuid::Uuid::new_v4().simple()));
+        fs::write(&tmp, bytes).map_err(|e| MemoryError::io("write shard catalog temp file", e))?;
+        fs::rename(&tmp, path).map_err(|e| MemoryError::io("rename shard catalog temp file", e))?;
+        Ok(())
     }
 }
