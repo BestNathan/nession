@@ -1,0 +1,412 @@
+{
+  "schema_version": 1,
+  "description": "Declarative Server Domain to MCP exposure ledger (#5887). Maps 100% of Server-owned capability domains discovered from crates/nession-server/src/server/handler/routes.rs and Extension-relayed owners from mcp-owner-contracts.v1.json to their exact MCP exposure status, live tool names, rationale, and tracking issues.",
+  "owner": "scripts/domain-mcp-exposure-gate.mjs + crates/nession-mcp/catalog/domain-mcp-exposure.v1.json",
+  "domains": [
+    {
+      "domain": "agent",
+      "source": "server_route",
+      "protocol_prefixes": [
+        "server.agent."
+      ],
+      "status": "partial",
+      "mcp_tools": [
+        "nession_server_list_agents",
+        "nession_agent_mount",
+        "nession_agent_mounts",
+        "nession_agent_unmount"
+      ],
+      "omitted_operations": [
+        "server.agent.register",
+        "server.agent.session-update",
+        "server.agent.session-activity",
+        "server.agent.session-env-binding",
+        "server.agent.command-response",
+        "server.agent.git-invalidated",
+        "server.agent.terminal-resize",
+        "server.agent.address-update",
+        "server.agent.timer-observed",
+        "server.agent.timer-runs",
+        "server.agent.directory.list",
+        "server.agent.get",
+        "server.agent.rename",
+        "server.agent.delete",
+        "server.agent.remove.preview",
+        "server.agent.remove",
+        "server.agent.reenroll",
+        "server.agent.image.operation"
+      ],
+      "tracking_issues": [],
+      "rationale": "Internal Agent-to-Server control/telemetry push units and destructive agent rename/delete/remove/reenroll plus host directory browsing stay Web/CLI/control-plane only (#3264)."
+    },
+    {
+      "domain": "agy-account",
+      "source": "server_route",
+      "protocol_prefixes": [
+        "server.agy-account."
+      ],
+      "status": "intentionally_omitted",
+      "mcp_tools": [],
+      "omitted_operations": [],
+      "tracking_issues": [],
+      "rationale": "Multi-account AGY OAuth login, sync, and host credential activation require direct operator interaction and must not be automated over MCP (#5835)."
+    },
+    {
+      "domain": "auth",
+      "source": "server_route",
+      "protocol_prefixes": [
+        "server.auth"
+      ],
+      "status": "intentionally_omitted",
+      "mcp_tools": [],
+      "omitted_operations": [],
+      "tracking_issues": [],
+      "rationale": "WebSocket transport authentication is handled at the HTTP Bearer / OAuth 2.1 boundary for MCP endpoints and is never exposed as a callable Tool."
+    },
+    {
+      "domain": "chrome",
+      "source": "extension_relay",
+      "owner_id": "nession-chrome",
+      "protocol_prefixes": [
+        "chrome."
+      ],
+      "status": "exposed",
+      "mcp_tools": [
+        "nession_chrome_list",
+        "nession_chrome_status",
+        "nession_chrome_create",
+        "nession_chrome_start",
+        "nession_chrome_stop",
+        "nession_chrome_delete",
+        "nession_chrome_disconnect",
+        "nession_chrome_tabs",
+        "nession_chrome_tab_open",
+        "nession_chrome_tab_close",
+        "nession_chrome_tab_activate",
+        "nession_chrome_navigate",
+        "nession_chrome_reload",
+        "nession_chrome_back",
+        "nession_chrome_forward",
+        "nession_chrome_snapshot",
+        "nession_chrome_screenshot",
+        "nession_chrome_click",
+        "nession_chrome_type",
+        "nession_chrome_press",
+        "nession_chrome_scroll",
+        "nession_chrome_lease_acquire",
+        "nession_chrome_lease_release",
+        "nession_chrome_auth_status"
+      ],
+      "omitted_operations": [],
+      "tracking_issues": [],
+      "rationale": "Extension-contributed Chrome browser capability relayed via server.mcp.tool.call and tracked in mcp-owner-contracts.v1.json."
+    },
+    {
+      "domain": "claude-code",
+      "source": "extension_relay",
+      "owner_id": "claude-code",
+      "protocol_prefixes": [
+        "claude-code."
+      ],
+      "status": "exposed",
+      "mcp_tools": [
+        "nession_claude_status",
+        "nession_claude_enter",
+        "nession_claude_submit",
+        "nession_claude_list_conversations",
+        "nession_claude_get_conversation"
+      ],
+      "omitted_operations": [],
+      "tracking_issues": [],
+      "rationale": "Extension-contributed Claude Code conversation capability relayed via server.mcp.tool.call; raw transcript inspection intentionally retired (#4767)."
+    },
+    {
+      "domain": "coding-agent",
+      "source": "extension_relay",
+      "owner_id": "nession-coding-agent",
+      "protocol_prefixes": [
+        "coding-agent."
+      ],
+      "status": "exposed",
+      "mcp_tools": [
+        "nession_coding_agent_list_providers",
+        "nession_coding_agent_status",
+        "nession_coding_agent_enter",
+        "nession_coding_agent_submit",
+        "nession_coding_agent_cancel",
+        "nession_coding_agent_exit",
+        "nession_coding_agent_list_conversations",
+        "nession_coding_agent_get_conversation",
+        "nession_coding_agent_permissions",
+        "nession_coding_agent_permission_respond"
+      ],
+      "omitted_operations": [],
+      "tracking_issues": [],
+      "rationale": "Extension-contributed multi-provider Coding Agent capability relayed via server.mcp.tool.call and tracked in mcp-owner-contracts.v1.json."
+    },
+    {
+      "domain": "commands",
+      "source": "server_route",
+      "protocol_prefixes": [
+        "server.commands."
+      ],
+      "status": "intentionally_omitted",
+      "mcp_tools": [],
+      "omitted_operations": [],
+      "tracking_issues": [],
+      "rationale": "Quick-command presets are interactive Web UI terminal shortcuts explicitly outside the MCP surface (docs/architecture/mcp.md#not-provided)."
+    },
+    {
+      "domain": "env",
+      "source": "server_route",
+      "protocol_prefixes": [
+        "server.env."
+      ],
+      "status": "exposed",
+      "mcp_tools": [
+        "nession_server_env_list",
+        "nession_server_env_get",
+        "nession_server_env_write",
+        "nession_server_env_delete"
+      ],
+      "omitted_operations": [],
+      "tracking_issues": [],
+      "rationale": "All four Server/Agent ENV file operations are exposed over MCP with explicit source/agent_id targeting and in-use guards."
+    },
+    {
+      "domain": "image",
+      "source": "server_route",
+      "protocol_prefixes": [
+        "server.image."
+      ],
+      "status": "partial",
+      "mcp_tools": [
+        "nession_server_image_list",
+        "nession_server_image_pull",
+        "nession_server_image_pull_policy_get"
+      ],
+      "omitted_operations": [
+        "server.image.build",
+        "server.image.build.submit",
+        "server.image.build.get",
+        "server.image.build.list",
+        "server.image.build.cancel",
+        "server.image.build.retry",
+        "server.image.tag.set",
+        "server.image.tag.remove",
+        "server.image.impact.get",
+        "server.image.list",
+        "server.image.get"
+      ],
+      "tracking_issues": [],
+      "rationale": "Catalog discovery, OCI pull, and redacted pull policy are exposed; asynchronous builds, mutable tag mutations, impact checks, and superseded legacy list/get remain Web/CLI operator operations (#5791, #5845)."
+    },
+    {
+      "domain": "info",
+      "source": "server_route",
+      "protocol_prefixes": [
+        "server.info"
+      ],
+      "status": "intentionally_omitted",
+      "mcp_tools": [],
+      "omitted_operations": [],
+      "tracking_issues": [],
+      "rationale": "Server diagnostics and protocol manifest inspection stay on Web/CLI; nession_server_get_info was deliberately removed (#3264)."
+    },
+    {
+      "domain": "mcp",
+      "source": "server_route",
+      "protocol_prefixes": [
+        "server.mcp."
+      ],
+      "status": "intentionally_omitted",
+      "mcp_tools": [],
+      "omitted_operations": [],
+      "tracking_issues": [],
+      "rationale": "Internal MCP endpoint discovery, extension tool brokering, and verified Skill package distribution units back the MCP runtime itself and are never self-exposed as Tools."
+    },
+    {
+      "domain": "mcp-config",
+      "source": "server_route",
+      "protocol_prefixes": [
+        "server.mcp-config."
+      ],
+      "status": "intentionally_omitted",
+      "mcp_tools": [],
+      "omitted_operations": [],
+      "tracking_issues": [],
+      "rationale": "Host-level external MCP server registration and cross-agent config sharing carry privilege-escalation risk and remain Web/CLI operator-only (#3251)."
+    },
+    {
+      "domain": "project",
+      "source": "server_route",
+      "protocol_prefixes": [
+        "server.project."
+      ],
+      "status": "partial",
+      "mcp_tools": [
+        "nession_server_project_list",
+        "nession_server_project_get",
+        "nession_server_project_create",
+        "nession_server_project_update",
+        "nession_server_project_location_upsert",
+        "nession_server_project_location_observe",
+        "nession_server_project_session_list"
+      ],
+      "omitted_operations": [
+        "server.project.delete",
+        "server.project.location.delete",
+        "server.project.location.list",
+        "server.project.location.get",
+        "server.project.location.worktree.list",
+        "server.project.location.worktree.create",
+        "server.project.location.worktree.remove"
+      ],
+      "tracking_issues": [],
+      "rationale": "Non-destructive Project and unified Location maintenance is exposed; destructive project/location delete and raw Git worktree mutations remain Web/CLI-only per #5820."
+    },
+    {
+      "domain": "sandbox",
+      "source": "server_route",
+      "protocol_prefixes": [
+        "server.session.sandbox."
+      ],
+      "status": "intentionally_omitted",
+      "mcp_tools": [],
+      "omitted_operations": [],
+      "tracking_issues": [],
+      "rationale": "Interactive pane-level sandbox enter/return/focus and preflight are Web/CLI operator actions; AI Sessions receive fail-closed sandbox policies at nession_session_create via Project defaults."
+    },
+    {
+      "domain": "session",
+      "source": "server_route",
+      "protocol_prefixes": [
+        "server.session."
+      ],
+      "status": "partial",
+      "mcp_tools": [
+        "nession_session_create",
+        "nession_server_project_session_create",
+        "nession_server_session_env_binding_get",
+        "nession_server_session_env_binding_set",
+        "nession_server_session_env_binding_reapply",
+        "nession_agent_list_sessions",
+        "nession_agent_kill_session",
+        "nession_agent_session_capture",
+        "nession_agent_session_input",
+        "nession_agent_get_session_metadata",
+        "nession_agent_update_session_metadata"
+      ],
+      "omitted_operations": [
+        "server.session.attach",
+        "server.session.relay.begin",
+        "server.session.relay.end",
+        "server.session.capture-preview",
+        "server.session.project.set",
+        "server.session.processes",
+        "server.session.event.publish",
+        "server.session.event.list",
+        "server.session.event.subscribe",
+        "server.session.event.ack",
+        "server.session.attention.act",
+        "server.session.env.apply",
+        "server.session.env.unset",
+        "server.session.env.active",
+        "server.session.env.query",
+        "server.session.env.effective.get",
+        "server.session.image.mount",
+        "server.session.image.unmount",
+        "server.session.image.mounts"
+      ],
+      "tracking_issues": [],
+      "rationale": "Core scoped Session lifecycle, capture/input, metadata, and ENV binding are exposed; interactive terminal attach/relay, legacy preview, project rebinding, and internal event streams remain Web/CLI-only (#3264, #3910, #4860)."
+    },
+    {
+      "domain": "skills",
+      "source": "server_route",
+      "protocol_prefixes": [
+        "server.skills."
+      ],
+      "status": "intentionally_omitted",
+      "mcp_tools": [],
+      "omitted_operations": [],
+      "tracking_issues": [],
+      "rationale": "Host-level third-party coding-agent Skills installation and filesystem sharing stay Web/CLI operator-only (distinct from MCP's read-only first-party published Skills, #3251, #4579)."
+    },
+    {
+      "domain": "telemetry",
+      "source": "server_route",
+      "protocol_prefixes": [
+        "server.telemetry."
+      ],
+      "status": "intentionally_omitted",
+      "mcp_tools": [],
+      "omitted_operations": [],
+      "tracking_issues": [],
+      "rationale": "OpenTelemetry exporter configuration, credentialed destination probing, and operator telemetry history remain Web/CLI-only (#4851)."
+    },
+    {
+      "domain": "timer",
+      "source": "server_route",
+      "protocol_prefixes": [
+        "server.timer."
+      ],
+      "status": "planned",
+      "mcp_tools": [],
+      "omitted_operations": [],
+      "tracking_issues": [
+        "#5884"
+      ],
+      "rationale": "Server-owned Timer management and run inspection MCP tools aligned with Skills are tracked in #5884."
+    },
+    {
+      "domain": "work",
+      "source": "server_route",
+      "protocol_prefixes": [
+        "server.work."
+      ],
+      "status": "partial",
+      "mcp_tools": [
+        "nession_server_work_list",
+        "nession_server_work_get",
+        "nession_server_work_create",
+        "nession_server_work_update",
+        "nession_server_work_binding_list",
+        "nession_server_work_binding_create",
+        "nession_server_work_binding_update",
+        "nession_server_work_binding_delete"
+      ],
+      "omitted_operations": [
+        "server.work.delete"
+      ],
+      "tracking_issues": [],
+      "rationale": "Non-destructive Native Work CRUD and Smart-Session binding tools are exposed; destructive server.work.delete is intentionally excluded from MCP per #5879."
+    },
+    {
+      "domain": "worker",
+      "source": "server_route",
+      "protocol_prefixes": [
+        "server.worker."
+      ],
+      "status": "planned",
+      "mcp_tools": [],
+      "omitted_operations": [],
+      "tracking_issues": [
+        "#5884"
+      ],
+      "rationale": "Server-owned Worker V1 template CRUD and run MCP tools aligned with Skills are tracked in #5884."
+    },
+    {
+      "domain": "workspace",
+      "source": "server_route",
+      "protocol_prefixes": [
+        "server.workspace."
+      ],
+      "status": "intentionally_omitted",
+      "mcp_tools": [],
+      "omitted_operations": [],
+      "tracking_issues": [],
+      "rationale": "Managed Workspaces are provisioned indirectly through Project Location targets in nession_session_create rather than raw workspace mutation MCP tools (#3407)."
+    }
+  ]
+}

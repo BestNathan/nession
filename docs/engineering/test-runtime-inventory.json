@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 24,
-    "entries": 2488,
-    "references": 1569,
+    "entries": 2490,
+    "references": 1577,
     "unresolved": 0
   },
   "crates": [
@@ -10254,6 +10254,16 @@
     },
     {
       "file": "scripts/ci/qwen-lineage-artifact-prestage-selftest.mjs",
+      "owner": "scripts tooling",
+      "disposition": "tooling"
+    },
+    {
+      "file": "scripts/cross-boundary-handshake-gate-selftest.mjs",
+      "owner": "scripts tooling",
+      "disposition": "tooling"
+    },
+    {
+      "file": "scripts/domain-mcp-exposure-gate-selftest.mjs",
       "owner": "scripts tooling",
       "disposition": "tooling"
     },
@@ -24706,6 +24716,78 @@
       "effect": "delete",
       "disposition": "tooling-owned-root",
       "reference": "}finally{fs.rmSync(root,{recursive:true,force:true});}",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/cross-boundary-handshake-gate-selftest.mjs",
+      "line": 16,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "tooling-owned-root",
+      "reference": "const stdout = execFileSync(process.execPath, [GATE_SCRIPT, '--root', root], {",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/cross-boundary-handshake-gate-selftest.mjs",
+      "line": 36,
+      "kind": "temp-dir",
+      "effect": "resolve/read",
+      "disposition": "tooling-owned-root",
+      "reference": "const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nession-handshake-gate-'));",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/cross-boundary-handshake-gate-selftest.mjs",
+      "line": 188,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "tooling-owned-root",
+      "reference": "fs.rmSync(root, { recursive: true, force: true });",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/cross-boundary-handshake-gate-selftest.mjs",
+      "line": 327,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "tooling-owned-root",
+      "reference": "fs.rmSync(path.join(root, 'Cargo.toml'));",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/domain-mcp-exposure-gate-selftest.mjs",
+      "line": 16,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "tooling-owned-root",
+      "reference": "const stdout = execFileSync(process.execPath, [GATE_SCRIPT, '--root', root], {",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/domain-mcp-exposure-gate-selftest.mjs",
+      "line": 36,
+      "kind": "temp-dir",
+      "effect": "resolve/read",
+      "disposition": "tooling-owned-root",
+      "reference": "const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nession-domain-mcp-exposure-'));",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/domain-mcp-exposure-gate-selftest.mjs",
+      "line": 147,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "tooling-owned-root",
+      "reference": "fs.rmSync(ctx.root, { recursive: true, force: true });",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/domain-mcp-exposure-gate-selftest.mjs",
+      "line": 255,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "tooling-owned-root",
+      "reference": "fs.rmSync(path.join(root, 'crates/nession-mcp/catalog/domain-mcp-exposure.v1.json'));",
       "replacement": "private mktemp/tooling root"
     },
     {

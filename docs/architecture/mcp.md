@@ -969,6 +969,32 @@ MCP fields:
   startup, `spawn_skill_refresh` uses bounded backoff (`1s, 2s, 4s, 8s`) before
   settling to the steady-state `skill_refresh_secs` interval (default `60s`).
 
+### Server Domain-to-MCP Exposure Ledger (`#5887`)
+
+Every Server-owned capability domain declared in
+`crates/nession-server/src/server/handler/routes.rs` (plus Extension-relayed
+owners in `crates/nession-mcp/catalog/mcp-owner-contracts.v1.json`) is tracked
+in the declarative ledger
+[`crates/nession-mcp/catalog/domain-mcp-exposure.v1.json`](../../crates/nession-mcp/catalog/domain-mcp-exposure.v1.json)
+with an explicit status (`exposed`, `partial`, `intentionally_omitted`, or
+`planned` with `#<issue>` references, such as `#5884` for `worker` and
+`timer`).
+
+The executable governance owners are:
+
+- `domain-mcp-exposure-contract` (`scripts/domain-mcp-exposure-gate.mjs` +
+  `domain-mcp-exposure-contract-selftest`): cross-checks `server_routes!`,
+  handler files, `domain-mcp-exposure.v1.json`,
+  `mcp-owner-contracts.v1.json`, and `mcp-canonical-catalog.v1.json`, failing
+  closed on unregistered domains, dangling/unattributed tool names, duplicate
+  claims, or missing rationale/tracking Issue references.
+- `cross-boundary-handshake-contract`
+  (`scripts/cross-boundary-handshake-gate.mjs` +
+  `cross-boundary-handshake-contract-selftest`): enforces cross-binary version
+  and protocol constant alignment, fail-closed mismatch handling, and
+  capability-gated push/era negotiation across Chrome extension/bridge, CLI, and
+  MCP (see [`docs/architecture/protocol.md`](protocol.md)).
+
 ## Published product Skills (`#4579`)
 
 A Tool is an operational interface. A **Skill is the capability's cognitive entry
