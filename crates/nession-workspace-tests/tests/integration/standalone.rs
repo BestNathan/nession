@@ -497,10 +497,13 @@ fn nession_mcp_bin() -> &'static Path {
     })
 }
 
-fn spawn_standalone(config_path: &Path) -> ChildGuard {
+async fn spawn_standalone(config_path: &Path) -> ChildGuard {
+    let bin = tokio::task::spawn_blocking(nession_mcp_bin)
+        .await
+        .expect("build nession-mcp binary");
     // not-tmux: this starts the standalone MCP host, which owns no tmux
     // server or Session and spawns no tmux process.
-    let child = Command::new(nession_mcp_bin())
+    let child = Command::new(bin)
         .arg("--config")
         .arg(config_path)
         .env("RUST_LOG", "warn")
@@ -935,7 +938,7 @@ async fn standalone_query_token_authentication_is_opt_in() {
     let (server_addr, server_task, _db) = start_server_with_mcp(false).await;
     let dir = tempfile::tempdir().expect("tempdir");
     let config_path = write_routed_config(dir.path(), server_addr);
-    let mut child = spawn_standalone(&config_path);
+    let mut child = spawn_standalone(&config_path).await;
     let addr = await_listen_addr(&mut child.0).await;
     let initialize = json!({
         "jsonrpc": "2.0", "id": 1, "method": "initialize",
@@ -975,7 +978,7 @@ async fn standalone_query_token_authentication_is_opt_in() {
         1,
     );
     std::fs::write(&config_path, enabled).expect("enable query authentication");
-    let mut child = spawn_standalone(&config_path);
+    let mut child = spawn_standalone(&config_path).await;
     let addr = await_listen_addr(&mut child.0).await;
     let query = "/mcp?token=mcp%2Dinbound%2Dtoken";
     let initialized = send_to(addr, query, "POST", None, None, &initialize)
@@ -1060,7 +1063,7 @@ async fn standalone_routes_agent_session_tools_through_the_server() {
 
     let dir = tempfile::tempdir().expect("tempdir");
     let config_path = write_routed_config(dir.path(), server_addr);
-    let mut child = spawn_standalone(&config_path);
+    let mut child = spawn_standalone(&config_path).await;
     let mcp_addr = await_listen_addr(&mut child.0).await;
 
     let anonymous = send(
@@ -1285,7 +1288,7 @@ async fn project_context_sessions_use_server_association_and_real_agent_runtime(
 
     let dir = tempfile::tempdir().expect("tempdir");
     let config_path = write_routed_config(dir.path(), server_addr);
-    let mut child = spawn_standalone(&config_path);
+    let mut child = spawn_standalone(&config_path).await;
     let mcp_addr = await_listen_addr(&mut child.0).await;
     let session = initialize_with(mcp_addr, MCP_TOKEN).await;
 
@@ -1861,7 +1864,7 @@ async fn standalone_binds_a_session_with_revision_cas_and_no_value_leakage() {
 
     let dir = tempfile::tempdir().expect("tempdir");
     let config_path = write_routed_config(dir.path(), server_addr);
-    let mut child = spawn_standalone(&config_path);
+    let mut child = spawn_standalone(&config_path).await;
     let mcp_addr = await_listen_addr(&mut child.0).await;
     let session = initialize_with(mcp_addr, MCP_TOKEN).await;
 
@@ -2191,7 +2194,7 @@ async fn standalone_manages_env_files_with_canonical_guards() {
 
     let dir = tempfile::tempdir().expect("tempdir");
     let config_path = write_routed_config(dir.path(), server_addr);
-    let mut child = spawn_standalone(&config_path);
+    let mut child = spawn_standalone(&config_path).await;
     let mcp_addr = await_listen_addr(&mut child.0).await;
 
     // Authentication is the MCP endpoint's, and an ENV tool is no exception.
@@ -2462,7 +2465,7 @@ async fn standalone_direct_agent_mode_uses_the_real_agent_tmux() {
     let server_client = register_real_agent_with(server_addr, AGENT_ID, tmux, store).await;
     let dir = tempfile::tempdir().expect("tempdir");
     let config_path = write_direct_config(dir.path(), server_addr, agent_addr);
-    let mut child = spawn_standalone(&config_path);
+    let mut child = spawn_standalone(&config_path).await;
     let mcp_addr = await_listen_addr(&mut child.0).await;
     let session = initialize_with(mcp_addr, MCP_TOKEN).await;
 
@@ -2614,14 +2617,15 @@ async fn session_metadata_tools_share_owner_truth_across_hosts() {
     )
     .await;
     let routed_dir = tempfile::tempdir().expect("routed dir");
-    let mut routed = spawn_standalone(&write_routed_config(routed_dir.path(), server_addr));
+    let mut routed = spawn_standalone(&write_routed_config(routed_dir.path(), server_addr)).await;
     let routed_addr = await_listen_addr(&mut routed.0).await;
     let direct_dir = tempfile::tempdir().expect("direct dir");
     let mut direct = spawn_standalone(&write_direct_config(
         direct_dir.path(),
         server_addr,
         agent_addr,
-    ));
+    ))
+    .await;
     let direct_addr = await_listen_addr(&mut direct.0).await;
 
     let server_session = initialize_with(server_addr, SERVER_TOKEN).await;
@@ -3111,14 +3115,15 @@ async fn session_capture_and_input_are_native_across_hosts() {
     )
     .await;
     let routed_dir = tempfile::tempdir().expect("routed dir");
-    let mut routed = spawn_standalone(&write_routed_config(routed_dir.path(), server_addr));
+    let mut routed = spawn_standalone(&write_routed_config(routed_dir.path(), server_addr)).await;
     let routed_addr = await_listen_addr(&mut routed.0).await;
     let direct_dir = tempfile::tempdir().expect("direct dir");
     let mut direct = spawn_standalone(&write_direct_config(
         direct_dir.path(),
         server_addr,
         agent_addr,
-    ));
+    ))
+    .await;
     let direct_addr = await_listen_addr(&mut direct.0).await;
 
     let server_session = initialize_with(server_addr, SERVER_TOKEN).await;
@@ -3521,14 +3526,15 @@ async fn session_metadata_creation_is_equivalent_across_hosts() {
     )
     .await;
     let routed_dir = tempfile::tempdir().expect("routed dir");
-    let mut routed = spawn_standalone(&write_routed_config(routed_dir.path(), server_addr));
+    let mut routed = spawn_standalone(&write_routed_config(routed_dir.path(), server_addr)).await;
     let routed_addr = await_listen_addr(&mut routed.0).await;
     let direct_dir = tempfile::tempdir().expect("direct dir");
     let mut direct = spawn_standalone(&write_direct_config(
         direct_dir.path(),
         server_addr,
         agent_addr,
-    ));
+    ))
+    .await;
     let direct_addr = await_listen_addr(&mut direct.0).await;
 
     let server_session = initialize_with(server_addr, SERVER_TOKEN).await;
@@ -3760,7 +3766,7 @@ async fn all_three_hosts_share_one_tool_catalog() {
     let (agent_addr, agent_handle) = start_agent(AGENT_TOKEN, true).await;
     let dir = tempfile::tempdir().expect("tempdir");
     let config_path = write_routed_config(dir.path(), server_addr);
-    let mut standalone = spawn_standalone(&config_path);
+    let mut standalone = spawn_standalone(&config_path).await;
     let standalone_addr = await_listen_addr(&mut standalone.0).await;
 
     let server_tools = tools_of(server_addr, SERVER_TOKEN).await;
@@ -4218,7 +4224,7 @@ async fn extension_tool_routes_to_the_named_agent_across_hosts() {
     // the same Tool against the same explicitly named Agent.
     let dir = tempfile::tempdir().expect("tempdir");
     let config_path = write_routed_config(dir.path(), server_addr);
-    let mut standalone = spawn_standalone(&config_path);
+    let mut standalone = spawn_standalone(&config_path).await;
     let standalone_addr = await_listen_addr(&mut standalone.0).await;
     let standalone_tools = tools_of(standalone_addr, MCP_TOKEN).await;
     assert!(
@@ -4835,7 +4841,7 @@ async fn all_three_hosts_publish_the_registered_capability_skill() {
     // Standalone: the real binary fetches the package from the Server.
     let dir = tempfile::tempdir().expect("tempdir");
     let config = write_routed_config(dir.path(), server_addr);
-    let mut child = spawn_standalone(&config);
+    let mut child = spawn_standalone(&config).await;
     let standalone_addr = await_listen_addr(&mut child.0).await;
     assert_publishes_capability_skill(standalone_addr, MCP_TOKEN, "standalone").await;
 
@@ -4939,7 +4945,7 @@ async fn a_running_standalone_host_drops_a_revoked_capability_skill() {
     let dir = tempfile::tempdir().expect("tempdir");
     // The minimum interval, so the live refresh is observable in this test.
     let config = write_routed_config_with_refresh(dir.path(), server_addr, 10);
-    let mut child = spawn_standalone(&config);
+    let mut child = spawn_standalone(&config).await;
     let standalone_addr = await_listen_addr(&mut child.0).await;
     let client = official_skills_client(standalone_addr, MCP_TOKEN).await;
 
@@ -5487,14 +5493,15 @@ async fn coding_agent_routes_share_one_admission_and_receipt() {
     let (central, _) = client.connect_and_run().await.expect("Agent registered");
 
     let routed_dir = tempfile::tempdir().expect("routed data");
-    let mut routed = spawn_standalone(&write_routed_config(routed_dir.path(), server_addr));
+    let mut routed = spawn_standalone(&write_routed_config(routed_dir.path(), server_addr)).await;
     let routed_addr = await_listen_addr(&mut routed.0).await;
     let direct_dir = tempfile::tempdir().expect("direct data");
     let mut direct = spawn_standalone(&write_direct_config(
         direct_dir.path(),
         server_addr,
         agent_addr,
-    ));
+    ))
+    .await;
     let direct_addr = await_listen_addr(&mut direct.0).await;
 
     let args = json!({
@@ -5800,7 +5807,7 @@ async fn coding_agent_routes_share_one_admission_and_receipt() {
 async fn mcp_apps_packaged_standalone_binary_serves_manifest_bytes() {
     let (server_addr, server_task, _db) = start_server_with_mcp(false).await;
     let dir = tempfile::tempdir().expect("standalone config");
-    let mut standalone = spawn_standalone(&write_routed_config(dir.path(), server_addr));
+    let mut standalone = spawn_standalone(&write_routed_config(dir.path(), server_addr)).await;
     let addr = await_listen_addr(&mut standalone.0).await;
     let init = json!({
         "jsonrpc":"2.0","id":1,"method":"initialize",
@@ -6110,7 +6117,7 @@ async fn relayed_chrome_screenshot_preserves_native_image_block_and_enforces_bou
     // Wait for Server to advertise the tool, then launch standalone nession-mcp.
     let dir = tempfile::tempdir().expect("tempdir");
     let config_path = write_routed_config(dir.path(), server_addr);
-    let mut standalone = spawn_standalone(&config_path);
+    let mut standalone = spawn_standalone(&config_path).await;
     let standalone_addr = await_listen_addr(&mut standalone.0).await;
 
     let server_session = initialize_with(server_addr, SERVER_TOKEN).await;
@@ -6297,7 +6304,7 @@ async fn standalone_dynamic_37_to_60_chrome_discovery_notifies_list_changed_and_
     // Start standalone nession-mcp with bounded 10s refresh interval while only 36 tools exist.
     let dir = tempfile::tempdir().expect("tempdir");
     let config_path = write_routed_config_with_refresh(dir.path(), server_addr, 10);
-    let mut standalone = spawn_standalone(&config_path);
+    let mut standalone = spawn_standalone(&config_path).await;
     let standalone_addr = await_listen_addr(&mut standalone.0).await;
     let uri = format!("http://{standalone_addr}/mcp");
 
@@ -7218,7 +7225,7 @@ async fn standalone_cold_boot_converges_without_waiting_for_60s_poll() {
     let (server_addr, server_task, _db) = start_server_with_heartbeat(true, 1, 1).await;
     let dir = tempfile::tempdir().expect("tempdir");
     let config_path = write_routed_config_with_refresh(dir.path(), server_addr, 60);
-    let mut standalone = spawn_standalone(&config_path);
+    let mut standalone = spawn_standalone(&config_path).await;
     let standalone_addr = await_listen_addr(&mut standalone.0).await;
     let uri = format!("http://{standalone_addr}/mcp");
 
