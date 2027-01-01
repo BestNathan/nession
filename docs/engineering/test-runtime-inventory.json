@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 24,
-    "entries": 2479,
-    "references": 1567,
+    "entries": 2480,
+    "references": 1569,
     "unresolved": 0
   },
   "crates": [
@@ -9636,6 +9636,11 @@
     },
     {
       "file": "e2e/acceptance/cases/5777/SC-07/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/5860/SC-06/verify.cjs",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
     },
@@ -23781,6 +23786,24 @@
       "disposition": "read-only-tooling",
       "reference": "const output = execFileSync(process.execPath, args, {",
       "replacement": "read-only repository/tooling command"
+    },
+    {
+      "file": "e2e/acceptance/cases/5860/SC-06/verify.cjs",
+      "line": 134,
+      "kind": "temp-dir",
+      "effect": "resolve/read",
+      "disposition": "case-owned-root",
+      "reference": "const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nession-5860-sc06-'));",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/5860/SC-06/verify.cjs",
+      "line": 189,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "case-owned-root",
+      "reference": "fs.rmSync(runDir, { recursive: true, force: true });",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
     },
     {
       "file": "e2e/acceptance/cases/845/SC-16/verify.js",
