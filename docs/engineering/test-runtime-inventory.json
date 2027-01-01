@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 24,
-    "entries": 2494,
+    "entries": 2495,
     "references": 1580,
     "unresolved": 0
   },
@@ -3163,6 +3163,12 @@
     },
     {
       "file": "crates/nession-memory/tests/p1_sc05_sqlite_fts5.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 1
+    },
+    {
+      "file": "crates/nession-memory/tests/p2c_extraction_governance.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 1

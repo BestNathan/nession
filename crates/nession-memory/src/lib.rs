@@ -11,6 +11,7 @@ pub mod config;
 pub mod credentials;
 pub mod discovery;
 pub mod error;
+pub mod extraction;
 pub mod fts;
 pub mod identity;
 pub mod record;
@@ -41,6 +42,15 @@ pub use discovery::{
     DiscoveryOptions, DiscoveryReport, DiscoveryStatus,
 };
 pub use error::MemoryError;
+pub use extraction::{
+    utc_month_key, ExtractionBudgetLedger, ExtractionCadence, ExtractionCoordinator,
+    ExtractionCycleReport, ExtractionCycleRequest, ExtractionCycleStatus, ExtractionDeltaSegment,
+    ExtractionOutput, ExtractionRequest, ExtractionTrigger, ExtractionUsage,
+    MemoryExtractionConfig, MemoryExtractor, MonthlyBudgetUsage, PromotionDecision,
+    PromotionPolicy, DEFAULT_AUTO_PROMOTE_MIN_CONFIDENCE, DEFAULT_EXTRACTION_MAX_DELTA_WINDOW_DAYS,
+    DEFAULT_EXTRACTION_MODEL_TIER, DEFAULT_MONTHLY_COST_MICROS_BUDGET,
+    DEFAULT_MONTHLY_TOKEN_BUDGET,
+};
 pub use fts::{
     FtsRebuildReport, FtsSearchHit, FtsSearchQuery, IndexedTombstone, LocalMemoryFtsIndex,
     DEFAULT_FTS_SEARCH_LIMIT,
