@@ -5,7 +5,7 @@
   "summary": {
     "crates": 24,
     "entries": 2526,
-    "references": 1602,
+    "references": 1603,
     "unresolved": 0
   },
   "crates": [
@@ -17347,6 +17347,15 @@
     {
       "file": "crates/nession-client/tests/mock_server.rs",
       "line": 2408,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let server = tokio::spawn(async move {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-client/tests/mock_server.rs",
+      "line": 2633,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",

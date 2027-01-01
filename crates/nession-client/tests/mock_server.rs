@@ -2618,3 +2618,198 @@ async fn client_connection_env_project_agent_session_and_mcp_units_round_trip() 
     let _ = client.call_mcp_tool("a", "t", json!({})).await;
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn memory_client_methods_send_canonical_wire_and_decode_replies() {
+    use nession_protocol::contracts::memory::v1::{
+        MemoryRecordInputDto, MemoryRecordKind, MemoryRecordScope, ServerMemoryConfigGetPayload,
+        ServerMemoryConfigUpdatePayload, ServerMemoryRecordPromotePayload,
+        ServerMemoryRecordResolvePayload, ServerMemoryRecordRetractPayload,
+        ServerMemoryRecordStagePayload, ServerMemoryRetrievePayload, ServerMemorySearchPayload,
+        ServerMemoryStatusPayload,
+    };
+
+    let (listener, url) = bind().await.unwrap();
+    let server = tokio::spawn(async move {
+        let mut ws = accept(&listener).await.unwrap();
+        handshake(&mut ws).await.unwrap();
+
+        let cases = [
+            ("server.memory.config.get", json!({ "success": true })),
+            ("server.memory.config.update", json!({ "success": true })),
+            (
+                "server.memory.status",
+                json!({ "success": true, "policies": [], "agents": [] }),
+            ),
+            (
+                "server.memory.search",
+                json!({ "success": true, "hits": [], "coverage": [], "complete": true }),
+            ),
+            (
+                "server.memory.retrieve",
+                json!({
+                    "success": true,
+                    "curated_records": [],
+                    "hot_conversations": [],
+                    "cold_archive_omitted": [],
+                    "cold_fetch_results": [],
+                    "coverage": {
+                        "hot_included": 0,
+                        "hot_budget_truncated": 0,
+                        "cold_filtered": 0,
+                        "pruned_or_unavailable": 0,
+                        "absent_or_empty": 0,
+                        "cold_segments_fetched": 0
+                    },
+                    "agents": [],
+                    "complete": true
+                }),
+            ),
+            (
+                "server.memory.record.stage",
+                json!({ "success": true, "agent_id": "agent-a", "conflicted_ids": [], "superseded_ids": [], "fts_rebuilt": false }),
+            ),
+            (
+                "server.memory.record.promote",
+                json!({ "success": true, "agent_id": "agent-a", "conflicted_ids": [], "superseded_ids": [], "fts_rebuilt": true }),
+            ),
+            (
+                "server.memory.record.resolve",
+                json!({ "success": true, "agent_id": "agent-a", "conflicted_ids": [], "superseded_ids": [], "fts_rebuilt": true }),
+            ),
+            (
+                "server.memory.record.retract",
+                json!({ "success": true, "agent_id": "agent-a", "fts_removed": true }),
+            ),
+        ];
+
+        for (expected_wire, payload) in cases {
+            let req = next_request(&mut ws).await.unwrap();
+            assert_eq!(req["msg_type"], expected_wire);
+            answer(&mut ws, &req, payload).await.unwrap();
+        }
+    });
+
+    let mut client = ClientConnection::connect(ClientConfig::new(url, "tok"))
+        .await
+        .unwrap();
+    let sample_record = MemoryRecordInputDto {
+        memory_id: "mem-1".into(),
+        kind: MemoryRecordKind::Preference,
+        scope: MemoryRecordScope::Project,
+        project_id: Some("proj-1".into()),
+        claim_key: "pref:lang".into(),
+        version: 1,
+        title: Some("Language".into()),
+        tags: vec!["rust".into()],
+        provenance: Vec::new(),
+        body_md: "Prefer Rust".into(),
+    };
+
+    assert!(
+        client
+            .memory_config_get(ServerMemoryConfigGetPayload {
+                project_id: "proj-1".into(),
+            })
+            .await
+            .unwrap()
+            .success
+    );
+    assert!(
+        client
+            .memory_config_update(ServerMemoryConfigUpdatePayload {
+                project_id: "proj-1".into(),
+                expected_revision: None,
+                enabled: Some(true),
+                target_repo_url: None,
+                main_branch: None,
+                staging_branch: None,
+                archive_branch: None,
+                hot_window_days: None,
+                batch_interval_secs: None,
+                strip_telemetry: None,
+                strip_encrypted_content: None,
+                shard_catalog: None,
+            })
+            .await
+            .unwrap()
+            .success
+    );
+    assert!(
+        client
+            .memory_status(ServerMemoryStatusPayload::default())
+            .await
+            .unwrap()
+            .success
+    );
+    assert!(
+        client
+            .memory_search(ServerMemorySearchPayload::default())
+            .await
+            .unwrap()
+            .success
+    );
+    assert!(
+        client
+            .memory_retrieve(ServerMemoryRetrievePayload::default())
+            .await
+            .unwrap()
+            .success
+    );
+    assert!(
+        client
+            .memory_record_stage(ServerMemoryRecordStagePayload {
+                agent_id: "agent-a".into(),
+                record: sample_record.clone(),
+            })
+            .await
+            .unwrap()
+            .success
+    );
+    assert!(
+        client
+            .memory_record_promote(ServerMemoryRecordPromotePayload {
+                agent_id: "agent-a".into(),
+                record: sample_record,
+                verify_provenance: false,
+            })
+            .await
+            .unwrap()
+            .success
+    );
+    assert!(
+        client
+            .memory_record_resolve(ServerMemoryRecordResolvePayload {
+                agent_id: "agent-a".into(),
+                claim_key: "pref:lang".into(),
+                scope: MemoryRecordScope::Project,
+                project_id: Some("proj-1".into()),
+                new_memory_id: "mem-2".into(),
+                kind: MemoryRecordKind::Preference,
+                title: None,
+                tags: Vec::new(),
+                provenance: Vec::new(),
+                body_md: "Resolved".into(),
+            })
+            .await
+            .unwrap()
+            .success
+    );
+    assert!(
+        client
+            .memory_record_retract(ServerMemoryRecordRetractPayload {
+                agent_id: "agent-a".into(),
+                project_id: Some("proj-1".into()),
+                memory_id: "mem-2".into(),
+                reason: "obsolete".into(),
+                retracted_by: "op".into(),
+                purge_scheduled_at: None,
+                scrub_body: true,
+            })
+            .await
+            .unwrap()
+            .success
+    );
+
+    server.await.unwrap();
+}
