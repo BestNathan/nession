@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 24,
-    "entries": 2495,
-    "references": 1580,
+    "entries": 2497,
+    "references": 1583,
     "unresolved": 0
   },
   "crates": [
@@ -3211,6 +3211,12 @@
     },
     {
       "file": "crates/nession-memory/tests/sc06_e2e_local_harness.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 1
+    },
+    {
+      "file": "crates/nession-memory/tests/sc06_parent_p0_p1_e2e.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 1
@@ -9714,6 +9720,11 @@
     },
     {
       "file": "e2e/acceptance/cases/5777/SC-07/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/5859/SC-06/verify.cjs",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
     },
@@ -19174,6 +19185,15 @@
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {
+      "file": "crates/nession-memory/tests/sc06_parent_p0_p1_e2e.rs",
+      "line": 111,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let mut cmd = Command::new(\"git\");",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
       "file": "crates/nession-runtime/src/ingress.rs",
       "line": 535,
       "kind": "process-spawn",
@@ -23888,6 +23908,24 @@
       "disposition": "read-only-tooling",
       "reference": "const output = execFileSync(process.execPath, args, {",
       "replacement": "read-only repository/tooling command"
+    },
+    {
+      "file": "e2e/acceptance/cases/5859/SC-06/verify.cjs",
+      "line": 139,
+      "kind": "temp-dir",
+      "effect": "resolve/read",
+      "disposition": "case-owned-root",
+      "reference": "const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nession-5859-sc06-'));",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/5859/SC-06/verify.cjs",
+      "line": 194,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "case-owned-root",
+      "reference": "fs.rmSync(runDir, { recursive: true, force: true });",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
     },
     {
       "file": "e2e/acceptance/cases/5860/SC-06/verify.cjs",
