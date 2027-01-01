@@ -139,10 +139,16 @@ pub fn classify_source_delta(
 
 /// Local SQLite WAL checkpoint store.
 pub struct CheckpointStore {
-    conn: Connection,
+    conn: std::sync::Mutex<Connection>,
 }
 
 impl CheckpointStore {
+    fn lock_conn(&self) -> Result<std::sync::MutexGuard<'_, Connection>, MemoryError> {
+        self.conn
+            .lock()
+            .map_err(|_| MemoryError::Checkpoint("checkpoint sqlite mutex poisoned".into()))
+    }
+
     pub fn open(path: &Path) -> Result<Self, MemoryError> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
@@ -200,12 +206,14 @@ impl CheckpointStore {
             ",
         )
         .map_err(|e| MemoryError::Checkpoint(format!("initialize checkpoint schema: {e}")))?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn: std::sync::Mutex::new(conn),
+        })
     }
 
     pub fn journal_mode(&self) -> Result<String, MemoryError> {
-        self.conn
-            .query_row("PRAGMA journal_mode;", [], |row| row.get(0))
+        let conn = self.lock_conn()?;
+        conn.query_row("PRAGMA journal_mode;", [], |row| row.get(0))
             .map_err(|e| MemoryError::Checkpoint(format!("query journal_mode: {e}")))
     }
 
@@ -213,52 +221,52 @@ impl CheckpointStore {
         &self,
         identity: &CanonicalConversationIdentity,
     ) -> Result<Option<CheckpointRecord>, MemoryError> {
-        self.conn
-            .query_row(
-                "SELECT source_generation, byte_offset, prefix_sha256, line_count,
+        let conn = self.lock_conn()?;
+        conn.query_row(
+            "SELECT source_generation, byte_offset, prefix_sha256, line_count,
                         last_activity_at, last_segment_seq, last_segment_sha256, status
                  FROM conversation_checkpoints
                  WHERE provider_id = ?1 AND storage_scope_id = ?2 AND conversation_id = ?3",
-                params![
-                    identity.provider_id,
-                    identity.storage_scope_id,
-                    identity.conversation_id
-                ],
-                |row| {
-                    let source_generation_i64: i64 = row.get(0)?;
-                    let byte_offset_i64: i64 = row.get(1)?;
-                    let prefix_sha256: String = row.get(2)?;
-                    let line_count_i64: i64 = row.get(3)?;
-                    let last_activity_raw: String = row.get(4)?;
-                    let last_segment_seq_i64: i64 = row.get(5)?;
-                    let last_segment_sha256: Option<String> = row.get(6)?;
-                    let status_raw: String = row.get(7)?;
-                    let last_activity_at = DateTime::parse_from_rfc3339(&last_activity_raw)
-                        .map(|dt| dt.with_timezone(&Utc))
-                        .unwrap_or_else(|_| Utc::now());
-                    Ok(CheckpointRecord {
-                        identity: identity.clone(),
-                        source_generation: u64::try_from(source_generation_i64).unwrap_or(1),
-                        byte_offset: u64::try_from(byte_offset_i64).unwrap_or(0),
-                        prefix_sha256,
-                        line_count: u64::try_from(line_count_i64).unwrap_or(0),
-                        last_activity_at,
-                        last_segment_seq: u32::try_from(last_segment_seq_i64).unwrap_or(0),
-                        last_segment_sha256,
-                        status: CheckpointStatus::parse(&status_raw),
-                    })
-                },
-            )
-            .optional()
-            .map_err(|e| MemoryError::Checkpoint(format!("read checkpoint: {e}")))
+            params![
+                identity.provider_id,
+                identity.storage_scope_id,
+                identity.conversation_id
+            ],
+            |row| {
+                let source_generation_i64: i64 = row.get(0)?;
+                let byte_offset_i64: i64 = row.get(1)?;
+                let prefix_sha256: String = row.get(2)?;
+                let line_count_i64: i64 = row.get(3)?;
+                let last_activity_raw: String = row.get(4)?;
+                let last_segment_seq_i64: i64 = row.get(5)?;
+                let last_segment_sha256: Option<String> = row.get(6)?;
+                let status_raw: String = row.get(7)?;
+                let last_activity_at = DateTime::parse_from_rfc3339(&last_activity_raw)
+                    .map(|dt| dt.with_timezone(&Utc))
+                    .unwrap_or_else(|_| Utc::now());
+                Ok(CheckpointRecord {
+                    identity: identity.clone(),
+                    source_generation: u64::try_from(source_generation_i64).unwrap_or(1),
+                    byte_offset: u64::try_from(byte_offset_i64).unwrap_or(0),
+                    prefix_sha256,
+                    line_count: u64::try_from(line_count_i64).unwrap_or(0),
+                    last_activity_at,
+                    last_segment_seq: u32::try_from(last_segment_seq_i64).unwrap_or(0),
+                    last_segment_sha256,
+                    status: CheckpointStatus::parse(&status_raw),
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| MemoryError::Checkpoint(format!("read checkpoint: {e}")))
     }
 
     pub fn upsert(&self, record: &CheckpointRecord) -> Result<(), MemoryError> {
+        let conn = self.lock_conn()?;
         let now = Utc::now().to_rfc3339();
         let last_activity = record.last_activity_at.to_rfc3339();
-        self.conn
-            .execute(
-                "INSERT INTO conversation_checkpoints (
+        conn.execute(
+            "INSERT INTO conversation_checkpoints (
                     provider_id, storage_scope_id, conversation_id,
                     source_generation, byte_offset, prefix_sha256, line_count,
                     last_activity_at, last_segment_seq, last_segment_sha256,
@@ -274,28 +282,28 @@ impl CheckpointStore {
                     last_segment_sha256 = excluded.last_segment_sha256,
                     status = excluded.status,
                     updated_at = excluded.updated_at",
-                params![
-                    record.identity.provider_id,
-                    record.identity.storage_scope_id,
-                    record.identity.conversation_id,
-                    i64::try_from(record.source_generation).unwrap_or(i64::MAX),
-                    i64::try_from(record.byte_offset).unwrap_or(i64::MAX),
-                    record.prefix_sha256,
-                    i64::try_from(record.line_count).unwrap_or(i64::MAX),
-                    last_activity,
-                    i64::from(record.last_segment_seq),
-                    record.last_segment_sha256,
-                    record.status.as_str(),
-                    now,
-                ],
-            )
-            .map_err(|e| MemoryError::Checkpoint(format!("upsert checkpoint: {e}")))?;
+            params![
+                record.identity.provider_id,
+                record.identity.storage_scope_id,
+                record.identity.conversation_id,
+                i64::try_from(record.source_generation).unwrap_or(i64::MAX),
+                i64::try_from(record.byte_offset).unwrap_or(i64::MAX),
+                record.prefix_sha256,
+                i64::try_from(record.line_count).unwrap_or(i64::MAX),
+                last_activity,
+                i64::from(record.last_segment_seq),
+                record.last_segment_sha256,
+                record.status.as_str(),
+                now,
+            ],
+        )
+        .map_err(|e| MemoryError::Checkpoint(format!("upsert checkpoint: {e}")))?;
         Ok(())
     }
 
     pub fn record_sealed_segment(&self, seg: &SealedSegmentRecord) -> Result<(), MemoryError> {
-        let existing: Option<String> = self
-            .conn
+        let conn = self.lock_conn()?;
+        let existing: Option<String> = conn
             .query_row(
                 "SELECT segment_sha256 FROM sealed_segments
                  WHERE provider_id = ?1 AND storage_scope_id = ?2 AND conversation_id = ?3
@@ -325,30 +333,29 @@ impl CheckpointStore {
             });
         }
 
-        self.conn
-            .execute(
-                "INSERT INTO sealed_segments (
+        conn.execute(
+            "INSERT INTO sealed_segments (
                     provider_id, storage_scope_id, conversation_id,
                     source_generation, segment_seq, segment_sha256,
                     logical_bytes, line_count, byte_start, byte_end,
                     confirmed_remote, created_at
                  ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-                params![
-                    seg.identity.provider_id,
-                    seg.identity.storage_scope_id,
-                    seg.identity.conversation_id,
-                    i64::try_from(seg.source_generation).unwrap_or(i64::MAX),
-                    i64::from(seg.segment_seq),
-                    seg.segment_sha256,
-                    i64::try_from(seg.logical_bytes).unwrap_or(i64::MAX),
-                    i64::try_from(seg.line_count).unwrap_or(i64::MAX),
-                    i64::try_from(seg.byte_start).unwrap_or(i64::MAX),
-                    i64::try_from(seg.byte_end).unwrap_or(i64::MAX),
-                    i64::from(seg.confirmed_remote),
-                    seg.created_at.to_rfc3339(),
-                ],
-            )
-            .map_err(|e| MemoryError::Checkpoint(format!("insert sealed segment: {e}")))?;
+            params![
+                seg.identity.provider_id,
+                seg.identity.storage_scope_id,
+                seg.identity.conversation_id,
+                i64::try_from(seg.source_generation).unwrap_or(i64::MAX),
+                i64::from(seg.segment_seq),
+                seg.segment_sha256,
+                i64::try_from(seg.logical_bytes).unwrap_or(i64::MAX),
+                i64::try_from(seg.line_count).unwrap_or(i64::MAX),
+                i64::try_from(seg.byte_start).unwrap_or(i64::MAX),
+                i64::try_from(seg.byte_end).unwrap_or(i64::MAX),
+                i64::from(seg.confirmed_remote),
+                seg.created_at.to_rfc3339(),
+            ],
+        )
+        .map_err(|e| MemoryError::Checkpoint(format!("insert sealed segment: {e}")))?;
         Ok(())
     }
 
@@ -358,20 +365,20 @@ impl CheckpointStore {
         source_generation: u64,
         segment_seq: u32,
     ) -> Result<(), MemoryError> {
-        self.conn
-            .execute(
-                "UPDATE sealed_segments SET confirmed_remote = 1
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE sealed_segments SET confirmed_remote = 1
                  WHERE provider_id = ?1 AND storage_scope_id = ?2 AND conversation_id = ?3
                    AND source_generation = ?4 AND segment_seq = ?5",
-                params![
-                    identity.provider_id,
-                    identity.storage_scope_id,
-                    identity.conversation_id,
-                    i64::try_from(source_generation).unwrap_or(i64::MAX),
-                    i64::from(segment_seq),
-                ],
-            )
-            .map_err(|e| MemoryError::Checkpoint(format!("confirm sealed segment: {e}")))?;
+            params![
+                identity.provider_id,
+                identity.storage_scope_id,
+                identity.conversation_id,
+                i64::try_from(source_generation).unwrap_or(i64::MAX),
+                i64::from(segment_seq),
+            ],
+        )
+        .map_err(|e| MemoryError::Checkpoint(format!("confirm sealed segment: {e}")))?;
         Ok(())
     }
 
@@ -380,8 +387,8 @@ impl CheckpointStore {
         identity: &CanonicalConversationIdentity,
         source_generation: u64,
     ) -> Result<Vec<SealedSegmentRecord>, MemoryError> {
-        let mut stmt = self
-            .conn
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
             .prepare(
                 "SELECT segment_seq, segment_sha256, logical_bytes, line_count,
                         byte_start, byte_end, confirmed_remote, created_at

@@ -6238,6 +6238,7 @@ wires: &["agent.file.cwd"],
     result.extend(agy_account_units(cfg));
     result.extend(skills_units(cfg));
     result.extend(mcp_config_units(cfg));
+    result.extend(memory_units(cfg));
     result
 }
 
@@ -8143,6 +8144,113 @@ fn agy_account_units(cfg: &ts_rs::Config) -> Vec<Unit> {
                 schema_of::<a::AgentAgyAccountActivatePayload>,
             )),
             response: None,
+        },
+    ]
+}
+
+/// Agent-served Memory Runtime P2a units (`#5893`).
+fn memory_units(cfg: &ts_rs::Config) -> Vec<Unit> {
+    use nession_protocol::contracts::memory::v1 as memory;
+    vec![
+        Unit {
+            owner: "core",
+            id: "agent.memory.status",
+            version: 1,
+            wires: &["agent.memory.status"],
+            decls: vec![
+                decl_of::<memory::MemoryBatchOutcomeKind>(cfg),
+                decl_of::<memory::MemoryFtsRebuildSummary>(cfg),
+                decl_of::<memory::AgentMemoryStatusPayload>(cfg),
+                decl_of::<memory::AgentMemoryStatusResponse>(cfg),
+            ],
+            request: Some((
+                "AgentMemoryStatusCall",
+                memory::AgentMemoryStatusPayload::inline,
+                schema_of::<memory::AgentMemoryStatusPayload>,
+            )),
+            response: Some((
+                "AgentMemoryStatusReply",
+                memory::AgentMemoryStatusResponse::inline,
+                schema_of::<memory::AgentMemoryStatusResponse>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "agent.memory.sync",
+            version: 1,
+            wires: &["agent.memory.sync"],
+            decls: vec![
+                decl_of::<memory::MemoryBatchOutcomeKind>(cfg),
+                decl_of::<memory::AgentMemoryError>(cfg),
+                decl_of::<memory::MemorySyncStatsSummary>(cfg),
+                decl_of::<memory::MemoryFtsRebuildSummary>(cfg),
+                decl_of::<memory::AgentMemorySyncPayload>(cfg),
+                decl_of::<memory::AgentMemorySyncResponse>(cfg),
+            ],
+            request: Some((
+                "AgentMemorySyncCall",
+                memory::AgentMemorySyncPayload::inline,
+                schema_of::<memory::AgentMemorySyncPayload>,
+            )),
+            response: Some((
+                "AgentMemorySyncReply",
+                memory::AgentMemorySyncResponse::inline,
+                schema_of::<memory::AgentMemorySyncResponse>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "agent.memory.search",
+            version: 1,
+            wires: &["agent.memory.search"],
+            decls: vec![
+                decl_of::<memory::MemoryRecordKind>(cfg),
+                decl_of::<memory::MemoryRecordScope>(cfg),
+                decl_of::<memory::MemoryRecordStatus>(cfg),
+                decl_of::<memory::AgentMemoryError>(cfg),
+                decl_of::<memory::MemoryFtsRebuildSummary>(cfg),
+                decl_of::<memory::MemorySearchHitDto>(cfg),
+                decl_of::<memory::AgentMemorySearchPayload>(cfg),
+                decl_of::<memory::AgentMemorySearchResponse>(cfg),
+            ],
+            request: Some((
+                "AgentMemorySearchCall",
+                memory::AgentMemorySearchPayload::inline,
+                schema_of::<memory::AgentMemorySearchPayload>,
+            )),
+            response: Some((
+                "AgentMemorySearchReply",
+                memory::AgentMemorySearchResponse::inline,
+                schema_of::<memory::AgentMemorySearchResponse>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "agent.memory.retrieve",
+            version: 1,
+            wires: &["agent.memory.retrieve"],
+            decls: vec![
+                decl_of::<memory::MemoryRecordKind>(cfg),
+                decl_of::<memory::MemoryRecordScope>(cfg),
+                decl_of::<memory::MemoryRecordStatus>(cfg),
+                decl_of::<memory::AgentMemoryError>(cfg),
+                decl_of::<memory::MemoryCuratedRecordDto>(cfg),
+                decl_of::<memory::MemoryHotConversationDto>(cfg),
+                decl_of::<memory::MemoryColdArchivePointerDto>(cfg),
+                decl_of::<memory::MemoryRetrievalCoverageDto>(cfg),
+                decl_of::<memory::AgentMemoryRetrievePayload>(cfg),
+                decl_of::<memory::AgentMemoryRetrieveResponse>(cfg),
+            ],
+            request: Some((
+                "AgentMemoryRetrieveCall",
+                memory::AgentMemoryRetrievePayload::inline,
+                schema_of::<memory::AgentMemoryRetrievePayload>,
+            )),
+            response: Some((
+                "AgentMemoryRetrieveReply",
+                memory::AgentMemoryRetrieveResponse::inline,
+                schema_of::<memory::AgentMemoryRetrieveResponse>,
+            )),
         },
     ]
 }

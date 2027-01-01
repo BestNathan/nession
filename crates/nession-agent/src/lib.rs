@@ -38,6 +38,7 @@ pub mod managed_session;
 pub mod mcp_call;
 pub mod mcp_config;
 pub mod memory;
+pub mod memory_runtime;
 pub mod mount_store;
 pub mod netdetect;
 pub mod netwatch;

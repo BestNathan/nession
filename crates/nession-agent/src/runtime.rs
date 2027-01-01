@@ -1193,6 +1193,16 @@ pub async fn run(
     )?;
     tmux_for_client.attach_extension_registry(Arc::clone(&ext_registry));
 
+    // Compose the Agent-owned Memory Runtime host (#5893). Default-quiet when
+    // `config.memory.enabled == false`: zero SQLite opens, zero scans, zero
+    // background tasks, and zero egress.
+    let memory_runtime = Arc::new(crate::memory_runtime::MemoryRuntime::from_agent_config(
+        &config.memory,
+        agent_id.clone(),
+        crate::memory_runtime::MemoryRuntimePaths::from_nession_home_or_fallback(),
+    ));
+    let memory_scheduler_shutdown = memory_runtime.start_background_scheduler();
+
     // Skip server connection if server_url is empty (standalone mode).
     // The supervisor reconnects on its own, so we capture the handle and the
     // server-advertised heartbeat interval (falling back to the local config).
@@ -1262,7 +1272,8 @@ pub async fn run(
                 agent_dir.as_ref().map(|d| d.join("telemetry-policy.json")),
                 agent_dir.as_ref().map(|d| d.join("telemetry-spool.db")),
             )
-        }));
+        }))
+        .with_memory_runtime(Arc::clone(&memory_runtime));
         // A cooperative handoff ingress presents a private-CA certificate;
         // `AgentConfig::validate` already refused an unusable bundle before
         // readiness, so this only builds the connector the connection uses.
@@ -1516,6 +1527,9 @@ pub async fn run(
     #[cfg(unix)]
     if let Some(handle) = discovery_shutdown {
         let _ = handle.send(true);
+    }
+    if let Some(handle) = memory_scheduler_shutdown {
+        handle.shutdown().await;
     }
 
     let disposition = agent_telemetry.shutdown().await;

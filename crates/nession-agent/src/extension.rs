@@ -1589,9 +1589,11 @@ mod tests {
         // serve unified Project Location observation and 4-gate Git worktree lifecycle.
         // Up by six for #5835: `agent.agy-account.{login-start,login-complete,login-cancel,host-status,export-host-bundle,activate}`
         // serve Server-managed AGY multi-account login, host observation/sync, and activation.
+        // Up by four for #5893: `agent.memory.{status,sync,search,retrieve}`
+        // serve the Agent-owned Memory Runtime P2a host over canonical ExtensionCommandResponse<T>.
         assert_eq!(
             manifest.protocols.len(),
-            100,
+            104,
             "the surface is {:?}",
             manifest.protocols.keys().collect::<Vec<_>>()
         );

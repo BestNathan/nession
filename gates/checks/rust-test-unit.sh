@@ -28,6 +28,7 @@ GATE_INPUTS=(
   'crates/*/assets/**'
   'crates/*/skills/**'
   'crates/*/catalog/**'
+  'crates/nession-agent/config.example.toml'
   'skills/nession/**'
   'plugins/product/nession/metadata.json'
   'scripts/check-coverage.sh'
