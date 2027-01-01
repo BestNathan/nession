@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 24,
-    "entries": 2471,
+    "entries": 2478,
     "references": 1567,
     "unresolved": 0
   },
@@ -3067,6 +3067,48 @@
     },
     {
       "file": "crates/nession-mcp/tests/integration/skills.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 1
+    },
+    {
+      "file": "crates/nession-memory/src/fts.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 989
+    },
+    {
+      "file": "crates/nession-memory/src/record.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 1071
+    },
+    {
+      "file": "crates/nession-memory/tests/p1_sc01_tiered_retrieval.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 1
+    },
+    {
+      "file": "crates/nession-memory/tests/p1_sc02_schema_provenance.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 1
+    },
+    {
+      "file": "crates/nession-memory/tests/p1_sc03_conflict_versioning.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 1
+    },
+    {
+      "file": "crates/nession-memory/tests/p1_sc04_retraction_tombstone.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 1
+    },
+    {
+      "file": "crates/nession-memory/tests/p1_sc05_sqlite_fts5.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 1

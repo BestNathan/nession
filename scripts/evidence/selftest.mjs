@@ -1587,6 +1587,234 @@ async function testSc04InventoryAndDiagnostics() {
   assert.ok(!/token|secret|password/i.test(diag));
 }
 
+// ============================================================================
+// Batched Gate group job.execution step projection (>30 steps)
+// ============================================================================
+async function testBatchedGateGroupStepProjection() {
+  const query = {
+    repository: REPO,
+    target_sha: SHA_4837,
+    stage: 'pr',
+  };
+  const makeJobEvidence = (jobId, jobName, steps, { status = 'completed', conclusion = 'success' } = {}) =>
+    buildEvidence({
+      kind: 'job.execution',
+      subject: { repository: REPO, sha: SHA_4837, kind: 'workflow_job', id: String(jobId) },
+      producer: 'ci-quality/' + jobName,
+      source: {
+        kind: 'github.workflow_job',
+        locator: {
+          repository: REPO,
+          workflow_path: '.github/workflows/ci-quality.yml',
+          event: 'pull_request',
+          head_sha: SHA_4837,
+          run_id: 53075442587,
+          run_attempt: 1,
+          job_id: jobId,
+          job_name: jobName,
+        },
+      },
+      relation: { kind: 'exact_target', target_sha: SHA_4837 },
+      observed_at: '2026-12-31T10:00:00Z',
+      query,
+      payload: {
+        workflow_path: '.github/workflows/ci-quality.yml',
+        job_name: jobName,
+        head_sha: SHA_4837,
+        run_id: 53075442587,
+        run_attempt: 1,
+        job_id: jobId,
+        status,
+        conclusion: status === 'completed' ? conclusion : null,
+        steps,
+      },
+    });
+
+  const makeCollection = (evidence) => ({
+    schema_version: EVIDENCE_SCHEMA_VERSION,
+    query,
+    providers: [],
+    evidence,
+    diagnostics: { provider_calls: 0, deduplicated_count: 0, contradiction_count: 0, contradictions: [] },
+  });
+
+  // 1. Positive: batched Gate group job with >30 steps (55 total) preserves
+  // executed `Execute Gate *` steps past index 29, preserves setup steps,
+  // keeps original relative order, and drops skipped `Execute Gate *` noise.
+  const executedAt = new Map([
+    [32, { name: 'Execute Gate acceptance-agent-selftest', status: 'completed', conclusion: 'success' }],
+    [38, { name: 'Execute Gate acceptance-cases-contract', status: 'completed', conclusion: 'success' }],
+    [44, { name: 'Execute Gate acceptance-executor-selftest', status: 'completed', conclusion: 'success' }],
+    [49, { name: 'Execute Gate requirement-acceptance-selftest', status: 'completed', conclusion: 'failure' }],
+  ]);
+  const batchedSteps = [];
+  for (let i = 0; i < 5; i += 1) {
+    batchedSteps.push({
+      name: i === 2 ? 'Prepare isolated Linux Gate environment' : 'Setup step ' + i,
+      status: 'completed',
+      conclusion: 'success',
+    });
+  }
+  for (let i = 5; i < 54; i += 1) {
+    if (executedAt.has(i)) {
+      batchedSteps.push(executedAt.get(i));
+    } else {
+      batchedSteps.push({
+        name: 'Execute Gate skipped-gate-' + String(i).padStart(2, '0'),
+        status: 'completed',
+        conclusion: 'skipped',
+      });
+    }
+  }
+  batchedSteps.push({ name: 'Complete job', status: 'completed', conclusion: 'success' });
+  assert.equal(batchedSteps.length, 55);
+
+  const inProgressSteps = [];
+  for (let i = 0; i < 40; i += 1) {
+    if (i === 0) {
+      inProgressSteps.push({ name: 'Prepare isolated Linux Gate environment', status: 'completed', conclusion: 'success' });
+    } else if (i === 35) {
+      inProgressSteps.push({ name: 'Execute Gate evidence-architecture', status: 'in_progress', conclusion: null });
+    } else {
+      inProgressSteps.push({
+        name: 'Execute Gate skipped-live-' + String(i).padStart(2, '0'),
+        status: 'completed',
+        conclusion: 'skipped',
+      });
+    }
+  }
+
+  const batchedCollection = makeCollection([
+    makeJobEvidence(70001, 'Gate group light-1', batchedSteps, { conclusion: 'failure' }),
+    makeJobEvidence(70002, 'Gate group light-3', inProgressSteps, { status: 'in_progress' }),
+  ]);
+  assert.equal(validateEvidenceCollection(batchedCollection).ok, true);
+
+  const batchedSummary = buildEvidenceModelSummary(batchedCollection);
+  const batchedView = acceptanceModelView({
+    stage: 'pr',
+    target_ref: SHA_4837,
+    requirement_body: '',
+    criteria: [],
+    evidence_collection: batchedCollection,
+  });
+  for (const summary of [batchedSummary, batchedView.evidence_summary]) {
+    const group1 = summary.facts.find((f) => f.facts?.job_id === 70001);
+    assert.ok(group1);
+    assert.ok(group1.facts.steps.length <= 30, 'projected steps must remain bounded at <= 30');
+    assert.deepEqual(
+      group1.facts.steps.map((s) => s.name),
+      [
+        'Setup step 0',
+        'Setup step 1',
+        'Prepare isolated Linux Gate environment',
+        'Setup step 3',
+        'Setup step 4',
+        'Execute Gate acceptance-agent-selftest',
+        'Execute Gate acceptance-cases-contract',
+        'Execute Gate acceptance-executor-selftest',
+        'Execute Gate requirement-acceptance-selftest',
+        'Complete job',
+      ],
+    );
+    assert.equal(
+      group1.facts.steps.find((s) => s.name === 'Execute Gate requirement-acceptance-selftest')?.conclusion,
+      'failure',
+      'non-skipped failed Gate step past index 29 must stay failure',
+    );
+    assert.equal(
+      group1.facts.steps.some((s) => s.name.startsWith('Execute Gate skipped-gate-')),
+      false,
+      'skipped Execute Gate noise must be omitted when truncating >30-step jobs',
+    );
+
+    const group3 = summary.facts.find((f) => f.facts?.job_id === 70002);
+    assert.ok(group3);
+    assert.deepEqual(group3.facts.steps, [
+      { name: 'Prepare isolated Linux Gate environment', status: 'completed', conclusion: 'success' },
+      { name: 'Execute Gate evidence-architecture', status: 'in_progress', conclusion: null },
+    ]);
+  }
+
+  // 2. Positive: job with <=30 steps preserves all steps verbatim, including skipped Gate steps.
+  const smallSteps = Array.from({ length: 10 }, (_, i) =>
+    i === 4
+      ? { name: 'Execute Gate skipped-small', status: 'completed', conclusion: 'skipped' }
+      : { name: 'Small step ' + i, status: 'completed', conclusion: 'success' });
+  const smallCollection = makeCollection([makeJobEvidence(70003, 'small-job', smallSteps)]);
+  assert.equal(validateEvidenceCollection(smallCollection).ok, true);
+  assert.deepEqual(
+    buildEvidenceModelSummary(smallCollection).facts[0].facts.steps,
+    smallSteps,
+    '<=30-step jobs must retain all steps verbatim',
+  );
+
+  // 3. Negative: >30-step job with only setup steps + skipped Execute Gate steps.
+  const skippedOnlySteps = [
+    ...Array.from({ length: 4 }, (_, i) => ({ name: 'Setup ' + i, status: 'completed', conclusion: 'success' })),
+    ...Array.from({ length: 35 }, (_, i) => ({
+      name: 'Execute Gate skipped-only-' + i,
+      status: 'completed',
+      conclusion: 'skipped',
+    })),
+  ];
+  const skippedOnlyCollection = makeCollection([makeJobEvidence(70004, 'skipped-only-job', skippedOnlySteps)]);
+  assert.equal(validateEvidenceCollection(skippedOnlyCollection).ok, true);
+  const skippedOnlyProjected = buildEvidenceModelSummary(skippedOnlyCollection).facts[0].facts.steps;
+  assert.deepEqual(skippedOnlyProjected.map((s) => s.name), ['Setup 0', 'Setup 1', 'Setup 2', 'Setup 3']);
+  assert.equal(skippedOnlyProjected.some((s) => s.name.startsWith('Execute Gate ')), false);
+
+  // 4. Negative: >30 executed Execute Gate steps stays strictly capped at 30 in original order.
+  const manyExecutedSteps = Array.from({ length: 45 }, (_, i) => ({
+    name: 'Execute Gate gate-' + String(i).padStart(2, '0'),
+    status: 'completed',
+    conclusion: 'success',
+  }));
+  const manyExecutedCollection = makeCollection([makeJobEvidence(70005, 'many-gates-job', manyExecutedSteps)]);
+  assert.equal(validateEvidenceCollection(manyExecutedCollection).ok, true);
+  const manyExecutedProjected = buildEvidenceModelSummary(manyExecutedCollection).facts[0].facts.steps;
+  assert.equal(manyExecutedProjected.length, 30);
+  assert.deepEqual(
+    manyExecutedProjected.map((s) => s.name),
+    Array.from({ length: 30 }, (_, i) => 'Execute Gate gate-' + String(i).padStart(2, '0')),
+  );
+
+  // 5. Negative: >30 non-gate steps stays strictly capped at first 30 in original order.
+  const nonGateSteps = Array.from({ length: 40 }, (_, i) => ({
+    name: 'Step ' + i,
+    status: 'completed',
+    conclusion: 'success',
+  }));
+  const nonGateCollection = makeCollection([makeJobEvidence(70006, 'non-gate-job', nonGateSteps)]);
+  assert.equal(validateEvidenceCollection(nonGateCollection).ok, true);
+  const nonGateProjected = buildEvidenceModelSummary(nonGateCollection).facts[0].facts.steps;
+  assert.equal(nonGateProjected.length, 30);
+  assert.deepEqual(
+    nonGateProjected.map((s) => s.name),
+    Array.from({ length: 30 }, (_, i) => 'Step ' + i),
+  );
+
+  // 6. Negative: MAX_SUMMARY_FACTS (64) bound remains unchanged.
+  const manyFactsEvidence = Array.from({ length: 70 }, (_, idx) => {
+    const steps = Array.from({ length: 38 }, (_, s) => {
+      if (s === 35) return { name: 'Execute Gate fact-' + idx, status: 'completed', conclusion: 'success' };
+      return { name: 'Execute Gate skipped-fact-' + s, status: 'completed', conclusion: 'skipped' };
+    });
+    return makeJobEvidence(71000 + idx, 'Gate group batch-' + idx, steps);
+  });
+  const manyFactsCollection = makeCollection(manyFactsEvidence);
+  assert.equal(validateEvidenceCollection(manyFactsCollection).ok, true);
+  const manyFactsSummary = buildEvidenceModelSummary(manyFactsCollection);
+  assert.equal(manyFactsSummary.facts.length, 64);
+  assert.equal(manyFactsSummary.facts_truncated, true);
+  manyFactsSummary.facts.forEach((fact, idx) => {
+    assert.ok(fact.facts.steps.length <= 30);
+    assert.deepEqual(fact.facts.steps, [
+      { name: 'Execute Gate fact-' + idx, status: 'completed', conclusion: 'success' },
+    ]);
+  });
+}
+
 await testSc01ContractAndValidators();
 await testSc02RegressionAndGenericCollection();
 await testSc02NativeMacosAttemptRegression();
@@ -1594,6 +1822,7 @@ await testSc03CompatibilityAndAdversarialGuards();
 await testHistoricalArtifactIsolation();
 await testReleasePublicationAtSha();
 await testSc04InventoryAndDiagnostics();
+await testBatchedGateGroupStepProjection();
 selfTestQualityPolicyReadback();
 await selfTestQualityAssociationReadback();
 await selfTestProtectedAdmissionReadback();
