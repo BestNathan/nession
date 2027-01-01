@@ -15,7 +15,7 @@
         "reason": "inputs_changed"
       },
       "age": {
-        "hours": 11.9,
+        "hours": 15.9,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -46,12 +46,12 @@
         }
       },
       "latest_attempt": {
-        "source_sha": "6e8cebbdbe1f51682a1e2a5c9b2f69be9795de04",
-        "run_id": 53098347132,
+        "source_sha": "113a2f3323e25be0af17f35509b6874d6687bf86",
+        "run_id": 53134838345,
         "run_attempt": 1,
         "workflow_id": 382079980,
-        "job_id": 164425529278,
-        "measured_at": "2027-01-01T06:11:55Z",
+        "job_id": 164539403811,
+        "measured_at": "2027-01-01T11:59:42Z",
         "outcome": "success"
       },
       "discovery": "complete"
@@ -70,7 +70,7 @@
         "reason": "inputs_changed"
       },
       "age": {
-        "hours": 11.9,
+        "hours": 15.9,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -101,12 +101,12 @@
         }
       },
       "latest_attempt": {
-        "source_sha": "6e8cebbdbe1f51682a1e2a5c9b2f69be9795de04",
-        "run_id": 53098347132,
+        "source_sha": "113a2f3323e25be0af17f35509b6874d6687bf86",
+        "run_id": 53134838345,
         "run_attempt": 1,
         "workflow_id": 382079980,
-        "job_id": 164425529296,
-        "measured_at": "2027-01-01T06:16:14Z",
+        "job_id": 164539403921,
+        "measured_at": "2027-01-01T12:03:40Z",
         "outcome": "success"
       },
       "discovery": "complete"
@@ -125,7 +125,7 @@
         "reason": "inputs_changed"
       },
       "age": {
-        "hours": 11.8,
+        "hours": 15.8,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -231,31 +231,31 @@
         }
       },
       "latest_attempt": {
-        "source_sha": "6e8cebbdbe1f51682a1e2a5c9b2f69be9795de04",
-        "run_id": 53098347132,
+        "source_sha": "113a2f3323e25be0af17f35509b6874d6687bf86",
+        "run_id": 53134838345,
         "run_attempt": 1,
         "workflow_id": 382079980,
-        "job_id": 164425529378,
-        "measured_at": "2027-01-01T06:17:04Z",
+        "job_id": 164539403870,
+        "measured_at": "2027-01-01T12:03:55Z",
         "outcome": "success"
       },
       "discovery": "complete"
     },
     "web-test-unit": {
-      "status": "stale",
+      "status": "fresh",
       "availability": {
         "state": "available",
         "reason": "verified_sample"
       },
       "revision": {
-        "relation": "ancestor"
+        "relation": "exact"
       },
       "applicability": {
-        "state": "unchanged",
-        "reason": "inputs_unchanged"
+        "state": "current",
+        "reason": "exact_sha"
       },
       "age": {
-        "hours": 16.3,
+        "hours": 0.4,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -265,18 +265,18 @@
         "gate_id": "web-test-unit",
         "scope": "full",
         "execution_scope": "full",
-        "scope_digest": "1c3af9a3752ed9d40b4a621f35b4817b0ff1e22d35c26e2c49d45d72b93b42eb",
+        "scope_digest": "da85b8039c263c617f03dc54857edf7379a0e04f18391a28a22df266e91c6625",
         "scope_summary": "full",
-        "source_sha": "5aa37bac5fee69e0683077070f351a5c99432848",
+        "source_sha": "113a2f3323e25be0af17f35509b6874d6687bf86",
         "workflow_id": 382079980,
-        "run_id": 52995419953,
+        "run_id": 53134838345,
         "run_attempt": 1,
-        "job_id": 164088428413,
-        "artifact_id": 18341009250,
-        "measured_at": "2026-12-31T16:02:02.568Z",
+        "job_id": 164539403642,
+        "artifact_id": 18400230267,
+        "measured_at": "2027-01-01T11:56:31.134Z",
         "outcome": "success",
         "completeness": "complete",
-        "report_digest": "05a355864e7caafe8ece608254a2f4363960c6034e10301aa2dcc94080e30fa6",
+        "report_digest": "a181038f906f99dff41fb07f4958f1235540c74af5241c47b7760b16b500df0f",
         "value": {
           "total": 2320,
           "passed": 2320,
@@ -286,31 +286,31 @@
         }
       },
       "latest_attempt": {
-        "source_sha": "5aa37bac5fee69e0683077070f351a5c99432848",
-        "run_id": 52995419953,
+        "source_sha": "113a2f3323e25be0af17f35509b6874d6687bf86",
+        "run_id": 53134838345,
         "run_attempt": 1,
         "workflow_id": 382079980,
-        "job_id": 164088428413,
-        "measured_at": "2026-12-31T16:02:06Z",
+        "job_id": 164539403642,
+        "measured_at": "2027-01-01T11:56:36Z",
         "outcome": "success"
       },
       "discovery": "complete"
     },
     "web-test-integration": {
-      "status": "stale",
+      "status": "fresh",
       "availability": {
         "state": "available",
         "reason": "verified_sample"
       },
       "revision": {
-        "relation": "ancestor"
+        "relation": "exact"
       },
       "applicability": {
-        "state": "unchanged",
-        "reason": "inputs_unchanged"
+        "state": "current",
+        "reason": "exact_sha"
       },
       "age": {
-        "hours": 16.2,
+        "hours": 0.3,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -320,18 +320,18 @@
         "gate_id": "web-test-integration",
         "scope": "full",
         "execution_scope": "full",
-        "scope_digest": "1c3af9a3752ed9d40b4a621f35b4817b0ff1e22d35c26e2c49d45d72b93b42eb",
+        "scope_digest": "da85b8039c263c617f03dc54857edf7379a0e04f18391a28a22df266e91c6625",
         "scope_summary": "full",
-        "source_sha": "5aa37bac5fee69e0683077070f351a5c99432848",
+        "source_sha": "113a2f3323e25be0af17f35509b6874d6687bf86",
         "workflow_id": 382079980,
-        "run_id": 52995419953,
+        "run_id": 53134838345,
         "run_attempt": 1,
-        "job_id": 164088428459,
-        "artifact_id": 18342557207,
-        "measured_at": "2026-12-31T16:04:48.718Z",
+        "job_id": 164539403668,
+        "artifact_id": 18399038395,
+        "measured_at": "2027-01-01T11:57:56.748Z",
         "outcome": "success",
         "completeness": "complete",
-        "report_digest": "ef95641fbc5bb8dbcaef69a009c7d60ca390e7edd8a48fbc4878f6c58e3a0043",
+        "report_digest": "8d56cddf148f17cae6b87d9563879c52f65f8d3445a5352ff05ec7a3af10dec8",
         "value": {
           "total": 2264,
           "passed": 2264,
@@ -341,31 +341,31 @@
         }
       },
       "latest_attempt": {
-        "source_sha": "5aa37bac5fee69e0683077070f351a5c99432848",
-        "run_id": 52995419953,
+        "source_sha": "113a2f3323e25be0af17f35509b6874d6687bf86",
+        "run_id": 53134838345,
         "run_attempt": 1,
         "workflow_id": 382079980,
-        "job_id": 164088428459,
-        "measured_at": "2026-12-31T16:04:54Z",
+        "job_id": 164539403668,
+        "measured_at": "2027-01-01T11:58:00Z",
         "outcome": "success"
       },
       "discovery": "complete"
     },
     "web-coverage": {
-      "status": "stale",
+      "status": "fresh",
       "availability": {
         "state": "available",
         "reason": "verified_sample"
       },
       "revision": {
-        "relation": "ancestor"
+        "relation": "exact"
       },
       "applicability": {
-        "state": "unchanged",
-        "reason": "inputs_unchanged"
+        "state": "current",
+        "reason": "exact_sha"
       },
       "age": {
-        "hours": 16.2,
+        "hours": 0.3,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -375,15 +375,15 @@
         "gate_id": "web-coverage",
         "scope": "full",
         "execution_scope": "full",
-        "scope_digest": "1c3af9a3752ed9d40b4a621f35b4817b0ff1e22d35c26e2c49d45d72b93b42eb",
+        "scope_digest": "da85b8039c263c617f03dc54857edf7379a0e04f18391a28a22df266e91c6625",
         "scope_summary": "full",
-        "source_sha": "5aa37bac5fee69e0683077070f351a5c99432848",
+        "source_sha": "113a2f3323e25be0af17f35509b6874d6687bf86",
         "workflow_id": 382079980,
-        "run_id": 52995419953,
+        "run_id": 53134838345,
         "run_attempt": 1,
-        "job_id": 164088428514,
-        "artifact_id": 18342357740,
-        "measured_at": "2026-12-31T16:04:56.369Z",
+        "job_id": 164539403683,
+        "artifact_id": 18399472970,
+        "measured_at": "2027-01-01T11:59:46.474Z",
         "outcome": "success",
         "completeness": "complete",
         "report_digest": "f58a87eee0898f27171e1cdeea3a5234403423656418cc35a0cd31e4a618ae04",
@@ -397,12 +397,12 @@
         }
       },
       "latest_attempt": {
-        "source_sha": "5aa37bac5fee69e0683077070f351a5c99432848",
-        "run_id": 52995419953,
+        "source_sha": "113a2f3323e25be0af17f35509b6874d6687bf86",
+        "run_id": 53134838345,
         "run_attempt": 1,
         "workflow_id": 382079980,
-        "job_id": 164088428514,
-        "measured_at": "2026-12-31T16:05:01Z",
+        "job_id": 164539403683,
+        "measured_at": "2027-01-01T11:59:49Z",
         "outcome": "success"
       },
       "discovery": "complete"
@@ -421,7 +421,7 @@
         "reason": "diff_budget_exceeded"
       },
       "age": {
-        "hours": 398.8,
+        "hours": 402.8,
         "expected_cadence_hours": 24,
         "overdue": true
       },
@@ -462,12 +462,12 @@
   },
   "repository_name": "BestNathan/nession",
   "branch": "main",
-  "commit_sha": "6e8cebbdbe1f51682a1e2a5c9b2f69be9795de04",
-  "generated_at": "2027-01-01T08:18:47.980Z",
+  "commit_sha": "113a2f3323e25be0af17f35509b6874d6687bf86",
+  "generated_at": "2027-01-01T12:18:45.699Z",
   "repository": {
     "source": {
-      "loc": 1424695,
-      "files": 5475
+      "loc": 1425821,
+      "files": 5477
     },
     "tests": {
       "unit": {
@@ -502,10 +502,10 @@
           "mixed_revision": true,
           "source_shas": [
             "d2c032a2401e313c114c1b91a8172d6f909d6774",
-            "5aa37bac5fee69e0683077070f351a5c99432848"
+            "113a2f3323e25be0af17f35509b6874d6687bf86"
           ],
-          "oldest_measured_at": "2026-12-31T16:02:02.568Z",
-          "newest_measured_at": "2026-12-31T20:22:26.045Z",
+          "oldest_measured_at": "2026-12-31T20:22:26.045Z",
+          "newest_measured_at": "2027-01-01T11:56:31.134Z",
           "constituents": [
             {
               "gate_id": "rust-test-unit",
@@ -520,9 +520,9 @@
             },
             {
               "gate_id": "web-test-unit",
-              "source_sha": "5aa37bac5fee69e0683077070f351a5c99432848",
-              "measured_at": "2026-12-31T16:02:02.568Z",
-              "run_id": 52995419953,
+              "source_sha": "113a2f3323e25be0af17f35509b6874d6687bf86",
+              "measured_at": "2027-01-01T11:56:31.134Z",
+              "run_id": 53134838345,
               "outcome": "success",
               "total": 2320,
               "passed": 2320,
@@ -546,10 +546,10 @@
           "mixed_revision": true,
           "source_shas": [
             "d2c032a2401e313c114c1b91a8172d6f909d6774",
-            "5aa37bac5fee69e0683077070f351a5c99432848"
+            "113a2f3323e25be0af17f35509b6874d6687bf86"
           ],
-          "oldest_measured_at": "2026-12-31T16:04:48.718Z",
-          "newest_measured_at": "2026-12-31T20:24:27.607Z",
+          "oldest_measured_at": "2026-12-31T20:24:27.607Z",
+          "newest_measured_at": "2027-01-01T11:57:56.748Z",
           "constituents": [
             {
               "gate_id": "rust-test-integration",
@@ -564,9 +564,9 @@
             },
             {
               "gate_id": "web-test-integration",
-              "source_sha": "5aa37bac5fee69e0683077070f351a5c99432848",
-              "measured_at": "2026-12-31T16:04:48.718Z",
-              "run_id": 52995419953,
+              "source_sha": "113a2f3323e25be0af17f35509b6874d6687bf86",
+              "measured_at": "2027-01-01T11:57:56.748Z",
+              "run_id": 53134838345,
               "outcome": "success",
               "total": 2264,
               "passed": 2264,
@@ -622,11 +622,11 @@
           "mixed_revision": true,
           "source_shas": [
             "d2c032a2401e313c114c1b91a8172d6f909d6774",
-            "5aa37bac5fee69e0683077070f351a5c99432848",
+            "113a2f3323e25be0af17f35509b6874d6687bf86",
             "9a6d58806274ec68987645f19d0699c4c2f8d307"
           ],
           "oldest_measured_at": "2026-12-15T17:28:28.000Z",
-          "newest_measured_at": "2026-12-31T20:24:27.607Z",
+          "newest_measured_at": "2027-01-01T11:57:56.748Z",
           "constituents": [
             {
               "gate_id": "rust-test-unit",
@@ -641,9 +641,9 @@
             },
             {
               "gate_id": "web-test-unit",
-              "source_sha": "5aa37bac5fee69e0683077070f351a5c99432848",
-              "measured_at": "2026-12-31T16:02:02.568Z",
-              "run_id": 52995419953,
+              "source_sha": "113a2f3323e25be0af17f35509b6874d6687bf86",
+              "measured_at": "2027-01-01T11:56:31.134Z",
+              "run_id": 53134838345,
               "outcome": "success",
               "total": 2320,
               "passed": 2320,
@@ -663,9 +663,9 @@
             },
             {
               "gate_id": "web-test-integration",
-              "source_sha": "5aa37bac5fee69e0683077070f351a5c99432848",
-              "measured_at": "2026-12-31T16:04:48.718Z",
-              "run_id": 52995419953,
+              "source_sha": "113a2f3323e25be0af17f35509b6874d6687bf86",
+              "measured_at": "2027-01-01T11:57:56.748Z",
+              "run_id": 53134838345,
               "outcome": "success",
               "total": 2264,
               "passed": 2264,
@@ -695,7 +695,7 @@
       "inventory": {
         "status": "unavailable",
         "reason": "no_static_case_inventory",
-        "source_sha": "6e8cebbdbe1f51682a1e2a5c9b2f69be9795de04"
+        "source_sha": "113a2f3323e25be0af17f35509b6874d6687bf86"
       }
     },
     "execution": {
@@ -842,13 +842,13 @@
       "provenance": "reconstructed",
       "source_sha": "4dd37699e290311f49e637b8d8738d50b8037647",
       "source_digest": "b86a9d87442e992ca409da3fde607fe797458c9268728fd0d01618bf7a3f65d9",
-      "published_at": "2027-01-01T08:18:47.980Z",
+      "published_at": "2027-01-01T12:18:45.699Z",
       "freshness": {
         "state": "fresh",
         "expected_latest_date": "2026-12-31",
         "lag_days": 0,
         "stale_after_hours": 36,
-        "age_hours": 16.3
+        "age_hours": 20.3
       },
       "quality": {
         "status": "partial",
@@ -1306,43 +1306,43 @@
   },
   "efficiency": {
     "window": "7d",
-    "window_start": "2026-12-25T08:18:47.980Z",
-    "window_30d_start": "2026-12-02T08:18:47.980Z",
+    "window_start": "2026-12-25T12:18:45.699Z",
+    "window_30d_start": "2026-12-02T12:18:45.699Z",
     "source_churn": {
-      "additions": 275213,
-      "deletions": 38259,
-      "baseline": "0bcd54562833858df786e1fa236555504817d806"
+      "additions": 260784,
+      "deletions": 36490,
+      "baseline": "7c60a78d1703c0739b2aa552de2b1221e92baf29"
     },
     "source_churn_30d": {
-      "additions": 551939,
-      "deletions": 41647,
-      "baseline": "3682f8d81eaab74a397dc0d4d333e1069277fa4e"
+      "additions": 544857,
+      "deletions": 42128,
+      "baseline": "b86c1eb8850da57363c8bf2e31d33e817f63bcf4"
     },
     "commits": {
-      "total": 15105,
-      "last_7d": 113,
-      "last_30d": 1549
+      "total": 15107,
+      "last_7d": 110,
+      "last_30d": 1532
     },
     "issues": {
-      "total": 1451,
-      "open": 9,
-      "created_7d": 67,
-      "closed_7d": 86,
-      "created_30d": 257,
-      "closed_30d": 314
+      "total": 1452,
+      "open": 10,
+      "created_7d": 66,
+      "closed_7d": 79,
+      "created_30d": 256,
+      "closed_30d": 311
     },
     "pull_requests": {
-      "total": 4425,
-      "open": 0,
-      "created_7d": 107,
-      "merged_7d": 109,
-      "created_30d": 739,
-      "merged_30d": 712
+      "total": 4428,
+      "open": 1,
+      "created_7d": 106,
+      "merged_7d": 106,
+      "created_30d": 737,
+      "merged_30d": 709
     },
     "workflow_runs": {
-      "total": 288310,
-      "last_7d": 19630,
-      "last_30d": 93366
+      "total": 288595,
+      "last_7d": 19170,
+      "last_30d": 93181
     }
   }
 }
