@@ -23,6 +23,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::contracts::coding_agent::CodingAgentProviderId;
 use crate::contracts::project::v1::is_valid_project_id;
 
 // ── Bounds & Constants ──────────────────────────────────────────────────
@@ -129,34 +130,131 @@ impl std::error::Error for WorkerValidationError {}
 // ── Domain Enums ────────────────────────────────────────────────────────
 
 /// Coding agent provider launched by a Worker.
-#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum WorkerProviderId {
-    #[serde(rename = "claude-code")]
-    ClaudeCode,
-    #[serde(rename = "codex")]
-    Codex,
-    #[serde(rename = "agy")]
-    Agy,
-}
+///
+/// Backed by the single canonical [`CodingAgentProviderId`] owner (#5886).
+/// Serializes with the Worker v1 wire/SQLite spelling (preserving existing
+/// `"claude-code"` rows and external v1 API contracts) while deserializing
+/// both canonical (`"claude"`) and legacy (`"claude-code"`) inputs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(transparent)]
+pub struct WorkerProviderId(CodingAgentProviderId);
 
+#[allow(non_upper_case_globals)]
 impl WorkerProviderId {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::ClaudeCode => "claude-code",
-            Self::Codex => "codex",
-            Self::Agy => "agy",
-        }
+    pub const ClaudeCode: Self = Self(CodingAgentProviderId::Claude);
+    pub const Codex: Self = Self(CodingAgentProviderId::Codex);
+    pub const Agy: Self = Self(CodingAgentProviderId::Agy);
+
+    /// Return the underlying canonical [`CodingAgentProviderId`].
+    #[must_use]
+    pub const fn canonical(self) -> CodingAgentProviderId {
+        self.0
     }
 
+    /// Canonical Coding Agent runtime/wire provider ID (`"claude"`, `"codex"`, `"agy"`).
+    ///
+    /// Use this when calling Agent Coding Agent endpoints, `CommandEnvelope`,
+    /// or Timer runtime adapters. Matches concurrent `#5882`'s helper signature.
+    #[must_use]
+    pub const fn coding_agent_provider_id(self) -> &'static str {
+        self.0.as_str()
+    }
+
+    /// Legacy v1 Worker wire and SQLite string representation.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        self.0.legacy_worker_v1_wire_id()
+    }
+
+    /// Parse either legacy v1 (`"claude-code"`) or canonical (`"claude"`) input.
+    #[must_use]
     pub fn parse_str(value: &str) -> Option<Self> {
-        match value {
-            "claude-code" => Some(Self::ClaudeCode),
-            "codex" => Some(Self::Codex),
-            "agy" => Some(Self::Agy),
-            _ => None,
-        }
+        CodingAgentProviderId::parse_legacy_compat(value).map(Self)
+    }
+}
+
+impl From<CodingAgentProviderId> for WorkerProviderId {
+    fn from(value: CodingAgentProviderId) -> Self {
+        Self(value)
+    }
+}
+
+impl From<WorkerProviderId> for CodingAgentProviderId {
+    fn from(value: WorkerProviderId) -> Self {
+        value.0
+    }
+}
+
+impl Serialize for WorkerProviderId {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for WorkerProviderId {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Self::parse_str(&raw).ok_or_else(|| {
+            serde::de::Error::unknown_variant(
+                &raw,
+                CodingAgentProviderId::legacy_compat_input_values(),
+            )
+        })
+    }
+}
+
+#[cfg(feature = "schema")]
+impl schemars::JsonSchema for WorkerProviderId {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        std::borrow::Cow::Borrowed("WorkerProviderId")
+    }
+
+    fn json_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let enum_values: Vec<serde_json::Value> =
+            CodingAgentProviderId::legacy_worker_v1_wire_values()
+                .iter()
+                .map(|v| serde_json::Value::String((*v).to_string()))
+                .collect();
+        schemars::json_schema!({
+            "type": "string",
+            "enum": enum_values
+        })
+    }
+}
+
+#[cfg(feature = "codegen")]
+impl ts_rs::TS for WorkerProviderId {
+    type WithoutGenerics = Self;
+    type OptionInnerType = Self;
+
+    fn ident(_cfg: &ts_rs::Config) -> String {
+        "WorkerProviderId".to_string()
+    }
+
+    fn name(_cfg: &ts_rs::Config) -> String {
+        "WorkerProviderId".to_string()
+    }
+
+    fn inline(_cfg: &ts_rs::Config) -> String {
+        CodingAgentProviderId::legacy_worker_v1_wire_values()
+            .iter()
+            .map(|v| format!("\"{v}\""))
+            .collect::<Vec<_>>()
+            .join(" | ")
+    }
+
+    fn decl(cfg: &ts_rs::Config) -> String {
+        format!("type {} = {};", Self::name(cfg), Self::inline(cfg))
+    }
+
+    fn decl_concrete(cfg: &ts_rs::Config) -> String {
+        Self::decl(cfg)
     }
 }
 

@@ -130,7 +130,8 @@ impl AcpEventObserver for AcpEventBridge {
 }
 
 /// Canonical static provider ID.
-pub const AGY_PROVIDER_ID: &str = "agy";
+pub const AGY_PROVIDER_ID: &str =
+    nession_protocol::contracts::coding_agent::CodingAgentProviderId::Agy.as_str();
 
 /// Canonical static provider display name.
 pub const AGY_PROVIDER_DISPLAY_NAME: &str = "Antigravity CLI";

@@ -239,7 +239,7 @@ fn map_trust_error(err: TrustError) -> nession_coding_agent::WorkspaceTrustError
 #[async_trait::async_trait]
 impl nession_coding_agent::WorkspaceTrustAdapter for ClaudeWorkspaceTrustAdapter {
     fn provider_id(&self) -> &'static str {
-        "claude-code"
+        crate::provider::CLAUDE_PROVIDER_ID
     }
 
     async fn trust_workspace(
@@ -280,7 +280,7 @@ impl nession_coding_agent::WorkspaceTrustAdapter for ClaudeWorkspaceTrustAdapter
             })?
             .map_err(map_trust_error)?;
         Ok(nession_coding_agent::TrustOutcome {
-            provider_id: "claude-code",
+            provider_id: crate::provider::CLAUDE_PROVIDER_ID,
             config_file: prepared.state_file,
             key,
             changed: prepared.changed,
@@ -302,7 +302,7 @@ impl nession_coding_agent::WorkspaceTrustAdapter for ClaudeWorkspaceTrustAdapter
         let key: String = cwd.to_string_lossy().nfc().collect();
         if ctx.is_linked_worktree {
             return Ok(nession_coding_agent::UntrustOutcome::RetainedSharedKey {
-                provider_id: "claude-code",
+                provider_id: crate::provider::CLAUDE_PROVIDER_ID,
                 config_file: state_file,
                 key,
                 reason: "linked worktrees share the main repository Claude trust key".to_string(),
@@ -310,7 +310,7 @@ impl nession_coding_agent::WorkspaceTrustAdapter for ClaudeWorkspaceTrustAdapter
         }
         if ctx.active_sessions_on_key > 0 {
             return Ok(nession_coding_agent::UntrustOutcome::RetainedSharedKey {
-                provider_id: "claude-code",
+                provider_id: crate::provider::CLAUDE_PROVIDER_ID,
                 config_file: state_file,
                 key,
                 reason: format!(
@@ -336,7 +336,7 @@ fn remove_entry(
     let resolved = resolve_state_file(state_file).map_err(map_trust_error)?;
     if !resolved.exists() {
         return Ok(nession_coding_agent::UntrustOutcome::NotPresent {
-            provider_id: "claude-code",
+            provider_id: crate::provider::CLAUDE_PROVIDER_ID,
             config_file: resolved,
             key: key.to_string(),
         });
@@ -344,7 +344,7 @@ fn remove_entry(
     let _lock = TrustLock::acquire(&lock_path(&resolved)).map_err(map_trust_error)?;
     let Some((mut document, permissions)) = read_state(&resolved).map_err(map_trust_error)? else {
         return Ok(nession_coding_agent::UntrustOutcome::NotPresent {
-            provider_id: "claude-code",
+            provider_id: crate::provider::CLAUDE_PROVIDER_ID,
             config_file: resolved,
             key: key.to_string(),
         });
@@ -356,7 +356,7 @@ fn remove_entry(
     })?;
     let Some(projects_val) = obj.get_mut(PROJECTS_FIELD) else {
         return Ok(nession_coding_agent::UntrustOutcome::NotPresent {
-            provider_id: "claude-code",
+            provider_id: crate::provider::CLAUDE_PROVIDER_ID,
             config_file: resolved,
             key: key.to_string(),
         });
@@ -368,14 +368,14 @@ fn remove_entry(
     })?;
     if projects.remove(key).is_none() {
         return Ok(nession_coding_agent::UntrustOutcome::NotPresent {
-            provider_id: "claude-code",
+            provider_id: crate::provider::CLAUDE_PROVIDER_ID,
             config_file: resolved,
             key: key.to_string(),
         });
     }
     write_atomically(&resolved, &document, permissions).map_err(map_trust_error)?;
     Ok(nession_coding_agent::UntrustOutcome::Removed {
-        provider_id: "claude-code",
+        provider_id: crate::provider::CLAUDE_PROVIDER_ID,
         config_file: resolved,
         key: key.to_string(),
     })

@@ -618,3 +618,23 @@ fn timer_run_observability_contracts_bounds_redaction_and_roundtrip() {
         .collect();
     assert!(validate_timer_run_event(&too_many_meta).is_err());
 }
+
+#[test]
+fn supported_provider_capabilities_normalizes_legacy_claude_code_to_claude() {
+    use super::v1::supported_provider_capabilities;
+    let canonical = supported_provider_capabilities("claude").expect("claude supported");
+    let legacy = supported_provider_capabilities("claude-code").expect("legacy alias supported");
+    assert_eq!(canonical.provider_id, "claude");
+    assert_eq!(legacy, canonical);
+    assert_eq!(
+        supported_provider_capabilities("codex")
+            .unwrap()
+            .provider_id,
+        "codex"
+    );
+    assert_eq!(
+        supported_provider_capabilities("agy").unwrap().provider_id,
+        "agy"
+    );
+    assert!(supported_provider_capabilities("unknown").is_none());
+}

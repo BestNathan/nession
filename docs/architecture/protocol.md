@@ -811,6 +811,30 @@ owner; duplicate wrapper definitions across crates are forbidden.
   entries all fail closed; migrate callers to `call_agent_typed<Spec>` and
   shrink the baseline with `node scripts/server-typed-agent-rpc.mjs --ratchet`.
 
+### Canonical Coding Agent provider IDs (#5886)
+
+`nession-protocol/src/contracts/coding_agent/provider_id.rs` owns the single
+canonical Coding Agent provider identity type (`CodingAgentProviderId`,
+`#5886`). Canonical runtime/wire IDs are `"claude"`, `"codex"`, and `"agy"`.
+That module is also the sole production legacy-compatibility boundary accepting
+persisted/v1 `"claude-code"` inputs (and CLI/process aliases such as
+`"claude.exe"`, `"antigravity"`, and `"agy-cli"`):
+
+- `CommandEnvelope.provider_id` is typed `CodingAgentProviderId` (deserializing
+  both canonical `"claude"` and legacy `"claude-code"` via serde alias while
+  always serializing canonically as `"claude"`). Its `ts-rs` projection stays
+  `string` so shipped Web consumers require no wire-breaking churn.
+- `WorkerProviderId` (`contracts/worker/v1.rs`) is a `#[repr(transparent)]`
+  newtype projection over `CodingAgentProviderId` with zero competing enum:
+  `as_str()` preserves Worker v1 wire/SQLite `"claude-code"` backward
+  compatibility, while `canonical()` and `coding_agent_provider_id()` return
+  canonical `"claude" | "codex" | "agy"`.
+- `supported_provider_capabilities` (`contracts/timer/v1.rs`) delegates to
+  `CodingAgentProviderId::parse_legacy_compat_exact` and returns canonical IDs.
+- Non-routing identifiers (`nession-claude-code` crate name, `claude-code.*`
+  Protocol Unit IDs, `CLAUDE_SKILL_OWNER`, CLI binary name) and scoped
+  config/skill enums (`McpAdapterId`, `SkillAdapterId`) remain distinct.
+
 ## Where the rules are enforced
 
 | Rule | Enforced by |
@@ -862,6 +886,7 @@ owner; duplicate wrapper definitions across crates are forbidden.
 | The gate still catches each of those | `just protocol-check-selftest` — each rule injected into a fixture tree, **with a negative case**, and the run must fail with that rule named |
 | Cross-binary handshake invariants hold across Chrome extension/bridge, CLI, and MCP | `cross-boundary-handshake-contract` (`scripts/cross-boundary-handshake-gate.mjs` + `cross-boundary-handshake-contract-selftest`, `#5887`) — single-source versions (no `0.1.0` placeholder), synchronized protocol constants, fail-closed mismatch handling, and capability-gated optional push frames |
 | Every Server-owned protocol domain and extension owner has an explicit MCP exposure decision | `domain-mcp-exposure-contract` (`scripts/domain-mcp-exposure-gate.mjs` + `domain-mcp-exposure-contract-selftest`, `#5887`) against `crates/nession-mcp/catalog/domain-mcp-exposure.v1.json` |
+| Coding Agent provider IDs converge on one canonical owner without hardcoded `"claude-code"` routing literals or competing enums | `provider-id-canonical` (`scripts/check-provider-id-canonical.mjs` + `provider-id-canonical-selftest`) — enforces `CodingAgentProviderId` ownership across governed production crates while allowing non-routing crate/unit/owner identifiers and compatibility fixtures (#5886) |
 
 ### Cross-boundary handshake and capability negotiation (`#5887`)
 

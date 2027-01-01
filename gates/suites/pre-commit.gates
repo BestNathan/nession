@@ -3,6 +3,7 @@ dev-workspace-commit
 rust-format
 test-isolation
 tmux-socket-isolation
+provider-id-canonical
 protocol-integrity
 server-handler-locality
 server-typed-agent-rpc

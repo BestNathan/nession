@@ -197,8 +197,8 @@ pub(crate) fn is_agy_app_name(app: &str) -> bool {
 }
 
 pub(crate) fn is_claude_app_name(app: &str) -> bool {
-    let lower = app.trim().to_ascii_lowercase();
-    lower == "claude" || lower == "claude-code" || lower == "claude.exe"
+    nession_protocol::contracts::coding_agent::CodingAgentProviderId::parse_process_or_alias(app)
+        == Some(nession_protocol::contracts::coding_agent::CodingAgentProviderId::Claude)
 }
 
 pub(crate) fn is_claude_command_name(command: &str) -> bool {
@@ -1329,27 +1329,17 @@ fn system_time_to_ms(now: SystemTime) -> i64 {
 }
 
 fn resolve_provider_id(status: &Osc7501PaneStatus, foreground_command: Option<&str>) -> String {
+    use nession_protocol::contracts::coding_agent::CodingAgentProviderId;
     if let Some(app) = status.app.as_deref() {
-        if is_agy_app_name(app) {
-            return "agy".to_string();
+        if let Some(canonical) = CodingAgentProviderId::parse_process_or_alias(app) {
+            return canonical.as_str().to_string();
         }
-        if is_claude_app_name(app) {
-            return "claude-code".to_string();
+        return app.trim().to_ascii_lowercase();
+    }
+    if let Some(cmd) = foreground_command {
+        if let Some(canonical) = CodingAgentProviderId::parse_process_or_alias(cmd) {
+            return canonical.as_str().to_string();
         }
-        let lower = app.trim().to_ascii_lowercase();
-        if lower == "codex" {
-            return "codex".to_string();
-        }
-        return lower;
-    }
-    if foreground_command.is_some_and(is_agy_command) {
-        return "agy".to_string();
-    }
-    if foreground_command.is_some_and(is_claude_command_name) {
-        return "claude-code".to_string();
-    }
-    if foreground_command.is_some_and(|cmd| cmd.eq_ignore_ascii_case("codex")) {
-        return "codex".to_string();
     }
     "osc7501".to_string()
 }

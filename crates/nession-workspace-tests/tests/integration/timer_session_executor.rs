@@ -711,7 +711,7 @@ async fn timer_5675_sc03_new_session_lineage_and_server_projection() -> anyhow::
     let row = runs_reply
         .pointer("/payload/runs/0")
         .expect("persisted timer run row");
-    assert_eq!(row.get("provider_id"), Some(&json!("claude-code")));
+    assert_eq!(row.get("provider_id"), Some(&json!("claude")));
     assert_eq!(row.get("conversation_id"), Some(&json!("conv-1")));
     assert_eq!(row.get("native_turn_ref"), Some(&json!("turn-1")));
     assert_eq!(

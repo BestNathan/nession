@@ -758,8 +758,9 @@ impl CodingAgentService {
         let now = now_ms();
         let sync_ids: Vec<String> = match req.provider_id.as_deref() {
             Some(id) => {
-                if self.providers.contains_key(id) {
-                    vec![id.to_string()]
+                let canonical = self.canonical_provider_key(id);
+                if self.providers.contains_key(canonical) {
+                    vec![canonical.to_string()]
                 } else {
                     Vec::new()
                 }
@@ -907,7 +908,7 @@ impl CodingAgentService {
         ),
         CodingAgentError,
     > {
-        let provider_id = &envelope.provider_id;
+        let provider_id = envelope.provider_id.as_str();
         let provider = self
             .provider(provider_id)
             .map_err(|r| refusal_to_coding_agent_error(r, &r.to_string()))?;
@@ -1023,7 +1024,7 @@ impl CodingAgentService {
         let target = EnterTarget {
             session: authority.session.clone(),
             expected_session_instance_id: req.envelope.expected_session_instance_id.clone(),
-            provider_id: req.envelope.provider_id.clone(),
+            provider_id: req.envelope.provider_id.as_str().to_string(),
             mode: match &req.mode {
                 EnterModeV2::New => EnterMode::New,
                 EnterModeV2::Resume { conversation_ref } => EnterMode::Resume {
@@ -1070,7 +1071,7 @@ impl CodingAgentService {
             let rt_gen = self.tracker.current_generation(
                 &authority.session.agent_id,
                 &authority.session.session,
-                &req.envelope.provider_id,
+                req.envelope.provider_id.as_str(),
             );
             let receipt = receipt_record_to_command_receipt(&existing, rt_gen, true);
             let err = receipt.error.clone();
@@ -1113,7 +1114,7 @@ impl CodingAgentService {
             payload_sha256: fp.clone(),
             session: authority.session.clone(),
             session_instance_id: authority.instance.to_owned(),
-            provider_id: req.envelope.provider_id.clone(),
+            provider_id: req.envelope.provider_id.as_str().to_string(),
             indeterminate: ReceiptOutcome::enter(Ok(EnterOutcome::Indeterminate)),
         }) {
             Ok(Admission::Started(a)) => a,
@@ -1327,7 +1328,7 @@ impl CodingAgentService {
             let rt_gen = self.tracker.current_generation(
                 &authority.session.agent_id,
                 &authority.session.session,
-                &req.envelope.provider_id,
+                req.envelope.provider_id.as_str(),
             );
             let receipt = receipt_record_to_command_receipt(&existing, rt_gen, true);
             let conv = receipt.conversation_ref.clone();
@@ -1395,7 +1396,7 @@ impl CodingAgentService {
                 target: authority.session.clone(),
                 session_instance_id: authority.instance.to_string(),
                 runtime_instance_id: observation.runtime_ref.runtime_instance_id.clone(),
-                provider_id: req.envelope.provider_id.clone(),
+                provider_id: req.envelope.provider_id.as_str().to_string(),
             },
             expected_conversation_ref: req
                 .envelope
@@ -1411,7 +1412,7 @@ impl CodingAgentService {
             payload_sha256: fp.clone(),
             session: authority.session.clone(),
             session_instance_id: authority.instance.to_owned(),
-            provider_id: req.envelope.provider_id.clone(),
+            provider_id: req.envelope.provider_id.as_str().to_string(),
             indeterminate: ReceiptOutcome::submit(Ok(SubmitOutcome::Indeterminate)),
         }) {
             Ok(Admission::Started(a)) => a,
@@ -1437,7 +1438,7 @@ impl CodingAgentService {
             }
         };
 
-        let outcome = match self.provider(&req.envelope.provider_id) {
+        let outcome = match self.provider(req.envelope.provider_id.as_str()) {
             Ok(provider) => match provider.submit(&target, &prompt).await {
                 SubmitOutcome::RefusedBeforeSend { reason } => Err(reason),
                 SubmitOutcome::Accepted {
@@ -1540,7 +1541,7 @@ impl CodingAgentService {
             let rt_gen = self.tracker.current_generation(
                 &authority.session.agent_id,
                 &authority.session.session,
-                &req.envelope.provider_id,
+                req.envelope.provider_id.as_str(),
             );
             let receipt = receipt_record_to_command_receipt(&existing, rt_gen, true);
             let err = receipt.error.clone();
@@ -1605,7 +1606,7 @@ impl CodingAgentService {
                     target: authority.session.clone(),
                     session_instance_id: authority.instance.to_string(),
                     runtime_instance_id: observation.runtime_ref.runtime_instance_id.clone(),
-                    provider_id: req.envelope.provider_id.clone(),
+                    provider_id: req.envelope.provider_id.as_str().to_string(),
                 },
                 expected_conversation_ref: req
                     .envelope
@@ -1623,7 +1624,7 @@ impl CodingAgentService {
             payload_sha256: fp.clone(),
             session: authority.session.clone(),
             session_instance_id: authority.instance.to_owned(),
-            provider_id: req.envelope.provider_id.clone(),
+            provider_id: req.envelope.provider_id.as_str().to_string(),
             indeterminate: ReceiptOutcome::cancel(Ok(CancelOutcome::Indeterminate)),
         }) {
             Ok(Admission::Started(a)) => a,
@@ -1648,7 +1649,7 @@ impl CodingAgentService {
             }
         };
 
-        let outcome = match self.provider(&req.envelope.provider_id) {
+        let outcome = match self.provider(req.envelope.provider_id.as_str()) {
             Ok(provider) => provider.cancel(&cancel_target).await,
             Err(r) => Err(r),
         };
@@ -1753,7 +1754,7 @@ impl CodingAgentService {
             let rt_gen = self.tracker.current_generation(
                 &authority.session.agent_id,
                 &authority.session.session,
-                &req.envelope.provider_id,
+                req.envelope.provider_id.as_str(),
             );
             let receipt = receipt_record_to_command_receipt(&existing, rt_gen, true);
             let err = receipt.error.clone();
@@ -1817,7 +1818,7 @@ impl CodingAgentService {
                 target: authority.session.clone(),
                 session_instance_id: authority.instance.to_string(),
                 runtime_instance_id: observation.runtime_ref.runtime_instance_id.clone(),
-                provider_id: req.envelope.provider_id.clone(),
+                provider_id: req.envelope.provider_id.as_str().to_string(),
             },
             expected_conversation_ref: req
                 .envelope
@@ -1833,7 +1834,7 @@ impl CodingAgentService {
             payload_sha256: fp.clone(),
             session: authority.session.clone(),
             session_instance_id: authority.instance.to_owned(),
-            provider_id: req.envelope.provider_id.clone(),
+            provider_id: req.envelope.provider_id.as_str().to_string(),
             indeterminate: ReceiptOutcome::exit(Ok(ExitOutcome::Indeterminate)),
         }) {
             Ok(Admission::Started(a)) => a,
@@ -1858,7 +1859,7 @@ impl CodingAgentService {
             }
         };
 
-        let outcome = match self.provider(&req.envelope.provider_id) {
+        let outcome = match self.provider(req.envelope.provider_id.as_str()) {
             Ok(provider) => provider.exit(&target).await,
             Err(r) => Err(r),
         };
@@ -2004,7 +2005,7 @@ impl CodingAgentService {
             let rt_gen = self.tracker.current_generation(
                 &authority.session.agent_id,
                 &authority.session.session,
-                &req.envelope.provider_id,
+                req.envelope.provider_id.as_str(),
             );
             let receipt = receipt_record_to_command_receipt(&existing, rt_gen, true);
             let err = receipt.error.clone();
@@ -2022,7 +2023,7 @@ impl CodingAgentService {
 
         // 3. Refresh live provider permissions and check runtime control mode.
         let mut live_observe_only = false;
-        if let Ok(provider) = self.provider(&req.envelope.provider_id) {
+        if let Ok(provider) = self.provider(req.envelope.provider_id.as_str()) {
             let discovery = provider
                 .status(authority.session)
                 .await
@@ -2040,7 +2041,7 @@ impl CodingAgentService {
             let (rt_gen, _) = self.tracker.observe(
                 &authority.session.agent_id,
                 &authority.session.session,
-                &req.envelope.provider_id,
+                req.envelope.provider_id.as_str(),
                 Some(authority.instance),
                 rt_id,
                 &Self::observation_fingerprint(&discovery, false, None),
@@ -2049,7 +2050,7 @@ impl CodingAgentService {
                 .sync_provider_permissions(
                     authority.session,
                     authority.instance,
-                    &req.envelope.provider_id,
+                    req.envelope.provider_id.as_str(),
                     rt_gen,
                     &discovery,
                     now,
@@ -2083,13 +2084,13 @@ impl CodingAgentService {
                     fp,
                     authority.session,
                     authority.instance,
-                    &req.envelope.provider_id,
+                    req.envelope.provider_id.as_str(),
                     Err(Refusal::NotFound),
                 );
                 return Ok(resp);
             };
             let perm_rt_gen = perm.runtime_generation;
-            if perm.provider_id != req.envelope.provider_id
+            if perm.provider_id != req.envelope.provider_id.as_str()
                 || perm.session_ref.agent_id != req.envelope.session_ref.agent_id
                 || perm.session_ref.session != req.envelope.session_ref.session
                 || perm.session_instance_id != req.envelope.expected_session_instance_id
@@ -2231,7 +2232,7 @@ impl CodingAgentService {
                         fp,
                         authority.session,
                         authority.instance,
-                        &req.envelope.provider_id,
+                        req.envelope.provider_id.as_str(),
                         result,
                     );
                 }
@@ -2277,7 +2278,7 @@ impl CodingAgentService {
                     payload_sha256: fp.clone(),
                     session: authority.session.clone(),
                     session_instance_id: authority.instance.to_owned(),
-                    provider_id: req.envelope.provider_id.clone(),
+                    provider_id: req.envelope.provider_id.as_str().to_string(),
                     indeterminate: ReceiptOutcome::PermissionRespond(Ok(
                         PermissionDecisionOutcome {
                             permission_ref: req.permission_ref.clone(),
@@ -2451,7 +2452,7 @@ impl CodingAgentService {
                         let s_scope = session_scope(
                             &authority.session.agent_id,
                             &authority.session.session,
-                            Some(&req.envelope.provider_id),
+                            Some(req.envelope.provider_id.as_str()),
                         );
                         let payload = CodingAgentEventPayload::PermissionResolved {
                             permission_ref: perm.permission_ref.clone(),
@@ -2487,7 +2488,7 @@ impl CodingAgentService {
                 fp,
                 authority.session,
                 authority.instance,
-                &req.envelope.provider_id,
+                req.envelope.provider_id.as_str(),
                 decision_result,
             );
         }
@@ -2497,7 +2498,7 @@ impl CodingAgentService {
                 let s_scope = session_scope(
                     &authority.session.agent_id,
                     &authority.session.session,
-                    Some(&req.envelope.provider_id),
+                    Some(req.envelope.provider_id.as_str()),
                 );
                 let payload = CodingAgentEventPayload::PermissionResolved {
                     permission_ref: perm.permission_ref.clone(),

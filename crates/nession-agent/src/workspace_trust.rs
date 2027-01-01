@@ -57,11 +57,17 @@ impl WorkspaceTrustRegistry {
         self.adapters.push(adapter);
     }
 
-    /// Look up one adapter by canonical `provider_id`.
+    /// Look up one adapter by canonical or legacy-aliased `provider_id`.
     pub fn adapter(&self, provider_id: &str) -> Option<&Arc<dyn WorkspaceTrustAdapter>> {
+        let canonical = nession_protocol::contracts::coding_agent::CodingAgentProviderId::normalize_or_passthrough(provider_id);
         self.adapters
             .iter()
             .find(|adapter| adapter.provider_id() == provider_id)
+            .or_else(|| {
+                self.adapters
+                    .iter()
+                    .find(|adapter| adapter.provider_id() == canonical)
+            })
     }
 
     /// Resolve live [`WorkspaceTrustContext`] from the Session's own cwd and

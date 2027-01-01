@@ -229,3 +229,22 @@ fn json_schema_forbids_additional_properties_and_omits_model_and_account_ref() {
     assert!(!props.contains_key("model"));
     assert!(!props.contains_key("account_ref"));
 }
+
+#[test]
+fn worker_provider_id_delegates_to_canonical_coding_agent_provider_id() {
+    use crate::contracts::coding_agent::CodingAgentProviderId;
+
+    let legacy: WorkerProviderId = serde_json::from_str("\"claude-code\"").unwrap();
+    let canonical: WorkerProviderId = serde_json::from_str("\"claude\"").unwrap();
+    assert_eq!(legacy, WorkerProviderId::ClaudeCode);
+    assert_eq!(canonical, WorkerProviderId::ClaudeCode);
+    // Worker v1 wire/DB serialization remains backward-compatible.
+    assert_eq!(legacy.as_str(), "claude-code");
+    assert_eq!(serde_json::to_string(&legacy).unwrap(), "\"claude-code\"");
+    // Runtime/routing projection is always canonical.
+    assert_eq!(legacy.canonical(), CodingAgentProviderId::Claude);
+    assert_eq!(legacy.coding_agent_provider_id(), "claude");
+    assert_eq!(WorkerProviderId::Codex.coding_agent_provider_id(), "codex");
+    assert_eq!(WorkerProviderId::Agy.coding_agent_provider_id(), "agy");
+    assert!(serde_json::from_str::<WorkerProviderId>("\"unknown-agent\"").is_err());
+}

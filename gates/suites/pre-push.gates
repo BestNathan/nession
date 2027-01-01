@@ -22,6 +22,8 @@ server-typed-agent-rpc
 server-typed-agent-rpc-selftest
 test-isolation-selftest
 tmux-socket-isolation-selftest
+provider-id-canonical
+provider-id-canonical-selftest
 dev-workspace-selftest
 instruction-contract
 gate-runtime-contract

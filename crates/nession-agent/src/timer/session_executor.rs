@@ -518,6 +518,7 @@ impl SessionRuntimeAdapter for LiveSessionRuntimeAdapter {
         operation_request_id: &str,
         control_transport: Option<RuntimeControlTransport>,
     ) -> Result<(String, Option<String>), String> {
+        let provider_id = nession_protocol::contracts::coding_agent::CodingAgentProviderId::normalize_or_passthrough(provider_id);
         let args = EnterArguments {
             agent_id: agent_id.to_string(),
             session: session_name.to_string(),
@@ -556,6 +557,7 @@ impl SessionRuntimeAdapter for LiveSessionRuntimeAdapter {
         prompt: &str,
         operation_request_id: &str,
     ) -> Result<AdapterSubmitResult, String> {
+        let provider_id = nession_protocol::contracts::coding_agent::CodingAgentProviderId::normalize_or_passthrough(provider_id);
         let expected_conversation_ref = expected_conversation_id.map(|id| ConversationRef {
             scope: nession_coding_agent::HistoryScope {
                 agent_id: agent_id.to_string(),
@@ -860,7 +862,10 @@ impl SessionExecutor {
                 "expected_conversation_id": { "type": "string" },
                 "project_id": { "type": "string" },
                 "workspace_template": { "type": "string" },
-                "provider_id": { "type": "string", "enum": ["claude-code", "codex", "agy"] },
+                "provider_id": {
+                    "type": "string",
+                    "enum": nession_protocol::contracts::coding_agent::CodingAgentProviderId::legacy_compat_input_values()
+                },
                 "model": { "type": "string" },
                 "account_ref": { "type": "string" },
                 "env_profile": { "type": "string" },
@@ -1075,8 +1080,9 @@ impl TimerExecutorHandler for SessionExecutor {
         let cfg = Self::parse_config(&ctx.config)?;
         if cfg.permission_scope == SessionPermissionScope::ReadOnly {
             if let Some(provider_id) = cfg.provider_id.as_deref() {
+                let canonical = nession_protocol::contracts::coding_agent::CodingAgentProviderId::normalize_or_passthrough(provider_id);
                 self.adapter
-                    .check_read_only_enforcement(provider_id, cfg.sandbox_profile.as_deref())
+                    .check_read_only_enforcement(canonical, cfg.sandbox_profile.as_deref())
                     .await
                     .map_err(ExecutorError::blocked)?;
             }
@@ -1360,9 +1366,15 @@ impl SessionExecutor {
             )));
         }
 
-        let provider_id = cfg.provider_id.or(insp.provider_id).ok_or_else(|| {
-            ExecutorError::blocked("unable to resolve provider_id for existing session")
-        })?;
+        let provider_id = cfg
+            .provider_id
+            .or(insp.provider_id)
+            .map(|raw| {
+                nession_protocol::contracts::coding_agent::CodingAgentProviderId::normalize_or_passthrough(&raw).to_string()
+            })
+            .ok_or_else(|| {
+                ExecutorError::blocked("unable to resolve provider_id for existing session")
+            })?;
 
         let runtime_instance_id = insp.runtime_instance_id.ok_or_else(|| {
             ExecutorError::blocked(format!(
@@ -1452,9 +1464,17 @@ impl SessionExecutor {
         let project_id = cfg
             .project_id
             .ok_or_else(|| ExecutorError::blocked("missing project_id"))?;
-        let provider_id = cfg
+        let raw_provider_id = cfg
             .provider_id
             .ok_or_else(|| ExecutorError::blocked("missing provider_id"))?;
+        let provider_id =
+            nession_protocol::contracts::coding_agent::CodingAgentProviderId::parse_legacy_compat(
+                &raw_provider_id,
+            )
+            .map(|p| p.as_str().to_string())
+            .ok_or_else(|| {
+                ExecutorError::blocked(format!("unsupported provider_id `{raw_provider_id}`"))
+            })?;
         let session_name = format!("timer-{}", ctx.run_id);
 
         let provenance = TimerSessionProvenance {

@@ -221,7 +221,7 @@ impl AgyActivityProvider {
 #[async_trait]
 impl SessionActivityProvider for AgyActivityProvider {
     fn id(&self) -> &'static str {
-        "agy"
+        nession_protocol::contracts::coding_agent::CodingAgentProviderId::Agy.as_str()
     }
 
     fn class(&self) -> WorkloadClass {

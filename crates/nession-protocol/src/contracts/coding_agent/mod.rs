@@ -31,6 +31,7 @@ pub mod commands;
 pub mod common;
 pub mod events;
 pub mod guards;
+pub mod provider_id;
 pub mod queries;
 pub mod read_model;
 
@@ -42,6 +43,7 @@ pub use commands::*;
 pub use common::*;
 pub use events::*;
 pub use guards::*;
+pub use provider_id::*;
 pub use queries::*;
 pub use read_model::*;
 

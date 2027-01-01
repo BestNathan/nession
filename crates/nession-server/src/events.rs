@@ -4307,11 +4307,9 @@ fn parse_event_row(row: &sea_orm::QueryResult, offset: i64) -> Result<SessionEve
 }
 
 fn canonical_provider_id(provider_id: &str) -> &str {
-    match provider_id.trim() {
-        "claude" | "claude-code" | "claude.exe" => "claude-code",
-        "agy" | "antigravity" | "agy-cli" => "agy",
-        other => other,
-    }
+    nession_protocol::contracts::coding_agent::CodingAgentProviderId::normalize_or_passthrough(
+        provider_id,
+    )
 }
 
 fn is_explicit_pending_permission(req: &SessionAttentionRequest) -> bool {

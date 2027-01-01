@@ -3,6 +3,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use nession_protocol::contracts::coding_agent::CodingAgentProviderId;
 use serde::Serialize;
 
 use crate::{
@@ -133,9 +134,17 @@ impl CodingAgentService {
             .collect())
     }
 
+    pub(crate) fn canonical_provider_key<'a>(&self, id: &'a str) -> &'a str {
+        if self.providers.contains_key(id) {
+            id
+        } else {
+            CodingAgentProviderId::normalize_or_passthrough(id)
+        }
+    }
+
     pub(crate) fn provider(&self, id: &str) -> Result<&dyn Provider, Refusal> {
         self.providers
-            .get(id)
+            .get(self.canonical_provider_key(id))
             .map(|(_, provider)| provider.as_ref())
             .ok_or(Refusal::NotFound)
     }
@@ -147,7 +156,8 @@ impl CodingAgentService {
         selector: HistorySelector<'_>,
     ) -> Result<HistoryScope, Refusal> {
         self.authorize_owner(agent_id)?;
-        self.provider(provider_id)?;
+        let canonical = self.canonical_provider_key(provider_id);
+        self.provider(canonical)?;
         match selector {
             HistorySelector::Session(session) => self.authorize_session(session)?,
             HistorySelector::Explicit("") => return Err(Refusal::InvalidArgument),
@@ -155,10 +165,10 @@ impl CodingAgentService {
         }
         let scope = self
             .history_scopes
-            .resolve(agent_id, provider_id, selector)
+            .resolve(agent_id, canonical, selector)
             .await?;
         if scope.agent_id != agent_id
-            || scope.provider_id != provider_id
+            || scope.provider_id != canonical
             || scope.storage_scope_id.is_empty()
             || matches!(selector, HistorySelector::Explicit(id) if scope.storage_scope_id != id)
         {
@@ -184,11 +194,12 @@ impl CodingAgentService {
     ) -> Result<Vec<(String, Discovery)>, Refusal> {
         self.authorize_session(target)?;
         if let Some(id) = filter {
-            let result = self.provider(id)?.status(target).await?;
+            let canonical = self.canonical_provider_key(id);
+            let result = self.provider(canonical)?.status(target).await?;
             if !matches!(result, Discovery::Unknown) {
-                self.receipts.mark_reconciled_for_session(target, id);
+                self.receipts.mark_reconciled_for_session(target, canonical);
             }
-            return Ok(vec![(id.into(), result)]);
+            return Ok(vec![(canonical.into(), result)]);
         }
 
         let mut observations = Vec::new();

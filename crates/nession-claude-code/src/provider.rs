@@ -47,7 +47,8 @@ use crate::stream_json_client::{
 };
 
 /// Canonical static provider ID.
-pub const CLAUDE_PROVIDER_ID: &str = "claude";
+pub const CLAUDE_PROVIDER_ID: &str =
+    nession_protocol::contracts::coding_agent::CodingAgentProviderId::Claude.as_str();
 
 /// Canonical static provider display name.
 pub const CLAUDE_PROVIDER_DISPLAY_NAME: &str = "Claude Code";

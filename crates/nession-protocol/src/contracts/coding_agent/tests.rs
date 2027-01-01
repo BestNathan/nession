@@ -311,7 +311,7 @@ fn sc02_binding_auth_and_unsupported_action_gates_across_providers() {
             operation: CodingAgentOperation::SubmitText,
             session_ref: sref.clone(),
             expected_session_instance_id: "inst-1".to_string(),
-            provider_id: provider.to_string(),
+            provider_id: CodingAgentProviderId::parse_canonical(provider).unwrap(),
             expected_runtime_generation: Some(3),
             expected_conversation_ref: Some(conv.clone()),
             expected_turn_ref: Some("turn-1".to_string()),
@@ -442,7 +442,7 @@ fn sc03_duplicate_submit_conflict_lost_ack_and_reconcile_barrier() {
         operation: CodingAgentOperation::SubmitText,
         session_ref: sref.clone(),
         expected_session_instance_id: "inst-1".to_string(),
-        provider_id: "claude".to_string(),
+        provider_id: CodingAgentProviderId::Claude,
         expected_runtime_generation: Some(1),
         expected_conversation_ref: Some(conv_ref("agent-1", "claude", "default", "c-1")),
         expected_turn_ref: None,
@@ -713,7 +713,7 @@ fn sc05_permission_arbiter_single_winner_replay_and_rejections() {
             operation: CodingAgentOperation::PermissionRespond,
             session_ref: sref.clone(),
             expected_session_instance_id: "inst-1".to_string(),
-            provider_id: "claude".to_string(),
+            provider_id: CodingAgentProviderId::Claude,
             expected_runtime_generation: Some(gen),
             expected_conversation_ref: Some(conv.clone()),
             expected_turn_ref: None,
@@ -821,5 +821,74 @@ fn sc05_permission_arbiter_single_winner_replay_and_rejections() {
             .unwrap()
             .code,
         CodingAgentErrorCode::Unsupported
+    );
+}
+
+#[test]
+fn canonical_provider_id_and_legacy_claude_code_alias_boundary() {
+    // Canonical serde round-trip.
+    for (id, wire) in [
+        (CodingAgentProviderId::Claude, "\"claude\""),
+        (CodingAgentProviderId::Codex, "\"codex\""),
+        (CodingAgentProviderId::Agy, "\"agy\""),
+    ] {
+        assert_eq!(serde_json::to_string(&id).unwrap(), wire);
+        assert_eq!(
+            serde_json::from_str::<CodingAgentProviderId>(wire).unwrap(),
+            id
+        );
+    }
+
+    // Legacy "claude-code" deserializes to Claude and re-serializes canonically as "claude".
+    let legacy: CodingAgentProviderId = serde_json::from_str("\"claude-code\"").unwrap();
+    assert_eq!(legacy, CodingAgentProviderId::Claude);
+    assert_eq!(serde_json::to_string(&legacy).unwrap(), "\"claude\"");
+
+    // CommandEnvelope accepts legacy "claude-code" and emits canonical "claude".
+    let env_json = serde_json::json!({
+        "request_id": "req-legacy",
+        "operation": "enter_new",
+        "session_ref": { "agent_id": "agent-1", "session": "work" },
+        "expected_session_instance_id": "inst-1",
+        "provider_id": "claude-code"
+    });
+    let env: CommandEnvelope = serde_json::from_value(env_json).unwrap();
+    assert_eq!(env.provider_id, CodingAgentProviderId::Claude);
+    let reencoded = serde_json::to_value(&env).unwrap();
+    assert_eq!(reencoded["provider_id"], "claude");
+
+    // Strict vs legacy-compat vs process-alias parsers.
+    assert_eq!(CodingAgentProviderId::parse_canonical("claude-code"), None);
+    assert_eq!(
+        CodingAgentProviderId::parse_canonical("claude"),
+        Some(CodingAgentProviderId::Claude)
+    );
+    assert_eq!(
+        CodingAgentProviderId::parse_legacy_compat(" claude-code "),
+        Some(CodingAgentProviderId::Claude)
+    );
+    assert_eq!(
+        CodingAgentProviderId::parse_process_or_alias("claude.exe"),
+        Some(CodingAgentProviderId::Claude)
+    );
+    assert_eq!(
+        CodingAgentProviderId::parse_process_or_alias("antigravity"),
+        Some(CodingAgentProviderId::Agy)
+    );
+    assert_eq!(
+        CodingAgentProviderId::parse_process_or_alias("agy-cli"),
+        Some(CodingAgentProviderId::Agy)
+    );
+    assert_eq!(
+        CodingAgentProviderId::normalize_or_passthrough("claude-code"),
+        "claude"
+    );
+    assert_eq!(
+        CodingAgentProviderId::normalize_or_passthrough("osc7501"),
+        "osc7501"
+    );
+    assert_eq!(
+        CodingAgentProviderId::normalize_or_passthrough("shell"),
+        "shell"
     );
 }

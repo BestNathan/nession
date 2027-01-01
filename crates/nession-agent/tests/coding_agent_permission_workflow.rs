@@ -554,7 +554,7 @@ async fn observer_dedupes_permission_attention_and_durable_receipts_prevent_doub
                 session_instance_id: Some("inst-1".into()),
             },
             expected_session_instance_id: "inst-1".into(),
-            provider_id: "agy".into(),
+            provider_id: nession_protocol::contracts::coding_agent::CodingAgentProviderId::Agy,
             expected_runtime_generation: Some(perm.runtime_generation),
             expected_conversation_ref: None,
             expected_turn_ref: None,

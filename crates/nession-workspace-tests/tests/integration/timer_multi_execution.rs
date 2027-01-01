@@ -937,3 +937,193 @@ async fn timer_5771_session_submit_affinity_runtime_id_guards_and_no_reclaim() {
     assert_eq!(dequeued[0].run_id, queued.run_id);
     assert_eq!(dequeued[0].status, TimerRunStatus::Running);
 }
+
+#[tokio::test]
+async fn legacy_claude_code_worker_resolves_to_canonical_claude_end_to_end() {
+    use nession_agent::session::events::{
+        NativeWorkloadObservation, SessionEventOutbox, SessionEventProducer,
+    };
+    use nession_agent::timer::executor::{
+        ExecutorInvocationContext, ExecutorStartReceipt, TimerExecutorHandler,
+    };
+    use nession_agent::timer::executors_v2::WorkerExecutionHandler;
+    use nession_coding_agent::{
+        CodingAgentService, Discovery, EnterOutcome, EnterTarget, ExitOutcome, GuardedRuntime,
+        HistoryScope, HistoryScopeResolver, HistorySelector, HistorySnapshot, MessageSnapshot,
+        Provider, ProviderDescriptor, Refusal, SessionRef, SubmitOutcome,
+    };
+    use nession_protocol::contracts::coding_agent::CodingAgentProviderId;
+    use nession_protocol::contracts::session::v1::{
+        SessionAttentionReason, SessionAttentionSeverity, SessionEventDetail,
+        SessionEventSourceKind,
+    };
+    use nession_protocol::contracts::timer::v1::{
+        MaterializedExecution, MaterializedWorkerExecution,
+    };
+
+    struct CanonicalClaudeProvider;
+    #[async_trait::async_trait]
+    impl Provider for CanonicalClaudeProvider {
+        fn descriptor(&self) -> ProviderDescriptor {
+            ProviderDescriptor {
+                provider_id: CodingAgentProviderId::Claude.as_str().into(),
+                display_name: "Claude Code".into(),
+            }
+        }
+        async fn status(&self, _: &SessionRef) -> Result<Discovery, Refusal> {
+            Ok(Discovery::Absent)
+        }
+        async fn enter(&self, _: &EnterTarget) -> Result<EnterOutcome, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+        async fn submit(&self, _: &GuardedRuntime, _: &str) -> SubmitOutcome {
+            SubmitOutcome::RefusedBeforeSend {
+                reason: Refusal::Unsupported,
+            }
+        }
+        async fn cancel(
+            &self,
+            _: &nession_coding_agent::CancelTarget,
+        ) -> Result<nession_coding_agent::CancelOutcome, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+        async fn exit(&self, _: &GuardedRuntime) -> Result<ExitOutcome, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+        async fn conversations(&self, _: &HistoryScope) -> Result<HistorySnapshot, Refusal> {
+            Ok(HistorySnapshot {
+                generation: "g1".into(),
+                completeness: nession_coding_agent::Completeness::Complete,
+                items: vec![],
+            })
+        }
+        async fn messages(
+            &self,
+            _: &nession_coding_agent::ConversationRef,
+        ) -> Result<MessageSnapshot, Refusal> {
+            Err(Refusal::NotFound)
+        }
+    }
+
+    struct CanonicalScopeResolver;
+    #[async_trait::async_trait]
+    impl HistoryScopeResolver for CanonicalScopeResolver {
+        async fn resolve(
+            &self,
+            agent_id: &str,
+            provider_id: &str,
+            _: HistorySelector<'_>,
+        ) -> Result<HistoryScope, Refusal> {
+            Ok(HistoryScope {
+                agent_id: agent_id.into(),
+                provider_id: provider_id.into(),
+                storage_scope_id: "scope-claude".into(),
+            })
+        }
+    }
+
+    // 1. Deserialize legacy "claude-code" materialized worker payload.
+    let mat: MaterializedWorkerExecution = serde_json::from_value(json!({
+        "worker_id": "worker-legacy-5886",
+        "worker_name": "Legacy Claude Worker",
+        "worker_revision": 1,
+        "agent_id": "agent-a",
+        "working_dir": "/tmp/legacy",
+        "env_files": [],
+        "env_snapshots": [],
+        "permission_scope": "read_only",
+        "provider_id": "claude-code",
+        "launch_mode": "managed_acp",
+        "base_prompt": "Verify canonical provider",
+        "cleanup_policy": "reclaim_on_success",
+        "default_timeout_seconds": 300,
+        "materialized_at_ms": 100
+    }))
+    .expect("legacy claude-code Worker payload must remain deserializable");
+    assert_eq!(mat.provider_id.as_str(), "claude-code");
+    assert_eq!(mat.provider_id.coding_agent_provider_id(), "claude");
+
+    // 2. Run through WorkerExecutionHandler and confirm canonical "claude" reaches runtime.
+    let rt = Arc::new(MockRuntime::new());
+    let handler = WorkerExecutionHandler::new(rt.clone());
+    let start = handler
+        .start(&ExecutorInvocationContext {
+            run_id: "run-5886".into(),
+            timer_id: "timer-5886".into(),
+            agent_id: "agent-a".into(),
+            epoch: 1,
+            desired_revision: 1,
+            config_revision: 1,
+            planned_slot_ms: 100,
+            attempt: 1,
+            idempotency_key: "idem-5886".into(),
+            config: json!({
+                "worker_id": "worker-legacy-5886",
+                "version_mode": "follow_latest"
+            }),
+            granted_permissions: vec![WORKER_EXECUTOR_PERMISSION.into()],
+            fencing_token: "agent-a:1:1".into(),
+            materialized: Some(MaterializedExecution::Worker(mat)),
+            resolved_work_context: None,
+        })
+        .await
+        .expect("worker execution start succeeds");
+    let ExecutorStartReceipt::InFlight { session_meta, .. } = start else {
+        panic!("expected InFlight receipt");
+    };
+    let meta = session_meta.expect("session_meta present");
+    assert_eq!(meta.provider_id.as_deref(), Some("claude"));
+
+    // 3. CodingAgentService registered solely under canonical "claude" resolves legacy alias.
+    let svc = CodingAgentService::new(
+        "agent-a",
+        vec![Arc::new(CanonicalClaudeProvider) as Arc<dyn Provider>],
+        Arc::new(CanonicalScopeResolver),
+    )
+    .unwrap();
+    let scope = svc
+        .resolve_history_scope("agent-a", "claude-code", HistorySelector::Default)
+        .await
+        .unwrap();
+    assert_eq!(scope.provider_id, "claude");
+    let status = svc
+        .status(
+            &SessionRef {
+                agent_id: "agent-a".into(),
+                session: "timer-run-5886".into(),
+            },
+            Some("claude-code"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(status[0].0, "claude");
+
+    // 4. SessionEventProducer normalizes legacy "claude-code" observations to canonical "claude".
+    let outbox = SessionEventOutbox::in_memory("agent-a");
+    let producer = SessionEventProducer::new(Arc::clone(&outbox));
+    producer.observe_native_workload(
+        "timer-run-5886",
+        meta.session_instance_id.as_deref().unwrap_or("inst-5886"),
+        NativeWorkloadObservation::HumanBlocker {
+            source_kind: SessionEventSourceKind::Provider,
+            provider_id: "claude-code".into(),
+            blocker_key: "input_required".into(),
+            reason: SessionAttentionReason::Input,
+            severity: SessionAttentionSeverity::Normal,
+            title: "Input required".into(),
+            summary: "Confirm action".into(),
+            reference: None,
+            execution_ref: None,
+        },
+        200,
+    );
+    let emitted = outbox.next_ready_batch(16);
+    assert!(emitted.iter().any(|ev| {
+        ev.source.provider_id.as_deref() == Some("claude")
+            && matches!(
+                &ev.detail,
+                SessionEventDetail::AttentionRequired { attention_ref, .. }
+                    if attention_ref == "claude:input_required"
+            )
+    }));
+}

@@ -56,14 +56,13 @@ pub enum LocalSessionEventPoll {
     CursorExpired,
 }
 
-/// Normalize equivalent provider spellings so blocker matching works across
-/// `claude` / `claude-code` / `claude.exe` and `agy` / `antigravity` / `agy-cli` (#5830).
+/// Normalize equivalent provider spellings via the canonical protocol owner
+/// (`claude` / `claude-code` / `claude.exe` -> `claude`,
+/// `agy` / `antigravity` / `agy-cli` -> `agy`) (#5830, #5886).
 pub(crate) fn canonical_provider_id(provider_id: &str) -> &str {
-    match provider_id.trim() {
-        "claude" | "claude-code" | "claude.exe" => "claude-code",
-        "agy" | "antigravity" | "agy-cli" => "agy",
-        other => other,
-    }
+    nession_protocol::contracts::coding_agent::CodingAgentProviderId::normalize_or_passthrough(
+        provider_id,
+    )
 }
 
 fn attention_ref_matches_provider(
@@ -1029,6 +1028,7 @@ impl SessionEventProducer {
         causation_id: Option<&str>,
         now_ms: i64,
     ) -> Option<String> {
+        let provider_id = canonical_provider_id(provider_id);
         self.outbox.enqueue(SessionEventDraft {
             session_name: session_name.to_string(),
             instance_id: instance_id.to_string(),
@@ -1064,6 +1064,7 @@ impl SessionEventProducer {
         causation_id: Option<&str>,
         now_ms: i64,
     ) -> Option<String> {
+        let provider_id = canonical_provider_id(provider_id);
         self.outbox.enqueue(SessionEventDraft {
             session_name: session_name.to_string(),
             instance_id: instance_id.to_string(),
@@ -1100,6 +1101,7 @@ impl SessionEventProducer {
         causation_id: Option<&str>,
         now_ms: i64,
     ) -> Option<String> {
+        let provider_id = canonical_provider_id(provider_id);
         self.outbox.enqueue(SessionEventDraft {
             session_name: session_name.to_string(),
             instance_id: instance_id.to_string(),
@@ -1136,6 +1138,7 @@ impl SessionEventProducer {
         causation_id: Option<&str>,
         now_ms: i64,
     ) -> Option<String> {
+        let provider_id = canonical_provider_id(provider_id);
         self.outbox.enqueue(SessionEventDraft {
             session_name: session_name.to_string(),
             instance_id: instance_id.to_string(),
@@ -1247,6 +1250,7 @@ impl SessionEventProducer {
         provenance: SessionEventProvenance,
         now_ms: i64,
     ) -> Option<String> {
+        let provider_id = canonical_provider_id(provider_id);
         self.outbox.enqueue(SessionEventDraft {
             session_name: session_name.to_string(),
             instance_id: instance_id.to_string(),
@@ -1395,6 +1399,7 @@ impl SessionEventProducer {
                     reference,
                     execution_ref,
                 } => {
+                    let provider_id = canonical_provider_id(&provider_id).to_string();
                     let source = SessionEventSource {
                         kind: source_kind,
                         provider_id: Some(provider_id.clone()),
@@ -1527,6 +1532,7 @@ impl SessionEventProducer {
                     summary,
                     recoverable,
                 } => {
+                    let provider_id = provider_id.map(|p| canonical_provider_id(&p).to_string());
                     let source = SessionEventSource {
                         kind: source_kind,
                         provider_id: provider_id.clone(),
@@ -1577,6 +1583,7 @@ impl SessionEventProducer {
                     execution_ref,
                     completed_turn,
                 } => {
+                    let provider_id = provider_id.map(|p| canonical_provider_id(&p).to_string());
                     let source = SessionEventSource {
                         kind: source_kind,
                         provider_id: provider_id.clone(),
@@ -1669,6 +1676,7 @@ impl SessionEventProducer {
                     execution_ref,
                     summary,
                 } => {
+                    let provider_id = provider_id.map(|p| canonical_provider_id(&p).to_string());
                     let source = SessionEventSource {
                         kind: source_kind,
                         provider_id: provider_id.clone(),
@@ -1711,6 +1719,7 @@ impl SessionEventProducer {
                     execution_ref,
                     summary,
                 } => {
+                    let provider_id = provider_id.map(|p| canonical_provider_id(&p).to_string());
                     let source = SessionEventSource {
                         kind: source_kind,
                         provider_id: provider_id.clone(),
@@ -1748,6 +1757,7 @@ impl SessionEventProducer {
                     });
                 }
                 NativeWorkloadObservation::Unknown { provider_id } => {
+                    let provider_id = provider_id.map(|p| canonical_provider_id(&p).to_string());
                     // Unsupported or unreadable state: project Unknown execution,
                     // NEVER fabricate Idle/Running or open/close attention (#5658 SC-02, SC-05).
                     if tracked.execution != Some(SessionExecutionState::Unknown)
@@ -3109,5 +3119,32 @@ mod tests {
                 ..
             } if r == "permissions_reconciled_empty"
         )));
+
+        // Legacy "claude-code" observations emit canonical "claude" provider_id and attention_ref.
+        producer.observe_native_workload(
+            "work-legacy",
+            INST_1,
+            NativeWorkloadObservation::HumanBlocker {
+                source_kind: SessionEventSourceKind::Provider,
+                provider_id: "claude-code".into(),
+                blocker_key: "input_required".into(),
+                reason: SessionAttentionReason::Input,
+                severity: SessionAttentionSeverity::Normal,
+                title: "waiting".into(),
+                summary: "legacy alias".into(),
+                reference: None,
+                execution_ref: None,
+            },
+            305,
+        );
+        let legacy_events = outbox.next_ready_batch(100);
+        assert!(legacy_events.iter().any(|e| {
+            e.source.provider_id.as_deref() == Some("claude")
+                && matches!(
+                    &e.detail,
+                    SessionEventDetail::AttentionRequired { attention_ref, .. }
+                        if attention_ref == "claude:input_required"
+                )
+        }));
     }
 }
