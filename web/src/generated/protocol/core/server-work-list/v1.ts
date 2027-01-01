@@ -23,7 +23,27 @@ export const VERSION = 1;
 
 export type WorkListPayload = { status?: NativeWorkStatus | null, project_id?: string | null, };
 export type WorkListResponsePayload = { works: Array<NativeWork>, error?: string | null, };
-export type NativeWork = { work_id: string, title: string, description?: string | null, status: NativeWorkStatus, project_id?: string | null, 
+export type NativeWork = { 
+/**
+ * Server-minted Native Work identifier (`work-<uuid>`).
+ */
+work_id: string, 
+/**
+ * Short human-readable title (1..=200 chars).
+ */
+title: string, 
+/**
+ * Optional Markdown/plain description owned by Nession (<=16000 chars).
+ */
+description?: string | null, 
+/**
+ * Lifecycle status (`open`, `in_progress`, `done`, or `archived`).
+ */
+status: NativeWorkStatus, 
+/**
+ * Optional associated Project identity (`project-<uuid>`).
+ */
+project_id?: string | null, 
 /**
  * Optional stable Project Location anchor (`loc-<uuid>`, #5787).
  */
@@ -31,7 +51,15 @@ location_id?: string | null,
 /**
  * Optional default checkout mode for Sessions dispatched on this Work (#5787).
  */
-checkout_mode?: LocationCheckoutMode | null, created_at: number, updated_at: number, };
+checkout_mode?: LocationCheckoutMode | null, 
+/**
+ * Creation timestamp (Unix seconds).
+ */
+created_at: number, 
+/**
+ * Last modification timestamp (Unix seconds).
+ */
+updated_at: number, };
 export type NativeWorkStatus = "open" | "in_progress" | "done" | "archived";
 export type LocationCheckoutMode = "direct" | "worktree";
 

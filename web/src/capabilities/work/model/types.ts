@@ -242,16 +242,6 @@ export interface WorkCodingAgentBridge {
 export interface WorkRuntimeBridge {
   sessions: readonly Session[];
   onOpenSession?: (session: Session) => void;
-  createSession: (req: {
-    agentId: string;
-    name: string;
-    workingDir?: string;
-  }) => Promise<{
-    success: boolean;
-    sessionId?: string;
-    instanceId?: string | null;
-    error?: string;
-  }>;
   refreshSessions?: () => Promise<void>;
   github: WorkGithubTransport;
   codingAgent: WorkCodingAgentBridge;

@@ -28,14 +28,14 @@ MCP client ── Streamable HTTP /mcp ──▶ nession-mcp
 
 ## Tools
 
-The canonical live catalog contains **68 Tools**: **29 baseline** Tools plus
+The canonical live catalog contains **76 Tools**: **37 baseline** Tools plus
 **39 Extension-contributed** Tools (5 `claude-code`, 10 `nession-coding-agent`,
 24 `nession-chrome`), tracked with 11 retired tombstones in
 `crates/nession-mcp/catalog/mcp-tool-lifecycle.v1.json` and exported as a single
 source of truth in `crates/nession-mcp/catalog/mcp-canonical-catalog.v1.json`
-(`#5819`, `#5820`).
+(`#5819`, `#5820`, `#5879`).
 
-The baseline catalog has twenty-nine Tools (28 active + 1 deprecated alias):
+The baseline catalog has thirty-seven Tools (36 active + 1 deprecated alias):
 
 | Semantic owner | Tool | Operation |
 |---|---|---|
@@ -59,6 +59,14 @@ The baseline catalog has twenty-nine Tools (28 active + 1 deprecated alias):
 | Server | `nession_server_image_list` | `server.image.library.list` / `server.image.library.get` (canonical catalog read model across Web, CLI, and MCP, including `storage_mode` and `remote_sources`; legacy `server.image.list`/`get` are superseded, #5791, #5845) |
 | Server | `nession_server_image_pull` | `server.image.pull.{resolve,submit,get}` (accepts optional `storage_mode`: `cache_on_server` or `reference_only`; reports `local_repository`, `local_tag`, `layer_digest`, and `manifest_digest`, #4930, #5791, #5845) |
 | Server | `nession_server_image_pull_policy_get` | `server.image.pull.policy.get` (read-only redacted OCI pull policy, #5790) |
+| Server | `nession_server_work_list` | `server.work.list` (read-only list of Nession-owned Native Works, #5879) |
+| Server | `nession_server_work_get` | `server.work.get` (read-only Native Work detail; supports minimal `native:` prompt self-fetch, #5879) |
+| Server | `nession_server_work_create` | `server.work.create` (non-destructive Native Work create, #5879) |
+| Server | `nession_server_work_update` | `server.work.update` (non-destructive Native Work update, #5879) |
+| Server | `nession_server_work_binding_list` | `server.work.binding.list` (read-only list of pure-reference Work–Session bindings, #5879) |
+| Server | `nession_server_work_binding_create` | `server.work.binding.create` (non-destructive Smart-Session-only Work binding; bare shells refused fail-closed, #5879) |
+| Server | `nession_server_work_binding_update` | `server.work.binding.update` (non-destructive binding `relation_state` / `sort_order` / `dispatch_meta` update, #5879) |
+| Server | `nession_server_work_binding_delete` | `server.work.binding.delete` (unbind without killing the Session, #5879) |
 | Agent | `nession_agent_list_sessions` | the named Agent's live Session state |
 | Agent | `nession_agent_kill_session` | `agent.session.kill` on the named Agent, bound to the caller-observed instance |
 | Agent | `nession_agent_session_capture` | read the named Agent's active Session pane as normalized text, a deterministic PNG, or both from one snapshot |
@@ -323,6 +331,7 @@ its semantic backend use:
 | Server Session ENV binding | `ClientSessionEnvBindingResponsePayload` | Protocol contract |
 | Server image library list/inspect | `ImageCatalogOutput` + `ImageCatalogEntry` + `ImageCatalogLayer` | Tool module (backed by `server.image.library.list` / `server.image.library.get`, #5791) |
 | Server OCI image pull | `ImagePullOutput` + `PullOperationSummary` | Tool module (includes `local_repository`, `local_tag`, `layer_digest`, `manifest_digest`, #5791) |
+| Server Work & bindings | `WorkListOutput` / `WorkGetOutput` / `WorkCreateOutput` / `WorkUpdateOutput` / `WorkBindingListOutput` / `WorkBindingCreateOutput` / `WorkBindingUpdateOutput` / `WorkBindingDeleteOutput` | Tool modules + Protocol contract (`server.work.*`, #5879; `server.work.delete` intentionally excluded) |
 | Agent Session kill | `SessionKillResponse` | Protocol contract |
 | Agent Session list | `SessionListOutput` + `SessionSummary` | Tool module |
 | Agent Session create | `SessionCreatedOutput` | Tool module |
@@ -666,7 +675,16 @@ crates/nession-mcp/src/
     ├── nession_server_env_delete.rs
     ├── nession_server_session_env_binding_get.rs
     ├── nession_server_session_env_binding_set.rs
-    └── nession_server_session_env_binding_reapply.rs
+    ├── nession_server_session_env_binding_reapply.rs
+    ├── work_schema.rs          # #5819 connector-safe schema normalizer & error mapper for #5879 Work tools
+    ├── nession_server_work_list.rs
+    ├── nession_server_work_get.rs
+    ├── nession_server_work_create.rs
+    ├── nession_server_work_update.rs
+    ├── nession_server_work_binding_list.rs
+    ├── nession_server_work_binding_create.rs
+    ├── nession_server_work_binding_update.rs
+    └── nession_server_work_binding_delete.rs
 ```
 
 Every Tool is **one file named exactly like the MCP Tool**, flat under

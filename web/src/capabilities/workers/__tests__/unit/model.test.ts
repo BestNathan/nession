@@ -25,7 +25,8 @@ describe('worker model', () => {
       },
       extraPrompt: 'Check ENV boundary.',
     });
-    expect(substituted).toContain('Start:\n## Work Context\n- Source: github_issue');
+    expect(substituted).toContain('Start:\nGitHub Issue: BestNathan/nession#5770');
+    expect(substituted).toContain('gh issue view 5770 --repo BestNathan/nession --comments');
     expect(substituted.endsWith('End.\n\n## Additional Instructions\nCheck ENV boundary.')).toBe(true);
 
     const appended = composeWorkerPromptPreview({
@@ -35,7 +36,8 @@ describe('worker model', () => {
         title: 'Timer split',
       },
     });
-    expect(appended.startsWith('Triage.\n\n## Work Context')).toBe(true);
+    expect(appended.startsWith('Triage.\n\nWork: native:work-101')).toBe(true);
+    expect(appended).toContain('nession_server_work_get');
   });
 
   it('rejects InheritProject on Direct targets and omits model/account_ref from payloads', () => {
@@ -129,9 +131,10 @@ describe('worker model', () => {
         summary: 'Short summary',
       },
     });
-    expect(emptyBase).toContain('- URL: https://github.com/BestNathan/nession/issues/5770');
-    expect(emptyBase).toContain('- Labels: requirement');
-    expect(emptyBase).toContain('- Summary: Short summary');
+    expect(emptyBase).toBe(
+      'GitHub Issue: bestnathan/nession#5770\nTitle: Worker\nFetch full details and comments via: gh issue view 5770 --repo bestnathan/nession --comments',
+    );
+    expect(emptyBase).not.toContain('Short summary');
 
     const projDraft = createDefaultWorkerDraft({ projectId: 'project-1' });
     expect(projDraft.targetKind).toBe('project');

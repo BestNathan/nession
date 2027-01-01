@@ -282,6 +282,90 @@ pub trait ClusterBackend: Send + Sync {
             "this MCP host cannot query the Server OCI pull policy",
         ))
     }
+
+    /// `nession_server_work_list` — list Nession-owned Native Works (#5879).
+    async fn work_list(
+        &self,
+        _payload: nession_protocol::contracts::work::v1::WorkListPayload,
+    ) -> Result<nession_protocol::contracts::work::v1::WorkListResponsePayload, ToolError> {
+        Err(ToolError::unavailable(
+            "this MCP host cannot list Native Works on the Server",
+        ))
+    }
+
+    /// `nession_server_work_get` — read one Nession-owned Native Work (#5879).
+    async fn work_get(
+        &self,
+        _payload: nession_protocol::contracts::work::v1::WorkGetPayload,
+    ) -> Result<nession_protocol::contracts::work::v1::WorkGetResponsePayload, ToolError> {
+        Err(ToolError::unavailable(
+            "this MCP host cannot read Native Works on the Server",
+        ))
+    }
+
+    /// `nession_server_work_create` — create one Nession-owned Native Work (#5879).
+    async fn work_create(
+        &self,
+        _payload: nession_protocol::contracts::work::v1::WorkCreatePayload,
+    ) -> Result<nession_protocol::contracts::work::v1::WorkCreateResponsePayload, ToolError> {
+        Err(ToolError::unavailable(
+            "this MCP host cannot create Native Works on the Server",
+        ))
+    }
+
+    /// `nession_server_work_update` — update one Nession-owned Native Work (#5879).
+    async fn work_update(
+        &self,
+        _payload: nession_protocol::contracts::work::v1::WorkUpdatePayload,
+    ) -> Result<nession_protocol::contracts::work::v1::WorkUpdateResponsePayload, ToolError> {
+        Err(ToolError::unavailable(
+            "this MCP host cannot update Native Works on the Server",
+        ))
+    }
+
+    /// `nession_server_work_binding_list` — list pure-reference Work bindings (#5879).
+    async fn work_binding_list(
+        &self,
+        _payload: nession_protocol::contracts::work::v1::WorkBindingListPayload,
+    ) -> Result<nession_protocol::contracts::work::v1::WorkBindingListResponsePayload, ToolError>
+    {
+        Err(ToolError::unavailable(
+            "this MCP host cannot list Work bindings on the Server",
+        ))
+    }
+
+    /// `nession_server_work_binding_create` — bind a WorkRef to a Smart Session (#5879).
+    async fn work_binding_create(
+        &self,
+        _payload: nession_protocol::contracts::work::v1::WorkBindingCreatePayload,
+    ) -> Result<nession_protocol::contracts::work::v1::WorkBindingCreateResponsePayload, ToolError>
+    {
+        Err(ToolError::unavailable(
+            "this MCP host cannot create Work bindings on the Server",
+        ))
+    }
+
+    /// `nession_server_work_binding_update` — update a Work binding (#5879).
+    async fn work_binding_update(
+        &self,
+        _payload: nession_protocol::contracts::work::v1::WorkBindingUpdatePayload,
+    ) -> Result<nession_protocol::contracts::work::v1::WorkBindingUpdateResponsePayload, ToolError>
+    {
+        Err(ToolError::unavailable(
+            "this MCP host cannot update Work bindings on the Server",
+        ))
+    }
+
+    /// `nession_server_work_binding_delete` — delete a Work binding (#5879).
+    async fn work_binding_delete(
+        &self,
+        _payload: nession_protocol::contracts::work::v1::WorkBindingDeletePayload,
+    ) -> Result<nession_protocol::contracts::work::v1::WorkBindingDeleteResponsePayload, ToolError>
+    {
+        Err(ToolError::unavailable(
+            "this MCP host cannot delete Work bindings on the Server",
+        ))
+    }
 }
 
 /// One explicitly named Agent node's real Session state.

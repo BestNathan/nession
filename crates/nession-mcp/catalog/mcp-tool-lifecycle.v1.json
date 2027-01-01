@@ -117,6 +117,54 @@
       "since": "1.8.0"
     },
     {
+      "name": "nession_server_work_list",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.10.0"
+    },
+    {
+      "name": "nession_server_work_get",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.10.0"
+    },
+    {
+      "name": "nession_server_work_create",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.10.0"
+    },
+    {
+      "name": "nession_server_work_update",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.10.0"
+    },
+    {
+      "name": "nession_server_work_binding_list",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.10.0"
+    },
+    {
+      "name": "nession_server_work_binding_create",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.10.0"
+    },
+    {
+      "name": "nession_server_work_binding_update",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.10.0"
+    },
+    {
+      "name": "nession_server_work_binding_delete",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.10.0"
+    },
+    {
       "name": "nession_agent_list_sessions",
       "owner": "baseline",
       "status": "active",

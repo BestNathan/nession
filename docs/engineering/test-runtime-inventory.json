@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 24,
-    "entries": 2480,
+    "entries": 2488,
     "references": 1569,
     "unresolved": 0
   },
@@ -2793,7 +2793,7 @@
       "file": "crates/nession-mcp/src/annotations.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 103
+      "line": 111
     },
     {
       "file": "crates/nession-mcp/src/canonical.rs",
@@ -2871,7 +2871,7 @@
       "file": "crates/nession-mcp/src/skill_assets.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 113
+      "line": 117
     },
     {
       "file": "crates/nession-mcp/src/skills.rs",
@@ -2901,7 +2901,7 @@
       "file": "crates/nession-mcp/src/tools/mod.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 819
+      "line": 1039
     },
     {
       "file": "crates/nession-mcp/src/tools/nession_agent_get_session_metadata.rs",
@@ -3040,6 +3040,54 @@
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 89
+    },
+    {
+      "file": "crates/nession-mcp/src/tools/nession_server_work_binding_create.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 130
+    },
+    {
+      "file": "crates/nession-mcp/src/tools/nession_server_work_binding_delete.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 94
+    },
+    {
+      "file": "crates/nession-mcp/src/tools/nession_server_work_binding_list.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 111
+    },
+    {
+      "file": "crates/nession-mcp/src/tools/nession_server_work_binding_update.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 105
+    },
+    {
+      "file": "crates/nession-mcp/src/tools/nession_server_work_create.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 121
+    },
+    {
+      "file": "crates/nession-mcp/src/tools/nession_server_work_get.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 91
+    },
+    {
+      "file": "crates/nession-mcp/src/tools/nession_server_work_list.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 83
+    },
+    {
+      "file": "crates/nession-mcp/src/tools/nession_server_work_update.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 129
     },
     {
       "file": "crates/nession-mcp/src/tools/nession_session_create.rs",
@@ -3279,7 +3327,7 @@
       "file": "crates/nession-protocol/src/contracts/worker/prompt_composer.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 163
+      "line": 264
     },
     {
       "file": "crates/nession-protocol/src/contracts/workspace/v1.rs",
@@ -3609,7 +3657,7 @@
       "file": "crates/nession-server/src/events.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 4623
+      "line": 4713
     },
     {
       "file": "crates/nession-server/src/handoff_controller.rs",
@@ -18911,7 +18959,7 @@
     },
     {
       "file": "crates/nession-mcp/tests/integration/protocol.rs",
-      "line": 1890,
+      "line": 1898,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -18920,7 +18968,7 @@
     },
     {
       "file": "crates/nession-mcp/tests/integration/protocol.rs",
-      "line": 1896,
+      "line": 1904,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -18929,7 +18977,7 @@
     },
     {
       "file": "crates/nession-mcp/tests/integration/protocol.rs",
-      "line": 2076,
+      "line": 2084,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -18938,7 +18986,7 @@
     },
     {
       "file": "crates/nession-mcp/tests/integration/protocol.rs",
-      "line": 2122,
+      "line": 2130,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -18947,7 +18995,7 @@
     },
     {
       "file": "crates/nession-mcp/tests/integration/protocol.rs",
-      "line": 2707,
+      "line": 2715,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -18956,7 +19004,7 @@
     },
     {
       "file": "crates/nession-mcp/tests/integration/protocol.rs",
-      "line": 2710,
+      "line": 2718,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -18965,7 +19013,7 @@
     },
     {
       "file": "crates/nession-mcp/tests/integration/protocol.rs",
-      "line": 2839,
+      "line": 2847,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -18974,7 +19022,7 @@
     },
     {
       "file": "crates/nession-mcp/tests/integration/protocol.rs",
-      "line": 2842,
+      "line": 2850,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -19838,7 +19886,7 @@
     },
     {
       "file": "crates/nession-server/src/server/handler/tests/server_worker_v1.rs",
-      "line": 765,
+      "line": 768,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -20270,7 +20318,7 @@
     },
     {
       "file": "crates/nession-server/tests/integration/mcp.rs",
-      "line": 651,
+      "line": 660,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -20279,7 +20327,7 @@
     },
     {
       "file": "crates/nession-server/tests/integration/mcp.rs",
-      "line": 796,
+      "line": 805,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -20288,7 +20336,7 @@
     },
     {
       "file": "crates/nession-server/tests/integration/mcp.rs",
-      "line": 1073,
+      "line": 1082,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -20297,7 +20345,7 @@
     },
     {
       "file": "crates/nession-server/tests/integration/mcp.rs",
-      "line": 1113,
+      "line": 1122,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -20306,7 +20354,7 @@
     },
     {
       "file": "crates/nession-server/tests/integration/mcp.rs",
-      "line": 1200,
+      "line": 1209,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -20315,7 +20363,7 @@
     },
     {
       "file": "crates/nession-server/tests/integration/mcp.rs",
-      "line": 1416,
+      "line": 1425,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -20324,7 +20372,7 @@
     },
     {
       "file": "crates/nession-server/tests/integration/mcp.rs",
-      "line": 1536,
+      "line": 1545,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "test-runtime-root",
@@ -20333,7 +20381,7 @@
     },
     {
       "file": "crates/nession-server/tests/integration/mcp.rs",
-      "line": 1541,
+      "line": 1550,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "test-runtime-root",
@@ -20342,7 +20390,7 @@
     },
     {
       "file": "crates/nession-server/tests/integration/mcp.rs",
-      "line": 1559,
+      "line": 1568,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",

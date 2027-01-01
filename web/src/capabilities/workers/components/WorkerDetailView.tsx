@@ -130,7 +130,7 @@ export function WorkerDetailView({
 
       <DetailSection title="Base prompt">
         <DetailNote>
-          When launched with a Work reference, {'{{work}}'} is replaced with a live ## Work Context block (or appended automatically when omitted).
+          When launched with a Work reference, {'{{work}}'} is replaced with a minimal reference block (never full body text) or appended automatically when omitted.
         </DetailNote>
         <pre
           data-testid="worker-detail-prompt"

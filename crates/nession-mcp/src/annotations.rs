@@ -30,6 +30,9 @@ fn audited(name: &str) -> Option<(bool, bool, bool)> {
         | "nession_server_session_env_binding_get"
         | "nession_server_image_list"
         | "nession_server_image_pull_policy_get"
+        | "nession_server_work_list"
+        | "nession_server_work_get"
+        | "nession_server_work_binding_list"
         | "nession_coding_agent_list_providers"
         | "nession_coding_agent_get_conversation"
         | "nession_coding_agent_permissions"
@@ -39,10 +42,14 @@ fn audited(name: &str) -> Option<(bool, bool, bool)> {
         | "nession_chrome_snapshot"
         | "nession_chrome_screenshot"
         | "nession_chrome_auth_status" => (true, false, false),
-        // Non-destructive closed-world Project and Location maintenance (#5820).
+        // Non-destructive closed-world Project, Location, and Work maintenance (#5820, #5879).
         "nession_server_project_create"
         | "nession_server_project_update"
-        | "nession_server_project_location_upsert" => (false, false, false),
+        | "nession_server_project_location_upsert"
+        | "nession_server_work_create"
+        | "nession_server_work_update"
+        | "nession_server_work_binding_create"
+        | "nession_server_work_binding_update" => (false, false, false),
         // Force refresh, legacy identity initialization and durable updates.
         "nession_server_project_session_list"
         | "nession_agent_get_session_metadata"
@@ -54,6 +61,7 @@ fn audited(name: &str) -> Option<(bool, bool, bool)> {
         | "nession_server_env_delete"
         | "nession_server_session_env_binding_set"
         | "nession_server_session_env_binding_reapply"
+        | "nession_server_work_binding_delete"
         | "nession_agent_unmount"
         | "nession_chrome_create"
         | "nession_chrome_start"
@@ -139,6 +147,9 @@ mod tests {
             "nession_agent_list_sessions",
             "nession_agent_session_capture",
             "nession_coding_agent_permissions",
+            "nession_server_work_list",
+            "nession_server_work_get",
+            "nession_server_work_binding_list",
         ] {
             assert_eq!(
                 serde_json::to_value(for_tool(name)).unwrap(),
@@ -148,11 +159,22 @@ mod tests {
             );
         }
         for name in [
+            "nession_server_work_create",
+            "nession_server_work_update",
+            "nession_server_work_binding_create",
+            "nession_server_work_binding_update",
+        ] {
+            let flags = for_tool(name);
+            assert_eq!(flags.read_only_hint, Some(false));
+            assert_eq!(flags.destructive_hint, Some(false));
+        }
+        for name in [
             "nession_agent_session_input",
             "nession_coding_agent_submit",
             "nession_coding_agent_permission_respond",
             "nession_claude_submit",
             "nession_server_env_delete",
+            "nession_server_work_binding_delete",
             "unknown",
         ] {
             let flags = for_tool(name);

@@ -275,7 +275,7 @@ export function WorkerForm({
         <WorkerTargetSection draft={draft} agents={agents} projects={projects} projectsLoading={projectsLoading} submitting={submitting} gridClass={gridClass} update={update} onSetTargetKind={setTargetKind} />
         <WorkerEnvSection draft={draft} update={update} />
         <WorkerRuntimeSection draft={draft} gridClass={gridClass} update={update} />
-        <FormSection title="Base prompt" description={`Use ${WORK_PLACEHOLDER} to control placement; otherwise ## Work Context is appended automatically when a Work reference is attached.`}>
+        <FormSection title="Base prompt" description={`Use ${WORK_PLACEHOLDER} (or {{work_ref}}, {{work_kind}}, {{title}}, {{repo}}, {{issue_number}}, {{work_id}}) for placement; otherwise a minimal Work reference block is appended automatically.`}>
           <FormField id="worker-base-prompt" label="Prompt template">
             <Textarea id="worker-base-prompt" data-testid="worker-draft-prompt" value={draft.basePrompt} onChange={(e) => update('basePrompt', e.target.value)} rows={6} />
           </FormField>

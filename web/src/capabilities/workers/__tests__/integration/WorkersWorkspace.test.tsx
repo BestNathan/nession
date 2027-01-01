@@ -232,7 +232,7 @@ describe('WorkersWorkspace', () => {
     fireEvent.click(screen.getByTestId('worker-run-button'));
     fireEvent.change(screen.getByTestId('worker-run-work-kind'), { target: { value: 'github_issue' } });
     fireEvent.change(screen.getByTestId('worker-run-work-key'), { target: { value: 'BestNathan/nession#5770' } });
-    expect(screen.getByTestId('worker-run-preview')).toHaveTextContent('## Work Context');
+    expect(screen.getByTestId('worker-run-preview')).toHaveTextContent('GitHub Issue: BestNathan/nession#5770');
     fireEvent.click(screen.getByTestId('worker-run-submit'));
 
     await screen.findByTestId('worker-run-binding-receipt');

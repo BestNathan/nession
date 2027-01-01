@@ -601,8 +601,11 @@ async fn worker_run_project_mode_resolves_live_github_issue_without_caching_body
         .map(|(_, p)| p)
         .unwrap();
     let submitted_text = submit_cmd["blocks"][0]["text"].as_str().unwrap();
-    assert!(submitted_text.contains("## Work Context\n- Source: github_issue"));
-    assert!(submitted_text.contains("EPHEMERAL_SECRET_BODY_DO_NOT_CACHE_5770"));
+    assert!(submitted_text.contains("GitHub Issue: BestNathan/nession#5770"));
+    assert!(!submitted_text.contains("EPHEMERAL_SECRET_BODY_DO_NOT_CACHE_5770"));
+    assert!(submitted_text.contains(
+        "Fetch full details and comments via: gh issue view 5770 --repo BestNathan/nession --comments"
+    ));
     assert!(submitted_text.ends_with("## Additional Instructions\nCheck ENV isolation last."));
 
     // Verify zero local caching of external issue body in SQLite.
@@ -937,8 +940,9 @@ async fn worker_run_direct_mode_with_native_work_and_interactive_tui() {
         .map(|(_, p)| p)
         .unwrap();
     let submitted_text = submit_cmd["blocks"][0]["text"].as_str().unwrap();
-    assert!(submitted_text.contains("Run ops triage.\n\n## Work Context\n- Source: native"));
-    assert!(submitted_text.contains("Inspect error spikes"));
+    assert!(submitted_text.contains("Run ops triage.\n\nWork: native:work-"));
+    assert!(!submitted_text.contains("Inspect error spikes"));
+    assert!(submitted_text.contains("Fetch full details via MCP tool nession_server_work_get"));
 
     let sid = resp.session_id.as_deref().unwrap();
     let inst_id = resp.instance_id.as_deref().unwrap();

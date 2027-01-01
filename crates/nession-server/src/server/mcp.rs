@@ -523,6 +523,110 @@ impl ClusterBackend for ServerClusterBackend {
         )
         .await
     }
+
+    async fn work_list(
+        &self,
+        payload: nession_protocol::contracts::work::v1::WorkListPayload,
+    ) -> Result<nession_protocol::contracts::work::v1::WorkListResponsePayload, ToolError> {
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        dispatch_typed(self.handler.clone(), "server.work.list", payload).await
+    }
+
+    async fn work_get(
+        &self,
+        payload: nession_protocol::contracts::work::v1::WorkGetPayload,
+    ) -> Result<nession_protocol::contracts::work::v1::WorkGetResponsePayload, ToolError> {
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        dispatch_typed(self.handler.clone(), "server.work.get", payload).await
+    }
+
+    async fn work_create(
+        &self,
+        payload: nession_protocol::contracts::work::v1::WorkCreatePayload,
+    ) -> Result<nession_protocol::contracts::work::v1::WorkCreateResponsePayload, ToolError> {
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        dispatch_typed(self.handler.clone(), "server.work.create", payload).await
+    }
+
+    async fn work_update(
+        &self,
+        payload: nession_protocol::contracts::work::v1::WorkUpdatePayload,
+    ) -> Result<nession_protocol::contracts::work::v1::WorkUpdateResponsePayload, ToolError> {
+        let key = ResourceKey::Work(payload.work_id.clone());
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        run_keyed(
+            &self.mutations,
+            key,
+            dispatch_typed(self.handler.clone(), "server.work.update", payload),
+        )
+        .await
+    }
+
+    async fn work_binding_list(
+        &self,
+        payload: nession_protocol::contracts::work::v1::WorkBindingListPayload,
+    ) -> Result<nession_protocol::contracts::work::v1::WorkBindingListResponsePayload, ToolError>
+    {
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        dispatch_typed(self.handler.clone(), "server.work.binding.list", payload).await
+    }
+
+    async fn work_binding_create(
+        &self,
+        payload: nession_protocol::contracts::work::v1::WorkBindingCreatePayload,
+    ) -> Result<nession_protocol::contracts::work::v1::WorkBindingCreateResponsePayload, ToolError>
+    {
+        let key = ResourceKey::WorkBinding(format!(
+            "{}:{}",
+            payload.work_ref_kind.as_str(),
+            payload.work_ref_key.trim().to_ascii_lowercase()
+        ));
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        run_keyed(
+            &self.mutations,
+            key,
+            dispatch_typed(self.handler.clone(), "server.work.binding.create", payload),
+        )
+        .await
+    }
+
+    async fn work_binding_update(
+        &self,
+        payload: nession_protocol::contracts::work::v1::WorkBindingUpdatePayload,
+    ) -> Result<nession_protocol::contracts::work::v1::WorkBindingUpdateResponsePayload, ToolError>
+    {
+        let key = ResourceKey::WorkBinding(payload.binding_id.clone());
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        run_keyed(
+            &self.mutations,
+            key,
+            dispatch_typed(self.handler.clone(), "server.work.binding.update", payload),
+        )
+        .await
+    }
+
+    async fn work_binding_delete(
+        &self,
+        payload: nession_protocol::contracts::work::v1::WorkBindingDeletePayload,
+    ) -> Result<nession_protocol::contracts::work::v1::WorkBindingDeleteResponsePayload, ToolError>
+    {
+        let key = ResourceKey::WorkBinding(payload.binding_id.clone());
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        run_keyed(
+            &self.mutations,
+            key,
+            dispatch_typed(self.handler.clone(), "server.work.binding.delete", payload),
+        )
+        .await
+    }
 }
 
 struct ServerNodeBackend {

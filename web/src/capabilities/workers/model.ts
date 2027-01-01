@@ -47,10 +47,69 @@ export interface WorkerWorkPreviewInput {
   summary?: string;
 }
 
+const WORK_PROMPT_PLACEHOLDERS = [
+  WORK_PLACEHOLDER,
+  '{{work_ref}}',
+  '{{work_kind}}',
+  '{{title}}',
+  '{{repo}}',
+  '{{issue_number}}',
+  '{{work_id}}',
+] as const;
+
+function buildGithubPreviewVars(rawKey: string, singleLineTitle: string) {
+  const [repoPart, numPart] = rawKey.split('#');
+  const parts = repoPart ? repoPart.split('/') : [];
+  if (numPart && /^\d+$/.test(numPart) && (parts.length === 2 || parts.length === 3)) {
+    const host = parts.length === 3 ? parts[0].toLowerCase() : 'github.com';
+    const owner = parts.length === 3 ? parts[1] : parts[0];
+    const repoName = parts.length === 3 ? parts[2] : parts[1];
+    const repo = host === 'github.com' ? `${owner}/${repoName}` : `${host}/${owner}/${repoName}`;
+    const lines = [`GitHub Issue: ${repo}#${numPart}`];
+    if (singleLineTitle) {
+      lines.push(`Title: ${singleLineTitle}`);
+    }
+    lines.push(`Fetch full details and comments via: gh issue view ${numPart} --repo ${repo} --comments`);
+    return {
+      block: lines.join('\n'),
+      workRef: `github_issue:${host}/${owner.toLowerCase()}/${repoName.toLowerCase()}#${numPart}`,
+      repo,
+      issueNumber: numPart,
+      workId: '',
+    };
+  }
+  const lines = [`GitHub Issue: ${rawKey}`];
+  if (singleLineTitle) {
+    lines.push(`Title: ${singleLineTitle}`);
+  }
+  return {
+    block: lines.join('\n'),
+    workRef: `github_issue:${rawKey}`,
+    repo: '',
+    issueNumber: '',
+    workId: '',
+  };
+}
+
+function buildWorkerWorkPreviewVars(work: WorkerWorkPreviewInput) {
+  const singleLineTitle = work.title.trim().split(/\s+/).filter(Boolean).join(' ');
+  const rawKey = work.workRef.ref_key.trim();
+  if (work.workRef.kind === 'github_issue') {
+    return { singleLineTitle, ...buildGithubPreviewVars(rawKey, singleLineTitle) };
+  }
+  const workId = rawKey.startsWith('native:') ? rawKey.slice('native:'.length) : rawKey;
+  const lines = [`Work: native:${workId}`];
+  if (singleLineTitle) {
+    lines.push(`Title: ${singleLineTitle}`);
+  }
+  lines.push(`Fetch full details via MCP tool nession_server_work_get (work_id: "${workId}").`);
+  return { singleLineTitle, block: lines.join('\n'), workRef: `native:${workId}`, repo: '', issueNumber: '', workId };
+}
+
 /**
- * Client-side preview matching the Server's canonical `PromptComposer` (#5770).
- * External Work bodies are never cached locally; the Server resolves live body
- * text at launch time.
+ * Client-side preview matching the Server's canonical minimal reference-first
+ * `PromptComposer` (#5770, #5879). External Work bodies and unbounded Native
+ * descriptions are never inlined into initial prompts.
  */
 export function composeWorkerPromptPreview({
   basePrompt,
@@ -63,30 +122,30 @@ export function composeWorkerPromptPreview({
 }): string {
   const base = basePrompt.trim();
   const extra = extraPrompt.trim();
+  const hasPlaceholder = WORK_PROMPT_PLACEHOLDERS.some((p) => base.includes(p));
   let composed = base;
 
   if (work) {
-    const lines = [
-      '## Work Context',
-      `- Source: ${work.workRef.kind}`,
-      `- Ref: ${work.workRef.ref_key}`,
-      `- Title: ${work.title.trim() || '(resolved live at launch)'}`,
-      work.status ? `- Status: ${work.status}` : null,
-      work.url ? `- URL: ${work.url}` : null,
-      work.labels && work.labels.length > 0 ? `- Labels: ${work.labels.join(', ')}` : null,
-      work.summary ? `- Summary: ${work.summary}` : null,
-    ].filter((line): line is string => line !== null);
-    const block = lines.join('\n');
-
-    if (composed.includes(WORK_PLACEHOLDER)) {
-      composed = composed.split(WORK_PLACEHOLDER).join(block);
-    } else if (composed) {
-      composed = `${composed}\n\n${block}`;
+    const vars = buildWorkerWorkPreviewVars(work);
+    if (hasPlaceholder) {
+      composed = composed
+        .split(WORK_PLACEHOLDER).join(vars.block)
+        .split('{{work_ref}}').join(vars.workRef)
+        .split('{{work_kind}}').join(work.workRef.kind)
+        .split('{{title}}').join(vars.singleLineTitle)
+        .split('{{repo}}').join(vars.repo)
+        .split('{{issue_number}}').join(vars.issueNumber)
+        .split('{{work_id}}').join(vars.workId)
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
     } else {
-      composed = block;
+      composed = composed ? `${composed}\n\n${vars.block}` : vars.block;
     }
-  } else if (composed.includes(WORK_PLACEHOLDER)) {
-    composed = composed.split(WORK_PLACEHOLDER).join('').replace(/\n{3,}/g, '\n\n').trim();
+  } else if (hasPlaceholder) {
+    for (const p of WORK_PROMPT_PLACEHOLDERS) {
+      composed = composed.split(p).join('');
+    }
+    composed = composed.replace(/\n{3,}/g, '\n\n').trim();
   }
 
   if (extra) {

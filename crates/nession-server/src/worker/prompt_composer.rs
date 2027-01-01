@@ -2,5 +2,7 @@
 //! `nession_protocol::contracts::worker::prompt_composer` (#5770, #5771).
 
 pub use nession_protocol::contracts::worker::prompt_composer::{
-    PromptComposer, ResolvedWorkContext, MAX_WORK_BODY_CHARS, WORK_PLACEHOLDER,
+    PromptComposer, ResolvedWorkContext, WORK_ID_PLACEHOLDER, WORK_ISSUE_NUMBER_PLACEHOLDER,
+    WORK_KIND_PLACEHOLDER, WORK_PLACEHOLDER, WORK_REF_PLACEHOLDER, WORK_REPO_PLACEHOLDER,
+    WORK_TITLE_PLACEHOLDER,
 };

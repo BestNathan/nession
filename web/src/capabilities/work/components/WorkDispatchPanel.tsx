@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { ShieldAlert, Sparkles } from 'lucide-react';
-import type { Agent, Session } from '@/types';
+import type { Session } from '@/types';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import {
@@ -16,29 +15,23 @@ import { cn } from '@/shared/lib/utils';
 import { chromeSansRole } from '@/shared/typography/chromeRoles';
 import type { WorkDispatchMeta, WorkRelationState } from '../WorkPlugin';
 import { buildWorkDispatchPrompt, type WorkRef } from '../model/workRef';
+import { formatSmartSessionLabel, isSmartSession } from '../model/smartSession';
 import type { WorkCodingAgentProvider, WorkRuntimeBridge } from '../model/types';
 import { WORK_ICON_SM, WORK_PANEL_CLASS } from './workStyles';
 
-export type WorkDispatchPanelMode = 'bind' | 'new-session' | 'dispatch';
+export type WorkDispatchPanelMode = 'bind' | 'dispatch';
 
 export interface WorkDispatchPanelProps {
   mode: WorkDispatchPanelMode;
   workRef: WorkRef;
   workTitle: string;
-  workDescription?: string | null;
-  agents: readonly Agent[];
   sessions: readonly Session[];
+  activeSession?: Session | null;
   defaultSessionId?: string;
-  defaultAgentId?: string;
   runtime: WorkRuntimeBridge | undefined;
   onBindExisting: (params: {
     session: Session;
     relationState: WorkRelationState;
-  }) => Promise<{ ok: boolean; message: string }>;
-  onCreateAndBindSession: (params: {
-    agentId: string;
-    name: string;
-    workingDir?: string;
   }) => Promise<{ ok: boolean; message: string }>;
   onDispatchComplete: (params: {
     session: Session;
@@ -50,8 +43,39 @@ export interface WorkDispatchPanelProps {
 
 type Receipt = { ok: boolean; text: string } | null;
 
+const BOUNDED_SELECT_TRIGGER_CLASS = 'w-full min-w-0 max-w-full overflow-hidden';
+const BOUNDED_SELECT_VALUE_CLASS = 'min-w-0 truncate';
+
+function SmartSessionGuidance({
+  activeSession,
+  hasSmartSessions,
+}: {
+  activeSession: Session | null | undefined;
+  hasSmartSessions: boolean;
+}) {
+  if (hasSmartSessions && (!activeSession || isSmartSession(activeSession))) {
+    return null;
+  }
+  const message = !hasSmartSessions
+    ? 'No active Smart Sessions running a Coding Agent are available. Use Dispatch with Worker to create a Smart Session, bind this Work, and dispatch.'
+    : `Active Session "${activeSession?.session_name ?? activeSession?.session_id}" is a plain shell Session. Work bindings and dispatch require a Smart Session running a Coding Agent — select a Smart Session below or use Dispatch with Worker.`;
+  return (
+    <div
+      data-testid="work-plain-shell-guidance"
+      role="status"
+      className={cn(
+        'rounded-[var(--nession-radius-control)] border border-border bg-background/80 px-[var(--nession-shell-space-3)] py-[var(--nession-shell-space-2)] text-muted-foreground',
+        chromeSansRole('caption'),
+      )}
+    >
+      {message}
+    </div>
+  );
+}
+
 function BindExistingForm({
   sessions,
+  activeSession,
   selectedSessionId,
   onSelectSession,
   bindState,
@@ -61,6 +85,7 @@ function BindExistingForm({
   onClose,
 }: {
   sessions: readonly Session[];
+  activeSession: Session | null | undefined;
   selectedSessionId: string;
   onSelectSession: (id: string) => void;
   bindState: WorkRelationState;
@@ -72,25 +97,36 @@ function BindExistingForm({
   return (
     <form data-testid="work-bind-form" onSubmit={onSubmit} className="flex flex-col gap-[var(--nession-shell-space-3)]">
       <div className="flex items-center justify-between gap-[var(--nession-shell-space-2)]">
-        <h3 className={cn('text-foreground', chromeSansRole('primary'))}>Bind existing Session (Flow A-1)</h3>
+        <h3 className={cn('text-foreground', chromeSansRole('primary'))}>Bind existing Smart Session</h3>
         <Button type="button" variant="ghost" size="sm" onClick={() => onClose()}>Close</Button>
       </div>
+      <SmartSessionGuidance activeSession={activeSession} hasSmartSessions={sessions.length > 0} />
       <div className="grid gap-[var(--nession-shell-space-3)] sm:grid-cols-2">
-        <div className="flex flex-col gap-[var(--nession-shell-space-1)]">
-          <Label htmlFor="wb-session">Session</Label>
-          <Select value={selectedSessionId} onValueChange={(value) => { if (value) { onSelectSession(value); } }}>
-            <SelectTrigger id="wb-session" data-testid="wb-session"><SelectValue placeholder="Choose a Session" /></SelectTrigger>
-            <SelectContent>
+        <div className="flex min-w-0 flex-col gap-[var(--nession-shell-space-1)]">
+          <Label htmlFor="wb-session">Smart Session</Label>
+          <Select
+            value={selectedSessionId}
+            onValueChange={(value) => { if (value) { onSelectSession(value); } }}
+            disabled={sessions.length === 0}
+          >
+            <SelectTrigger id="wb-session" data-testid="wb-session" className={BOUNDED_SELECT_TRIGGER_CLASS}>
+              <SelectValue className={BOUNDED_SELECT_VALUE_CLASS} placeholder={sessions.length === 0 ? 'No Smart Sessions' : 'Choose a Smart Session'} />
+            </SelectTrigger>
+            <SelectContent width="content">
               {sessions.map((s) => (
-                <SelectItem key={s.session_id} value={s.session_id}>{s.session_name} ({s.agent_id})</SelectItem>
+                <SelectItem key={s.session_id} value={s.session_id}>
+                  {formatSmartSessionLabel(s)}
+                </SelectItem>
               ))}
             </SelectContent>
           </Select>
         </div>
-        <div className="flex flex-col gap-[var(--nession-shell-space-1)]">
+        <div className="flex min-w-0 flex-col gap-[var(--nession-shell-space-1)]">
           <Label htmlFor="wb-state">Relation state</Label>
           <Select value={bindState} onValueChange={(value) => { if (value) { onBindStateChange(value as WorkRelationState); } }}>
-            <SelectTrigger id="wb-state" data-testid="wb-state"><SelectValue /></SelectTrigger>
+            <SelectTrigger id="wb-state" data-testid="wb-state" className={BOUNDED_SELECT_TRIGGER_CLASS}>
+              <SelectValue className={BOUNDED_SELECT_VALUE_CLASS} />
+            </SelectTrigger>
             <SelectContent>
               <SelectItem value="active">active</SelectItem>
               <SelectItem value="queued">queued</SelectItem>
@@ -100,70 +136,8 @@ function BindExistingForm({
         </div>
       </div>
       <div className="flex justify-end">
-        <Button type="submit" size="sm" disabled={busy || !selectedSessionId} data-testid="work-bind-submit">
+        <Button type="submit" size="sm" disabled={busy || !selectedSessionId || sessions.length === 0} data-testid="work-bind-submit">
           {busy ? 'Binding…' : 'Bind Session'}
-        </Button>
-      </div>
-    </form>
-  );
-}
-
-function NewSessionBindForm({
-  agents,
-  newSessionAgent,
-  onAgentChange,
-  newSessionName,
-  onNameChange,
-  newSessionCwd,
-  onCwdChange,
-  busy,
-  onSubmit,
-  onClose,
-}: {
-  agents: readonly Agent[];
-  newSessionAgent: string;
-  onAgentChange: (value: string) => void;
-  newSessionName: string;
-  onNameChange: (value: string) => void;
-  newSessionCwd: string;
-  onCwdChange: (value: string) => void;
-  busy: boolean;
-  onSubmit: (event: FormEvent) => void;
-  onClose: () => void;
-}) {
-  return (
-    <form data-testid="work-new-session-form" onSubmit={onSubmit} className="flex flex-col gap-[var(--nession-shell-space-3)]">
-      <div className="flex items-center justify-between gap-[var(--nession-shell-space-2)]">
-        <h3 className={cn('text-foreground', chromeSansRole('primary'))}>New Session & auto-bind (Flow A-2)</h3>
-        <Button type="button" variant="ghost" size="sm" onClick={() => onClose()}>Close</Button>
-      </div>
-      <div className="grid gap-[var(--nession-shell-space-3)] sm:grid-cols-2">
-        <div className="flex flex-col gap-[var(--nession-shell-space-1)]">
-          <Label htmlFor="wns-agent">Agent</Label>
-          <Select value={newSessionAgent} onValueChange={(value) => { if (value) { onAgentChange(value); } }}>
-            <SelectTrigger id="wns-agent" data-testid="wns-agent"><SelectValue placeholder="Choose an Agent" /></SelectTrigger>
-            <SelectContent>
-              {agents.map((a) => (
-                <SelectItem key={a.agent_id} value={a.agent_id}>{a.display_name || a.hostname || a.agent_id}</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-        <div className="flex flex-col gap-[var(--nession-shell-space-1)]">
-          <Label htmlFor="wns-name">Session name</Label>
-          <Input id="wns-name" data-testid="wns-name" value={newSessionName} onChange={(e) => onNameChange(e.target.value)} placeholder="fix-2541" disabled={busy} required />
-        </div>
-      </div>
-      <div className="flex flex-col gap-[var(--nession-shell-space-1)]">
-        <Label htmlFor="wns-cwd">Working directory (optional)</Label>
-        <Input id="wns-cwd" data-testid="wns-cwd" value={newSessionCwd} onChange={(e) => onCwdChange(e.target.value)} placeholder="~/workspace/nession" disabled={busy} />
-      </div>
-      <p className={cn('text-muted-foreground', chromeSansRole('metadata'))}>
-        Auto-binds as <strong>active</strong> only after Session creation returns a verified incarnation instance_id.
-      </p>
-      <div className="flex justify-end">
-        <Button type="submit" size="sm" disabled={busy || !newSessionAgent} data-testid="work-new-session-submit">
-          {busy ? 'Creating…' : 'Create & Bind Session'}
         </Button>
       </div>
     </form>
@@ -172,6 +146,7 @@ function NewSessionBindForm({
 
 function CodingAgentDispatchForm({
   sessions,
+  activeSession,
   selectedSessionId,
   onSelectSession,
   providers,
@@ -186,6 +161,7 @@ function CodingAgentDispatchForm({
   onClose,
 }: {
   sessions: readonly Session[];
+  activeSession: Session | null | undefined;
   selectedSessionId: string;
   onSelectSession: (id: string) => void;
   providers: readonly WorkCodingAgentProvider[];
@@ -208,22 +184,37 @@ function CodingAgentDispatchForm({
         </div>
         <Button type="button" variant="ghost" size="sm" onClick={() => onClose()}>Close</Button>
       </div>
+      <SmartSessionGuidance activeSession={activeSession} hasSmartSessions={sessions.length > 0} />
       <div className="grid gap-[var(--nession-shell-space-3)] sm:grid-cols-2">
-        <div className="flex flex-col gap-[var(--nession-shell-space-1)]">
+        <div className="flex min-w-0 flex-col gap-[var(--nession-shell-space-1)]">
           <Label htmlFor="wd-session">Target Session</Label>
-          <Select value={selectedSessionId} onValueChange={(value) => { if (value) { onSelectSession(value); } }}>
-            <SelectTrigger id="wd-session" data-testid="wd-session"><SelectValue placeholder="Choose a Session" /></SelectTrigger>
-            <SelectContent>
+          <Select
+            value={selectedSessionId}
+            onValueChange={(value) => { if (value) { onSelectSession(value); } }}
+            disabled={sessions.length === 0}
+          >
+            <SelectTrigger id="wd-session" data-testid="wd-session" className={BOUNDED_SELECT_TRIGGER_CLASS}>
+              <SelectValue className={BOUNDED_SELECT_VALUE_CLASS} placeholder={sessions.length === 0 ? 'No Smart Sessions' : 'Choose a Smart Session'} />
+            </SelectTrigger>
+            <SelectContent width="content">
               {sessions.map((s) => (
-                <SelectItem key={s.session_id} value={s.session_id}>{s.session_name} ({s.agent_id})</SelectItem>
+                <SelectItem key={s.session_id} value={s.session_id}>
+                  {formatSmartSessionLabel(s)}
+                </SelectItem>
               ))}
             </SelectContent>
           </Select>
         </div>
-        <div className="flex flex-col gap-[var(--nession-shell-space-1)]">
+        <div className="flex min-w-0 flex-col gap-[var(--nession-shell-space-1)]">
           <Label htmlFor="wd-provider">Provider</Label>
-          <Select value={selectedProviderId} onValueChange={(value) => { if (value) { onSelectProvider(value); } }} disabled={providers.length === 0}>
-            <SelectTrigger id="wd-provider" data-testid="wd-provider"><SelectValue placeholder="Select provider" /></SelectTrigger>
+          <Select
+            value={selectedProviderId}
+            onValueChange={(value) => { if (value) { onSelectProvider(value); } }}
+            disabled={providers.length === 0 || sessions.length === 0}
+          >
+            <SelectTrigger id="wd-provider" data-testid="wd-provider" className={BOUNDED_SELECT_TRIGGER_CLASS}>
+              <SelectValue className={BOUNDED_SELECT_VALUE_CLASS} placeholder="Select provider" />
+            </SelectTrigger>
             <SelectContent>
               {providers.map((p) => (
                 <SelectItem key={p.provider_id} value={p.provider_id}>{p.display_name}</SelectItem>
@@ -234,7 +225,7 @@ function CodingAgentDispatchForm({
       </div>
       <div className="flex flex-col gap-[var(--nession-shell-space-1)]">
         <Label htmlFor="wd-prompt">Editable prompt (human review required)</Label>
-        <Textarea id="wd-prompt" data-testid="wd-prompt" value={prompt} onChange={(e) => onPromptChange(e.target.value)} rows={6} disabled={busy} />
+        <Textarea id="wd-prompt" data-testid="wd-prompt" value={prompt} onChange={(e) => onPromptChange(e.target.value)} rows={4} disabled={busy} />
       </div>
       <label className="flex items-start gap-[var(--nession-shell-space-2)] rounded-[var(--nession-radius-control)] border border-border bg-background/70 p-[var(--nession-shell-space-2)]">
         <input type="checkbox" data-testid="wd-confirm-checkbox" checked={confirmed} onChange={(e) => onConfirmedChange(e.target.checked)} />
@@ -247,7 +238,7 @@ function CodingAgentDispatchForm({
         <Button
           type="submit"
           size="sm"
-          disabled={busy || !selectedSessionId || !confirmed || providers.length === 0}
+          disabled={busy || !selectedSessionId || !confirmed || providers.length === 0 || sessions.length === 0}
           data-testid="work-dispatch-submit"
         >
           {busy ? 'Dispatching…' : 'Confirm & Dispatch'}
@@ -279,36 +270,41 @@ function useDispatchProviders(mode: WorkDispatchPanelMode, runtime: WorkRuntimeB
 }
 
 export function WorkDispatchPanel(props: WorkDispatchPanelProps) {
-  const { mode, workRef, workTitle, workDescription, agents, sessions, defaultSessionId, defaultAgentId, runtime, onClose } = props;
-  const initialSessionId = useMemo(() => defaultSessionId || sessions[0]?.session_id || '', [defaultSessionId, sessions]);
+  const { mode, workRef, workTitle, sessions, activeSession, defaultSessionId, runtime, onClose } = props;
+  const smartSessions = useMemo(() => sessions.filter(isSmartSession), [sessions]);
+  const initialSessionId = useMemo(() => {
+    if (defaultSessionId && smartSessions.some((s) => s.session_id === defaultSessionId)) {
+      return defaultSessionId;
+    }
+    if (activeSession && isSmartSession(activeSession) && smartSessions.some((s) => s.session_id === activeSession.session_id)) {
+      return activeSession.session_id;
+    }
+    return smartSessions[0]?.session_id ?? '';
+  }, [activeSession, defaultSessionId, smartSessions]);
   const [selectedSessionId, setSelectedSessionId] = useState(initialSessionId);
   const [bindState, setBindState] = useState<WorkRelationState>('active');
-  const [newSessionAgent, setNewSessionAgent] = useState(defaultAgentId || agents[0]?.agent_id || '');
-  const [newSessionName, setNewSessionName] = useState('');
-  const [newSessionCwd, setNewSessionCwd] = useState('');
-  const [prompt, setPrompt] = useState(() => buildWorkDispatchPrompt({ ref: workRef, title: workTitle, description: workDescription }));
+  const [prompt, setPrompt] = useState(() => buildWorkDispatchPrompt({ ref: workRef, title: workTitle }));
   const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [receipt, setReceipt] = useState<Receipt>(null);
-  const selectedSession = useMemo(() => sessions.find((s) => s.session_id === selectedSessionId) ?? null, [selectedSessionId, sessions]);
+
+  useEffect(() => {
+    setSelectedSessionId((prev) =>
+      smartSessions.some((s) => s.session_id === prev) ? prev : initialSessionId,
+    );
+  }, [initialSessionId, smartSessions]);
+
+  const selectedSession = useMemo(
+    () => smartSessions.find((s) => s.session_id === selectedSessionId) ?? null,
+    [selectedSessionId, smartSessions],
+  );
   const { providers, selectedProviderId, setSelectedProviderId } = useDispatchProviders(mode, runtime, selectedSession?.agent_id);
 
   const runBind = async (event: FormEvent) => {
     event.preventDefault();
-    if (!selectedSession) { setReceipt({ ok: false, text: 'Select a Session to bind.' }); return; }
+    if (!selectedSession) { setReceipt({ ok: false, text: 'Select a Smart Session to bind.' }); return; }
     setBusy(true);
     const result = await props.onBindExisting({ session: selectedSession, relationState: bindState });
-    setBusy(false);
-    setReceipt({ ok: result.ok, text: result.message });
-    if (result.ok) { onClose(); }
-  };
-
-  const runCreateSession = async (event: FormEvent) => {
-    event.preventDefault();
-    const trimmed = newSessionName.trim();
-    if (!trimmed || !newSessionAgent) { setReceipt({ ok: false, text: 'Agent and Session name are required.' }); return; }
-    setBusy(true);
-    const result = await props.onCreateAndBindSession({ agentId: newSessionAgent, name: trimmed, workingDir: newSessionCwd.trim() || undefined });
     setBusy(false);
     setReceipt({ ok: result.ok, text: result.message });
     if (result.ok) { onClose(); }
@@ -318,7 +314,7 @@ export function WorkDispatchPanel(props: WorkDispatchPanelProps) {
     event.preventDefault();
     const providerId = selectedProviderId || providers[0]?.provider_id || '';
     if (!runtime || !selectedSession || !selectedSession.instance_id || !providerId || !prompt.trim() || !confirmed) {
-      setReceipt({ ok: false, text: 'Verify target Session incarnation, provider, prompt, and confirmation checkbox.' });
+      setReceipt({ ok: false, text: 'Verify target Smart Session incarnation, provider, prompt, and confirmation checkbox.' });
       return;
     }
     setBusy(true);
@@ -339,10 +335,38 @@ export function WorkDispatchPanel(props: WorkDispatchPanelProps) {
   };
 
   return (
-    <div className={cn(WORK_PANEL_CLASS, 'flex flex-col gap-[var(--nession-shell-space-3)]')}>
-      {mode === 'bind' ? <BindExistingForm sessions={sessions} selectedSessionId={selectedSessionId} onSelectSession={setSelectedSessionId} bindState={bindState} onBindStateChange={setBindState} busy={busy} onSubmit={(e) => { void runBind(e); }} onClose={onClose} /> : null}
-      {mode === 'new-session' ? <NewSessionBindForm agents={agents} newSessionAgent={newSessionAgent} onAgentChange={setNewSessionAgent} newSessionName={newSessionName} onNameChange={setNewSessionName} newSessionCwd={newSessionCwd} onCwdChange={setNewSessionCwd} busy={busy} onSubmit={(e) => { void runCreateSession(e); }} onClose={onClose} /> : null}
-      {mode === 'dispatch' ? <CodingAgentDispatchForm sessions={sessions} selectedSessionId={selectedSessionId} onSelectSession={setSelectedSessionId} providers={providers} selectedProviderId={selectedProviderId} onSelectProvider={setSelectedProviderId} prompt={prompt} onPromptChange={(v) => { setPrompt(v); setConfirmed(false); }} confirmed={confirmed} onConfirmedChange={setConfirmed} busy={busy} onSubmit={(e) => { void runDispatch(e); }} onClose={onClose} /> : null}
+    <div className={cn(WORK_PANEL_CLASS, 'flex min-w-0 flex-col gap-[var(--nession-shell-space-3)]')}>
+      {mode === 'bind' ? (
+        <BindExistingForm
+          sessions={smartSessions}
+          activeSession={activeSession}
+          selectedSessionId={selectedSessionId}
+          onSelectSession={setSelectedSessionId}
+          bindState={bindState}
+          onBindStateChange={setBindState}
+          busy={busy}
+          onSubmit={(e) => { void runBind(e); }}
+          onClose={onClose}
+        />
+      ) : null}
+      {mode === 'dispatch' ? (
+        <CodingAgentDispatchForm
+          sessions={smartSessions}
+          activeSession={activeSession}
+          selectedSessionId={selectedSessionId}
+          onSelectSession={setSelectedSessionId}
+          providers={providers}
+          selectedProviderId={selectedProviderId}
+          onSelectProvider={setSelectedProviderId}
+          prompt={prompt}
+          onPromptChange={(v) => { setPrompt(v); setConfirmed(false); }}
+          confirmed={confirmed}
+          onConfirmedChange={setConfirmed}
+          busy={busy}
+          onSubmit={(e) => { void runDispatch(e); }}
+          onClose={onClose}
+        />
+      ) : null}
       {receipt ? (
         <div
           data-testid="dispatch-receipt"

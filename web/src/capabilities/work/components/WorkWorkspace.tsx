@@ -124,7 +124,6 @@ export function WorkWorkspace({ ctx, depth }: WorkWorkspaceProps) {
           loading={vm.detailLoading}
           bindings={vm.selectedBindings}
           sessions={vm.sessions}
-          agents={ctx.agents}
           projects={ctx.projects}
           activeSession={ctx.session}
           runtime={vm.runtime}
@@ -136,7 +135,6 @@ export function WorkWorkspace({ ctx, depth }: WorkWorkspaceProps) {
           onEdit={() => { vm.setFormError(null); vm.setFormMode('edit'); }}
           onDeleteConfirm={vm.handleDeleteNative}
           onBindExisting={vm.handleBindExisting}
-          onCreateAndBindSession={vm.handleCreateAndBindSession}
           onDispatchComplete={vm.handleDispatchComplete}
           onUpdateRelationState={vm.handleUpdateRelationState}
           onUnbind={vm.handleUnbind}

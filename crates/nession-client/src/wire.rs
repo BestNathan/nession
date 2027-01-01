@@ -68,6 +68,30 @@ pub const SERVER_PROJECT_LOCATION_UPDATE: &str = "server.project.location.update
 /// `server.project.location.observe` — live observation for a unified Project Location.
 pub const SERVER_PROJECT_LOCATION_OBSERVE: &str = "server.project.location.observe";
 
+/// `server.work.list` — list Nession-owned Native Works (#5879).
+pub const SERVER_WORK_LIST: &str = "server.work.list";
+
+/// `server.work.get` — read one Nession-owned Native Work (#5879).
+pub const SERVER_WORK_GET: &str = "server.work.get";
+
+/// `server.work.create` — create one Nession-owned Native Work (#5879).
+pub const SERVER_WORK_CREATE: &str = "server.work.create";
+
+/// `server.work.update` — update one Nession-owned Native Work (#5879).
+pub const SERVER_WORK_UPDATE: &str = "server.work.update";
+
+/// `server.work.binding.list` — list pure-reference Work-Session bindings (#5879).
+pub const SERVER_WORK_BINDING_LIST: &str = "server.work.binding.list";
+
+/// `server.work.binding.create` — bind a WorkRef to a Smart Session incarnation (#5879).
+pub const SERVER_WORK_BINDING_CREATE: &str = "server.work.binding.create";
+
+/// `server.work.binding.update` — update a Work-Session binding (#5879).
+pub const SERVER_WORK_BINDING_UPDATE: &str = "server.work.binding.update";
+
+/// `server.work.binding.delete` — unbind a Work-Session binding (#5879).
+pub const SERVER_WORK_BINDING_DELETE: &str = "server.work.binding.delete";
+
 /// `server.session.attach` — ask the Server how to reach a session.
 pub const SERVER_SESSION_ATTACH: &str = "server.session.attach";
 

@@ -103,6 +103,38 @@ impl UnitRequest for nession_protocol::contracts::project::v1::ProjectLocationOb
     type Reply = nession_protocol::contracts::project::v1::ProjectLocationObserveResponsePayload;
 }
 
+impl UnitRequest for nession_protocol::contracts::work::v1::WorkListPayload {
+    type Reply = nession_protocol::contracts::work::v1::WorkListResponsePayload;
+}
+
+impl UnitRequest for nession_protocol::contracts::work::v1::WorkGetPayload {
+    type Reply = nession_protocol::contracts::work::v1::WorkGetResponsePayload;
+}
+
+impl UnitRequest for nession_protocol::contracts::work::v1::WorkCreatePayload {
+    type Reply = nession_protocol::contracts::work::v1::WorkCreateResponsePayload;
+}
+
+impl UnitRequest for nession_protocol::contracts::work::v1::WorkUpdatePayload {
+    type Reply = nession_protocol::contracts::work::v1::WorkUpdateResponsePayload;
+}
+
+impl UnitRequest for nession_protocol::contracts::work::v1::WorkBindingListPayload {
+    type Reply = nession_protocol::contracts::work::v1::WorkBindingListResponsePayload;
+}
+
+impl UnitRequest for nession_protocol::contracts::work::v1::WorkBindingCreatePayload {
+    type Reply = nession_protocol::contracts::work::v1::WorkBindingCreateResponsePayload;
+}
+
+impl UnitRequest for nession_protocol::contracts::work::v1::WorkBindingUpdatePayload {
+    type Reply = nession_protocol::contracts::work::v1::WorkBindingUpdateResponsePayload;
+}
+
+impl UnitRequest for nession_protocol::contracts::work::v1::WorkBindingDeletePayload {
+    type Reply = nession_protocol::contracts::work::v1::WorkBindingDeleteResponsePayload;
+}
+
 impl UnitRequest for ClientEnvListPayload {
     type Reply = ClientEnvListResponsePayload;
 }
@@ -623,6 +655,82 @@ impl ClientConnection {
         ClientError,
     > {
         self.request(proto_msg(wire::SERVER_PROJECT_LOCATION_OBSERVE, payload))
+            .await
+    }
+
+    /// `server.work.list` — list Nession-owned Native Works (#5879).
+    pub async fn work_list(
+        &mut self,
+        payload: nession_protocol::contracts::work::v1::WorkListPayload,
+    ) -> Result<nession_protocol::contracts::work::v1::WorkListResponsePayload, ClientError> {
+        self.request(proto_msg(wire::SERVER_WORK_LIST, payload))
+            .await
+    }
+
+    /// `server.work.get` — read one Nession-owned Native Work (#5879).
+    pub async fn work_get(
+        &mut self,
+        payload: nession_protocol::contracts::work::v1::WorkGetPayload,
+    ) -> Result<nession_protocol::contracts::work::v1::WorkGetResponsePayload, ClientError> {
+        self.request(proto_msg(wire::SERVER_WORK_GET, payload))
+            .await
+    }
+
+    /// `server.work.create` — create one Nession-owned Native Work (#5879).
+    pub async fn work_create(
+        &mut self,
+        payload: nession_protocol::contracts::work::v1::WorkCreatePayload,
+    ) -> Result<nession_protocol::contracts::work::v1::WorkCreateResponsePayload, ClientError> {
+        self.request(proto_msg(wire::SERVER_WORK_CREATE, payload))
+            .await
+    }
+
+    /// `server.work.update` — update one Nession-owned Native Work (#5879).
+    pub async fn work_update(
+        &mut self,
+        payload: nession_protocol::contracts::work::v1::WorkUpdatePayload,
+    ) -> Result<nession_protocol::contracts::work::v1::WorkUpdateResponsePayload, ClientError> {
+        self.request(proto_msg(wire::SERVER_WORK_UPDATE, payload))
+            .await
+    }
+
+    /// `server.work.binding.list` — list pure-reference Work-Session bindings (#5879).
+    pub async fn work_binding_list(
+        &mut self,
+        payload: nession_protocol::contracts::work::v1::WorkBindingListPayload,
+    ) -> Result<nession_protocol::contracts::work::v1::WorkBindingListResponsePayload, ClientError>
+    {
+        self.request(proto_msg(wire::SERVER_WORK_BINDING_LIST, payload))
+            .await
+    }
+
+    /// `server.work.binding.create` — bind a WorkRef to a Smart Session incarnation (#5879).
+    pub async fn work_binding_create(
+        &mut self,
+        payload: nession_protocol::contracts::work::v1::WorkBindingCreatePayload,
+    ) -> Result<nession_protocol::contracts::work::v1::WorkBindingCreateResponsePayload, ClientError>
+    {
+        self.request(proto_msg(wire::SERVER_WORK_BINDING_CREATE, payload))
+            .await
+    }
+
+    /// `server.work.binding.update` — update a Work-Session binding (#5879).
+    pub async fn work_binding_update(
+        &mut self,
+        payload: nession_protocol::contracts::work::v1::WorkBindingUpdatePayload,
+    ) -> Result<nession_protocol::contracts::work::v1::WorkBindingUpdateResponsePayload, ClientError>
+    {
+        self.request(proto_msg(wire::SERVER_WORK_BINDING_UPDATE, payload))
+            .await
+    }
+
+    /// `server.work.binding.delete` — unbind a Work-Session binding (#5879).
+    pub async fn work_binding_delete(
+        &mut self,
+        payload: nession_protocol::contracts::work::v1::WorkBindingDeletePayload,
+    ) -> Result<nession_protocol::contracts::work::v1::WorkBindingDeleteResponsePayload, ClientError>
+    {
+        self.request(proto_msg(wire::SERVER_WORK_BINDING_DELETE, payload))
             .await
     }
 

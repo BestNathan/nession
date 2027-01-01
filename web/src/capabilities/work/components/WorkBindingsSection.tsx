@@ -1,5 +1,5 @@
-import { ExternalLink, Link2, Plus, Sparkles, Unlink } from 'lucide-react';
-import type { Agent, Session } from '@/types';
+import { ExternalLink, Link2, Sparkles, Unlink } from 'lucide-react';
+import type { Session } from '@/types';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -13,6 +13,7 @@ import { cn } from '@/shared/lib/utils';
 import { chromeSansRole } from '@/shared/typography/chromeRoles';
 import type { WorkDispatchMeta, WorkRelationState, WorkSessionBinding } from '../WorkPlugin';
 import type { WorkRef } from '../model/workRef';
+import { formatSmartSessionMeta } from '../model/smartSession';
 import type { WorkRuntimeBridge } from '../model/types';
 import { WorkDispatchPanel, type WorkDispatchPanelMode } from './WorkDispatchPanel';
 import { WorkerDispatchTrigger } from '@/capabilities/workers';
@@ -29,7 +30,6 @@ export interface WorkBindingsSectionProps {
   workDescription?: string | null;
   bindings: readonly WorkSessionBinding[];
   sessions: readonly Session[];
-  agents: readonly Agent[];
   activeSession: Session | null;
   runtime: WorkRuntimeBridge | undefined;
   panelMode: WorkDispatchPanelMode | null;
@@ -37,11 +37,6 @@ export interface WorkBindingsSectionProps {
   onBindExisting: (params: {
     session: Session;
     relationState: WorkRelationState;
-  }) => Promise<{ ok: boolean; message: string }>;
-  onCreateAndBindSession: (params: {
-    agentId: string;
-    name: string;
-    workingDir?: string;
   }) => Promise<{ ok: boolean; message: string }>;
   onDispatchComplete: (params: {
     session: Session;
@@ -66,8 +61,8 @@ function AssociatedSessionRow({
   onUpdateRelationState: (binding: WorkSessionBinding, next: WorkRelationState) => Promise<void>;
   onUnbind: (bindingId: string) => Promise<void>;
   onOpenSession?: (session: Session) => void;
-  onWorkerLaunched?: () => void;
 }) {
+  const smartMeta = formatSmartSessionMeta(liveSession);
   return (
     <div
       data-testid={`work-binding-row-${binding.binding_id}`}
@@ -81,6 +76,11 @@ function AssociatedSessionRow({
           <Badge variant={liveSession ? 'default' : 'outline'}>
             {liveSession ? 'online' : 'exited'}
           </Badge>
+          {smartMeta ? (
+            <Badge variant="secondary" data-testid={`work-binding-smart-badge-${binding.binding_id}`}>
+              {smartMeta}
+            </Badge>
+          ) : null}
           <span className={cn('text-muted-foreground', chromeSansRole('metadata'))}>
             {binding.agent_id} · {binding.instance_id}
           </span>
@@ -137,24 +137,33 @@ function AssociatedSessionRow({
 
 export function WorkBindingsSection(props: WorkBindingsSectionProps) {
   const {
-    workRef, workTitle, workDescription, bindings, sessions, agents, activeSession,
-    runtime, panelMode, onPanelModeChange, onBindExisting, onCreateAndBindSession,
+    workRef, workTitle, bindings, sessions, activeSession,
+    runtime, panelMode, onPanelModeChange, onBindExisting,
     onDispatchComplete, onUpdateRelationState, onUnbind, onOpenSession, onWorkerLaunched,
   } = props;
   return (
-    <section className="flex flex-col gap-[var(--nession-shell-space-3)]" aria-label="Associated Sessions">
+    <section
+      className="flex flex-col gap-[var(--nession-shell-space-3)]"
+      aria-label="Associated Sessions"
+      data-testid="work-associated-sessions-section"
+    >
       <div className="flex flex-wrap items-center justify-between gap-[var(--nession-shell-space-2)]">
         <h3 className={cn('text-foreground', chromeSansRole('title'))}>
           Associated Sessions ({bindings.length})
         </h3>
-        <div className="flex flex-wrap items-center gap-[var(--nession-shell-space-2)]">
-          <Button type="button" variant="outline" size="sm" data-testid="work-action-bind" onClick={() => onPanelModeChange(panelMode === 'bind' ? null : 'bind')}>
+        <div
+          className="flex flex-wrap items-center gap-[var(--nession-shell-space-2)]"
+          data-testid="work-primary-actions"
+        >
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-testid="work-action-bind"
+            onClick={() => onPanelModeChange(panelMode === 'bind' ? null : 'bind')}
+          >
             <Link2 className={WORK_ICON_SM} aria-hidden />
             Bind Session
-          </Button>
-          <Button type="button" variant="outline" size="sm" data-testid="work-action-new-session" onClick={() => onPanelModeChange(panelMode === 'new-session' ? null : 'new-session')}>
-            <Plus className={WORK_ICON_SM} aria-hidden />
-            New Session
           </Button>
           <WorkerDispatchTrigger
             work={{
@@ -163,14 +172,19 @@ export function WorkBindingsSection(props: WorkBindingsSectionProps) {
                 ref_key: workRef.work_ref_key,
               },
               title: workTitle,
-              summary: workDescription ? workDescription.slice(0, 240) : undefined,
             }}
             sourceSessionId={activeSession?.session_id}
             onLaunched={() => {
               onWorkerLaunched?.();
             }}
           />
-          <Button type="button" variant="default" size="sm" data-testid="work-action-dispatch" onClick={() => onPanelModeChange(panelMode === 'dispatch' ? null : 'dispatch')}>
+          <Button
+            type="button"
+            variant="default"
+            size="sm"
+            data-testid="work-action-dispatch"
+            onClick={() => onPanelModeChange(panelMode === 'dispatch' ? null : 'dispatch')}
+          >
             <Sparkles className={WORK_ICON_SM} aria-hidden />
             Dispatch Agent
           </Button>
@@ -182,14 +196,11 @@ export function WorkBindingsSection(props: WorkBindingsSectionProps) {
           mode={panelMode}
           workRef={workRef}
           workTitle={workTitle}
-          workDescription={workDescription}
-          agents={agents}
           sessions={sessions}
+          activeSession={activeSession}
           defaultSessionId={activeSession?.session_id}
-          defaultAgentId={activeSession?.agent_id}
           runtime={runtime}
           onBindExisting={onBindExisting}
-          onCreateAndBindSession={onCreateAndBindSession}
           onDispatchComplete={onDispatchComplete}
           onClose={() => onPanelModeChange(null)}
         />
@@ -197,7 +208,7 @@ export function WorkBindingsSection(props: WorkBindingsSectionProps) {
 
       {bindings.length === 0 ? (
         <p className={cn(WORK_EMPTY_CLASS, 'text-muted-foreground', chromeSansRole('caption'))}>
-          No Sessions are bound to this Work yet. Bind an existing Session, create a new one, or dispatch to a Coding Agent.
+          No Smart Sessions are bound to this Work yet. Bind an existing Smart Session, dispatch with a Worker, or dispatch a Coding Agent.
         </p>
       ) : (
         <div className="flex flex-col gap-[var(--nession-shell-space-2)]" data-testid="work-associated-sessions">

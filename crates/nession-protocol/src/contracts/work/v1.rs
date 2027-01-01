@@ -42,7 +42,9 @@ pub const WORK_OPERATION_REQUEST_ID_MAX_CHARS: usize = 128;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkRefKind {
+    /// Nession-owned Native Work (`work-<uuid>`).
     Native,
+    /// External GitHub Issue reference (`<host>/<owner>/<repo>#<number>`).
     GithubIssue,
 }
 
@@ -68,7 +70,9 @@ impl WorkRefKind {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct WorkRef {
+    /// Work source kind (`native` or `github_issue`).
     pub work_ref_kind: WorkRefKind,
+    /// Canonical source key (`work-<uuid>` or `<host>/<owner>/<repo>#<number>`).
     pub work_ref_key: String,
 }
 
@@ -85,10 +89,14 @@ impl WorkRef {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NativeWorkStatus {
+    /// Work is open and not yet started.
     #[default]
     Open,
+    /// Work is actively being executed.
     InProgress,
+    /// Work is completed.
     Done,
+    /// Work is archived.
     Archived,
 }
 
@@ -118,11 +126,16 @@ impl NativeWorkStatus {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NativeWork {
+    /// Server-minted Native Work identifier (`work-<uuid>`).
     pub work_id: String,
+    /// Short human-readable title (1..=200 chars).
     pub title: String,
+    /// Optional Markdown/plain description owned by Nession (<=16000 chars).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Lifecycle status (`open`, `in_progress`, `done`, or `archived`).
     pub status: NativeWorkStatus,
+    /// Optional associated Project identity (`project-<uuid>`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
     /// Optional stable Project Location anchor (`loc-<uuid>`, #5787).
@@ -131,7 +144,9 @@ pub struct NativeWork {
     /// Optional default checkout mode for Sessions dispatched on this Work (#5787).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkout_mode: Option<crate::contracts::project::v1::LocationCheckoutMode>,
+    /// Creation timestamp (Unix seconds).
     pub created_at: u64,
+    /// Last modification timestamp (Unix seconds).
     pub updated_at: u64,
 }
 
@@ -141,9 +156,12 @@ pub struct NativeWork {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkRelationState {
+    /// Work is queued for this Smart Session.
     Queued,
+    /// Work is actively assigned to this Smart Session.
     #[default]
     Active,
+    /// Work assignment on this Smart Session is complete.
     Done,
 }
 
@@ -171,8 +189,11 @@ impl WorkRelationState {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkDispatchMeta {
+    /// Coding Agent provider id that accepted the dispatch (e.g. `claude-code`, `codex`, `agy`).
     pub provider_id: String,
+    /// Correlation request id from the dispatch operation.
     pub operation_request_id: String,
+    /// Dispatch timestamp (Unix seconds).
     pub dispatched_at: u64,
 }
 
@@ -181,18 +202,29 @@ pub struct WorkDispatchMeta {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkSessionBinding {
+    /// Server-minted binding identifier (`wb-<uuid>`).
     pub binding_id: String,
+    /// Work source kind (`native` or `github_issue`).
     pub work_ref_kind: WorkRefKind,
+    /// Canonical Work key (`work-<uuid>` or `<host>/<owner>/<repo>#<number>`).
     pub work_ref_key: String,
+    /// Owning Agent node identifier.
     pub agent_id: String,
+    /// Bound Smart Session identifier (`<agent_id>:<session_name>`).
     pub session_id: String,
+    /// Durable tmux Session incarnation identifier.
     pub instance_id: String,
+    /// Assignment state (`queued`, `active`, or `done`).
     pub relation_state: WorkRelationState,
+    /// Optional explicit display order for the binding.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sort_order: Option<i32>,
+    /// Optional Coding Agent dispatch receipt metadata.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dispatch_meta: Option<WorkDispatchMeta>,
+    /// Binding creation timestamp (Unix seconds).
     pub bound_at: u64,
+    /// Last binding update timestamp (Unix seconds).
     pub updated_at: u64,
 }
 

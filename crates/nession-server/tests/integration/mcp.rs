@@ -544,6 +544,14 @@ async fn embedded_mcp_authenticates_and_lists_the_shared_catalog() {
             "nession_server_image_list",
             "nession_server_image_pull",
             "nession_server_image_pull_policy_get",
+            "nession_server_work_list",
+            "nession_server_work_get",
+            "nession_server_work_create",
+            "nession_server_work_update",
+            "nession_server_work_binding_list",
+            "nession_server_work_binding_create",
+            "nession_server_work_binding_update",
+            "nession_server_work_binding_delete",
             "nession_agent_list_sessions",
             "nession_agent_kill_session",
             "nession_agent_session_capture",
@@ -559,6 +567,7 @@ async fn embedded_mcp_authenticates_and_lists_the_shared_catalog() {
         "nession_agent_create_session",
         "nession_server_project_delete",
         "nession_server_project_location_remove",
+        "nession_server_work_delete",
         "nession_server_list_sessions",
         "nession_server_get_info",
         "nession_server_capture_session_preview",
@@ -1637,6 +1646,7 @@ async fn embedded_mcp_project_maintenance_lifecycle_and_non_destructive_boundary
     for forbidden in [
         "nession_server_project_delete",
         "nession_server_project_location_remove",
+        "nession_server_work_delete",
     ] {
         let refused = call_tool(addr, &session, forbidden, json!({})).await;
         assert_eq!(refused["isError"], true, "{forbidden}: {refused}");
@@ -1870,6 +1880,226 @@ async fn embedded_mcp_project_maintenance_lifecycle_and_non_destructive_boundary
     let list = call_tool(addr, &session, "nession_server_project_list", json!({})).await;
     assert_eq!(list["isError"], false, "{list}");
     assert_eq!(text_of(&list)["projects"][0]["revision"], 4);
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn work_mcp_tools_crud_smart_session_guard_and_pure_reference_isolation() {
+    use sea_orm::{ConnectionTrait, DbBackend, Statement, Value as SeaValue};
+
+    let (addr, server, db) = start_server(enabled_mcp()).await;
+    let session = initialize(addr).await;
+
+    // 1. `nession_server_work_delete` is intentionally NOT exposed over MCP.
+    let refused_delete = call_tool(addr, &session, "nession_server_work_delete", json!({})).await;
+    assert_eq!(refused_delete["isError"], true, "{refused_delete}");
+    assert_eq!(
+        text_of(&refused_delete)["error"]["kind"],
+        "invalid_argument"
+    );
+
+    // 2. Native Work CRUD over MCP.
+    let created = call_tool(
+        addr,
+        &session,
+        "nession_server_work_create",
+        json!({
+            "title": "MCP Native Work",
+            "description": "Full details fetched on demand.",
+            "status": "open"
+        }),
+    )
+    .await;
+    assert_eq!(created["isError"], false, "{created}");
+    let work_id = text_of(&created)["work"]["work_id"]
+        .as_str()
+        .expect("work_id")
+        .to_string();
+
+    let fetched = call_tool(
+        addr,
+        &session,
+        "nession_server_work_get",
+        json!({ "work_id": work_id }),
+    )
+    .await;
+    assert_eq!(fetched["isError"], false, "{fetched}");
+    assert_eq!(text_of(&fetched)["work"]["title"], "MCP Native Work");
+
+    let updated = call_tool(
+        addr,
+        &session,
+        "nession_server_work_update",
+        json!({
+            "work_id": work_id,
+            "title": "MCP Native Work Updated",
+            "description": "Updated details.",
+            "status": "in_progress"
+        }),
+    )
+    .await;
+    assert_eq!(updated["isError"], false, "{updated}");
+    assert_eq!(text_of(&updated)["work"]["status"], "in_progress");
+
+    let listed = call_tool(
+        addr,
+        &session,
+        "nession_server_work_list",
+        json!({ "status": "in_progress" }),
+    )
+    .await;
+    assert_eq!(listed["isError"], false, "{listed}");
+    assert_eq!(text_of(&listed)["works"].as_array().unwrap().len(), 1);
+
+    // 3. Seed one bare shell Session and one Smart Session.
+    db.connection()
+        .execute_unprepared(
+            "INSERT INTO agents (agent_id, hostname, ip_address, port, registered_at, last_heartbeat, status, auth_token_hash, metadata)
+             VALUES ('agent-mcp', 'host', '127.0.0.1', 8080, 1, 1, 'online', 'hash', '{}');
+             INSERT INTO sessions (session_id, agent_id, session_name, status, window_count, attached_clients, created_at, last_activity, instance_id)
+             VALUES
+               ('agent-mcp:bare', 'agent-mcp', 'bare', 'active', 1, 0, 1, 1, 'inst-bare'),
+               ('agent-mcp:smart', 'agent-mcp', 'smart', 'active', 1, 0, 1, 1, 'inst-smart');",
+        )
+        .await
+        .unwrap();
+    db.connection()
+        .execute_raw(Statement::from_sql_and_values(
+            DbBackend::Sqlite,
+            "INSERT INTO session_execution_projections \
+             (instance_id, agent_id, session_id, project_id, lifecycle, execution, execution_ref, \
+              provider_id, provenance, updated_at_ms, last_meaningful_at_ms, \
+              binding_provider_id, binding_state, binding_activity, binding_freshness, binding_updated_at_ms) \
+             VALUES ('inst-smart', 'agent-mcp', 'agent-mcp:smart', NULL, 'active', 'idle', NULL, \
+              'agy', 'observed', 1000, 1000, 'agy', 'verified', 'idle', 'current', 1000)",
+            vec![] as Vec<SeaValue>,
+        ))
+        .await
+        .unwrap();
+
+    // Bare shell binding refused fail-closed with exact message.
+    let bare_bind = call_tool(
+        addr,
+        &session,
+        "nession_server_work_binding_create",
+        json!({
+            "work_ref_kind": "github_issue",
+            "work_ref_key": "github.com/bestnathan/nession#5879",
+            "agent_id": "agent-mcp",
+            "session_id": "agent-mcp:bare",
+            "instance_id": "inst-bare"
+        }),
+    )
+    .await;
+    assert_eq!(bare_bind["isError"], true, "{bare_bind}");
+    assert_eq!(text_of(&bare_bind)["error"]["kind"], "invalid_argument");
+    assert_eq!(
+        text_of(&bare_bind)["error"]["message"],
+        "Work bindings require a Smart Session running a Coding Agent"
+    );
+
+    // Smart Session binding succeeds and normalizes GitHub key.
+    let smart_bind = call_tool(
+        addr,
+        &session,
+        "nession_server_work_binding_create",
+        json!({
+            "work_ref_kind": "github_issue",
+            "work_ref_key": "GitHub.com/BestNathan/Nession#5879",
+            "agent_id": "agent-mcp",
+            "session_id": "agent-mcp:smart",
+            "instance_id": "inst-smart",
+            "relation_state": "active"
+        }),
+    )
+    .await;
+    assert_eq!(smart_bind["isError"], false, "{smart_bind}");
+    let binding_id = text_of(&smart_bind)["binding"]["binding_id"]
+        .as_str()
+        .expect("binding_id")
+        .to_string();
+    assert_eq!(
+        text_of(&smart_bind)["binding"]["work_ref_key"],
+        "github.com/bestnathan/nession#5879"
+    );
+
+    // Pure-reference schema check: no external title/body/state/url/labels columns.
+    let cols = db
+        .connection()
+        .query_all_raw(Statement::from_string(
+            DbBackend::Sqlite,
+            "PRAGMA table_info(work_session_bindings)",
+        ))
+        .await
+        .unwrap();
+    let col_names: Vec<String> = cols
+        .iter()
+        .map(|row| row.try_get::<String>("", "name").unwrap())
+        .collect();
+    for forbidden in ["title", "body", "state", "labels", "url", "author"] {
+        assert!(
+            !col_names.iter().any(|c| c == forbidden),
+            "work_session_bindings must remain pure-reference (found column `{forbidden}`)"
+        );
+    }
+
+    // Binding list, update, delete.
+    let listed_bindings = call_tool(
+        addr,
+        &session,
+        "nession_server_work_binding_list",
+        json!({
+            "work_ref_kind": "github_issue",
+            "work_ref_key": "github.com/bestnathan/nession#5879"
+        }),
+    )
+    .await;
+    assert_eq!(listed_bindings["isError"], false, "{listed_bindings}");
+    assert_eq!(
+        text_of(&listed_bindings)["bindings"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let updated_binding = call_tool(
+        addr,
+        &session,
+        "nession_server_work_binding_update",
+        json!({ "binding_id": binding_id, "relation_state": "done" }),
+    )
+    .await;
+    assert_eq!(updated_binding["isError"], false, "{updated_binding}");
+    assert_eq!(
+        text_of(&updated_binding)["binding"]["relation_state"],
+        "done"
+    );
+
+    let deleted_binding = call_tool(
+        addr,
+        &session,
+        "nession_server_work_binding_delete",
+        json!({ "binding_id": binding_id }),
+    )
+    .await;
+    assert_eq!(deleted_binding["isError"], false, "{deleted_binding}");
+    assert_eq!(text_of(&deleted_binding)["success"], true);
+
+    // Session row remains untouched after unbind.
+    let sessions_left = db
+        .connection()
+        .query_one_raw(Statement::from_string(
+            DbBackend::Sqlite,
+            "SELECT COUNT(*) AS cnt FROM sessions WHERE session_id = 'agent-mcp:smart'",
+        ))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get::<i64>("", "cnt")
+        .unwrap();
+    assert_eq!(sessions_left, 1);
 
     server.abort();
 }

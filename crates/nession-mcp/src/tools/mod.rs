@@ -36,8 +36,17 @@ pub mod nession_server_project_update;
 pub mod nession_server_session_env_binding_get;
 pub mod nession_server_session_env_binding_reapply;
 pub mod nession_server_session_env_binding_set;
+pub mod nession_server_work_binding_create;
+pub mod nession_server_work_binding_delete;
+pub mod nession_server_work_binding_list;
+pub mod nession_server_work_binding_update;
+pub mod nession_server_work_create;
+pub mod nession_server_work_get;
+pub mod nession_server_work_list;
+pub mod nession_server_work_update;
 pub mod nession_session_create;
 mod project_schema;
+mod work_schema;
 
 use std::sync::Arc;
 
@@ -72,6 +81,14 @@ pub fn baseline_handlers() -> Vec<Arc<dyn ToolHandler>> {
         Arc::new(nession_server_image_list::NessionServerImageList),
         Arc::new(nession_server_image_pull::NessionServerImagePull),
         Arc::new(nession_server_image_pull_policy_get::NessionServerImagePullPolicyGet),
+        Arc::new(nession_server_work_list::NessionServerWorkList),
+        Arc::new(nession_server_work_get::NessionServerWorkGet),
+        Arc::new(nession_server_work_create::NessionServerWorkCreate),
+        Arc::new(nession_server_work_update::NessionServerWorkUpdate),
+        Arc::new(nession_server_work_binding_list::NessionServerWorkBindingList),
+        Arc::new(nession_server_work_binding_create::NessionServerWorkBindingCreate),
+        Arc::new(nession_server_work_binding_update::NessionServerWorkBindingUpdate),
+        Arc::new(nession_server_work_binding_delete::NessionServerWorkBindingDelete),
         Arc::new(nession_agent_list_sessions::NessionAgentListSessions),
         Arc::new(nession_agent_kill_session::NessionAgentKillSession),
         Arc::new(nession_agent_session_capture::NessionAgentSessionCapture),
@@ -115,6 +132,14 @@ pub const TOOL_NAMES: &[&str] = &[
     "nession_server_image_list",
     "nession_server_image_pull",
     "nession_server_image_pull_policy_get",
+    "nession_server_work_list",
+    "nession_server_work_get",
+    "nession_server_work_create",
+    "nession_server_work_update",
+    "nession_server_work_binding_list",
+    "nession_server_work_binding_create",
+    "nession_server_work_binding_update",
+    "nession_server_work_binding_delete",
     "nession_agent_list_sessions",
     "nession_agent_kill_session",
     "nession_agent_session_capture",
@@ -177,6 +202,17 @@ pub(crate) mod test_support {
         BindingSet(String, u64, Vec<EnvFileRef>),
         BindingReapply(String, u64),
         ImagePullPolicyGet,
+        WorkList(
+            Option<nession_protocol::contracts::work::v1::NativeWorkStatus>,
+            Option<String>,
+        ),
+        WorkGet(String),
+        WorkCreate(Value),
+        WorkUpdate(Value),
+        WorkBindingList,
+        WorkBindingCreate(Value),
+        WorkBindingUpdate(Value),
+        WorkBindingDelete(String),
         ListSessions(String),
         KillSession(String, String, String),
         CaptureSession(String, String, String, SessionCaptureMode, u32),
@@ -677,6 +713,190 @@ pub(crate) mod test_support {
             }))
             .map_err(|error| ToolError::backend(error.to_string()))
         }
+
+        async fn work_list(
+            &self,
+            payload: nession_protocol::contracts::work::v1::WorkListPayload,
+        ) -> Result<nession_protocol::contracts::work::v1::WorkListResponsePayload, ToolError>
+        {
+            self.calls
+                .lock()
+                .expect("recording lock")
+                .push(Recorded::WorkList(payload.status, payload.project_id));
+            serde_json::from_value(json!({ "works": [] }))
+                .map_err(|error| ToolError::backend(error.to_string()))
+        }
+
+        async fn work_get(
+            &self,
+            payload: nession_protocol::contracts::work::v1::WorkGetPayload,
+        ) -> Result<nession_protocol::contracts::work::v1::WorkGetResponsePayload, ToolError>
+        {
+            self.calls
+                .lock()
+                .expect("recording lock")
+                .push(Recorded::WorkGet(payload.work_id.clone()));
+            serde_json::from_value(json!({
+                "success": true,
+                "work": {
+                    "work_id": payload.work_id,
+                    "title": "Fixture Work",
+                    "description": "Fixture description",
+                    "status": "open",
+                    "created_at": 1,
+                    "updated_at": 2
+                }
+            }))
+            .map_err(|error| ToolError::backend(error.to_string()))
+        }
+
+        async fn work_create(
+            &self,
+            payload: nession_protocol::contracts::work::v1::WorkCreatePayload,
+        ) -> Result<nession_protocol::contracts::work::v1::WorkCreateResponsePayload, ToolError>
+        {
+            let value = serde_json::to_value(&payload)
+                .map_err(|error| ToolError::backend(error.to_string()))?;
+            self.calls
+                .lock()
+                .expect("recording lock")
+                .push(Recorded::WorkCreate(value));
+            serde_json::from_value(json!({
+                "success": true,
+                "work": {
+                    "work_id": "work-11111111-1111-4111-8111-111111111111",
+                    "title": payload.title,
+                    "description": payload.description,
+                    "status": payload.status.unwrap_or_default(),
+                    "project_id": payload.project_id,
+                    "location_id": payload.location_id,
+                    "checkout_mode": payload.checkout_mode,
+                    "created_at": 1,
+                    "updated_at": 1
+                }
+            }))
+            .map_err(|error| ToolError::backend(error.to_string()))
+        }
+
+        async fn work_update(
+            &self,
+            payload: nession_protocol::contracts::work::v1::WorkUpdatePayload,
+        ) -> Result<nession_protocol::contracts::work::v1::WorkUpdateResponsePayload, ToolError>
+        {
+            let value = serde_json::to_value(&payload)
+                .map_err(|error| ToolError::backend(error.to_string()))?;
+            self.calls
+                .lock()
+                .expect("recording lock")
+                .push(Recorded::WorkUpdate(value));
+            serde_json::from_value(json!({
+                "success": true,
+                "work": {
+                    "work_id": payload.work_id,
+                    "title": payload.title,
+                    "description": payload.description,
+                    "status": payload.status,
+                    "project_id": payload.project_id,
+                    "location_id": payload.location_id,
+                    "checkout_mode": payload.checkout_mode,
+                    "created_at": 1,
+                    "updated_at": 2
+                }
+            }))
+            .map_err(|error| ToolError::backend(error.to_string()))
+        }
+
+        async fn work_binding_list(
+            &self,
+            _payload: nession_protocol::contracts::work::v1::WorkBindingListPayload,
+        ) -> Result<nession_protocol::contracts::work::v1::WorkBindingListResponsePayload, ToolError>
+        {
+            self.calls
+                .lock()
+                .expect("recording lock")
+                .push(Recorded::WorkBindingList);
+            serde_json::from_value(json!({ "bindings": [] }))
+                .map_err(|error| ToolError::backend(error.to_string()))
+        }
+
+        async fn work_binding_create(
+            &self,
+            payload: nession_protocol::contracts::work::v1::WorkBindingCreatePayload,
+        ) -> Result<
+            nession_protocol::contracts::work::v1::WorkBindingCreateResponsePayload,
+            ToolError,
+        > {
+            let value = serde_json::to_value(&payload)
+                .map_err(|error| ToolError::backend(error.to_string()))?;
+            self.calls
+                .lock()
+                .expect("recording lock")
+                .push(Recorded::WorkBindingCreate(value));
+            serde_json::from_value(json!({
+                "success": true,
+                "binding": {
+                    "binding_id": "wb-11111111-1111-4111-8111-111111111111",
+                    "work_ref_kind": payload.work_ref_kind,
+                    "work_ref_key": payload.work_ref_key,
+                    "agent_id": payload.agent_id,
+                    "session_id": payload.session_id,
+                    "instance_id": payload.instance_id,
+                    "relation_state": payload.relation_state.unwrap_or_default(),
+                    "sort_order": payload.sort_order,
+                    "dispatch_meta": payload.dispatch_meta,
+                    "bound_at": 1,
+                    "updated_at": 1
+                }
+            }))
+            .map_err(|error| ToolError::backend(error.to_string()))
+        }
+
+        async fn work_binding_update(
+            &self,
+            payload: nession_protocol::contracts::work::v1::WorkBindingUpdatePayload,
+        ) -> Result<
+            nession_protocol::contracts::work::v1::WorkBindingUpdateResponsePayload,
+            ToolError,
+        > {
+            let value = serde_json::to_value(&payload)
+                .map_err(|error| ToolError::backend(error.to_string()))?;
+            self.calls
+                .lock()
+                .expect("recording lock")
+                .push(Recorded::WorkBindingUpdate(value));
+            serde_json::from_value(json!({
+                "success": true,
+                "binding": {
+                    "binding_id": payload.binding_id,
+                    "work_ref_kind": "github_issue",
+                    "work_ref_key": "github.com/org/repo#1",
+                    "agent_id": "agent-1",
+                    "session_id": "agent-1:dev",
+                    "instance_id": "inst-1",
+                    "relation_state": payload.relation_state,
+                    "sort_order": payload.sort_order,
+                    "dispatch_meta": payload.dispatch_meta,
+                    "bound_at": 1,
+                    "updated_at": 2
+                }
+            }))
+            .map_err(|error| ToolError::backend(error.to_string()))
+        }
+
+        async fn work_binding_delete(
+            &self,
+            payload: nession_protocol::contracts::work::v1::WorkBindingDeletePayload,
+        ) -> Result<
+            nession_protocol::contracts::work::v1::WorkBindingDeleteResponsePayload,
+            ToolError,
+        > {
+            self.calls
+                .lock()
+                .expect("recording lock")
+                .push(Recorded::WorkBindingDelete(payload.binding_id));
+            serde_json::from_value(json!({ "success": true }))
+                .map_err(|error| ToolError::backend(error.to_string()))
+        }
     }
 
     #[async_trait]
@@ -841,8 +1061,8 @@ mod tests {
         let tools = catalog.list();
         assert_eq!(
             tools.len(),
-            29,
-            "the catalog is exactly 29 baseline Tools (22 session/project/env + 1 deprecated alias + 6 image/mount)"
+            37,
+            "the catalog is exactly 37 baseline Tools (22 session/project/env + 1 deprecated alias + 6 image/mount + 8 work)"
         );
         for tool in tools {
             let input_schema = serde_json::Value::Object((*tool.input_schema).clone());

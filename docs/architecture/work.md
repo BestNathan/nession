@@ -40,9 +40,28 @@ Generated TypeScript projections live under `web/src/generated/protocol/core/ser
 
 - `web/src/capabilities/work/` keeps zero runtime imports from sibling capabilities (`git`, `coding-agent`) or `product/session` (`nession/no-reverse-imports`).
 - `web/src/app/workspace/workRuntime.ts` injects the `WorkRuntimeBridge` into `WorkspaceContext`:
-  - **Flow A-1 (Bind existing Session):** validates incarnation `instance_id` and rejects duplicate `(work_ref_kind, work_ref_key, agent_id, session_id, instance_id)` pairs cleanly (`conflict`).
-  - **Flow A-2 (New Session):** creates a Session via `sessionsApi.createSession` and auto-binds as `active` only when creation returns a valid `instance_id`.
-  - **Flow B (Dispatch to Coding Agent):** reuses `agent.coding-agent.*` (#5093). Prefills an editable prompt (`WorkRef`, `Title`, description) requiring explicit human review and confirmation checkbox before dispatch. Updates/creates the binding as `active` with `dispatch_meta` **only** after a successful receipt (`admitted + accepted` on v2, or `input_dispatched` / `accepted` on v1). Busy, refused, rejected, or indeterminate outcomes fail closed without modifying bindings.
+  - **Smart-Session-only invariant (#5879):** Work bindings and dispatch accept only Smart Sessions running or bound to a Coding Agent (reusing `#5707` `coding_agent_binding`). `server.work.binding.create` enforces this fail-closed via `EventStore::is_active_smart_session_incarnation`, refusing bare shell Sessions, `unbound`/`unsupported` bindings, `shell` providers, and `terminated` incarnations with `error_kind: "invalid"` and message `"Work bindings require a Smart Session running a Coding Agent"`. `WorkerLauncher` satisfies this atomically via `worker_session_provenance` before the first binding event lands. Historical bindings remain readable, updatable, and unbindable after a bound Session exits or disconnects.
+  - **3-action convergence (#5879):** `Associated Sessions` exposes exactly 3 actions — `Bind Session` (Flow A-1), `Dispatch with Worker`, and `Dispatch Agent` (Flow B). Legacy Flow A-2 (`New Session` bare standalone Session creation, `NewSessionBindForm`, and `workRuntime.createSession`) has been removed. Both `Bind Session` and `Dispatch Agent` pickers filter to Smart Sessions only, display provider/activity badges, default `Dispatch Agent` to the active Session when Smart, and show clear plain-shell guidance otherwise.
+  - **Flow A-1 (Bind existing Smart Session):** validates incarnation `instance_id` and rejects duplicate `(work_ref_kind, work_ref_key, agent_id, session_id, instance_id)` pairs cleanly (`conflict`).
+  - **Flow B (Dispatch to Coding Agent):** reuses `agent.coding-agent.*` (#5093). Prefills an editable minimal reference-first prompt requiring explicit human review and confirmation checkbox before dispatch. Updates/creates the binding as `active` with `dispatch_meta` **only** after a successful receipt (`admitted + accepted` on v2, or `input_dispatched` / `accepted` on v1). Busy, refused, rejected, or indeterminate outcomes fail closed without modifying bindings. Session/Provider selects apply `min-w-0`/`truncate` bounding so long Session IDs never collide at `1200×748` or narrower widths.
+
+## Collapsible Work Detail & Minimal Reference-First Prompts (#5879)
+
+- **Collapsible Work Detail body:** `WorkDetailView` renders the compact header (title, status badge, labels, canonical `WorkRef`, external link) followed immediately by an accessible collapsible description (`aria-expanded`, keyboard toggle) that starts **collapsed by default** with a concise 1–2 line summary and length cue. `Associated Sessions` and its 3 primary actions stay above the fold at `1200×748`.
+- **Minimal reference-first prompt templates:** shared single contract between `PromptComposer` (`crates/nession-protocol/src/contracts/worker/prompt_composer.rs`) and `buildWorkDispatchPrompt` (`web/src/capabilities/work/model/workRef.ts`):
+  - `github_issue` default: emits canonical repo + issue number (`<owner>/<repo>#<number>` for `github.com`, or `<host>/<owner>/<repo>#<number>` for enterprise hosts), optional single-line title, and `Fetch full details and comments via: gh issue view <number> --repo <owner>/<repo> --comments`. Full Issue bodies are never inlined.
+  - `native` default: emits `native:work-<uuid>`, single-line title, and `Fetch full details via MCP tool nession_server_work_get (work_id: "<work_id>").`. Unbounded descriptions are never inlined.
+  - Custom template placeholders: `{{work}}`, `{{work_ref}}`, `{{work_kind}}`, `{{title}}`, `{{repo}}`, `{{issue_number}}`, and `{{work_id}}`; inapplicable placeholders are stripped cleanly and excess blank lines collapsed.
+
+## Work MCP Tools (#5879)
+
+Eight first-party Server-owned Work MCP tools live in `crates/nession-mcp/src/tools/` and delegate strictly to `server.work.*`:
+
+- Read-only (`readOnlyHint: true`): `nession_server_work_list`, `nession_server_work_get`, `nession_server_work_binding_list`
+- Non-destructive (`destructiveHint: false`): `nession_server_work_create`, `nession_server_work_update`, `nession_server_work_binding_create`, `nession_server_work_binding_update`
+- Destructive (`destructiveHint: true`): `nession_server_work_binding_delete` (unbinds without killing the Session)
+
+`server.work.delete` is intentionally excluded from AI MCP exposure to avoid destructive deletion of user task records. Pure-reference isolation is preserved: external GitHub Issue data is never stored in Server SQLite.
 
 ## Source-Isolated UI
 

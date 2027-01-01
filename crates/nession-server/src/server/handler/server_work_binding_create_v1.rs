@@ -12,6 +12,8 @@ use nession_protocol::contracts::work::v1::{
 };
 
 const WIRE: &str = "server.work.binding.create";
+const SMART_SESSION_REQUIRED_MSG: &str =
+    "Work bindings require a Smart Session running a Coding Agent";
 
 impl ConnectionHandler {
     pub(super) async fn handle_client_work_binding_create(
@@ -58,6 +60,38 @@ impl ConnectionHandler {
                         "Work could not be verified",
                     ));
                 }
+            }
+        }
+        match self
+            .db
+            .events()
+            .is_active_smart_session_incarnation(
+                &normalized.agent_id,
+                &normalized.session_id,
+                &normalized.instance_id,
+            )
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => {
+                return Ok(work_error_reply(
+                    &msg.id,
+                    WIRE,
+                    "invalid",
+                    SMART_SESSION_REQUIRED_MSG,
+                ));
+            }
+            Err(e) => {
+                tracing::error!(
+                    "Failed to verify Smart Session capability for {} ({}): {e:#}",
+                    normalized.session_id,
+                    normalized.instance_id
+                );
+                return Ok(work_unavailable_reply(
+                    &msg.id,
+                    WIRE,
+                    "Session capability could not be verified",
+                ));
             }
         }
         let now = chrono::Utc::now().timestamp();
