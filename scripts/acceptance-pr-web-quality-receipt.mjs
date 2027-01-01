@@ -226,7 +226,7 @@ export function requiresAffectedRustQuality(criterion) {
     /\b(?:exact[- ]head|exact[- ]sha|pr[- ]head|head[- ]sha)\b/i.test(sentence) &&
     /\b(?:quality|coverage|ci|test|gate)\b/i.test(sentence) &&
     /\b(?:pass(?:es|ed)?|succeed(?:s|ed)?|complete(?:s|d)?|execut(?:e|ed)|run(?:s|ning)?|green)\b/i.test(sentence) &&
-    /\b(?:all\s+affected|affected\s+(?:rust|inventory|quality))\b/i.test(sentence) &&
+    /\b(?:all\s+(?:affected|applicable)|(?:affected|applicable)\s+(?:rust|inventory|quality))\b/i.test(sentence) &&
     !/\b(?:full[- ]profile|quality-rust|all\s+rust\s+quality|rust\s+coverage)\b/i.test(sentence));
 }
 
@@ -922,6 +922,72 @@ function selfTest() {
   assert.equal(mixedEnforced.criteria[0].result, 'Pass');
   assert.equal(mixedEnforced.criteria[1].result, 'Pending');
   assert.equal(mixedEnforced.pr_rust_quality_receipt?.kind, 'pr_rust_affected_quality_execution_v1');
+
+  // Narrow applicable-gate Rust + Quality receipt (#5866 SC-03 verbatim, #5870).
+  const applicableSc03 = {
+    criterion: 'SC-03',
+    text: '`E2E / Tests` executes regression `mcp-apps-readonly-workspace` and passes at exact PR HEAD alongside all applicable Rust/test-isolation/Quality Gates with zero bypasses.',
+  };
+  const applicableInventorySc = {
+    criterion: 'SC-04',
+    text: 'Applicable Rust and inventory Quality Gates pass at PR HEAD.',
+  };
+  const applicableQualitySc = {
+    criterion: 'SC-05',
+    text: 'Applicable quality Rust checks pass at PR HEAD.',
+  };
+  assert.equal(requiresExactHeadRustQuality(applicableSc03), true);
+  assert.equal(requiresAffectedRustQuality(applicableSc03), true);
+  assert.equal(validRustQualityReceipt(affectedReceipt, sha, applicableSc03), true);
+  assert.equal(requiresAffectedRustQuality(applicableInventorySc), true);
+  assert.equal(validRustQualityReceipt(affectedReceipt, sha, applicableInventorySc), true);
+  assert.equal(validRustQualityReceipt({
+    ...affectedReceipt,
+    selected_ids: ['rust-format', 'rust-clippy', 'rust-test-unit'],
+    inventory_selected_ids: [],
+    gate_jobs: affectedReceipt.gate_jobs.slice(0, 3),
+  }, sha, applicableInventorySc), false, 'missing inventory gate rejected when applicable criterion requires inventory');
+  assert.equal(requiresAffectedRustQuality(applicableQualitySc), true);
+  // Enforcement: applicable SC passes while sibling full-profile SC stays Pending.
+  const applicableMixedEnforced = enforcePrRustQuality({
+    stage: 'pr',
+    target_ref: sha,
+    requirement_body: '',
+    criteria: [applicableSc03, { ...rustSc, criterion: 'SC-04' }],
+    pr_rust_quality: { status: 'pass', receipt: affectedReceipt },
+  }, {
+    criteria: [
+      { criterion: 'SC-03', result: 'Pass', evidence: [{ type: 'source', value: 'e2e+rust' }] },
+      { criterion: 'SC-04', result: 'Pass', evidence: [{ type: 'source', value: 'coverage' }] },
+    ],
+  });
+  assert.equal(applicableMixedEnforced.criteria[0].result, 'Pass');
+  assert.equal(applicableMixedEnforced.criteria[1].result, 'Pending');
+  assert.equal(applicableMixedEnforced.pr_rust_quality_receipt?.kind, 'pr_rust_affected_quality_execution_v1');
+  // Negative counterexamples: full-profile guards always override "all applicable".
+  for (const fullProfileApplicable of [
+    { criterion: 'SC-04', text: 'All applicable full-profile Rust Quality Gates pass at PR HEAD.' },
+    { criterion: 'SC-05', text: 'All applicable quality-rust Gates pass at PR HEAD.' },
+    { criterion: 'SC-06', text: 'All applicable checks and all Rust quality Gates pass at PR HEAD.' },
+    { criterion: 'SC-07', text: 'All applicable Rust coverage Gates pass at PR HEAD.' },
+  ]) {
+    assert.equal(requiresAffectedRustQuality(fullProfileApplicable), false,
+      'full-profile guard must reject: ' + fullProfileApplicable.text);
+    assert.equal(validRustQualityReceipt(affectedReceipt, sha, fullProfileApplicable), false,
+      'affected receipt must not satisfy full-profile wording: ' + fullProfileApplicable.text);
+  }
+  // Fail-closed receipt validation against applicableSc03.
+  assert.equal(validRustQualityReceipt({ ...affectedReceipt, head_sha: other }, sha, applicableSc03), false, 'wrong head_sha rejected for applicable SC');
+  assert.equal(validRustQualityReceipt({ ...affectedReceipt, base_sha: 'invalid' }, sha, applicableSc03), false, 'invalid base_sha rejected for applicable SC');
+  assert.equal(validRustQualityReceipt({ ...affectedReceipt, gate_jobs: affectedReceipt.gate_jobs.slice(0, 3) }, sha, applicableSc03), false, 'missing gate_jobs row rejected for applicable SC');
+  assert.equal(validRustQualityReceipt({ ...affectedReceipt, selected_ids: ['rust-format', 'rust-format'] }, sha, applicableSc03), false, 'duplicate selected_ids rejected for applicable SC');
+  assert.equal(validRustQualityReceipt({ ...affectedReceipt, selected_ids: ['INVALID_ID'] }, sha, applicableSc03), false, 'invalid selected_ids entry rejected for applicable SC');
+  assert.equal(validRustQualityReceipt({
+    ...affectedReceipt,
+    selected_ids: [...affectedReceipt.selected_ids, 'rust-coverage'],
+  }, sha, applicableSc03), false, 'mismatched extra selected_ids rejected for applicable SC');
+  assert.equal(validRustQualityReceipt({ ...affectedReceipt, rust_selected_ids: ['rust-format'] }, sha, applicableSc03), false, 'forged rust_selected_ids subset rejected for applicable SC');
+  assert.equal(validRustQualityReceipt({ ...affectedReceipt, plan_digest: 'not-a-digest' }, sha, applicableSc03), false, 'forged plan_digest rejected for applicable SC');
 
   const body = 'Scenario mapping: SCN-01 Web integration fixtures; exact PR HEAD Quality/Web.';
   const executable = { criterion: 'SC-03', text: 'A deterministic integration test records bounded requests and checks navigation-away behavior.' };
