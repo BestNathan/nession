@@ -11,6 +11,7 @@ acceptance-lifecycle-selftest
 acceptance-agent-selftest
 acceptance-executor-selftest
 acceptance-case-ingest-selftest
+acceptance-cases-contract
 run-record-artifact-evidence-selftest
 run-record-index-contract-selftest
 acceptance-ci-evidence-selftest
