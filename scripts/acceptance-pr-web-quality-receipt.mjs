@@ -1156,6 +1156,98 @@ function selfTest() {
     .criteria[0].result, 'Pending');
   assert.equal(enforcePrRequiredQuality({stage:'pr',target_ref:qHead,
     pr_required_quality:good},fakeApproval).criteria[0].result, 'Pass');
+
+  // Atomic pr_tooling_quality_execution_v2 parity for acceptance-cases-contract (#5873).
+  assert.ok(readSuite(suiteRoot, 'quality-tooling').includes('acceptance-cases-contract'),
+    'quality-tooling suite must include acceptance-cases-contract');
+  const policySha = '1'.repeat(40);
+  const planDigest = '2'.repeat(64);
+  const atomicRun = {
+    id: 53075442587, run_attempt: 1, name: 'CI / Quality Gate', path: WORKFLOW,
+    event: 'pull_request', head_sha: sha, status: 'completed', conclusion: 'success',
+    created_at: '2026-12-31T09:00:00Z',
+    repository: { full_name: REPO }, head_repository: { full_name: REPO },
+    pull_requests: [{ head: { sha }, base: { sha: policySha } }],
+  };
+  const atomicStep = (name, number, conclusion = 'success') => ({
+    name, number, status: 'completed', conclusion,
+    started_at: '2026-12-31T09:01:00Z', completed_at: '2026-12-31T09:01:05Z',
+  });
+  const atomicJob = (name, jobId, stepSpecs) => ({
+    id: jobId, run_id: atomicRun.id, run_attempt: 1, head_sha: sha, name,
+    status: 'completed', conclusion: 'success',
+    steps: stepSpecs.map(([stepName, conclusion = 'success'], index) =>
+      atomicStep(stepName, index + 1, conclusion)),
+  });
+  const makeTree = (entries) => ({
+    truncated: false,
+    tree: entries.map(([entryPath, type, entrySha]) => ({
+      path: entryPath, type, sha: entrySha, mode: type === 'tree' ? '040000' : '100755',
+    })),
+  });
+  const policyTrees = new Map([
+    [policySha, makeTree([['.github', 'tree', '3'.repeat(40)], ['gates', 'tree', 'd'.repeat(40)]])],
+    [sha, makeTree([['.github', 'tree', '3'.repeat(40)], ['gates', 'tree', 'e'.repeat(40)]])],
+    ['3'.repeat(40), makeTree([['workflows', 'tree', '4'.repeat(40)]])],
+    ['4'.repeat(40), makeTree([['ci-quality.yml', 'blob', '5'.repeat(40)]])],
+    ['d'.repeat(40), makeTree([['run', 'blob', '7'.repeat(40)], ['lib', 'tree', '8'.repeat(40)]])],
+    ['e'.repeat(40), makeTree([['run', 'blob', '7'.repeat(40)], ['lib', 'tree', '8'.repeat(40)]])],
+    ['8'.repeat(40), makeTree([['common.sh', 'blob', '9'.repeat(40)]])],
+  ]);
+  const atomicJobsRoute = '/repos/' + REPO + '/actions/runs/' + atomicRun.id + '/attempts/1/jobs?per_page=100';
+  const authenticateAtomicJobs = (jobList) => readQualityAttemptJobs(
+    (url) => {
+      if (url === atomicJobsRoute) return { total_count: jobList.length, jobs: jobList };
+      const resource = url.slice(('/repos/' + REPO + '/').length);
+      if (resource.startsWith('compare/')) return { merge_base_commit: { sha: policySha } };
+      return policyTrees.get(resource.split('/').at(-1));
+    },
+    atomicRun,
+    atomicJobsRoute,
+  );
+  const scopeJob = atomicJob('scope', 201, [
+    ['Bind protected Quality policy [' + policySha + ']'],
+    ['Preserve exact-source Quality plan [' + planDigest + ']'],
+    ['Plan exact-source Quality Gates and producers'],
+  ]);
+  const verifierJob = atomicJob('atomic-receipts', 202, [
+    ['Authenticate planned Gate jobs'],
+  ]);
+  const groupJob = atomicJob('Gate group light-1 [' + planDigest + ']', 203, [
+    ['Prepare isolated Linux Gate environment'],
+    ['Execute Gate acceptance-cases-contract'],
+    ['Execute Gate evidence-architecture'],
+    ['Execute Gate acceptance-agent-selftest', 'skipped'],
+  ]);
+  const rustFormatJob = atomicJob('Gate rust-format [' + planDigest + ']', 204, [
+    ['Verify required execution capabilities'],
+    ['Execute Gate rust-format'],
+  ]);
+  const toolingSummaryJob = atomicJob('tooling-check', 205, [
+    ['Confirm selected tooling Gate outcomes'],
+  ]);
+  const webCheckSummaryJob = atomicJob('web-check', 206, [
+    [CHECK_STEP],
+  ]);
+  const atomicToolingJobs = authenticateAtomicJobs([
+    scopeJob, verifierJob, groupJob, rustFormatJob, toolingSummaryJob, webCheckSummaryJob,
+  ]);
+  const atomicTooling = attestPrToolingQuality(sha, { workflow_runs: [atomicRun] }, atomicToolingJobs);
+  assert.equal(atomicTooling.status, 'pass');
+  assert.equal(atomicTooling.receipt.kind, 'pr_tooling_quality_execution_v2');
+  assert.equal(atomicTooling.receipt.tooling_job_id, 205);
+  assert.equal(atomicTooling.receipt.aggregate_job_id, 206);
+  assert.deepEqual(
+    atomicTooling.receipt.gate_jobs.map((g) => g.id),
+    ['acceptance-cases-contract', 'evidence-architecture'],
+    'pr_tooling_quality_execution_v2 must include acceptance-cases-contract and exclude skipped/non-tooling Gates',
+  );
+  const rustOnlyAtomicJobs = authenticateAtomicJobs([
+    scopeJob, verifierJob, rustFormatJob, toolingSummaryJob, webCheckSummaryJob,
+  ]);
+  const rustOnlyAtomic = attestPrToolingQuality(sha, { workflow_runs: [atomicRun] }, rustOnlyAtomicJobs);
+  assert.equal(rustOnlyAtomic.status, 'pending');
+  assert.equal(rustOnlyAtomic.reason, 'No authenticated tooling Gate execution');
   console.log('PR Web/Rust/tooling Quality receipt self-test: pending/fail/skip/SHA/attempt/jobs/steps and scoped Pass passed');
 }
 

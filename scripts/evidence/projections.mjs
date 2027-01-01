@@ -7,6 +7,46 @@ import { validChromeCanaryReceipt } from './providers/chrome-canary.mjs';
 import { validExtensionReceipt } from './chrome-native-receipt.mjs';
 
 const MAX_SUMMARY_FACTS = 64;
+const MAX_JOB_STEPS = 30;
+
+function isGateStep(step) {
+  return typeof step?.name === 'string' && step.name.startsWith('Execute Gate ');
+}
+
+function isExecutedGateStep(step) {
+  return isGateStep(step) && step.conclusion !== 'skipped';
+}
+
+function projectJobStep(step) {
+  return {
+    name: step.name,
+    status: step.status,
+    conclusion: step.conclusion ?? null,
+  };
+}
+
+function summarizeJobSteps(steps) {
+  if (!Array.isArray(steps) || steps.length === 0) return [];
+  if (steps.length <= MAX_JOB_STEPS) {
+    return steps.map(projectJobStep);
+  }
+  // Batched Gate group jobs list every static `Execute Gate *` step (>30),
+  // marking non-member gates skipped. Omit skipped `Execute Gate *` noise
+  // when truncating and prioritize executed `Execute Gate *` steps within
+  // MAX_JOB_STEPS while preserving original step order.
+  const keptIndices = new Set();
+  for (let i = 0; i < steps.length && keptIndices.size < MAX_JOB_STEPS; i += 1) {
+    if (isExecutedGateStep(steps[i])) keptIndices.add(i);
+  }
+  for (let i = 0; i < steps.length && keptIndices.size < MAX_JOB_STEPS; i += 1) {
+    if (!keptIndices.has(i) && !(isGateStep(steps[i]) && steps[i].conclusion === 'skipped')) {
+      keptIndices.add(i);
+    }
+  }
+  return [...keptIndices]
+    .sort((a, b) => a - b)
+    .map((index) => projectJobStep(steps[index]));
+}
 
 function withDerivedProvenance(attestation, evidenceIds) {
   if (!attestation || typeof attestation !== 'object') return null;
@@ -131,13 +171,7 @@ function summarizePayload(item, targetSha) {
       job_id: p.job_id,
       status: p.status,
       conclusion: p.conclusion ?? null,
-      steps: Array.isArray(p.steps)
-        ? p.steps.slice(0, 30).map((s) => ({
-            name: s.name,
-            status: s.status,
-            conclusion: s.conclusion ?? null,
-          }))
-        : [],
+      steps: summarizeJobSteps(p.steps),
     };
   }
   if (item.kind === 'gate.execution') {
