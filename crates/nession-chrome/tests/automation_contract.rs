@@ -130,6 +130,48 @@ impl ExternalCommandBridge for FakeExtensionBridge {
                     navigated: false,
                 }))
             }
+            ExternalTabCommand::SelectOption {
+                backend_node_id,
+                value,
+                label,
+                index,
+                ..
+            } => {
+                if backend_node_id == 101 {
+                    return Ok(ExternalTabReply::Denied {
+                        code: ChromeOutcomeCode::InvalidRequest,
+                        message: "chrome_element_not_select".into(),
+                    });
+                }
+                let selected = if let Some(v) = value {
+                    nession_chrome::model::ChromeSelectedOption {
+                        label: v.clone(),
+                        value: v,
+                        index: 1,
+                    }
+                } else if let Some(l) = label {
+                    nession_chrome::model::ChromeSelectedOption {
+                        value: l.to_ascii_lowercase(),
+                        label: l,
+                        index: 2,
+                    }
+                } else {
+                    let idx = index.unwrap_or(0);
+                    nession_chrome::model::ChromeSelectedOption {
+                        value: format!("opt_{idx}"),
+                        label: format!("Option {idx}"),
+                        index: idx,
+                    }
+                };
+                Ok(ExternalTabReply::SelectOption {
+                    outcome: AdapterActionOutcome {
+                        url: self.url.clone(),
+                        origin: self.origin.clone(),
+                        navigated: false,
+                    },
+                    selected,
+                })
+            }
             ExternalTabCommand::Type { .. }
             | ExternalTabCommand::Press { .. }
             | ExternalTabCommand::Scroll { .. } => {
@@ -157,6 +199,8 @@ impl ExternalCommandBridge for FakeExtensionBridge {
                             role: "button".into(),
                             name: "Submit".into(),
                             tag: Some("button".into()),
+                            value: None,
+                            selected_label: None,
                             interactive: true,
                             disabled: false,
                             redacted: false,
@@ -168,9 +212,24 @@ impl ExternalCommandBridge for FakeExtensionBridge {
                             role: "textbox".into(),
                             name: "[REDACTED]".into(),
                             tag: Some("input".into()),
+                            value: None,
+                            selected_label: None,
                             interactive: true,
                             disabled: false,
                             redacted: true,
+                            frame_id: None,
+                            bounds: None,
+                        },
+                        ChromeSnapshotElement {
+                            ref_id: "e3".into(),
+                            role: "combobox".into(),
+                            name: "Mode".into(),
+                            tag: Some("select".into()),
+                            value: Some("daily".into()),
+                            selected_label: Some("Daily".into()),
+                            interactive: true,
+                            disabled: false,
+                            redacted: false,
                             frame_id: None,
                             bounds: None,
                         },
@@ -178,7 +237,7 @@ impl ExternalCommandBridge for FakeExtensionBridge {
                     readable_text: "Welcome to Fixture".into(),
                     truncated: false,
                     truncation_reason: None,
-                    backend_node_ids: HashMap::from([("e1".into(), 101)]),
+                    backend_node_ids: HashMap::from([("e1".into(), 101), ("e3".into(), 103)]),
                 }))
             }
             ExternalTabCommand::Screenshot { .. } => {
@@ -789,7 +848,7 @@ async fn sc05_mcp_catalog_stability_annotations_native_image_and_redaction() {
     let (_dir, manager, _bridge, _attachment, chrome_id, instance_id, tab_id) =
         setup_external(ChromeTabAccess::Interactive).await.unwrap();
 
-    // 1. Canonical catalog matches published descriptors (24 active tools, 1 retired)
+    // 1. Canonical catalog matches published descriptors (25 active tools, 1 retired)
     let inventory: nession_mcp::OwnerContractsDocument = serde_json::from_str(include_str!(
         "../../nession-mcp/catalog/mcp-owner-contracts.v1.json"
     ))
@@ -800,7 +859,7 @@ async fn sc05_mcp_catalog_stability_annotations_native_image_and_redaction() {
         .find(|entry| entry.owner_id == nession_chrome::tools::OWNER)
         .expect("chrome owner must exist in mcp-owner-contracts.v1.json");
     assert_eq!(owner.tools, nession_chrome::tools::published_descriptors());
-    assert_eq!(owner.tools.len(), 24);
+    assert_eq!(owner.tools.len(), 25);
     assert_eq!(owner.retired_tools, vec!["nession_chrome_auth_request"]);
 
     // 2. Catalog stability across online -> offline transitions
@@ -811,7 +870,7 @@ async fn sc05_mcp_catalog_stability_annotations_native_image_and_redaction() {
         .into_iter()
         .map(|t| t.name().to_owned())
         .collect();
-    assert_eq!(online_names.len(), 24);
+    assert_eq!(online_names.len(), 25);
 
     // 3. nession_chrome_screenshot emits native ToolContent::Image with NO image_b64 in structuredContent
     let shot_tool = provider
@@ -943,7 +1002,7 @@ async fn sc02_sc04_managed_cdp_real_browser() {
                 let body = if req.contains("GET /page2") {
                     "<!doctype html><html><head><title>Page Two</title></head><body><h1>Page Two</h1><a href='/'>Home</a></body></html>"
                 } else {
-                    "<!doctype html><html><head><title>Fixture One</title></head><body><h1>Fixture One</h1><label>Name <input id='name' type='text' value=''></label><label>Secret <input id='pw' type='password' value='TopSecretPass99!'></label><button id='btn' onclick=\"document.getElementById('out').textContent='Clicked:'+document.getElementById('name').value\">Go</button><div id='out'>idle</div><a href='/page2'>Next</a></body></html>"
+                    "<!doctype html><html><head><title>Fixture One</title></head><body><h1>Fixture One</h1><label>Name <input id='name' type='text' value=''></label><label>Timeout <input id='timeout' type='number' value='900'></label><label>Notes <textarea id='notes'>old notes</textarea></label><label>Mode <select id='mode'><option value='daily'>Daily</option><option value='pinned'>Pinned revision</option><option value='off' disabled>Disabled opt</option></select></label><label>Locked <select id='locked' disabled><option value='a'>Alpha</option></select></label><label>Secret <input id='pw' type='password' value='TopSecretPass99!'></label><button id='btn' onclick=\"document.getElementById('out').textContent='Clicked:'+document.getElementById('name').value\">Go</button><div id='out'>idle</div><div id='select-events'>0:0</div><a href='/page2'>Next</a><script>const m=document.getElementById('mode');let ic=0,cc=0;m.addEventListener('input',()=>{ic++;document.getElementById('select-events').textContent=ic+':'+cc;});m.addEventListener('change',()=>{cc++;document.getElementById('select-events').textContent=ic+':'+cc;});const t=document.getElementById('timeout');t.addEventListener('input',()=>{if(t.value==='')t.value='0';});</script></body></html>"
                 };
                 let body = body.replace(
                     "</body>",
@@ -1172,6 +1231,269 @@ async fn sc02_sc04_managed_cdp_real_browser() {
         .unwrap();
     assert_eq!(scrolled["outcome"], "ok", "scroll failed: {scrolled}");
 
+    // SC-02: select-option by value, label, index + snapshot readback + fail-closed guards
+    let mode_el = snap["snapshot"]["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["name"] == "Mode" && e["role"] == "combobox")
+        .expect("Mode select element must exist in snapshot");
+    assert_eq!(mode_el["tag"], "select");
+    assert_eq!(mode_el["value"], "daily");
+    assert_eq!(mode_el["selected_label"], "Daily");
+    let mode_ref = mode_el["ref_id"].as_str().unwrap().to_owned();
+
+    let sel_val: Value = ext
+        .handle_command(
+            "chrome.select-option",
+            json!({
+                "agent_id": "agent-real-cdp",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "expected_document_epoch": doc_epoch,
+                "lease_id": lease_id,
+                "lease_generation": lease_gen,
+                "target": { "snapshot_id": snap_id, "element_ref": mode_ref },
+                "value": "pinned"
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        sel_val["outcome"], "ok",
+        "select-option by value failed: {sel_val}"
+    );
+    assert_eq!(sel_val["selected"]["value"], "pinned");
+    assert_eq!(sel_val["selected"]["label"], "Pinned revision");
+    assert_eq!(sel_val["selected"]["index"], 1);
+
+    let snap_after_sel: Value = ext
+        .handle_command(
+            "chrome.snapshot",
+            json!({
+                "agent_id": "agent-real-cdp",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id
+            }),
+        )
+        .await
+        .unwrap();
+    let mode_after = snap_after_sel["snapshot"]["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["name"] == "Mode" && e["role"] == "combobox")
+        .unwrap();
+    assert_eq!(mode_after["value"], "pinned");
+    assert_eq!(mode_after["selected_label"], "Pinned revision");
+    assert!(
+        snap_after_sel["snapshot"]["readable_text"]
+            .as_str()
+            .unwrap()
+            .contains("1:1"),
+        "expected input and change events to fire: {}",
+        snap_after_sel["snapshot"]["readable_text"]
+    );
+
+    let snap_id_2 = snap_after_sel["snapshot"]["snapshot_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mode_ref_2 = mode_after["ref_id"].as_str().unwrap().to_owned();
+    let sel_lbl: Value = ext
+        .handle_command(
+            "chrome.select-option",
+            json!({
+                "agent_id": "agent-real-cdp",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "expected_document_epoch": doc_epoch,
+                "lease_id": lease_id,
+                "lease_generation": lease_gen,
+                "target": { "snapshot_id": snap_id_2, "element_ref": mode_ref_2 },
+                "label": "Daily"
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sel_lbl["outcome"], "ok");
+    assert_eq!(sel_lbl["selected"]["index"], 0);
+
+    let sel_disabled_opt: Value = ext
+        .handle_command(
+            "chrome.select-option",
+            json!({
+                "agent_id": "agent-real-cdp",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "expected_document_epoch": doc_epoch,
+                "lease_id": lease_id,
+                "lease_generation": lease_gen,
+                "target": { "snapshot_id": snap_id_2, "element_ref": mode_ref_2 },
+                "value": "off"
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sel_disabled_opt["outcome"], "conflict");
+    assert_eq!(sel_disabled_opt["error"], "chrome_select_option_disabled");
+
+    let locked_ref = snap_after_sel["snapshot"]["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["name"] == "Locked")
+        .and_then(|e| e["ref_id"].as_str())
+        .expect("Locked disabled select must exist")
+        .to_owned();
+    let sel_disabled_el: Value = ext
+        .handle_command(
+            "chrome.select-option",
+            json!({
+                "agent_id": "agent-real-cdp",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "expected_document_epoch": doc_epoch,
+                "lease_id": lease_id,
+                "lease_generation": lease_gen,
+                "target": { "snapshot_id": snap_id_2, "element_ref": locked_ref },
+                "value": "a"
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sel_disabled_el["outcome"], "conflict");
+    assert_eq!(sel_disabled_el["error"], "chrome_element_disabled");
+
+    let btn_ref_2 = snap_after_sel["snapshot"]["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["role"] == "button")
+        .and_then(|e| e["ref_id"].as_str())
+        .unwrap()
+        .to_owned();
+    let sel_non_select: Value = ext
+        .handle_command(
+            "chrome.select-option",
+            json!({
+                "agent_id": "agent-real-cdp",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "expected_document_epoch": doc_epoch,
+                "lease_id": lease_id,
+                "lease_generation": lease_gen,
+                "target": { "snapshot_id": snap_id_2, "element_ref": btn_ref_2 },
+                "value": "x"
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sel_non_select["outcome"], "invalid_request");
+    assert_eq!(sel_non_select["error"], "chrome_element_not_select");
+
+    // SC-03: clearable chrome.type replaces numeric spinbutton (900 -> 1800) and textarea cleanly
+    let timeout_ref = snap_after_sel["snapshot"]["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["name"] == "Timeout")
+        .and_then(|e| e["ref_id"].as_str())
+        .expect("Timeout spinbutton must exist")
+        .to_owned();
+    let replaced_num: Value = ext
+        .handle_command(
+            "chrome.type",
+            json!({
+                "agent_id": "agent-real-cdp",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "expected_document_epoch": doc_epoch,
+                "lease_id": lease_id,
+                "lease_generation": lease_gen,
+                "target": { "snapshot_id": snap_id_2, "element_ref": timeout_ref },
+                "text": "1800",
+                "clear": true,
+                "submit": false
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        replaced_num["outcome"], "ok",
+        "clearable numeric type failed: {replaced_num}"
+    );
+
+    let notes_ref = snap_after_sel["snapshot"]["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["name"] == "Notes")
+        .and_then(|e| e["ref_id"].as_str())
+        .expect("Notes textarea must exist")
+        .to_owned();
+    let replaced_ta: Value = ext
+        .handle_command(
+            "chrome.type",
+            json!({
+                "agent_id": "agent-real-cdp",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "expected_document_epoch": doc_epoch,
+                "lease_id": lease_id,
+                "lease_generation": lease_gen,
+                "target": { "snapshot_id": snap_id_2, "element_ref": notes_ref },
+                "text": "fresh notes",
+                "clear": true,
+                "submit": false
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        replaced_ta["outcome"], "ok",
+        "clearable textarea type failed: {replaced_ta}"
+    );
+
+    // SC-04: cross-platform selectAll + Backspace + printable key press
+    for (key, mods) in [
+        ("a", json!(["Meta"])),
+        ("Backspace", json!([])),
+        ("a", json!(["Control"])),
+        ("Backspace", json!([])),
+        ("H", json!([])),
+        ("Home", json!([])),
+        ("End", json!([])),
+        ("Delete", json!([])),
+    ] {
+        let pressed: Value = ext
+            .handle_command(
+                "chrome.press",
+                json!({
+                    "agent_id": "agent-real-cdp",
+                    "chrome_id": chrome_id,
+                    "expected_instance_id": instance_id,
+                    "tab_id": tab_id,
+                    "expected_document_epoch": doc_epoch,
+                    "lease_id": lease_id,
+                    "lease_generation": lease_gen,
+                    "key": key,
+                    "modifiers": mods
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(pressed["outcome"], "ok", "press {key} failed: {pressed}");
+    }
+
     // Navigate to /page2 then back
     let nav: Value = ext
         .handle_command(
@@ -1283,6 +1605,8 @@ impl ExternalCommandBridge for RecordingExtensionBridge {
                             role: "button".into(),
                             name: "Submit".into(),
                             tag: None,
+                            value: None,
+                            selected_label: None,
                             interactive: true,
                             disabled: false,
                             redacted: false,
@@ -1299,6 +1623,8 @@ impl ExternalCommandBridge for RecordingExtensionBridge {
                             role: "button".into(),
                             name: "Iframe Action".into(),
                             tag: None,
+                            value: None,
+                            selected_label: None,
                             interactive: true,
                             disabled: false,
                             redacted: false,
@@ -1315,6 +1641,8 @@ impl ExternalCommandBridge for RecordingExtensionBridge {
                             role: "button".into(),
                             name: "No Geometry".into(),
                             tag: None,
+                            value: None,
+                            selected_label: None,
                             interactive: true,
                             disabled: false,
                             redacted: false,
@@ -1326,6 +1654,8 @@ impl ExternalCommandBridge for RecordingExtensionBridge {
                             role: "button".into(),
                             name: "Vanished".into(),
                             tag: None,
+                            value: None,
+                            selected_label: None,
                             interactive: true,
                             disabled: false,
                             redacted: false,
@@ -1342,6 +1672,8 @@ impl ExternalCommandBridge for RecordingExtensionBridge {
                             role: "button".into(),
                             name: "Offscreen".into(),
                             tag: None,
+                            value: None,
+                            selected_label: None,
                             interactive: true,
                             disabled: false,
                             redacted: false,
@@ -1358,6 +1690,8 @@ impl ExternalCommandBridge for RecordingExtensionBridge {
                             role: "button".into(),
                             name: "Disabled".into(),
                             tag: None,
+                            value: None,
+                            selected_label: None,
                             interactive: true,
                             disabled: true,
                             redacted: false,
@@ -1374,6 +1708,8 @@ impl ExternalCommandBridge for RecordingExtensionBridge {
                             role: "textbox".into(),
                             name: "[REDACTED]".into(),
                             tag: None,
+                            value: None,
+                            selected_label: None,
                             interactive: true,
                             disabled: false,
                             redacted: true,
@@ -1390,6 +1726,8 @@ impl ExternalCommandBridge for RecordingExtensionBridge {
                             role: "textbox".into(),
                             name: "Username".into(),
                             tag: None,
+                            value: None,
+                            selected_label: None,
                             interactive: true,
                             disabled: false,
                             redacted: false,
@@ -2406,4 +2744,252 @@ async fn chrome_extension_protocol_mismatch_and_deprecated_denial_5818() {
         .unwrap();
     assert_eq!(deprecated["outcome"], "unsupported");
     assert_eq!(deprecated["error"], "chrome_extension_upgrade_required");
+}
+
+#[tokio::test]
+async fn sc01_select_option_contract_and_guards() {
+    let (_dir, manager, _bridge, _attachment, chrome_id, instance_id, tab_id) =
+        setup_external(ChromeTabAccess::Interactive).await.unwrap();
+    let ext = ChromeExtension(Arc::clone(&manager));
+
+    let snap: Value = ext
+        .handle_command(
+            "chrome.snapshot",
+            json!({
+                "agent_id": "agent-5309",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(snap["outcome"], "ok");
+    let doc_epoch = snap["snapshot"]["document_epoch"].as_u64().unwrap();
+    let snap_id = snap["snapshot"]["snapshot_id"].as_str().unwrap().to_owned();
+    let mode_el = snap["snapshot"]["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["ref_id"] == "e3")
+        .unwrap();
+    assert_eq!(mode_el["value"], "daily");
+    assert_eq!(mode_el["selected_label"], "Daily");
+
+    // 1. Missing lease is rejected.
+    let no_lease: Value = ext
+        .handle_command(
+            "chrome.select-option",
+            json!({
+                "agent_id": "agent-5309",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "expected_document_epoch": doc_epoch,
+                "lease_id": "missing",
+                "lease_generation": 1,
+                "target": { "snapshot_id": snap_id, "element_ref": "e3" },
+                "value": "pinned"
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(no_lease["outcome"], "conflict");
+
+    // Acquire lease.
+    let lease: Value = ext
+        .handle_command(
+            "chrome.lease-acquire",
+            json!({
+                "agent_id": "agent-5309",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "holder_kind": "agent",
+                "holder_id": "agent-5883",
+                "takeover": false
+            }),
+        )
+        .await
+        .unwrap();
+    let lease_id = lease["lease"]["lease_id"].as_str().unwrap().to_owned();
+    let lease_gen = lease["lease"]["lease_generation"].as_u64().unwrap();
+
+    // 2. Stale document epoch is rejected.
+    let stale_epoch: Value = ext
+        .handle_command(
+            "chrome.select-option",
+            json!({
+                "agent_id": "agent-5309",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "expected_document_epoch": doc_epoch + 99,
+                "lease_id": lease_id,
+                "lease_generation": lease_gen,
+                "target": { "snapshot_id": snap_id, "element_ref": "e3" },
+                "value": "pinned"
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stale_epoch["outcome"], "stale");
+
+    // 3. Zero matchers and multiple matchers fail closed.
+    let zero_match: Value = ext
+        .handle_command(
+            "chrome.select-option",
+            json!({
+                "agent_id": "agent-5309",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "expected_document_epoch": doc_epoch,
+                "lease_id": lease_id,
+                "lease_generation": lease_gen,
+                "target": { "snapshot_id": snap_id, "element_ref": "e3" }
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(zero_match["outcome"], "invalid_request");
+    assert_eq!(zero_match["error"], "chrome_select_option_matcher_required");
+
+    let two_match: Value = ext
+        .handle_command(
+            "chrome.select-option",
+            json!({
+                "agent_id": "agent-5309",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "expected_document_epoch": doc_epoch,
+                "lease_id": lease_id,
+                "lease_generation": lease_gen,
+                "target": { "snapshot_id": snap_id, "element_ref": "e3" },
+                "value": "pinned",
+                "label": "Pinned"
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(two_match["outcome"], "invalid_request");
+    assert_eq!(two_match["error"], "chrome_select_option_matcher_conflict");
+
+    // 4. Coordinate-only target is rejected.
+    let coord_only: Value = ext
+        .handle_command(
+            "chrome.select-option",
+            json!({
+                "agent_id": "agent-5309",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "expected_document_epoch": doc_epoch,
+                "lease_id": lease_id,
+                "lease_generation": lease_gen,
+                "target": {
+                    "coordinate": {
+                        "x": 10.0,
+                        "y": 10.0,
+                        "frame_seq": 1,
+                        "viewport_width": 1280.0,
+                        "viewport_height": 720.0,
+                        "device_scale_factor": 1.0
+                    }
+                },
+                "value": "pinned"
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(coord_only["outcome"], "invalid_request");
+    assert_eq!(
+        coord_only["error"],
+        "chrome_select_option_requires_element_ref"
+    );
+
+    // 5. Non-select element fails closed.
+    let not_select: Value = ext
+        .handle_command(
+            "chrome.select-option",
+            json!({
+                "agent_id": "agent-5309",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "expected_document_epoch": doc_epoch,
+                "lease_id": lease_id,
+                "lease_generation": lease_gen,
+                "target": { "snapshot_id": snap_id, "element_ref": "e1" },
+                "value": "pinned"
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(not_select["outcome"], "invalid_request");
+    assert_eq!(not_select["error"], "chrome_element_not_select");
+
+    // 6. Successful select + idempotent retry returns saved selected option.
+    let req_id = "sel-req-1";
+    let ok_1: Value = ext
+        .handle_command(
+            "chrome.select-option",
+            json!({
+                "agent_id": "agent-5309",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "expected_document_epoch": doc_epoch,
+                "lease_id": lease_id,
+                "lease_generation": lease_gen,
+                "target": { "snapshot_id": snap_id, "element_ref": "e3" },
+                "value": "pinned",
+                "request_id": req_id
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_1["outcome"], "ok");
+    assert_eq!(ok_1["selected"]["value"], "pinned");
+    assert_eq!(ok_1["receipt"]["deduplicated"], false);
+
+    let ok_dup: Value = ext
+        .handle_command(
+            "chrome.select-option",
+            json!({
+                "agent_id": "agent-5309",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "expected_document_epoch": doc_epoch,
+                "lease_id": lease_id,
+                "lease_generation": lease_gen,
+                "target": { "snapshot_id": snap_id, "element_ref": "e3" },
+                "value": "pinned",
+                "request_id": req_id
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_dup["outcome"], "ok");
+    assert_eq!(ok_dup["selected"]["value"], "pinned");
+    assert_eq!(ok_dup["receipt"]["deduplicated"], true);
+
+    // 7. No arbitrary JS / Runtime.evaluate tool or parameter is exposed.
+    let descs = nession_chrome::tools::published_descriptors();
+    assert!(
+        !descs
+            .iter()
+            .any(|d| d.name.contains("eval") || d.name.contains("script")),
+        "chrome MCP catalog must never expose arbitrary JS tools"
+    );
+    let sel_desc = descs
+        .iter()
+        .find(|d| d.name == "nession_chrome_select_option")
+        .expect("nession_chrome_select_option descriptor");
+    let props = sel_desc.input_schema["properties"].as_object().unwrap();
+    assert!(!props.contains_key("expression"));
+    assert!(!props.contains_key("script"));
+    assert!(!props.contains_key("function"));
 }

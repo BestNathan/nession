@@ -2812,13 +2812,13 @@ async fn live_64_vs_59_composition_reconfigure_and_error_envelope_parity() {
         .tools()
         .map(|entry| entry.descriptor.clone())
         .collect();
-    assert_eq!(all_ext.len(), 39);
+    assert_eq!(all_ext.len(), 40);
     let without_claude: Vec<_> = all_ext
         .iter()
         .filter(|d| d.provider != "claude-code")
         .cloned()
         .collect();
-    assert_eq!(without_claude.len(), 34);
+    assert_eq!(without_claude.len(), 35);
 
     let full_manifest = nession_protocol::contracts::mcp::v1::McpToolManifest::new(all_ext);
     let partial_manifest =
@@ -2827,8 +2827,8 @@ async fn live_64_vs_59_composition_reconfigure_and_error_envelope_parity() {
     let catalog = Arc::new(nession_mcp::McpCatalog::baseline().expect("baseline catalog"));
     let initial_snap = catalog
         .reconfigure_from_manifest(&full_manifest, &[])
-        .expect("configure 76 tools");
-    assert_eq!(initial_snap.tools().len(), 76);
+        .expect("configure 77 tools");
+    assert_eq!(initial_snap.tools().len(), 77);
     let full_rev = initial_snap.revision();
     let full_fp = initial_snap.fingerprint().to_string();
 
@@ -2877,13 +2877,13 @@ async fn live_64_vs_59_composition_reconfigure_and_error_envelope_parity() {
         .await
         .expect("legacy client");
 
-    // 1. Live 76-tool `tools/list` passes strict connector validation with deterministic metadata.
+    // 1. Live 77-tool `tools/list` passes strict connector validation with deterministic metadata.
     let canonical_doc: Value =
         serde_json::from_str(include_str!("../../catalog/mcp-canonical-catalog.v1.json"))
             .expect("canonical catalog json");
-    let listed_64 = client.list_tools(None).await.expect("tools/list 76");
-    assert_eq!(listed_64.tools.len(), 76);
-    let meta_64 = listed_64.meta.as_ref().expect("meta on 76 tools/list");
+    let listed_64 = client.list_tools(None).await.expect("tools/list 77");
+    assert_eq!(listed_64.tools.len(), 77);
+    let meta_64 = listed_64.meta.as_ref().expect("meta on 77 tools/list");
     assert_eq!(
         meta_64
             .0
@@ -2922,24 +2922,24 @@ async fn live_64_vs_59_composition_reconfigure_and_error_envelope_parity() {
         );
     }
 
-    // 2. Reconfigure 76 -> 71 advances revision, produces a distinct fingerprint,
+    // 2. Reconfigure 77 -> 72 advances revision, produces a distinct fingerprint,
     //    and pushes `notifications/tools/list_changed`.
     let snap_59 = catalog
         .reconfigure_from_manifest(&partial_manifest, &[])
-        .expect("configure 71 tools");
-    assert_eq!(snap_59.tools().len(), 71);
+        .expect("configure 72 tools");
+    assert_eq!(snap_59.tools().len(), 72);
     assert!(snap_59.revision() > full_rev);
     assert_ne!(snap_59.fingerprint(), full_fp);
     service.notify_catalog_changed();
 
     tokio::time::timeout(Duration::from_secs(5), rx.recv())
         .await
-        .expect("expected notifications/tools/list_changed on 76 -> 71 reconfigure")
+        .expect("expected notifications/tools/list_changed on 77 -> 72 reconfigure")
         .expect("channel open");
 
-    let listed_59 = client.list_tools(None).await.expect("tools/list 71");
-    assert_eq!(listed_59.tools.len(), 71);
-    let meta_59 = listed_59.meta.as_ref().expect("meta on 71 tools/list");
+    let listed_59 = client.list_tools(None).await.expect("tools/list 72");
+    assert_eq!(listed_59.tools.len(), 72);
+    let meta_59 = listed_59.meta.as_ref().expect("meta on 72 tools/list");
     assert_eq!(
         meta_59
             .0

@@ -339,6 +339,7 @@ test("real Agent and installed host pair two disposable Chrome profiles and revo
   await verifyPairedExtensionBoundsAndClick5522({ cli, agent, tmux, executablePath });
   await verifyRemoteAuthOwnedTabFlow5712({ cli, agent, tmux, executablePath });
   await verifyHotReloadUpgradeRollback5872({ cli, agent, tmux, executablePath });
+  await verifySelectOptionClearableTypeAndKeyboardParity5883({ cli, agent, tmux, executablePath });
 });
 
 async function reserveLocalPort() {
@@ -1874,6 +1875,301 @@ async function verifyHotReloadUpgradeRollback5872({ cli, agent, tmux, executable
         const force = setTimeout(() => daemon.kill("SIGKILL"), 3_000);
         try { await exit; } finally { clearTimeout(force); }
       }
+      await exec(tmux, ["-S", tmuxSocket, "kill-server"], { cwd: root, env }).catch(() => {});
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+}
+
+
+async function verifySelectOptionClearableTypeAndKeyboardParity5883({ cli, agent, tmux, executablePath }) {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "nx5883-"));
+  const runtime = join(root, "r");
+  const home = join(root, "n");
+  const executableDir = join(root, "bin");
+  const tmuxSocket = join(runtime, "tmux.sock");
+  await Promise.all([mkdir(home, { mode: 0o700 }), mkdir(runtime, { mode: 0o700 }), mkdir(executableDir)]);
+  await symlink(tmux, join(executableDir, "tmux"));
+  const agentPort = await reserveLocalPort();
+  const fixtureToken = randomUUID();
+  const config = join(root, "agent.toml");
+  await writeFile(config, [
+    'agent_id = "chrome-5883"',
+    'display_name = "Paired 5883 Fixture Agent"',
+    'server_url = ""',
+    'auth_token = ""',
+    `listen_address = "127.0.0.1:${agentPort}"`,
+    "disable_address_autodetect = true",
+    `agent_token = ${JSON.stringify(fixtureToken)}`,
+    `default_working_dir = ${JSON.stringify(root)}`,
+    `tmux_socket_path = ${JSON.stringify(tmuxSocket)}`,
+    'attach_mode = "plain"',
+    "",
+  ].join("\n"), { mode: 0o600 });
+  const env = {
+    PATH: `${executableDir}:/usr/bin:/bin`,
+    LANG: "C",
+    NESSION_HOME: home,
+    NESSION_RUNTIME_DIR: runtime,
+    NESSION_NO_UPDATE_CHECK: "1",
+  };
+  const command = (...args) => exec(cli, ["chrome", ...args], { cwd: root, env, timeout: 12_000 });
+  let context;
+  let daemon;
+  let http;
+  try {
+    const html = `<!doctype html><html><head><title>5883 Fixture</title></head><body>
+      <h1>5883 Fixture</h1>
+      <label>Mode <select id="mode">
+        <option value="daily">Daily</option>
+        <option value="pinned">Pinned revision</option>
+        <option value="off" disabled>Disabled opt</option>
+      </select></label>
+      <label>Locked <select id="locked" disabled><option value="a">Alpha</option></select></label>
+      <label>Name <input id="name" type="text" value="alpha"></label>
+      <label>Timeout <input id="timeout" type="number" value="900"></label>
+      <label>Notes <textarea id="notes">old notes</textarea></label>
+      <button id="btn" type="button">Action</button>
+      <div id="events">0:0</div>
+      <div id="keylog"></div>
+      <script>
+        const mode = document.getElementById("mode");
+        let ic = 0, cc = 0;
+        mode.addEventListener("input", () => { ic++; document.getElementById("events").textContent = ic + ":" + cc; });
+        mode.addEventListener("change", () => { cc++; document.getElementById("events").textContent = ic + ":" + cc; });
+        const timeout = document.getElementById("timeout");
+        timeout.addEventListener("input", () => { if (timeout.value === "") timeout.value = "0"; });
+        const nameEl = document.getElementById("name");
+        nameEl.addEventListener("keydown", (e) => {
+          document.getElementById("keylog").textContent = e.key + "|" + e.code + "|" + e.keyCode;
+        });
+      </script>
+    </body></html>`;
+    http = createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(html);
+    });
+    http.listen(0, "127.0.0.1");
+    await once(http, "listening");
+    const pageUrl = `http://127.0.0.1:${http.address().port}/`;
+
+    const extension = join(root, "ext");
+    await cp("dist", extension, { recursive: true });
+    daemon = spawn(agent, [config], { cwd: root, env, stdio: ["ignore", "ignore", "pipe"] });
+    let errors = "";
+    daemon.stderr.setEncoding("utf8");
+    daemon.stderr.on("data", (chunk) => { errors = (errors + chunk).slice(-3000); });
+    await until(async () => {
+      assert.equal(daemon.exitCode, null, errors.replaceAll(fixtureToken, "[fixture-token]") || "Agent exited early");
+      assert.match((await command("status", "--chrome-data-dir", join(root, "unused"))).stdout, /Paired 5883 Fixture Agent/);
+    });
+
+    const data = join(root, "profile-5883");
+    await command("install", "--chrome-data-dir", data, "--extension-dir", extension);
+    context = await chromium.launchPersistentContext(data, {
+      channel: "chromium", executablePath, headless: true, chromiumSandbox: true,
+      args: ["--enable-unsafe-extension-debugging", `--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
+    });
+    context.setDefaultTimeout(quiet.timeout);
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(pageUrl);
+    const browser = await context.browser().newBrowserCDPSession();
+    try {
+      const { targetInfos } = await browser.send("Target.getTargets", {
+        filter: [{ type: "tab" }, { exclude: true }],
+      });
+      const target = targetInfos.find((entry) => entry.url === page.url());
+      assert.ok(target, "no fixture tab target");
+      await browser.send("Extensions.triggerAction", { id: release.id, targetId: target.targetId });
+    } finally {
+      await browser.detach();
+    }
+    const popup = await context.newPage();
+    await popup.goto(`chrome-extension://${release.id}/popup.html`);
+    await page.bringToFront();
+    await popup.getByText("This profile is ready to pair.").waitFor(quiet);
+    const pairCode = (await command("pair")).stdout.trim();
+    await popup.getByLabel("Profile alias").fill("Paired 5883");
+    await popup.getByLabel("Code approved on the local Agent").fill(pairCode);
+    await popup.getByRole("button", { name: "Pair profile" }).click();
+    await popup.getByText("Profile paired.").waitFor(quiet);
+    await popup.getByLabel("Tab access").selectOption("interactive", quiet);
+
+    const mcpUrl = `http://127.0.0.1:${agentPort}/mcp`;
+    const initRes = await fetch(mcpUrl, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        authorization: `Bearer ${fixtureToken}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0", id: 1, method: "initialize",
+        params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "browser-test-5883", version: "1.0.0" } },
+      }),
+    });
+    assert.equal(initRes.status, 200);
+    const mcpSessionId = initRes.headers.get("mcp-session-id");
+    assert.ok(mcpSessionId);
+    let rpcId = 2;
+    async function mcpCall(name, args) {
+      const res = await fetch(mcpUrl, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          authorization: `Bearer ${fixtureToken}`,
+          "mcp-session-id": mcpSessionId,
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: rpcId++, method: "tools/call", params: { name, arguments: args } }),
+      });
+      assert.equal(res.status, 200);
+      const body = parseMcpBody(await res.text());
+      assert.ok(!body.error, `MCP error: ${JSON.stringify(body.error)}`);
+      const text = body.result.content.find((c) => c.type === "text")?.text;
+      assert.ok(text, `missing text in ${name}`);
+      return JSON.parse(text);
+    }
+
+    const { inst, tab } = await until(async () => {
+      const listed = await mcpCall("nession_chrome_list", { agent_id: "chrome-5883" });
+      const foundInst = listed.instances.find((i) => i.ownership === "external" && i.connection === "connected");
+      assert.ok(foundInst?.instance_id);
+      const tabsRes = await mcpCall("nession_chrome_tabs", {
+        agent_id: "chrome-5883", chrome_id: foundInst.chrome_id, expected_instance_id: foundInst.instance_id,
+      });
+      assert.ok(tabsRes.tabs.length >= 1);
+      return { inst: foundInst, tab: tabsRes.tabs[0] };
+    });
+
+    const leaseRes = await mcpCall("nession_chrome_lease_acquire", {
+      agent_id: "chrome-5883",
+      chrome_id: inst.chrome_id,
+      expected_instance_id: inst.instance_id,
+      tab_id: tab.handle.tab_id,
+      holder_id: "test-5883",
+      holder_kind: "agent",
+      takeover: false,
+      ttl_ms: 60000,
+    });
+    assert.equal(leaseRes.outcome, "ok");
+    const baseArgs = {
+      agent_id: "chrome-5883",
+      chrome_id: inst.chrome_id,
+      expected_instance_id: inst.instance_id,
+      tab_id: tab.handle.tab_id,
+    };
+    const mutArgs = {
+      ...baseArgs,
+      expected_document_epoch: tab.document_epoch,
+      lease_id: leaseRes.lease.lease_id,
+      lease_generation: leaseRes.lease.lease_generation,
+    };
+
+    const snap1 = await mcpCall("nession_chrome_snapshot", baseArgs);
+    assert.equal(snap1.outcome, "ok");
+    const snapId1 = snap1.snapshot.snapshot_id;
+    mutArgs.expected_document_epoch = snap1.snapshot.document_epoch;
+    const modeEl = snap1.snapshot.elements.find((e) => e.name === "Mode" && e.role === "combobox");
+    assert.ok(modeEl, `Mode select missing from ${JSON.stringify(snap1.snapshot.elements)}`);
+    assert.equal(modeEl.tag, "select");
+    assert.equal(modeEl.value, "daily");
+    assert.equal(modeEl.selected_label, "Daily");
+
+    const selVal = await mcpCall("nession_chrome_select_option", {
+      ...mutArgs,
+      target: { snapshot_id: snapId1, element_ref: modeEl.ref_id },
+      value: "pinned",
+    });
+    assert.equal(selVal.outcome, "ok", JSON.stringify(selVal));
+    assert.deepEqual(selVal.selected, { value: "pinned", label: "Pinned revision", index: 1 });
+    assert.equal(await page.locator("#mode").inputValue(), "pinned");
+    assert.equal(await page.locator("#events").textContent(), "1:1");
+
+    const snap2 = await mcpCall("nession_chrome_snapshot", baseArgs);
+    const modeEl2 = snap2.snapshot.elements.find((e) => e.name === "Mode" && e.role === "combobox");
+    assert.equal(modeEl2.value, "pinned");
+    assert.equal(modeEl2.selected_label, "Pinned revision");
+
+    const selDisabledOpt = await mcpCall("nession_chrome_select_option", {
+      ...mutArgs,
+      target: { snapshot_id: snap2.snapshot.snapshot_id, element_ref: modeEl2.ref_id },
+      value: "off",
+    });
+    assert.equal(selDisabledOpt.outcome, "conflict");
+    assert.equal(selDisabledOpt.error, "chrome_select_option_disabled");
+
+    const timeoutEl = snap2.snapshot.elements.find((e) => e.name === "Timeout");
+    const notesEl = snap2.snapshot.elements.find((e) => e.name === "Notes");
+    const nameEl = snap2.snapshot.elements.find((e) => e.name === "Name");
+    assert.ok(timeoutEl && notesEl && nameEl);
+
+    // clear: true replaces numeric spinbutton (900 -> 1800), never 9001800 or 01800
+    const repNum = await mcpCall("nession_chrome_type", {
+      ...mutArgs,
+      target: { snapshot_id: snap2.snapshot.snapshot_id, element_ref: timeoutEl.ref_id },
+      text: "1800",
+      clear: true,
+      submit: false,
+    });
+    assert.equal(repNum.outcome, "ok", JSON.stringify(repNum));
+    assert.equal(await page.locator("#timeout").inputValue(), "1800");
+
+    // clear: true replaces textarea
+    const repTa = await mcpCall("nession_chrome_type", {
+      ...mutArgs,
+      target: { snapshot_id: snap2.snapshot.snapshot_id, element_ref: notesEl.ref_id },
+      text: "fresh notes",
+      clear: true,
+      submit: false,
+    });
+    assert.equal(repTa.outcome, "ok", JSON.stringify(repTa));
+    assert.equal(await page.locator("#notes").inputValue(), "fresh notes");
+
+    // clear: false (default) preserves existing value instead of clearing it
+    // (DOM.focus places the caret at 0 on a previously unfocused input).
+    const appTxt = await mcpCall("nession_chrome_type", {
+      ...mutArgs,
+      target: { snapshot_id: snap2.snapshot.snapshot_id, element_ref: nameEl.ref_id },
+      text: "-beta",
+      submit: false,
+    });
+    assert.equal(appTxt.outcome, "ok", JSON.stringify(appTxt));
+    const nameAfterInsert = await page.locator("#name").inputValue();
+    assert.ok(
+      nameAfterInsert.includes("alpha") && nameAfterInsert.includes("-beta"),
+      `expected existing text to be preserved without clear: got ${JSON.stringify(nameAfterInsert)}`,
+    );
+
+    // Meta+a / Control+a + Backspace select-all & delete + printable key code/vk/text
+    await mcpCall("nession_chrome_press", { ...mutArgs, key: "a", modifiers: ["Meta"] });
+    await mcpCall("nession_chrome_press", { ...mutArgs, key: "Backspace", modifiers: [] });
+    assert.equal(await page.locator("#name").inputValue(), "");
+    await mcpCall("nession_chrome_press", { ...mutArgs, key: "H", modifiers: [] });
+    assert.equal(await page.locator("#name").inputValue(), "H");
+    assert.equal(await page.locator("#keylog").textContent(), "H|KeyH|72");
+    await mcpCall("nession_chrome_press", { ...mutArgs, key: "a", modifiers: ["Control"] });
+    await mcpCall("nession_chrome_press", { ...mutArgs, key: "Delete", modifiers: [] });
+    assert.equal(await page.locator("#name").inputValue(), "");
+    await mcpCall("nession_chrome_press", { ...mutArgs, key: "x", modifiers: [] });
+    assert.equal(await page.locator("#name").inputValue(), "x");
+    await mcpCall("nession_chrome_press", { ...mutArgs, key: "Home", modifiers: [] });
+    await mcpCall("nession_chrome_press", { ...mutArgs, key: "z", modifiers: [] });
+    assert.equal(await page.locator("#name").inputValue(), "zx");
+    await mcpCall("nession_chrome_press", { ...mutArgs, key: "End", modifiers: [] });
+    await mcpCall("nession_chrome_press", { ...mutArgs, key: "y", modifiers: [] });
+    assert.equal(await page.locator("#name").inputValue(), "zxy");
+  } finally {
+    try {
+      if (context) await context.close();
+      if (daemon && daemon.exitCode === null && daemon.signalCode === null) {
+        const exit = once(daemon, "exit");
+        daemon.kill("SIGTERM");
+        const force = setTimeout(() => daemon.kill("SIGKILL"), 3_000);
+        try { await exit; } finally { clearTimeout(force); }
+      }
+      if (http) await new Promise((done) => http.close(done));
       await exec(tmux, ["-S", tmuxSocket, "kill-server"], { cwd: root, env }).catch(() => {});
     } finally {
       await rm(root, { recursive: true, force: true });

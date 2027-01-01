@@ -32,7 +32,8 @@ test.describe('Web 1180', () => {
     await page.getByTestId('timer-search-input').fill('nonexistent-xyz');
     await expect(page.getByTestId('timer-search-empty')).toBeVisible();
     await page.getByTestId('timer-search-input').fill('');
-    await page.getByTestId('timer-filter-select').selectOption('session_submit_execution');
+    await page.getByTestId('timer-filter-select').click();
+    await page.getByRole('option', { name: 'Session Submit Execution' }).click();
     await expect(page.getByTestId('timer-row-timer-03')).toBeVisible();
     await expect(page.getByTestId('timer-row-timer-01')).toHaveCount(0);
 
@@ -46,7 +47,7 @@ test.describe('Web 1180', () => {
     const timerDialog = page.getByTestId('timer-dialog');
     await expect(timerDialog).toBeVisible();
     await expect(timerDialog).toHaveAttribute('data-size', 'wide');
-    await expect(page.getByTestId('timer-draft-executor-type')).toHaveValue('worker_execution');
+    await expect(page.getByTestId('timer-draft-executor-type')).toContainText(/Worker Execution/);
 
     // Verify viewport gutter, DialogBody horizontal padding, fixed header/footer, and scroll (#5831)
     for (const vp of [{ width: 390, height: 844 }, { width: 844, height: 390 }]) {
@@ -95,10 +96,12 @@ test.describe('Web 1180', () => {
     await expect(page.getByTestId('timer-draft-model')).toHaveCount(0);
     await expect(page.getByTestId('timer-draft-sandbox')).toHaveCount(0);
 
-    await page.getByTestId('timer-draft-version-mode').selectOption('pinned');
+    await page.getByTestId('timer-draft-version-mode').click();
+    await page.getByRole('option', { name: /pinned/i }).click();
     await expect(page.getByTestId('timer-draft-pinned-revision')).toBeVisible();
 
-    await page.getByTestId('timer-draft-executor-type').selectOption('session_submit_execution');
+    await page.getByTestId('timer-draft-executor-type').click();
+    await page.getByRole('option', { name: /Session Submit Execution/i }).click();
     await expect(page.getByTestId('timer-placement-preview')).toContainText(/SessionAffinity/i);
 
     await page.getByTestId('timer-draft-name').fill('Review Ping');
@@ -149,7 +152,8 @@ test.describe('Web 1180', () => {
 
     await page.getByTestId('timer-run-tab-log').click();
     await expect(page.getByTestId('timer-run-log-lines')).toContainText(/\[REDACTED\]/);
-    await page.getByTestId('timer-run-log-level-filter').selectOption('error');
+    await page.getByTestId('timer-run-log-level-filter').click();
+    await page.getByRole('option', { name: 'Error' }).click();
     await expect(page.getByTestId('timer-run-log-lines')).toContainText(/Transient retry warning/);
 
     await page.getByTestId('timer-run-detail-back').click();

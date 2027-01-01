@@ -59,7 +59,10 @@ description: Operational SOP for Chrome instance lifecycle, tab observation, exc
    or `nession_chrome_forward`.
 3. **Interact**:
    - Read a fresh `nession_chrome_snapshot` to obtain current element refs.
-   - Perform `nession_chrome_click`, `nession_chrome_type`,
+   - Perform `nession_chrome_click`, `nession_chrome_type` (pass
+     `clear: true` to safely replace prefilled React-controlled `<input>` /
+     `<textarea>` values), `nession_chrome_select_option` (by mutually
+     exclusive `value`, `label`, or `index` on native `<select>` elements),
      `nession_chrome_press`, or `nession_chrome_scroll`.
    - Re-read `nession_chrome_snapshot` or `nession_chrome_screenshot` to verify
      the resulting page state before the next action.

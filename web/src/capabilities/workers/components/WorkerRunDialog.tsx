@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { CheckCircle2, Play } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Select, SelectContent, SelectItem, SelectTrigger } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { FormField, FormGrid, FormSection, FormSurface } from '@/components/ui/configuration-form';
@@ -34,10 +35,13 @@ export interface WorkerRunBodyProps {
   onLaunched?: (receipt: WorkerRunResponsePayload) => void;
 }
 
-const SELECT_CLS = cn(
-  'w-full rounded-[var(--nession-radius-control)] border border-input bg-background px-[var(--nession-shell-space-2)] py-[var(--nession-shell-space-2)] text-foreground disabled:opacity-50',
-  chromeSansRole('caption'),
-);
+const DEFAULT_CLEANUP_VALUE = '__nession_worker_cleanup_default__';
+const EMPTY_WORKERS_VALUE = '__nession_workers_empty__';
+const WORK_KIND_LABELS: Record<'none' | WorkerWorkRefKind, string> = {
+  none: 'None',
+  native: 'Native Work (work-...)',
+  github_issue: 'GitHub Issue (owner/repo#N)',
+};
 
 function WorkerRunReceipt({
   receipt,
@@ -118,11 +122,16 @@ function WorkerWorkRefFields({
   return (
     <FormGrid>
       <FormField id="worker-run-work-kind" label="Work reference (optional)">
-        <select id="worker-run-work-kind" data-testid="worker-run-work-kind" className={SELECT_CLS} value={workMode} onChange={(e) => onModeChange(e.target.value as 'none' | WorkerWorkRefKind)}>
-          <option value="none">None</option>
-          <option value="native">Native Work (work-...)</option>
-          <option value="github_issue">GitHub Issue (owner/repo#N)</option>
-        </select>
+        <Select value={workMode} onValueChange={(next) => { if (next) { onModeChange(next as 'none' | WorkerWorkRefKind); } }}>
+          <SelectTrigger id="worker-run-work-kind" data-testid="worker-run-work-kind" size="field" className="w-full">
+            <span className="truncate">{WORK_KIND_LABELS[workMode]}</span>
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="none">{WORK_KIND_LABELS.none}</SelectItem>
+            <SelectItem value="native">{WORK_KIND_LABELS.native}</SelectItem>
+            <SelectItem value="github_issue">{WORK_KIND_LABELS.github_issue}</SelectItem>
+          </SelectContent>
+        </Select>
       </FormField>
       {workMode !== 'none' ? (
         <FormField id="worker-run-work-key" label="Work ref key">
@@ -130,6 +139,90 @@ function WorkerWorkRefFields({
         </FormField>
       ) : null}
     </FormGrid>
+  );
+}
+
+function WorkerLaunchConfigSection({
+  workers,
+  selectedWorker,
+  selectedWorkerId,
+  lockedWork,
+  workMode,
+  workRefKey,
+  cleanupOverride,
+  extraPrompt,
+  onSelectWorker,
+  onModeChange,
+  onKeyChange,
+  onCleanupChange,
+  onExtraChange,
+}: {
+  workers: readonly WorkerDefinition[];
+  selectedWorker: WorkerDefinition | null;
+  selectedWorkerId: string;
+  lockedWork?: WorkerWorkPreviewInput;
+  workMode: 'none' | WorkerWorkRefKind;
+  workRefKey: string;
+  cleanupOverride: '' | WorkerCleanupPolicy;
+  extraPrompt: string;
+  onSelectWorker: (id: string) => void;
+  onModeChange: (mode: 'none' | WorkerWorkRefKind) => void;
+  onKeyChange: (key: string) => void;
+  onCleanupChange: (val: '' | WorkerCleanupPolicy) => void;
+  onExtraChange: (val: string) => void;
+}) {
+  return (
+    <FormSection title="Launch configuration">
+      <FormField id="worker-run-select" label="Worker template">
+        <Select
+          value={selectedWorkerId || null}
+          onValueChange={(next) => {
+            if (next && next !== EMPTY_WORKERS_VALUE) {
+              onSelectWorker(next);
+            }
+          }}
+        >
+          <SelectTrigger id="worker-run-select" data-testid="worker-run-select" size="field" className="w-full">
+            <span className={cn('truncate', !selectedWorker && 'text-muted-foreground')}>
+              {selectedWorker
+                ? `${selectedWorker.name} (r${selectedWorker.revision} · ${selectedWorker.target.kind})`
+                : 'No Workers available'}
+            </span>
+          </SelectTrigger>
+          <SelectContent>
+            {workers.length === 0 ? (
+              <SelectItem value={EMPTY_WORKERS_VALUE} disabled>No Workers available</SelectItem>
+            ) : (
+              workers.map((w) => (
+                <SelectItem key={w.worker_id} value={w.worker_id}>{w.name} (r{w.revision} · {w.target.kind})</SelectItem>
+              ))
+            )}
+          </SelectContent>
+        </Select>
+      </FormField>
+      <WorkerWorkRefFields lockedWork={lockedWork} workMode={workMode} workRefKey={workRefKey} onModeChange={onModeChange} onKeyChange={onKeyChange} />
+      <FormField id="worker-run-cleanup" label="Cleanup override (optional)">
+        <Select
+          value={cleanupOverride || DEFAULT_CLEANUP_VALUE}
+          onValueChange={(next) => onCleanupChange(next === DEFAULT_CLEANUP_VALUE ? '' : ((next ?? '') as '' | WorkerCleanupPolicy))}
+        >
+          <SelectTrigger id="worker-run-cleanup" data-testid="worker-run-cleanup" size="field" className="w-full">
+            <span className="truncate">
+              {cleanupOverride
+                ? (WORKER_CLEANUP_POLICIES.find((p) => p.id === cleanupOverride)?.label ?? cleanupOverride)
+                : 'Use Worker default'}
+            </span>
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={DEFAULT_CLEANUP_VALUE}>Use Worker default</SelectItem>
+            {WORKER_CLEANUP_POLICIES.map((p) => (<SelectItem key={p.id} value={p.id}>{p.label}</SelectItem>))}
+          </SelectContent>
+        </Select>
+      </FormField>
+      <FormField id="worker-run-extra" label="Additional instructions (optional)">
+        <Textarea id="worker-run-extra" data-testid="worker-run-extra" value={extraPrompt} onChange={(e) => onExtraChange(e.target.value)} rows={3} placeholder="Appended last under ## Additional Instructions" />
+      </FormField>
+    </FormSection>
   );
 }
 
@@ -196,24 +289,21 @@ export function WorkerRunBody({
       <OperationLead>
         Launches a new Session through the canonical Project/Direct pipeline with #170 ENV snapshots, Sandbox checks, and durable Worker provenance.
       </OperationLead>
-      <FormSection title="Launch configuration">
-        <FormField id="worker-run-select" label="Worker template">
-          <select id="worker-run-select" data-testid="worker-run-select" className={SELECT_CLS} value={selectedWorkerId} onChange={(e) => setWorkerId(e.target.value)}>
-            {workers.length === 0 ? <option value="">No Workers available</option> : null}
-            {workers.map((w) => (<option key={w.worker_id} value={w.worker_id}>{w.name} (r{w.revision} · {w.target.kind})</option>))}
-          </select>
-        </FormField>
-        <WorkerWorkRefFields lockedWork={lockedWork} workMode={workMode} workRefKey={workRefKey} onModeChange={setWorkMode} onKeyChange={setWorkRefKey} />
-        <FormField id="worker-run-cleanup" label="Cleanup override (optional)">
-          <select id="worker-run-cleanup" data-testid="worker-run-cleanup" className={SELECT_CLS} value={cleanupOverride} onChange={(e) => setCleanupOverride(e.target.value as '' | WorkerCleanupPolicy)}>
-            <option value="">Use Worker default</option>
-            {WORKER_CLEANUP_POLICIES.map((p) => (<option key={p.id} value={p.id}>{p.label}</option>))}
-          </select>
-        </FormField>
-        <FormField id="worker-run-extra" label="Additional instructions (optional)">
-          <Textarea id="worker-run-extra" data-testid="worker-run-extra" value={extraPrompt} onChange={(e) => setExtraPrompt(e.target.value)} rows={3} placeholder="Appended last under ## Additional Instructions" />
-        </FormField>
-      </FormSection>
+      <WorkerLaunchConfigSection
+        workers={workers}
+        selectedWorker={selectedWorker}
+        selectedWorkerId={selectedWorkerId}
+        lockedWork={lockedWork}
+        workMode={workMode}
+        workRefKey={workRefKey}
+        cleanupOverride={cleanupOverride}
+        extraPrompt={extraPrompt}
+        onSelectWorker={setWorkerId}
+        onModeChange={setWorkMode}
+        onKeyChange={setWorkRefKey}
+        onCleanupChange={setCleanupOverride}
+        onExtraChange={setExtraPrompt}
+      />
       <FormSection title="Composed prompt preview">
         <pre data-testid="worker-run-preview" className={cn('overflow-x-auto whitespace-pre-wrap rounded-[var(--nession-radius-surface)] border border-border bg-muted/30 p-[var(--nession-shell-space-3)] text-foreground', chromeMonoRole('metadata'))}>
           {preview || '(select a Worker template to preview the composed prompt)'}

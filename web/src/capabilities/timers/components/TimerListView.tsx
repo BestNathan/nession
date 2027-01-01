@@ -1,6 +1,7 @@
 import { Plus, Search } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Select, SelectContent, SelectItem, SelectTrigger } from '@/components/ui/select';
 import { resolveProjectLabel } from '@/capabilities/project';
 import type { Project } from '@/product/project/types';
 import { cn } from '@/shared/lib/utils';
@@ -86,6 +87,13 @@ function TimerListRow({
   );
 }
 
+const TIMER_FILTER_LABELS: Record<TimerFilterMode, string> = {
+  all: 'All timers',
+  worker_execution: 'Worker Execution',
+  session_submit_execution: 'Session Submit Execution',
+  pending: 'Pending',
+};
+
 export function TimerListView({
   timers,
   projects,
@@ -131,21 +139,29 @@ export function TimerListView({
             className="pl-[var(--nession-shell-space-5)]"
           />
         </div>
-        <select
-          data-testid="timer-filter-select"
-          aria-label="Filter Timers"
+        <Select
           value={filter}
-          onChange={(event) => onFilterChange(event.target.value as TimerFilterMode)}
-          className={cn(
-            'rounded-[var(--nession-radius-control)] border border-input bg-background px-[var(--nession-shell-space-2)] py-[var(--nession-shell-space-2)] text-foreground',
-            chromeSansRole('caption'),
-          )}
+          onValueChange={(next) => {
+            if (next) {
+              onFilterChange(next as TimerFilterMode);
+            }
+          }}
         >
-          <option value="all">All timers</option>
-          <option value="worker_execution">Worker Execution</option>
-          <option value="session_submit_execution">Session Submit Execution</option>
-          <option value="pending">Pending</option>
-        </select>
+          <SelectTrigger
+            data-testid="timer-filter-select"
+            aria-label="Filter Timers"
+            size="field"
+            className="w-auto"
+          >
+            <span className="truncate">{TIMER_FILTER_LABELS[filter]}</span>
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">{TIMER_FILTER_LABELS.all}</SelectItem>
+            <SelectItem value="worker_execution">{TIMER_FILTER_LABELS.worker_execution}</SelectItem>
+            <SelectItem value="session_submit_execution">{TIMER_FILTER_LABELS.session_submit_execution}</SelectItem>
+            <SelectItem value="pending">{TIMER_FILTER_LABELS.pending}</SelectItem>
+          </SelectContent>
+        </Select>
       </div>
 
       {error ? (

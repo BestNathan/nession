@@ -6345,14 +6345,14 @@ async fn standalone_dynamic_37_to_60_chrome_discovery_notifies_list_changed_and_
     assert_eq!(first.tools.len(), 52);
     assert!(first.tools.iter().all(|t| !t.name.contains("chrome")));
 
-    // 3. Dynamically register a Chrome-capable Agent with the 24 real canonical
-    //    Chrome tools (+24 Chrome tools -> 64 total).
+    // 3. Dynamically register a Chrome-capable Agent with the 25 real canonical
+    //    Chrome tools (+25 Chrome tools -> 77 total).
     let chrome_tools: Vec<Value> = canonical
         .tools()
         .filter(|t| t.descriptor.name.starts_with("nession_chrome_"))
         .map(|t| serde_json::to_value(&t.descriptor).expect("chrome descriptor JSON"))
         .collect();
-    assert_eq!(chrome_tools.len(), 24);
+    assert_eq!(chrome_tools.len(), 25);
     let (chrome_agent, _) = register_extension_agent(
         server_addr,
         CLUSTER_AGENT,
@@ -6373,14 +6373,14 @@ async fn standalone_dynamic_37_to_60_chrome_discovery_notifies_list_changed_and_
         updated_rev > first_rev,
         "catalog revision must advance ({updated_rev} <= {first_rev})"
     );
-    assert_eq!(updated.tools.len(), 76);
+    assert_eq!(updated.tools.len(), 77);
     assert_eq!(
         updated
             .tools
             .iter()
             .filter(|t| t.name.starts_with("nession_chrome_"))
             .count(),
-        24
+        25
     );
 
     // 4. Fresh modern stateless client also observes all 64 tools and updated revision.
@@ -6397,7 +6397,7 @@ async fn standalone_dynamic_37_to_60_chrome_discovery_notifies_list_changed_and_
         .expect("modern client on standalone");
     let modern_tools = modern.list_tools(None).await.expect("modern tools/list");
     assert_eq!(catalog_revision(&modern_tools), updated_rev);
-    assert_eq!(modern_tools.tools.len(), 76);
+    assert_eq!(modern_tools.tools.len(), 77);
 
     modern.cancel().await.expect("cancel modern");
     legacy.cancel().await.expect("cancel legacy");

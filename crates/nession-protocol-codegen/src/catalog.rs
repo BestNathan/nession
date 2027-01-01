@@ -410,16 +410,16 @@ fn chrome_units(cfg: &ts_rs::Config) -> Vec<Unit> {
         ChromeDiagnostics, ChromeElementBounds, ChromeEvent, ChromeEventKind, ChromeInstanceView,
         ChromeLeaseHolderKind, ChromeLeaseView, ChromeLifecycleState, ChromeMode, ChromeOperation,
         ChromeOutcomeCode, ChromeOwnership, ChromePersistence, ChromeRemoteControlView,
-        ChromeRemoteReadiness, ChromeRuntimeAvailability, ChromeScreenshotView, ChromeSharedTab,
-        ChromeSnapshotElement, ChromeSnapshotView, ChromeTabAccess, ChromeTabHandle,
-        ChromeTabOwnership, ChromeTabView, ChromeTransport, ChromeViewFrame, ChromeViewStreamMode,
-        ChromeViewportMetrics,
+        ChromeRemoteReadiness, ChromeRuntimeAvailability, ChromeScreenshotView,
+        ChromeSelectedOption, ChromeSharedTab, ChromeSnapshotElement, ChromeSnapshotView,
+        ChromeTabAccess, ChromeTabHandle, ChromeTabOwnership, ChromeTabView, ChromeTransport,
+        ChromeViewFrame, ChromeViewStreamMode, ChromeViewportMetrics,
     };
     use nession_chrome::protocol::{
         auth_status, back, click, create, delete, disconnect, events, forward, lease_acquire,
-        lease_release, list, navigate, press, reload, screenshot, scroll, snapshot, start, status,
-        stop, tab_activate, tab_close, tab_open, tabs, type_text, view_frame, view_subscribe,
-        view_unsubscribe,
+        lease_release, list, navigate, press, reload, screenshot, scroll, select_option, snapshot,
+        start, status, stop, tab_activate, tab_close, tab_open, tabs, type_text, view_frame,
+        view_subscribe, view_unsubscribe,
     };
 
     macro_rules! unit {
@@ -560,6 +560,14 @@ fn chrome_units(cfg: &ts_rs::Config) -> Vec<Unit> {
         ),
         action_unit!(press, ChromePressRequestV1, ChromePressResponseV1),
         action_unit!(scroll, ChromeScrollRequestV1, ChromeScrollResponseV1),
+        action_unit!(
+            select_option,
+            ChromeSelectOptionRequestV1,
+            ChromeSelectOptionResponseV1,
+            ChromeSelectedOption,
+            ChromeActionTarget,
+            ChromeCoordinateTarget
+        ),
         unit!(
             lease_acquire,
             ChromeLeaseAcquireRequestV1,

@@ -194,6 +194,7 @@ describe('WorkersWorkspace', () => {
   });
 
   it('creates a Direct Worker without model/account_ref fields and disables Inherit Project', async () => {
+    const user = userEvent.setup();
     render(
       <RefreshProvider>
         <WorkersWorkspace ctx={makeCtx('web')} />
@@ -210,14 +211,18 @@ describe('WorkersWorkspace', () => {
     expect(screen.getByTestId('worker-env-direct-note')).toBeVisible();
 
     fireEvent.change(screen.getByTestId('worker-draft-name'), { target: { value: 'Direct Bot' } });
-    fireEvent.change(screen.getByTestId('worker-draft-direct-agent'), { target: { value: 'agent-1' } });
+    await user.click(screen.getByTestId('worker-draft-direct-agent'));
+    await user.click(await screen.findByRole('option', { name: 'agent-1.local' }));
     fireEvent.change(screen.getByTestId('worker-draft-direct-dir'), { target: { value: '/srv/ops' } });
+    await user.click(screen.getByTestId('worker-draft-cleanup'));
+    await user.click(await screen.findByRole('option', { name: /Retain always/i }));
     fireEvent.click(screen.getByTestId('worker-form-submit'));
 
     await waitFor(() => expect(screen.getByTestId('worker-detail-title')).toHaveTextContent('Direct Bot'));
   });
 
   it('runs a Worker from detail and pushes depth on App experience', async () => {
+    const user = userEvent.setup();
     const setPush = vi.fn();
     const depth: WorkspaceDepthControl = { setPush };
     render(
@@ -230,7 +235,8 @@ describe('WorkersWorkspace', () => {
     expect(setPush).toHaveBeenCalled();
 
     fireEvent.click(screen.getByTestId('worker-run-button'));
-    fireEvent.change(screen.getByTestId('worker-run-work-kind'), { target: { value: 'github_issue' } });
+    await user.click(screen.getByTestId('worker-run-work-kind'));
+    await user.click(await screen.findByRole('option', { name: /GitHub Issue/i }));
     fireEvent.change(screen.getByTestId('worker-run-work-key'), { target: { value: 'BestNathan/nession#5770' } });
     expect(screen.getByTestId('worker-run-preview')).toHaveTextContent('GitHub Issue: BestNathan/nession#5770');
     fireEvent.click(screen.getByTestId('worker-run-submit'));

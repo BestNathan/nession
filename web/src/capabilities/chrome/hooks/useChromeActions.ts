@@ -106,10 +106,10 @@ function useChromePageMutations(opts: UseChromeActionsOptions, setBusy: (v: bool
 
   const clickCoordinate = useCallback((coordinate: ChromeCoordinateTarget) => clickTarget({ coordinate }), [clickTarget]);
 
-  const typeText = useCallback(async (text: string, submit = false, target?: ChromeActionTarget | null) => {
+  const typeText = useCallback(async (text: string, submit = false, target?: ChromeActionTarget | null, clear = false) => {
     const scope = mutationScope();
     if (!scope) { return false; }
-    const res = await client.typeText({ ...scope, target: target ?? null, text, submit, request_id: nextRequestId('type') });
+    const res = await client.typeText({ ...scope, target: target ?? null, text, clear, submit, request_id: nextRequestId('type') });
     return onOutcome(res.outcome, res.error);
   }, [mutationScope, client, onOutcome]);
 

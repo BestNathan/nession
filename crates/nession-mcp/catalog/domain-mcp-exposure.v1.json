@@ -93,6 +93,7 @@
         "nession_chrome_type",
         "nession_chrome_press",
         "nession_chrome_scroll",
+        "nession_chrome_select_option",
         "nession_chrome_lease_acquire",
         "nession_chrome_lease_release",
         "nession_chrome_auth_status"

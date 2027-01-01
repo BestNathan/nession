@@ -2,6 +2,7 @@ import { useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Select, SelectContent, SelectItem, SelectTrigger } from '@/components/ui/select';
 import { ProjectSelect, resolveProjectLabel } from '@/capabilities/project';
 import type { Project } from '@/product/project/types';
 import { cn } from '@/shared/lib/utils';
@@ -32,10 +33,48 @@ export interface TimerFormProps {
   onCancel: () => void;
 }
 
-const SELECT_CLS = cn(
-  'w-full rounded-[var(--nession-radius-control)] border border-input bg-background px-[var(--nession-shell-space-2)] py-[var(--nession-shell-space-2)] text-foreground disabled:opacity-50',
-  chromeSansRole('caption'),
-);
+const ANY_PROVIDER_VALUE = '__nession_timer_provider_any__';
+
+const OWNER_KIND_LABELS: Record<'project' | 'user', string> = {
+  project: 'Project',
+  user: 'User',
+};
+const SCHEDULE_KIND_LABELS: Record<TimerDraft['scheduleKind'], string> = {
+  daily: 'Daily',
+  interval: 'Interval',
+  once: 'Once (local TZ)',
+};
+const WORK_REF_KIND_LABELS: Record<TimerWorkRefDraftKind, string> = {
+  none: 'None',
+  github_issue: 'GitHub Issue',
+  native: 'Native Work',
+};
+const VERSION_MODE_LABELS: Record<WorkerVersionMode, string> = {
+  follow_latest: 'follow_latest (auto re-materialize)',
+  pinned: 'pinned (lock revision)',
+};
+const CLEANUP_OVERRIDE_LABELS: Record<TimerCleanupOverride, string> = {
+  inherit: 'Inherit from Worker',
+  reclaim_on_success: 'reclaim_on_success',
+  retain_always: 'retain_always',
+};
+const SUBMIT_PROVIDER_LABELS: Record<WorkerProviderId, string> = {
+  'claude-code': 'Claude Code',
+  codex: 'Codex',
+  agy: 'Antigravity (agy)',
+};
+const CONNECTIVITY_LABELS: Record<'offline_allowed' | 'online_required', string> = {
+  offline_allowed: 'offline_allowed (materialized lease)',
+  online_required: 'online_required',
+};
+const OVERLAP_LABELS: Record<'queue' | 'skip', string> = {
+  queue: 'queue (FIFO dequeue)',
+  skip: 'skip',
+};
+const EXECUTION_TYPE_LABELS: Record<TimerExecutionType, string> = {
+  worker_execution: 'Worker Execution (worker_execution v1)',
+  session_submit_execution: 'Session Submit Execution (session_submit_execution v1)',
+};
 
 const TEXTAREA_CLS = cn(
   'w-full rounded-[var(--nession-radius-control)] border border-input bg-background px-[var(--nession-shell-space-2)] py-[var(--nession-shell-space-2)] text-foreground',
@@ -50,6 +89,17 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
       <span className={cn('text-muted-foreground', chromeLabelRole('metadata'))}>{label}</span>
       {children}
     </label>
+  );
+}
+
+function SelectField({ id, label, children }: { id: string; label: string; children: ReactNode }) {
+  return (
+    <div className="flex min-w-0 flex-col gap-[var(--nession-shell-space-1)]">
+      <Label htmlFor={id} className={cn('text-muted-foreground', chromeLabelRole('metadata'))}>
+        {label}
+      </Label>
+      {children}
+    </div>
   );
 }
 
@@ -70,17 +120,24 @@ function TimerOwnerFields({
 }) {
   return (
     <div className="grid gap-[var(--nession-shell-space-2)] sm:grid-cols-2">
-      <Field label="Owner kind">
-        <select
-          data-testid="timer-draft-owner-kind"
-          className={SELECT_CLS}
+      <SelectField id="timer-draft-owner-kind" label="Owner kind">
+        <Select
           value={draft.ownerKind}
-          onChange={(e) => onOwnerKindChange(e.target.value === 'project' ? 'project' : 'user')}
+          onValueChange={(next) => {
+            if (next) {
+              onOwnerKindChange(next === 'project' ? 'project' : 'user');
+            }
+          }}
         >
-          <option value="project">Project</option>
-          <option value="user">User</option>
-        </select>
-      </Field>
+          <SelectTrigger id="timer-draft-owner-kind" data-testid="timer-draft-owner-kind" size="field" className="w-full">
+            <span className="truncate">{OWNER_KIND_LABELS[draft.ownerKind]}</span>
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="project">{OWNER_KIND_LABELS.project}</SelectItem>
+            <SelectItem value="user">{OWNER_KIND_LABELS.user}</SelectItem>
+          </SelectContent>
+        </Select>
+      </SelectField>
       {draft.ownerKind === 'project' ? (
         <div className="flex min-w-0 flex-col gap-[var(--nession-shell-space-1)]">
           <Label htmlFor="timer-draft-owner-id" className={cn('text-muted-foreground', chromeLabelRole('metadata'))}>
@@ -151,18 +208,25 @@ function TimerFormBasicsAndSchedule({
       <section className="flex flex-col gap-[var(--nession-shell-space-2)]">
         <h3 className={cn('text-foreground', chromeSansRole('secondary'))}>Schedule</h3>
         <div className="grid gap-[var(--nession-shell-space-2)] sm:grid-cols-3">
-          <Field label="Frequency">
-            <select
-              data-testid="timer-draft-schedule"
-              className={SELECT_CLS}
+          <SelectField id="timer-draft-schedule" label="Frequency">
+            <Select
               value={draft.scheduleKind}
-              onChange={(e) => update('scheduleKind', e.target.value as TimerDraft['scheduleKind'])}
+              onValueChange={(next) => {
+                if (next) {
+                  update('scheduleKind', next as TimerDraft['scheduleKind']);
+                }
+              }}
             >
-              <option value="daily">Daily</option>
-              <option value="interval">Interval</option>
-              <option value="once">Once (local TZ)</option>
-            </select>
-          </Field>
+              <SelectTrigger id="timer-draft-schedule" data-testid="timer-draft-schedule" size="field" className="w-full">
+                <span className="truncate">{SCHEDULE_KIND_LABELS[draft.scheduleKind]}</span>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="daily">{SCHEDULE_KIND_LABELS.daily}</SelectItem>
+                <SelectItem value="interval">{SCHEDULE_KIND_LABELS.interval}</SelectItem>
+                <SelectItem value="once">{SCHEDULE_KIND_LABELS.once}</SelectItem>
+              </SelectContent>
+            </Select>
+          </SelectField>
           {draft.scheduleKind === 'daily' ? (
             <Field label="Time (HH:MM)">
               <Input
@@ -207,18 +271,25 @@ function TimerFormBasicsAndSchedule({
 function WorkRefFields({ draft, update }: { draft: TimerDraft; update: UpdateFn }) {
   return (
     <div className="grid gap-[var(--nession-shell-space-2)] sm:grid-cols-2">
-      <Field label="Work reference (optional)">
-        <select
-          data-testid="timer-draft-work-ref-kind"
-          className={SELECT_CLS}
+      <SelectField id="timer-draft-work-ref-kind" label="Work reference (optional)">
+        <Select
           value={draft.workRefKind}
-          onChange={(e) => update('workRefKind', e.target.value as TimerWorkRefDraftKind)}
+          onValueChange={(next) => {
+            if (next) {
+              update('workRefKind', next as TimerWorkRefDraftKind);
+            }
+          }}
         >
-          <option value="none">None</option>
-          <option value="github_issue">GitHub Issue</option>
-          <option value="native">Native Work</option>
-        </select>
-      </Field>
+          <SelectTrigger id="timer-draft-work-ref-kind" data-testid="timer-draft-work-ref-kind" size="field" className="w-full">
+            <span className="truncate">{WORK_REF_KIND_LABELS[draft.workRefKind]}</span>
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="none">{WORK_REF_KIND_LABELS.none}</SelectItem>
+            <SelectItem value="github_issue">{WORK_REF_KIND_LABELS.github_issue}</SelectItem>
+            <SelectItem value="native">{WORK_REF_KIND_LABELS.native}</SelectItem>
+          </SelectContent>
+        </Select>
+      </SelectField>
       {draft.workRefKind !== 'none' ? (
         <Field label={draft.workRefKind === 'github_issue' ? 'Issue ref (owner/repo#number)' : 'Work key (work-...)'}>
           <Input
@@ -229,6 +300,65 @@ function WorkRefFields({ draft, update }: { draft: TimerDraft; update: UpdateFn 
           />
         </Field>
       ) : null}
+    </div>
+  );
+}
+
+function WorkerTemplateAndVersionRow({
+  draft,
+  workers,
+  chosen,
+  update,
+}: {
+  draft: TimerDraft;
+  workers: readonly WorkerDefinition[];
+  chosen: WorkerDefinition | undefined;
+  update: UpdateFn;
+}) {
+  return (
+    <div className="grid gap-[var(--nession-shell-space-2)] sm:grid-cols-2">
+      <SelectField id="timer-draft-worker-id" label="Worker template">
+        <Select
+          value={draft.workerId || null}
+          onValueChange={(next) => update('workerId', next ?? '')}
+        >
+          <SelectTrigger id="timer-draft-worker-id" data-testid="timer-draft-worker-id" size="field" className="w-full">
+            <span className={cn('truncate', !draft.workerId && 'text-muted-foreground')}>
+              {draft.workerId
+                ? (chosen ? `${chosen.name} (${chosen.worker_id} · r${chosen.revision})` : `${draft.workerId} (unavailable)`)
+                : 'Select Worker…'}
+            </span>
+          </SelectTrigger>
+          <SelectContent>
+            {draft.workerId && !chosen ? (
+              <SelectItem value={draft.workerId}>{draft.workerId} (unavailable)</SelectItem>
+            ) : null}
+            {workers.map((w) => (
+              <SelectItem key={w.worker_id} value={w.worker_id}>
+                {w.name} ({w.worker_id} · r{w.revision})
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </SelectField>
+      <SelectField id="timer-draft-version-mode" label="Version mode">
+        <Select
+          value={draft.versionMode}
+          onValueChange={(next) => {
+            if (next) {
+              update('versionMode', next as WorkerVersionMode);
+            }
+          }}
+        >
+          <SelectTrigger id="timer-draft-version-mode" data-testid="timer-draft-version-mode" size="field" className="w-full">
+            <span className="truncate">{VERSION_MODE_LABELS[draft.versionMode]}</span>
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="follow_latest">{VERSION_MODE_LABELS.follow_latest}</SelectItem>
+            <SelectItem value="pinned">{VERSION_MODE_LABELS.pinned}</SelectItem>
+          </SelectContent>
+        </Select>
+      </SelectField>
     </div>
   );
 }
@@ -257,34 +387,7 @@ function WorkerExecutionFields({
 
   return (
     <>
-      <div className="grid gap-[var(--nession-shell-space-2)] sm:grid-cols-2">
-        <Field label="Worker template">
-          <select
-            data-testid="timer-draft-worker-id"
-            className={SELECT_CLS}
-            value={draft.workerId}
-            onChange={(e) => update('workerId', e.target.value)}
-          >
-            <option value="">Select Worker…</option>
-            {workers.map((w) => (
-              <option key={w.worker_id} value={w.worker_id}>
-                {w.name} ({w.worker_id} · r{w.revision})
-              </option>
-            ))}
-          </select>
-        </Field>
-        <Field label="Version mode">
-          <select
-            data-testid="timer-draft-version-mode"
-            className={SELECT_CLS}
-            value={draft.versionMode}
-            onChange={(e) => update('versionMode', e.target.value as WorkerVersionMode)}
-          >
-            <option value="follow_latest">follow_latest (auto re-materialize)</option>
-            <option value="pinned">pinned (lock revision)</option>
-          </select>
-        </Field>
-      </div>
+      <WorkerTemplateAndVersionRow draft={draft} workers={workers} chosen={chosen} update={update} />
 
       {draft.versionMode === 'pinned' ? (
         <Field label="Pinned revision">
@@ -311,18 +414,25 @@ function WorkerExecutionFields({
         />
       </Field>
 
-      <Field label="Cleanup policy override">
-        <select
-          data-testid="timer-draft-cleanup-override"
-          className={SELECT_CLS}
+      <SelectField id="timer-draft-cleanup-override" label="Cleanup policy override">
+        <Select
           value={draft.cleanupPolicyOverride}
-          onChange={(e) => update('cleanupPolicyOverride', e.target.value as TimerCleanupOverride)}
+          onValueChange={(next) => {
+            if (next) {
+              update('cleanupPolicyOverride', next as TimerCleanupOverride);
+            }
+          }}
         >
-          <option value="inherit">Inherit from Worker</option>
-          <option value="reclaim_on_success">reclaim_on_success</option>
-          <option value="retain_always">retain_always</option>
-        </select>
-      </Field>
+          <SelectTrigger id="timer-draft-cleanup-override" data-testid="timer-draft-cleanup-override" size="field" className="w-full">
+            <span className="truncate">{CLEANUP_OVERRIDE_LABELS[draft.cleanupPolicyOverride]}</span>
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="inherit">{CLEANUP_OVERRIDE_LABELS.inherit}</SelectItem>
+            <SelectItem value="reclaim_on_success">{CLEANUP_OVERRIDE_LABELS.reclaim_on_success}</SelectItem>
+            <SelectItem value="retain_always">{CLEANUP_OVERRIDE_LABELS.retain_always}</SelectItem>
+          </SelectContent>
+        </Select>
+      </SelectField>
 
       <div
         data-testid="timer-placement-preview"
@@ -357,34 +467,48 @@ function SessionSubmitExecutionFields({
   return (
     <>
       <div className="grid gap-[var(--nession-shell-space-2)] sm:grid-cols-2">
-        <Field label="Host Agent">
-          <select
-            data-testid="timer-draft-agent"
-            className={SELECT_CLS}
-            value={draft.agentId}
-            onChange={(e) => update('agentId', e.target.value)}
+        <SelectField id="timer-draft-agent" label="Host Agent">
+          <Select
+            value={draft.agentId || null}
+            onValueChange={(next) => update('agentId', next ?? '')}
           >
-            <option value="">Select Agent…</option>
-            {agents.map((agent) => (
-              <option key={agent.agent_id} value={agent.agent_id}>
-                {agent.agent_id} ({agent.status === 'online' ? 'online' : 'offline'})
-              </option>
-            ))}
-          </select>
-        </Field>
-        <Field label="Provider (optional guard)">
-          <select
-            data-testid="timer-draft-submit-provider"
-            className={SELECT_CLS}
-            value={draft.submitProviderId}
-            onChange={(e) => update('submitProviderId', e.target.value as '' | WorkerProviderId)}
+            <SelectTrigger id="timer-draft-agent" data-testid="timer-draft-agent" size="field" className="w-full">
+              <span className={cn('truncate', !draft.agentId && 'text-muted-foreground')}>
+                {draft.agentId
+                  ? (hostAgent ? `${hostAgent.agent_id} (${hostAgent.status === 'online' ? 'online' : 'offline'})` : `${draft.agentId} (unavailable)`)
+                  : 'Select Agent…'}
+              </span>
+            </SelectTrigger>
+            <SelectContent>
+              {draft.agentId && !hostAgent ? (
+                <SelectItem value={draft.agentId}>{draft.agentId} (unavailable)</SelectItem>
+              ) : null}
+              {agents.map((agent) => (
+                <SelectItem key={agent.agent_id} value={agent.agent_id}>
+                  {agent.agent_id} ({agent.status === 'online' ? 'online' : 'offline'})
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </SelectField>
+        <SelectField id="timer-draft-submit-provider" label="Provider (optional guard)">
+          <Select
+            value={draft.submitProviderId || ANY_PROVIDER_VALUE}
+            onValueChange={(next) => update('submitProviderId', next === ANY_PROVIDER_VALUE ? '' : ((next ?? '') as '' | WorkerProviderId))}
           >
-            <option value="">Any active runtime</option>
-            <option value="claude-code">Claude Code</option>
-            <option value="codex">Codex</option>
-            <option value="agy">Antigravity (agy)</option>
-          </select>
-        </Field>
+            <SelectTrigger id="timer-draft-submit-provider" data-testid="timer-draft-submit-provider" size="field" className="w-full">
+              <span className="truncate">
+                {draft.submitProviderId ? SUBMIT_PROVIDER_LABELS[draft.submitProviderId] : 'Any active runtime'}
+              </span>
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ANY_PROVIDER_VALUE}>Any active runtime</SelectItem>
+              <SelectItem value="claude-code">{SUBMIT_PROVIDER_LABELS['claude-code']}</SelectItem>
+              <SelectItem value="codex">{SUBMIT_PROVIDER_LABELS.codex}</SelectItem>
+              <SelectItem value="agy">{SUBMIT_PROVIDER_LABELS.agy}</SelectItem>
+            </SelectContent>
+          </Select>
+        </SelectField>
       </div>
 
       <div className="grid gap-[var(--nession-shell-space-2)] sm:grid-cols-2">
@@ -453,28 +577,42 @@ function TimerPolicySection({ draft, update }: { draft: TimerDraft; update: Upda
         Execution &amp; offline policy
       </summary>
       <div className="mt-[var(--nession-shell-space-2)] grid gap-[var(--nession-shell-space-2)] sm:grid-cols-2">
-        <Field label="Connectivity mode">
-          <select
-            data-testid="timer-draft-connectivity"
-            className={SELECT_CLS}
+        <SelectField id="timer-draft-connectivity" label="Connectivity mode">
+          <Select
             value={draft.connectivityMode}
-            onChange={(e) => update('connectivityMode', e.target.value === 'offline_allowed' ? 'offline_allowed' : 'online_required')}
+            onValueChange={(next) => {
+              if (next) {
+                update('connectivityMode', next === 'offline_allowed' ? 'offline_allowed' : 'online_required');
+              }
+            }}
           >
-            <option value="offline_allowed">offline_allowed (materialized lease)</option>
-            <option value="online_required">online_required</option>
-          </select>
-        </Field>
-        <Field label="Overlap policy">
-          <select
-            data-testid="timer-draft-overlap"
-            className={SELECT_CLS}
+            <SelectTrigger id="timer-draft-connectivity" data-testid="timer-draft-connectivity" size="field" className="w-full">
+              <span className="truncate">{CONNECTIVITY_LABELS[draft.connectivityMode]}</span>
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="offline_allowed">{CONNECTIVITY_LABELS.offline_allowed}</SelectItem>
+              <SelectItem value="online_required">{CONNECTIVITY_LABELS.online_required}</SelectItem>
+            </SelectContent>
+          </Select>
+        </SelectField>
+        <SelectField id="timer-draft-overlap" label="Overlap policy">
+          <Select
             value={draft.overlapKind}
-            onChange={(e) => update('overlapKind', e.target.value === 'queue' ? 'queue' : 'skip')}
+            onValueChange={(next) => {
+              if (next) {
+                update('overlapKind', next === 'queue' ? 'queue' : 'skip');
+              }
+            }}
           >
-            <option value="queue">queue (FIFO dequeue)</option>
-            <option value="skip">skip</option>
-          </select>
-        </Field>
+            <SelectTrigger id="timer-draft-overlap" data-testid="timer-draft-overlap" size="field" className="w-full">
+              <span className="truncate">{OVERLAP_LABELS[draft.overlapKind]}</span>
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="queue">{OVERLAP_LABELS.queue}</SelectItem>
+              <SelectItem value="skip">{OVERLAP_LABELS.skip}</SelectItem>
+            </SelectContent>
+          </Select>
+        </SelectField>
         {draft.overlapKind === 'queue' ? (
           <Field label="Max queue depth">
             <Input
@@ -542,12 +680,24 @@ function TimerFormBody({
       <TimerFormBasicsAndSchedule draft={draft} projects={projects} projectsLoading={projectsLoading} submitting={submitting} update={update} onOwnerKindChange={onOwnerKindChange} />
       <section className="flex flex-col gap-[var(--nession-shell-space-2)]">
         <h3 className={cn('text-foreground', chromeSansRole('secondary'))}>Execution</h3>
-        <Field label="Execution type">
-          <select data-testid="timer-draft-executor-type" className={SELECT_CLS} value={draft.executionType} onChange={(e) => update('executionType', e.target.value as TimerExecutionType)}>
-            <option value="worker_execution">Worker Execution (worker_execution v1)</option>
-            <option value="session_submit_execution">Session Submit Execution (session_submit_execution v1)</option>
-          </select>
-        </Field>
+        <SelectField id="timer-draft-executor-type" label="Execution type">
+          <Select
+            value={draft.executionType}
+            onValueChange={(next) => {
+              if (next) {
+                update('executionType', next as TimerExecutionType);
+              }
+            }}
+          >
+            <SelectTrigger id="timer-draft-executor-type" data-testid="timer-draft-executor-type" size="field" className="w-full">
+              <span className="truncate">{EXECUTION_TYPE_LABELS[draft.executionType]}</span>
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="worker_execution">{EXECUTION_TYPE_LABELS.worker_execution}</SelectItem>
+              <SelectItem value="session_submit_execution">{EXECUTION_TYPE_LABELS.session_submit_execution}</SelectItem>
+            </SelectContent>
+          </Select>
+        </SelectField>
         {draft.executionType === 'worker_execution' ? (
           <WorkerExecutionFields draft={draft} workers={workers} agents={agents} projects={projects} update={update} />
         ) : (

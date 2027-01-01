@@ -94,7 +94,8 @@ fn audited(name: &str) -> Option<(bool, bool, bool)> {
         | "nession_chrome_click"
         | "nession_chrome_type"
         | "nession_chrome_press"
-        | "nession_chrome_scroll" => (false, true, true),
+        | "nession_chrome_scroll"
+        | "nession_chrome_select_option" => (false, true, true),
         // Unproven provider observations can invoke provider-specific code.
         "nession_coding_agent_status"
         | "nession_coding_agent_list_conversations"

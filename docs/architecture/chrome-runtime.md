@@ -2,9 +2,9 @@
 
 Chrome is an Agent-local capability. The Agent composes one Chrome manager and
 one extension in the existing Protocol Kernel manifest. Availability changes
-with the local browser and connection state. The 28 `chrome.*` v1 contracts
-(7 lifecycle + 20 automation/lease/view-stream/event + `chrome.auth-status`)
-and 24 active Agent-routed `nession_chrome_*` MCP tools remain registered for
+with the local browser and connection state. The 29 `chrome.*` v1 contracts
+(7 lifecycle + 21 automation/lease/view-stream/event + `chrome.auth-status`)
+and 25 active Agent-routed `nession_chrome_*` MCP tools remain registered for
 the lifetime of the manager so neither the protocol manifest nor the MCP
 catalog churns when Chrome goes online or offline. Chrome creates no Session,
 Agent registration, or public endpoint.
@@ -18,10 +18,36 @@ handles:
 - **Typed tab & page actions**: `chrome.tabs`, `chrome.tab-open`,
   `chrome.tab-close`, `chrome.tab-activate`, `chrome.navigate`, `chrome.reload`,
   `chrome.back`, `chrome.forward`, `chrome.snapshot`, `chrome.screenshot`,
-  `chrome.click`, `chrome.type`, `chrome.press`, and `chrome.scroll`. Raw CDP
-  pass-through, `Runtime.evaluate`, arbitrary JavaScript, cookie export, and
-  credential reads are strictly forbidden on both paths. Internal browser URLs
-  (`chrome://`, `file://`, `javascript:`, `data:`) are denied.
+  `chrome.click`, `chrome.type`, `chrome.select-option`, `chrome.press`, and
+  `chrome.scroll`. Raw CDP pass-through, `Runtime.evaluate`, arbitrary
+  JavaScript, cookie export, and credential reads are strictly forbidden on both
+  paths. Internal browser URLs (`chrome://`, `file://`, `javascript:`, `data:`)
+  are denied.
+  - **Structured `<select>` & snapshot readback (#5883)**: `chrome.select-option`
+    accepts an active tab lease, `expected_document_epoch`, snapshot element ref
+    (`snapshot_id` + `element_ref`), and mutually exclusive matcher
+    (`value | label | index`), invoking a fixed compile-time-embedded DOM helper
+    (`crates/nession-chrome/assets/select_option.txt`) via
+    `Runtime.callFunctionOn` that uses `HTMLSelectElement.prototype.value`'s
+    native setter (React-controlled compatible), dispatches bubbling `input` and
+    `change` events, rejects non-`<select>`/disabled targets fail-closed, and
+    returns `{ value, label, index }`. `chrome.snapshot` exposes the current
+    `tag`, `value`, and `selected_label` on `<select>`/`combobox` elements via
+    the fixed `read_select_state.txt` helper.
+  - **Clearable typing (#5883)**: `chrome.type` accepts optional `clear: bool`
+    (default `false`) to clear `<input>` (including numeric spinbuttons with
+    `selectAll` fallback if React coerces `""` to `"0"`), `<textarea>`, or
+    `contenteditable` targets via the fixed `clear_input.txt` helper and a
+    bubbling `input` event before inserting text.
+  - **Cross-platform keyboard parity (#5883)**: `dispatch_key` on both Managed
+    CDP (`crates/nession-chrome/src/adapter.rs`) and Paired Extension
+    (`extensions/chrome/src/commands.ts`) populates accurate `code`,
+    `windowsVirtualKeyCode`, and `text`/`unmodifiedText` (only when no
+    Ctrl/Alt/Meta modifier is held) for printable ASCII keys, supports `Home`,
+    `End`, `PageUp`, `PageDown`, `Delete`, and `Insert`, and attaches standard
+    CDP `commands` (e.g. `["selectAll"]` for `Meta+a`/`Control+a`,
+    `["deleteToBeginningOfLine"]` for `Meta+Backspace`) for consistent editing
+    behavior across macOS and Linux.
 - **Exclusive per-tab lease & idempotency**: `chrome.lease-acquire` and
   `chrome.lease-release` coordinate interactive mutations between humans and
   Agents with monotonic `lease_generation`, explicit `takeover`, concurrent
@@ -33,7 +59,7 @@ handles:
   depth-1 latest-frame streams (`screencast` on Managed CDP; explicitly labeled
   `screenshot_refresh` on Paired Extension) with `dropped_frames` accounting so
   slow consumers never block control commands.
-- **MCP integration**: `ChromeTools` contributes 24 active `nession_chrome_*`
+- **MCP integration**: `ChromeTools` contributes 25 active `nession_chrome_*`
   tools with conservative read-only/destructive/open-world annotations in
   `crates/nession-mcp/src/annotations.rs` and canonical schemas in
   `crates/nession-mcp/catalog/mcp-owner-contracts.v1.json`.

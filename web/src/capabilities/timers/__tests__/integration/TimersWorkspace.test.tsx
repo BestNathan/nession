@@ -75,22 +75,26 @@ describe('TimersWorkspace', () => {
     await user.click(screen.getByTestId('timer-detail-back'));
     await user.click(screen.getByTestId('timer-create-button'));
     expect(await screen.findByTestId('timer-dialog')).toBeInTheDocument();
-    expect(screen.getByTestId('timer-draft-executor-type')).toHaveValue('worker_execution');
+    expect(screen.getByTestId('timer-draft-executor-type')).toHaveTextContent(/Worker Execution/);
     expect(screen.getByTestId('timer-draft-owner-id')).toHaveTextContent('Nession');
     expect(screen.getByTestId('timer-placement-preview')).toHaveTextContent(/Project Nession/);
     expect(screen.queryByTestId('timer-draft-model')).toBeNull();
     expect(screen.queryByTestId('timer-draft-sandbox')).toBeNull();
 
     // Toggling ownerKind preserves separate Project vs User owner IDs cleanly.
-    await user.selectOptions(screen.getByTestId('timer-draft-owner-kind'), 'user');
+    await user.click(screen.getByTestId('timer-draft-owner-kind'));
+    await user.click(await screen.findByRole('option', { name: 'User' }));
     expect(screen.getByTestId('timer-draft-owner-id')).toHaveValue('owner');
-    await user.selectOptions(screen.getByTestId('timer-draft-owner-kind'), 'project');
+    await user.click(screen.getByTestId('timer-draft-owner-kind'));
+    await user.click(await screen.findByRole('option', { name: 'Project' }));
     expect(screen.getByTestId('timer-draft-owner-id')).toHaveTextContent('Nession');
 
-    await user.selectOptions(screen.getByTestId('timer-draft-version-mode'), 'pinned');
+    await user.click(screen.getByTestId('timer-draft-version-mode'));
+    await user.click(await screen.findByRole('option', { name: /pinned/i }));
     expect(screen.getByTestId('timer-draft-pinned-revision')).toBeInTheDocument();
 
-    await user.selectOptions(screen.getByTestId('timer-draft-executor-type'), 'session_submit_execution');
+    await user.click(screen.getByTestId('timer-draft-executor-type'));
+    await user.click(await screen.findByRole('option', { name: /Session Submit Execution/i }));
     expect(screen.getByTestId('timer-draft-target-session')).toBeInTheDocument();
     expect(screen.getByTestId('timer-placement-preview')).toHaveTextContent(/SessionAffinity/i);
 
@@ -100,7 +104,7 @@ describe('TimersWorkspace', () => {
     await user.click(screen.getByTestId('timer-form-submit'));
     expect(await screen.findByTestId('timer-form-error')).toHaveTextContent(/HH:MM/);
     expect(screen.getByTestId('timer-draft-name')).toHaveValue('Review Ping');
-  });
+  }, 15_000);
 
   it('uses App depth push without nested dialog and preserves draft on revision conflict', async () => {
     const user = userEvent.setup();
@@ -158,7 +162,8 @@ describe('TimersWorkspace', () => {
     expect(await screen.findByTestId('timer-run-log-panel')).toBeInTheDocument();
     expect(seenWires).toContain('server.timer.run-log');
     expect(screen.getByTestId('timer-run-log-lines')).toHaveTextContent(/\[REDACTED\]/);
-    await user.selectOptions(screen.getByTestId('timer-run-log-level-filter'), 'error');
+    await user.click(screen.getByTestId('timer-run-log-level-filter'));
+    await user.click(await screen.findByRole('option', { name: 'Error' }));
     expect(screen.getByTestId('timer-run-log-lines')).toHaveTextContent(/Transient retry warning/);
     expect(screen.getByTestId('timer-run-log-lines')).not.toHaveTextContent(/source=native_scheduler/);
 

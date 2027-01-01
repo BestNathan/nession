@@ -5995,6 +5995,17 @@
                               "description": "Semantic ARIA/accessibility role.",
                               "type": "string"
                             },
+                            "selected_label": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "Current selected option visible label/text for `<select>` / `combobox` elements."
+                            },
                             "tag": {
                               "anyOf": [
                                 {
@@ -6005,6 +6016,17 @@
                                 }
                               ],
                               "description": "HTML tag name, when known."
+                            },
+                            "value": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "Current selected option `value` for native `<select>` elements (or `data-value` when exposed)."
                             }
                           },
                           "required": [
@@ -6621,6 +6643,11 @@
                 "description": "Persistent Agent-scoped Chrome resource ID (from `nession_chrome_list`).",
                 "minLength": 1,
                 "type": "string"
+              },
+              "clear": {
+                "default": false,
+                "description": "Whether to clear the target `<input>` or `<textarea>` before inserting text (default `false`).",
+                "type": "boolean"
               },
               "expected_document_epoch": {
                 "description": "Document epoch last observed on the tab (from `nession_chrome_tabs` or `nession_chrome_snapshot`). A stale epoch returns `conflict`.",
@@ -7256,6 +7283,331 @@
                   }
                 ],
                 "description": "Action receipt confirming resulting tab handle, document epoch, URL, and deduplication status."
+              }
+            },
+            "required": [
+              "outcome",
+              "agent_id"
+            ],
+            "type": "object"
+          }
+        },
+        {
+          "name": "nession_chrome_select_option",
+          "provider": "nession-chrome",
+          "description": "Select an option on a native HTML <select> element ref inside an authorized Chrome tab without opening an OS popup (requires active tab lease).",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "agent_id": {
+                "description": "Target Agent identifier (from `nession_server_list_agents`) that owns this Chrome instance.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "chrome_id": {
+                "description": "Persistent Agent-scoped Chrome resource ID (from `nession_chrome_list`).",
+                "minLength": 1,
+                "type": "string"
+              },
+              "expected_document_epoch": {
+                "description": "Document epoch last observed on the tab (from `nession_chrome_tabs` or `nession_chrome_snapshot`). A stale epoch returns `conflict`.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "expected_instance_id": {
+                "description": "Active Chrome process/connection generation ID (from `nession_chrome_status` or `nession_chrome_list`).",
+                "minLength": 1,
+                "type": "string"
+              },
+              "index": {
+                "anyOf": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Zero-based option index to select (mutually exclusive with `value` and `label`)."
+              },
+              "label": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Visible option label/text to select (mutually exclusive with `value` and `index`)."
+              },
+              "lease_generation": {
+                "description": "Monotonic lease generation fence obtained from `nession_chrome_lease_acquire`.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "lease_id": {
+                "description": "Exclusive tab mutation lease ID obtained from `nession_chrome_lease_acquire`.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "request_id": {
+                "anyOf": [
+                  {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional caller-supplied idempotency key used to deduplicate retried mutations."
+              },
+              "tab_id": {
+                "description": "Opaque authorized tab identifier within this Chrome generation (from `nession_chrome_tabs`).",
+                "minLength": 1,
+                "type": "string"
+              },
+              "target": {
+                "additionalProperties": false,
+                "description": "Snapshot element ref (`snapshot_id` + `element_ref` from `nession_chrome_snapshot`) identifying the `<select>` element.",
+                "properties": {
+                  "coordinate": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "description": "Frame-bound CSS coordinate target for pointer actions (#5309).",
+                        "properties": {
+                          "device_scale_factor": {
+                            "description": "Observed device pixel ratio.",
+                            "type": "number"
+                          },
+                          "frame_seq": {
+                            "description": "Monotonic frame sequence number the coordinate was measured against.",
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "viewport_height": {
+                            "description": "Observed viewport height in CSS pixels.",
+                            "type": "number"
+                          },
+                          "viewport_width": {
+                            "description": "Observed viewport width in CSS pixels.",
+                            "type": "number"
+                          },
+                          "x": {
+                            "description": "Horizontal CSS pixel coordinate within the viewport.",
+                            "type": "number"
+                          },
+                          "y": {
+                            "description": "Vertical CSS pixel coordinate within the viewport.",
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "x",
+                          "y",
+                          "frame_seq",
+                          "viewport_width",
+                          "viewport_height",
+                          "device_scale_factor"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Frame-bound CSS coordinate target (alternative to `snapshot_id` + `element_ref`)."
+                  },
+                  "element_ref": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Element ref ID returned inside `nession_chrome_snapshot.elements[].ref_id`."
+                  },
+                  "frame_id": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Optional frame ID owning the targeted element."
+                  },
+                  "snapshot_id": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Snapshot ID from `nession_chrome_snapshot` (required with `element_ref`)."
+                  }
+                },
+                "required": [],
+                "type": "object"
+              },
+              "value": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Exact option `value` attribute to select (mutually exclusive with `label` and `index`)."
+              }
+            },
+            "required": [
+              "chrome_id",
+              "expected_instance_id",
+              "tab_id",
+              "expected_document_epoch",
+              "lease_id",
+              "lease_generation",
+              "target",
+              "agent_id"
+            ],
+            "type": "object"
+          },
+          "output_schema": {
+            "properties": {
+              "agent_id": {
+                "description": "Target Agent identifier (from `nession_server_list_agents`).",
+                "type": "string"
+              },
+              "error": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Redacted error description when `outcome` is not `ok`."
+              },
+              "outcome": {
+                "description": "Typed operation outcome code.",
+                "enum": [
+                  "ok",
+                  "unsupported",
+                  "offline",
+                  "conflict",
+                  "stale",
+                  "unavailable",
+                  "not_found",
+                  "invalid_request",
+                  "quota_exceeded",
+                  "confirmation_required",
+                  "permission_denied"
+                ],
+                "type": "string"
+              },
+              "receipt": {
+                "anyOf": [
+                  {
+                    "description": "Outcome receipt of a tab mutation (#5309).",
+                    "properties": {
+                      "deduplicated": {
+                        "description": "True when the action was deduplicated by `request_id`.",
+                        "type": "boolean"
+                      },
+                      "document_epoch": {
+                        "description": "Resulting document epoch after the action.",
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "handle": {
+                        "description": "Handle of the mutated tab.",
+                        "properties": {
+                          "chrome_id": {
+                            "description": "Persistent Agent-scoped Chrome instance ID.",
+                            "type": "string"
+                          },
+                          "instance_id": {
+                            "description": "Active Chrome process/connection generation ID.",
+                            "type": "string"
+                          },
+                          "tab_id": {
+                            "description": "Opaque authorized tab identifier within this Chrome generation.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "chrome_id",
+                          "instance_id",
+                          "tab_id"
+                        ],
+                        "type": "object"
+                      },
+                      "origin": {
+                        "description": "Resulting document origin.",
+                        "type": "string"
+                      },
+                      "url": {
+                        "description": "Resulting tab URL.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "handle",
+                      "document_epoch",
+                      "url",
+                      "origin",
+                      "deduplicated"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Action receipt confirming resulting tab handle, document epoch, URL, and deduplication status."
+              },
+              "selected": {
+                "anyOf": [
+                  {
+                    "description": "Confirmed option state selected on a native `<select>` control (#5883).",
+                    "properties": {
+                      "index": {
+                        "description": "Zero-based `selectedIndex` of the newly selected option.",
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "label": {
+                        "description": "Trimmed visible label/text of the newly selected option.",
+                        "type": "string"
+                      },
+                      "value": {
+                        "description": "Option `value` attribute of the newly selected option.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "value",
+                      "label",
+                      "index"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Newly selected option `{ value, label, index }` read back from the `<select>`."
               }
             },
             "required": [

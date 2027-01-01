@@ -99,6 +99,7 @@ function makeClient(overrides: Partial<ChromeClient> = {}): ChromeClient {
     typeText: vi.fn().mockResolvedValue({ outcome: 'ok' }),
     press: vi.fn().mockResolvedValue({ outcome: 'ok' }),
     scroll: vi.fn().mockResolvedValue({ outcome: 'ok' }),
+    selectOption: vi.fn().mockResolvedValue({ outcome: 'ok' }),
     leaseAcquire: vi.fn(),
     leaseRelease: vi.fn(),
     viewSubscribe: vi.fn().mockResolvedValue({ outcome: 'unsupported', subscription_id: null }),

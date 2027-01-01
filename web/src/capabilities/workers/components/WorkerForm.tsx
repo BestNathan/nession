@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Select, SelectContent, SelectItem, SelectTrigger } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { FormField, FormGrid, FormSection, FormSurface } from '@/components/ui/configuration-form';
 import { OperationActions, OperationError } from '@/components/ui/operation-surface';
@@ -34,10 +35,11 @@ export interface WorkerFormProps {
   onCancel: () => void;
 }
 
-const SELECT_CLS = cn(
-  'w-full rounded-[var(--nession-radius-control)] border border-input bg-background px-[var(--nession-shell-space-2)] py-[var(--nession-shell-space-2)] text-foreground disabled:opacity-50',
-  chromeSansRole('caption'),
-);
+const AUTO_AGENT_VALUE = '__nession_worker_agent_auto__';
+
+function agentLabel(agent: Agent): string {
+  return agent.display_name || agent.hostname || agent.agent_id;
+}
 
 type UpdateFn = <K extends keyof WorkerDraft>(key: K, value: WorkerDraft[K]) => void;
 
@@ -57,6 +59,52 @@ function resolveProjectLocations(
     existing.find((loc) => loc.isDefault) ??
     existing[0];
   return { existing, pathPlaceholder: match?.path ?? '/abs/path' };
+}
+
+function WorkerAgentSelect({
+  id,
+  testId,
+  value,
+  agents,
+  disabled,
+  emptyValue,
+  emptyLabel,
+  placeholder,
+  onChange,
+}: {
+  id: string;
+  testId: string;
+  value: string;
+  agents: readonly Agent[];
+  disabled: boolean;
+  emptyValue?: string;
+  emptyLabel?: string;
+  placeholder: string;
+  onChange: (agentId: string) => void;
+}) {
+  const matched = value ? agents.find((a) => a.agent_id === value) : undefined;
+  const label = value ? (matched ? agentLabel(matched) : value) : (emptyLabel ?? placeholder);
+  const selectValue = value || emptyValue || null;
+  return (
+    <Select
+      value={selectValue}
+      onValueChange={(next) => onChange(emptyValue && next === emptyValue ? '' : (next ?? ''))}
+      disabled={disabled}
+    >
+      <SelectTrigger id={id} data-testid={testId} size="field" className="w-full">
+        <span className={cn('truncate', !value && !emptyLabel && 'text-muted-foreground')}>
+          {label}
+        </span>
+      </SelectTrigger>
+      <SelectContent>
+        {emptyValue && emptyLabel ? <SelectItem value={emptyValue}>{emptyLabel}</SelectItem> : null}
+        {value && !matched ? <SelectItem value={value}>{value}</SelectItem> : null}
+        {agents.map((agent) => (
+          <SelectItem key={agent.agent_id} value={agent.agent_id}>{agentLabel(agent)}</SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
 }
 
 function WorkerTargetSection({
@@ -121,12 +169,17 @@ function WorkerTargetSection({
           ) : null}
           <FormGrid className={gridClass}>
             <FormField id="worker-project-agent" label="Agent override (optional)">
-              <select id="worker-project-agent" data-testid="worker-draft-project-agent" className={SELECT_CLS} value={draft.projectAgentId} onChange={(e) => update('projectAgentId', e.target.value)}>
-                <option value="">Auto (single Existing Location)</option>
-                {agents.map((agent) => (
-                  <option key={agent.agent_id} value={agent.agent_id}>{agent.display_name || agent.hostname || agent.agent_id}</option>
-                ))}
-              </select>
+              <WorkerAgentSelect
+                id="worker-project-agent"
+                testId="worker-draft-project-agent"
+                value={draft.projectAgentId}
+                agents={agents}
+                disabled={submitting}
+                emptyValue={AUTO_AGENT_VALUE}
+                emptyLabel="Auto (single Existing Location)"
+                placeholder="Auto (single Existing Location)"
+                onChange={(agentId) => update('projectAgentId', agentId)}
+              />
             </FormField>
             <FormField id="worker-project-path" label="Path override (optional)">
               <Input id="worker-project-path" data-testid="worker-draft-project-path" value={draft.projectPath} onChange={(e) => update('projectPath', e.target.value)} placeholder={pathPlaceholder} />
@@ -136,12 +189,15 @@ function WorkerTargetSection({
       ) : (
         <FormGrid className={gridClass}>
           <FormField id="worker-direct-agent" label="Agent">
-            <select id="worker-direct-agent" data-testid="worker-draft-direct-agent" className={SELECT_CLS} value={draft.directAgentId} onChange={(e) => update('directAgentId', e.target.value)}>
-              <option value="">Select an Agent…</option>
-              {agents.map((agent) => (
-                <option key={agent.agent_id} value={agent.agent_id}>{agent.display_name || agent.hostname || agent.agent_id}</option>
-              ))}
-            </select>
+            <WorkerAgentSelect
+              id="worker-direct-agent"
+              testId="worker-draft-direct-agent"
+              value={draft.directAgentId}
+              agents={agents}
+              disabled={submitting}
+              placeholder="Select an Agent…"
+              onChange={(agentId) => update('directAgentId', agentId)}
+            />
           </FormField>
           <FormField id="worker-direct-dir" label="Working directory">
             <Input id="worker-direct-dir" data-testid="worker-draft-direct-dir" value={draft.directWorkingDir} onChange={(e) => update('directWorkingDir', e.target.value)} placeholder="/srv/workspace" />
@@ -181,30 +237,55 @@ function WorkerEnvSection({ draft, update }: { draft: WorkerDraft; update: Updat
 }
 
 function WorkerRuntimeSection({ draft, gridClass, update }: { draft: WorkerDraft; gridClass: string | undefined; update: UpdateFn }) {
+  const providerLabel = WORKER_PROVIDER_LIST.find((p) => p.id === draft.providerId)?.label ?? draft.providerId;
+  const launchMode = WORKER_LAUNCH_MODES.find((m) => m.id === draft.launchMode);
+  const launchModeLabel = launchMode ? `${launchMode.label} — ${launchMode.hint}` : draft.launchMode;
+  const permissionLabel = WORKER_PERMISSION_SCOPES.find((s) => s.id === draft.permissionScope)?.label ?? draft.permissionScope;
+  const cleanupLabel = WORKER_CLEANUP_POLICIES.find((c) => c.id === draft.cleanupPolicy)?.label ?? draft.cleanupPolicy;
   return (
     <FormSection title="Runtime">
       <FormGrid className={gridClass}>
         <FormField id="worker-provider" label="Provider">
-          <select id="worker-provider" data-testid="worker-draft-provider" className={SELECT_CLS} value={draft.providerId} onChange={(e) => update('providerId', e.target.value as WorkerDraft['providerId'])}>
-            {WORKER_PROVIDER_LIST.map((p) => (<option key={p.id} value={p.id}>{p.label}</option>))}
-          </select>
+          <Select value={draft.providerId} onValueChange={(next) => { if (next) { update('providerId', next as WorkerDraft['providerId']); } }}>
+            <SelectTrigger id="worker-provider" data-testid="worker-draft-provider" size="field" className="w-full">
+              <span className="truncate">{providerLabel}</span>
+            </SelectTrigger>
+            <SelectContent>
+              {WORKER_PROVIDER_LIST.map((p) => (<SelectItem key={p.id} value={p.id}>{p.label}</SelectItem>))}
+            </SelectContent>
+          </Select>
         </FormField>
         <FormField id="worker-launch-mode" label="Launch mode">
-          <select id="worker-launch-mode" data-testid="worker-draft-launch-mode" className={SELECT_CLS} value={draft.launchMode} onChange={(e) => update('launchMode', e.target.value as WorkerDraft['launchMode'])}>
-            {WORKER_LAUNCH_MODES.map((m) => (<option key={m.id} value={m.id}>{m.label} — {m.hint}</option>))}
-          </select>
+          <Select value={draft.launchMode} onValueChange={(next) => { if (next) { update('launchMode', next as WorkerDraft['launchMode']); } }}>
+            <SelectTrigger id="worker-launch-mode" data-testid="worker-draft-launch-mode" size="field" className="w-full">
+              <span className="truncate">{launchModeLabel}</span>
+            </SelectTrigger>
+            <SelectContent>
+              {WORKER_LAUNCH_MODES.map((m) => (<SelectItem key={m.id} value={m.id}>{m.label} — {m.hint}</SelectItem>))}
+            </SelectContent>
+          </Select>
         </FormField>
       </FormGrid>
       <FormGrid className={gridClass}>
         <FormField id="worker-permission" label="Permission scope">
-          <select id="worker-permission" data-testid="worker-draft-permission" className={SELECT_CLS} value={draft.permissionScope} onChange={(e) => update('permissionScope', e.target.value as WorkerDraft['permissionScope'])}>
-            {WORKER_PERMISSION_SCOPES.map((s) => (<option key={s.id} value={s.id}>{s.label}</option>))}
-          </select>
+          <Select value={draft.permissionScope} onValueChange={(next) => { if (next) { update('permissionScope', next as WorkerDraft['permissionScope']); } }}>
+            <SelectTrigger id="worker-permission" data-testid="worker-draft-permission" size="field" className="w-full">
+              <span className="truncate">{permissionLabel}</span>
+            </SelectTrigger>
+            <SelectContent>
+              {WORKER_PERMISSION_SCOPES.map((s) => (<SelectItem key={s.id} value={s.id}>{s.label}</SelectItem>))}
+            </SelectContent>
+          </Select>
         </FormField>
         <FormField id="worker-cleanup" label="Cleanup policy">
-          <select id="worker-cleanup" data-testid="worker-draft-cleanup" className={SELECT_CLS} value={draft.cleanupPolicy} onChange={(e) => update('cleanupPolicy', e.target.value as WorkerDraft['cleanupPolicy'])}>
-            {WORKER_CLEANUP_POLICIES.map((c) => (<option key={c.id} value={c.id}>{c.label}</option>))}
-          </select>
+          <Select value={draft.cleanupPolicy} onValueChange={(next) => { if (next) { update('cleanupPolicy', next as WorkerDraft['cleanupPolicy']); } }}>
+            <SelectTrigger id="worker-cleanup" data-testid="worker-draft-cleanup" size="field" className="w-full">
+              <span className="truncate">{cleanupLabel}</span>
+            </SelectTrigger>
+            <SelectContent>
+              {WORKER_CLEANUP_POLICIES.map((c) => (<SelectItem key={c.id} value={c.id}>{c.label}</SelectItem>))}
+            </SelectContent>
+          </Select>
         </FormField>
       </FormGrid>
       <FormGrid className={gridClass}>

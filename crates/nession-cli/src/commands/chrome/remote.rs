@@ -475,6 +475,7 @@ pub async fn run(server_url: &str, auth_token: &str, action: ChromeAction) -> Re
                         lease_generation,
                         target,
                         text,
+                        clear: false,
                         submit,
                         request_id,
                     },

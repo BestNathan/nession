@@ -23,8 +23,9 @@ use crate::manager::{ChromeManager, Fault};
 use crate::model::{
     ChromeActionReceipt, ChromeActionTarget, ChromeEvent, ChromeEventKind, ChromeLeaseHolderKind,
     ChromeLeaseView, ChromeOutcomeCode as Code, ChromeRemoteReadiness, ChromeScreenshotView,
-    ChromeSharedTab, ChromeSnapshotView, ChromeTabAccess, ChromeTabHandle, ChromeTabOwnership,
-    ChromeTabView, ChromeViewFrame, ChromeViewStreamMode, ChromeViewportMetrics,
+    ChromeSelectedOption, ChromeSharedTab, ChromeSnapshotView, ChromeTabAccess, ChromeTabHandle,
+    ChromeTabOwnership, ChromeTabView, ChromeViewFrame, ChromeViewStreamMode,
+    ChromeViewportMetrics,
 };
 use crate::process::CdpHandle;
 
@@ -1309,10 +1310,11 @@ impl ChromeManager {
         lease_generation: u64,
         target: Option<&ChromeActionTarget>,
         text: &str,
+        clear: bool,
         submit: bool,
         request_id: Option<&str>,
     ) -> Result<ChromeActionReceipt> {
-        if text.is_empty() || text.len() > MAX_TYPE_TEXT_LEN {
+        if (text.is_empty() && !clear) || text.len() > MAX_TYPE_TEXT_LEN {
             return Err(Fault::new(
                 Code::InvalidRequest,
                 "chrome_invalid_text_length",
@@ -1337,6 +1339,7 @@ impl ChromeManager {
                                 backend_node_id,
                                 fallback_point,
                                 &text_owned,
+                                clear,
                                 submit,
                             )
                             .await
@@ -1351,6 +1354,7 @@ impl ChromeManager {
                                 x: fallback_point.map(|p| p.0),
                                 y: fallback_point.map(|p| p.1),
                                 text: text_owned,
+                                clear,
                                 submit,
                             })
                             .await?,
@@ -1359,6 +1363,243 @@ impl ChromeManager {
             },
         )
         .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn select_option(
+        &self,
+        chrome_id: &str,
+        expected_instance_id: &str,
+        tab_id: &str,
+        expected_document_epoch: u64,
+        lease_id: &str,
+        lease_generation: u64,
+        target: &ChromeActionTarget,
+        value: Option<&str>,
+        label: Option<&str>,
+        index: Option<u32>,
+        request_id: Option<&str>,
+    ) -> Result<(ChromeActionReceipt, ChromeSelectedOption)> {
+        let match_count = usize::from(value.is_some())
+            + usize::from(label.is_some())
+            + usize::from(index.is_some());
+        if match_count == 0 {
+            return Err(Fault::new(
+                Code::InvalidRequest,
+                "chrome_select_option_matcher_required",
+            ));
+        }
+        if match_count > 1 {
+            return Err(Fault::new(
+                Code::InvalidRequest,
+                "chrome_select_option_matcher_conflict",
+            ));
+        }
+        if target.snapshot_id.is_none()
+            || target.element_ref.is_none()
+            || target.coordinate.is_some()
+        {
+            return Err(Fault::new(
+                Code::InvalidRequest,
+                "chrome_select_option_requires_element_ref",
+            ));
+        }
+
+        let (tab_target, lock) = self
+            .resolve_tab(chrome_id, expected_instance_id, tab_id, true)
+            .await?;
+        let _guard = lock.lock().await;
+        let entry_ref = self.lookup(chrome_id).await?;
+        let backend_node_id = {
+            let mut entry = entry_ref.lock().await;
+            entry.check(Some(expected_instance_id))?;
+            let state = entry
+                .control
+                .tabs
+                .get_mut(tab_id)
+                .ok_or_else(|| Fault::new(Code::NotFound, "chrome_tab_not_found"))?;
+            state.validate_lease(lease_id, lease_generation)?;
+            if let Some((dup, saved_selected)) = state.begin_request_with_selection(request_id)? {
+                let selected = saved_selected
+                    .ok_or_else(|| Fault::new(Code::Conflict, "chrome_request_id_reused"))?;
+                return Ok((dup, selected));
+            }
+            if expected_document_epoch != state.document_epoch {
+                state.finish_request_failed(request_id);
+                return Err(Fault::new(Code::Stale, "chrome_document_epoch_changed"));
+            }
+            match state.resolve_target(expected_document_epoch, target) {
+                Ok((Some(bid), _)) => bid,
+                Ok((None, _)) => {
+                    state.finish_request_failed(request_id);
+                    return Err(Fault::new(Code::Stale, "chrome_element_ref_stale"));
+                }
+                Err(err) => {
+                    state.finish_request_failed(request_id);
+                    return Err(err);
+                }
+            }
+        };
+
+        let expected_ext_target = match &tab_target {
+            TabTarget::External {
+                local_id,
+                origin,
+                ownership,
+                ..
+            } => Some((*local_id, origin.clone(), *ownership)),
+            TabTarget::Managed { .. } => None,
+        };
+
+        let (matcher_kind, matcher_value) = if let Some(v) = value {
+            ("value", json!(v))
+        } else if let Some(l) = label {
+            ("label", json!(l))
+        } else {
+            ("index", json!(index.unwrap_or(0)))
+        };
+
+        let exec_res = match tab_target {
+            TabTarget::Managed { cdp, native_id } => {
+                CdpDriver::new(cdp)
+                    .select_option(&native_id, backend_node_id, matcher_kind, matcher_value)
+                    .await
+            }
+            TabTarget::External {
+                bridge, local_id, ..
+            } => match bridge
+                .execute(ExternalTabCommand::SelectOption {
+                    local_id,
+                    backend_node_id,
+                    value: value.map(str::to_owned),
+                    label: label.map(str::to_owned),
+                    index,
+                })
+                .await
+            {
+                Ok(ExternalTabReply::SelectOption { outcome, selected }) => Ok((outcome, selected)),
+                Ok(ExternalTabReply::Denied { code, message }) => {
+                    Err(map_ext_denied_fault("select_option", code, &message))
+                }
+                Ok(_) => Err(Fault::new(Code::Unavailable, "chrome_extension_bad_reply")),
+                Err(err) => Err(err),
+            },
+        };
+
+        let (outcome, selected) = match exec_res {
+            Ok(pair) => pair,
+            Err(err) => {
+                let mut entry = entry_ref.lock().await;
+                if err.message == "chrome_domain_not_allowed" {
+                    if let Some((local_id, _, ChromeTabOwnership::Owned)) = &expected_ext_target {
+                        entry.tabs.remove(local_id);
+                        entry.owned_expiries.remove(local_id);
+                    }
+                    if let Some(mut state) = entry.control.tabs.remove(tab_id) {
+                        state.revoke_lease_and_stream("chrome_domain_not_allowed");
+                        entry.control.native_to_opaque.remove(&state.native_id);
+                    }
+                    entry.control.push_event(
+                        chrome_id,
+                        expected_instance_id,
+                        Some(tab_id.to_owned()),
+                        ChromeEventKind::AccessRevoked,
+                        None,
+                        Some("chrome_domain_not_allowed".into()),
+                    );
+                    return Err(err);
+                }
+                if let Some(state) = entry.control.tabs.get_mut(tab_id) {
+                    if err.message == "chrome_extension_command_timeout" {
+                        state.finish_request_indeterminate(request_id);
+                    } else {
+                        state.finish_request_failed(request_id);
+                    }
+                }
+                return Err(err);
+            }
+        };
+
+        let mut entry = entry_ref.lock().await;
+        entry.check(Some(expected_instance_id))?;
+        if let Some((local_id, allowed, ownership)) = expected_ext_target {
+            if ownership == ChromeTabOwnership::Owned {
+                if let Err(err) = entry.external_caps.check_url_allowed(&outcome.url) {
+                    entry.tabs.remove(&local_id);
+                    entry.owned_expiries.remove(&local_id);
+                    if let Some(mut state) = entry.control.tabs.remove(tab_id) {
+                        state.revoke_lease_and_stream(err.message);
+                        entry.control.native_to_opaque.remove(&state.native_id);
+                    }
+                    entry.control.push_event(
+                        chrome_id,
+                        expected_instance_id,
+                        Some(tab_id.to_owned()),
+                        ChromeEventKind::AccessRevoked,
+                        None,
+                        Some(err.message.into()),
+                    );
+                    return Err(err);
+                }
+                if let Some(shared) = entry.tabs.get_mut(&local_id) {
+                    shared.origin = outcome.origin.clone();
+                }
+            } else if outcome.origin != allowed {
+                let state = entry
+                    .control
+                    .tabs
+                    .get_mut(tab_id)
+                    .ok_or_else(|| Fault::new(Code::NotFound, "chrome_tab_not_found"))?;
+                if outcome.navigated || state.url != outcome.url || state.origin != outcome.origin {
+                    state.bump_document_epoch(outcome.url.clone(), outcome.origin.clone());
+                }
+                state.revoke_lease_and_stream("origin_changed_outside_scope");
+                state.finish_request_failed(request_id);
+                let epoch = state.document_epoch;
+                entry.control.push_event(
+                    chrome_id,
+                    expected_instance_id,
+                    Some(tab_id.to_owned()),
+                    ChromeEventKind::AccessRevoked,
+                    Some(epoch),
+                    Some("origin_changed_outside_scope".into()),
+                );
+                return Err(Fault::new(
+                    Code::PermissionDenied,
+                    "chrome_origin_changed_outside_scope",
+                ));
+            }
+        }
+        let state = entry
+            .control
+            .tabs
+            .get_mut(tab_id)
+            .ok_or_else(|| Fault::new(Code::NotFound, "chrome_tab_not_found"))?;
+        if outcome.navigated || state.url != outcome.url || state.origin != outcome.origin {
+            state.bump_document_epoch(outcome.url.clone(), outcome.origin.clone());
+        }
+        let epoch = state.document_epoch;
+        let receipt = ChromeActionReceipt {
+            handle: ChromeTabHandle {
+                chrome_id: chrome_id.to_owned(),
+                instance_id: expected_instance_id.to_owned(),
+                tab_id: tab_id.to_owned(),
+            },
+            document_epoch: epoch,
+            url: outcome.url,
+            origin: outcome.origin,
+            deduplicated: false,
+        };
+        state.finish_request_ok_with_selection(request_id, &receipt, Some(selected.clone()));
+        entry.control.push_event(
+            chrome_id,
+            expected_instance_id,
+            Some(tab_id.to_owned()),
+            ChromeEventKind::TabUpdated,
+            Some(epoch),
+            None,
+        );
+        Ok((receipt, selected))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1726,6 +1967,14 @@ fn map_ext_denied_message(message: &str) -> &'static str {
         "chrome_element_ref_stale" => "chrome_element_ref_stale",
         "chrome_element_not_visible" => "chrome_element_not_visible",
         "chrome_element_bounds_missing" => "chrome_element_bounds_missing",
+        "chrome_element_not_select" => "chrome_element_not_select",
+        "chrome_element_disabled" => "chrome_element_disabled",
+        "chrome_element_not_editable" => "chrome_element_not_editable",
+        "chrome_clear_no_focused_element" => "chrome_clear_no_focused_element",
+        "chrome_select_option_matcher_required" => "chrome_select_option_matcher_required",
+        "chrome_select_option_matcher_conflict" => "chrome_select_option_matcher_conflict",
+        "chrome_select_option_not_found" => "chrome_select_option_not_found",
+        "chrome_select_option_disabled" => "chrome_select_option_disabled",
         "chrome_tab_not_authorized" => "chrome_tab_not_authorized",
         "chrome_invalid_tab_id" => "chrome_invalid_tab_id",
         "chrome_manual_tab_close_forbidden" => "chrome_manual_tab_close_forbidden",

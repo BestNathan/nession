@@ -32,6 +32,9 @@ pub mod v1 {
         pub target: Option<ChromeActionTarget>,
         /// Literal UTF-8 text to type into the target or focused element.
         pub text: String,
+        /// Whether to clear the target `<input>` or `<textarea>` before inserting text (default `false`).
+        #[serde(default)]
+        pub clear: bool,
         /// Whether to press Enter after typing (default `false`).
         #[serde(default)]
         pub submit: bool,

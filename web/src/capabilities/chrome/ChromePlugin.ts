@@ -83,6 +83,10 @@ import {
   type ChromeRequest as ChromeScrollRequestV1, type ChromeResponse as ChromeScrollResponseV1,
 } from '@/generated/protocol/chrome/scroll/v1';
 import {
+  PROTOCOL as SelectOptionProtocol, VERSION as SelectOptionVersion, WIRE as SelectOptionWire,
+  type ChromeRequest as ChromeSelectOptionRequestV1, type ChromeResponse as ChromeSelectOptionResponseV1,
+} from '@/generated/protocol/chrome/select-option/v1';
+import {
   PROTOCOL as LeaseAcquireProtocol, VERSION as LeaseAcquireVersion, WIRE as LeaseAcquireWire,
   type ChromeRequest as ChromeLeaseAcquireRequestV1, type ChromeResponse as ChromeLeaseAcquireResponseV1,
 } from '@/generated/protocol/chrome/lease-acquire/v1';
@@ -142,6 +146,7 @@ export interface ChromeClient {
   typeText(payload: Targeted<ChromeTypeRequestV1>): Promise<ChromeTypeResponseV1>;
   press(payload: Targeted<ChromePressRequestV1>): Promise<ChromePressResponseV1>;
   scroll(payload: Targeted<ChromeScrollRequestV1>): Promise<ChromeScrollResponseV1>;
+  selectOption(payload: Targeted<ChromeSelectOptionRequestV1>): Promise<ChromeSelectOptionResponseV1>;
   leaseAcquire(payload: Targeted<ChromeLeaseAcquireRequestV1>): Promise<ChromeLeaseAcquireResponseV1>;
   leaseRelease(payload: Targeted<ChromeLeaseReleaseRequestV1>): Promise<ChromeLeaseReleaseResponseV1>;
   viewSubscribe(payload: Targeted<ChromeViewSubscribeRequestV1>): Promise<ChromeViewSubscribeResponseV1>;
@@ -256,6 +261,10 @@ export class ChromePlugin implements TransportPlugin, ChromeClient {
 
   scroll(payload: Targeted<ChromeScrollRequestV1>): Promise<ChromeScrollResponseV1> {
     return this.requireConnection().request<ChromeScrollResponseV1>(ScrollWire, this.addressed(ScrollProtocol, ScrollVersion, payload));
+  }
+
+  selectOption(payload: Targeted<ChromeSelectOptionRequestV1>): Promise<ChromeSelectOptionResponseV1> {
+    return this.requireConnection().request<ChromeSelectOptionResponseV1>(SelectOptionWire, this.addressed(SelectOptionProtocol, SelectOptionVersion, payload));
   }
 
   leaseAcquire(payload: Targeted<ChromeLeaseAcquireRequestV1>): Promise<ChromeLeaseAcquireResponseV1> {
