@@ -11,10 +11,11 @@ pub async fn run(
     identity: &Identity,
     release: ChromeReleaseArgs,
     development: bool,
+    no_reload: bool,
 ) -> Result<()> {
     ensure!(
         !development,
         "development installations require --extension-dir"
     );
-    managed::activate(directory, identity, release, true).await
+    managed::activate(directory, identity, release, true, no_reload).await
 }

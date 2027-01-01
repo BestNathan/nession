@@ -509,9 +509,16 @@ pub enum ChromeAction {
     Upgrade {
         #[command(flatten)]
         release: ChromeReleaseArgs,
+        /// Skip automatic hot-reload via the local Agent native bridge
+        #[arg(long)]
+        no_reload: bool,
     },
     /// Restore the previously installed compatible Chrome bundle
-    Rollback,
+    Rollback {
+        /// Skip automatic hot-reload via the local Agent native bridge
+        #[arg(long)]
+        no_reload: bool,
+    },
     /// Show the selected registration and local Agent connection
     Status,
     /// Remove the selected Nession registration
@@ -1549,9 +1556,14 @@ mod tests {
             ),
             (
                 "chrome upgrade".to_string(),
-                strings(&["--bundle-dir", "--metadata-sha256", "--version"]),
+                strings(&[
+                    "--bundle-dir",
+                    "--metadata-sha256",
+                    "--no-reload",
+                    "--version",
+                ]),
             ),
-            ("chrome rollback".to_string(), strings(&[])),
+            ("chrome rollback".to_string(), strings(&["--no-reload"])),
             ("chrome pair".to_string(), strings(&[])),
             ("chrome status".to_string(), strings(&[])),
             ("chrome uninstall".to_string(), strings(&[])),

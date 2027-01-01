@@ -37,6 +37,26 @@ struct OutgoingCommand {
     reply_tx: oneshot::Sender<Result<ExternalTabReply, Fault>>,
 }
 
+struct ReloadNotice {
+    request_id: Uuid,
+    target_version: String,
+    target_commit: Option<String>,
+    expected_extension_id: String,
+}
+
+struct LiveProfile {
+    attachment: Attachment,
+    supports_extension_reload: bool,
+    extension_version: Option<String>,
+    compatible: bool,
+    reload_tx: mpsc::Sender<ReloadNotice>,
+}
+
+fn known_extension_id(id: &str) -> bool {
+    crate::installation::identity(false).is_ok_and(|release| release.id == id)
+        || crate::installation::identity(true).is_ok_and(|dev| dev.id == id)
+}
+
 struct SocketExternalBridge {
     tx: mpsc::Sender<OutgoingCommand>,
 }
@@ -141,11 +161,12 @@ struct Active {
     credential: String,
     attachment: Attachment,
     cmd_rx: mpsc::Receiver<OutgoingCommand>,
+    reload_rx: mpsc::Receiver<ReloadNotice>,
 }
 
 struct Authorization {
     pairings: Pairings,
-    active: HashMap<Uuid, Attachment>,
+    active: HashMap<Uuid, LiveProfile>,
 }
 
 struct Service {
@@ -204,8 +225,8 @@ impl Endpoint {
             }
             peers.shutdown().await;
             let mut authorization = service.auth.lock().await;
-            for (_, attachment) in authorization.active.drain() {
-                service.withdraw(&attachment).await;
+            for (_, live) in authorization.active.drain() {
+                service.withdraw(&live.attachment).await;
             }
         });
         Ok(Self { stop, task })
@@ -250,9 +271,22 @@ impl Service {
             } else {
                 UNPAIRED_IDLE
             };
-            let next_cmd = async {
+            enum ActiveEvent {
+                Command(OutgoingCommand),
+                Reload(ReloadNotice),
+            }
+            let next_event = async {
                 match active.as_mut() {
-                    Some(a) => a.cmd_rx.recv().await,
+                    Some(a) => tokio::select! {
+                        cmd = a.cmd_rx.recv() => match cmd {
+                            Some(outgoing) => ActiveEvent::Command(outgoing),
+                            None => std::future::pending().await,
+                        },
+                        reload = a.reload_rx.recv() => match reload {
+                            Some(notice) => ActiveEvent::Reload(notice),
+                            None => std::future::pending().await,
+                        },
+                    },
                     None => std::future::pending().await,
                 }
             };
@@ -261,8 +295,17 @@ impl Service {
                     let Ok(Ok(Some(request))) = incoming else {
                         break;
                     };
-                    let admin = matches!(request, Request::Approve {} | Request::InstallationStatus {});
-                    if !admin && !request.valid() {
+                    let admin = matches!(
+                        request,
+                        Request::Approve {}
+                            | Request::InstallationStatus {}
+                            | Request::ReloadExtensions { .. }
+                    );
+                    if admin {
+                        if !request.valid_admin() {
+                            break;
+                        }
+                    } else if !request.valid() {
                         break;
                     }
                     if let Request::CommandReply { call_id, generation, reply } = request {
@@ -293,47 +336,66 @@ impl Service {
                         break;
                     }
                 }
-                maybe_cmd = next_cmd => {
-                    let Some(outgoing) = maybe_cmd else {
-                        continue;
-                    };
-                    let Some(current) = active.as_ref() else {
-                        let _ = outgoing.reply_tx.send(Err(Fault::new(
-                            ChromeOutcomeCode::Offline,
-                            "chrome_extension_disconnected",
-                        )));
-                        continue;
-                    };
-                    if pending.len() >= MAX_PENDING_COMMANDS {
-                        let _ = outgoing.reply_tx.send(Err(Fault::new(
-                            ChromeOutcomeCode::Conflict,
-                            "chrome_extension_command_queue_full",
-                        )));
-                        continue;
+                event = next_event => match event {
+                    ActiveEvent::Command(outgoing) => {
+                        let Some(current) = active.as_ref() else {
+                            let _ = outgoing.reply_tx.send(Err(Fault::new(
+                                ChromeOutcomeCode::Offline,
+                                "chrome_extension_disconnected",
+                            )));
+                            continue;
+                        };
+                        if pending.len() >= MAX_PENDING_COMMANDS {
+                            let _ = outgoing.reply_tx.send(Err(Fault::new(
+                                ChromeOutcomeCode::Conflict,
+                                "chrome_extension_command_queue_full",
+                            )));
+                            continue;
+                        }
+                        let frame_msg = Reply::Command {
+                            call_id: outgoing.call_id,
+                            generation: current.attachment.instance_id,
+                            command: outgoing.command,
+                        };
+                        let Ok(bytes) = local::frame(&frame_msg) else {
+                            let _ = outgoing.reply_tx.send(Err(Fault::new(
+                                ChromeOutcomeCode::InvalidRequest,
+                                "chrome_extension_command_too_large",
+                            )));
+                            continue;
+                        };
+                        if !matches!(
+                            timeout(local::DEADLINE, writer.write_all(&bytes)).await,
+                            Ok(Ok(()))
+                        ) {
+                            let _ = outgoing.reply_tx.send(Err(Fault::new(
+                                ChromeOutcomeCode::Offline,
+                                "chrome_extension_disconnected",
+                            )));
+                            break;
+                        }
+                        pending.insert(outgoing.call_id, outgoing.reply_tx);
                     }
-                    let frame_msg = Reply::Command {
-                        call_id: outgoing.call_id,
-                        generation: current.attachment.instance_id,
-                        command: outgoing.command,
-                    };
-                    let Ok(bytes) = local::frame(&frame_msg) else {
-                        let _ = outgoing.reply_tx.send(Err(Fault::new(
-                            ChromeOutcomeCode::InvalidRequest,
-                            "chrome_extension_command_too_large",
-                        )));
-                        continue;
-                    };
-                    if !matches!(
-                        timeout(local::DEADLINE, writer.write_all(&bytes)).await,
-                        Ok(Ok(()))
-                    ) {
-                        let _ = outgoing.reply_tx.send(Err(Fault::new(
-                            ChromeOutcomeCode::Offline,
-                            "chrome_extension_disconnected",
-                        )));
-                        break;
+                    ActiveEvent::Reload(notice) => {
+                        if active.is_none() {
+                            continue;
+                        }
+                        let frame_msg = Reply::ReloadExtension {
+                            request_id: notice.request_id,
+                            target_version: notice.target_version,
+                            target_commit: notice.target_commit,
+                            expected_extension_id: notice.expected_extension_id,
+                        };
+                        let Ok(bytes) = local::frame(&frame_msg) else {
+                            continue;
+                        };
+                        if !matches!(
+                            timeout(local::DEADLINE, writer.write_all(&bytes)).await,
+                            Ok(Ok(()))
+                        ) {
+                            break;
+                        }
                     }
-                    pending.insert(outgoing.call_id, outgoing.reply_tx);
                 }
             }
         }
@@ -345,7 +407,11 @@ impl Service {
         }
         if let Some(active) = active {
             let mut auth = self.auth.lock().await;
-            if auth.active.get(&active.profile) == Some(&active.attachment) {
+            if auth
+                .active
+                .get(&active.profile)
+                .is_some_and(|live| live.attachment == active.attachment)
+            {
                 auth.active.remove(&active.profile);
                 self.withdraw(&active.attachment).await;
             }
@@ -354,10 +420,59 @@ impl Service {
 
     async fn handle(&self, request: Request, active: &mut Option<Active>) -> Reply {
         match request {
-            Request::InstallationStatus {} if active.is_none() => Reply::InstallationStatus {
-                version: env!("CARGO_PKG_VERSION").into(),
-                connected_profiles: self.auth.lock().await.active.len(),
-            },
+            Request::InstallationStatus {} if active.is_none() => {
+                let auth = self.auth.lock().await;
+                let profiles: Vec<local::ConnectedProfile> = auth
+                    .active
+                    .iter()
+                    .map(|(profile_id, live)| local::ConnectedProfile {
+                        profile_id: *profile_id,
+                        instance_id: live.attachment.instance_id,
+                        extension_version: live.extension_version.clone(),
+                        supports_extension_reload: live.supports_extension_reload,
+                        compatible: live.compatible,
+                    })
+                    .collect();
+                Reply::InstallationStatus {
+                    version: env!("CARGO_PKG_VERSION").into(),
+                    connected_profiles: profiles.len(),
+                    profiles,
+                }
+            }
+            Request::ReloadExtensions {
+                request_id,
+                target_version,
+                target_commit,
+                expected_extension_id,
+            } if active.is_none() => {
+                if !known_extension_id(&expected_extension_id) {
+                    return Reply::Denied {};
+                }
+                let auth = self.auth.lock().await;
+                let connected_profiles = auth.active.len();
+                let mut notified_profiles = 0;
+                let mut unsupported_profiles = 0;
+                for live in auth.active.values() {
+                    if !live.supports_extension_reload {
+                        unsupported_profiles += 1;
+                        continue;
+                    }
+                    let notice = ReloadNotice {
+                        request_id,
+                        target_version: target_version.clone(),
+                        target_commit: target_commit.clone(),
+                        expected_extension_id: expected_extension_id.clone(),
+                    };
+                    if live.reload_tx.try_send(notice).is_ok() {
+                        notified_profiles += 1;
+                    }
+                }
+                Reply::ReloadDispatched {
+                    notified_profiles,
+                    unsupported_profiles,
+                    connected_profiles,
+                }
+            }
             Request::Status {} => Reply::Status {
                 agent_id: self.manager.agent_id().into(),
                 agent_name: self.name.clone(),
@@ -380,7 +495,7 @@ impl Service {
                 {
                     Ok(Some(credential)) => {
                         if let Some(old) = auth.active.remove(&profile_id) {
-                            self.withdraw(&old).await;
+                            self.withdraw(&old.attachment).await;
                         }
                         Reply::Paired { credential }
                     }
@@ -400,6 +515,7 @@ impl Service {
                 bridge_protocol_version,
                 compatible_nession,
                 extension_version,
+                supports_extension_reload,
             } if active.is_none() => {
                 let mut auth = self.auth.lock().await;
                 if !auth
@@ -426,6 +542,7 @@ impl Service {
                 else {
                     return Reply::Denied {};
                 };
+                let live_extension_version = extension_version.clone();
                 let caps = ExternalRemoteControlCapabilities {
                     supported: remote_control_supported,
                     opt_in_enabled: remote_control_enabled,
@@ -450,13 +567,24 @@ impl Service {
                     return Reply::Denied {};
                 }
                 let generation = attachment.instance_id;
-                auth.active.insert(profile_id, attachment.clone());
+                let (reload_tx, reload_rx) = mpsc::channel(4);
+                auth.active.insert(
+                    profile_id,
+                    LiveProfile {
+                        attachment: attachment.clone(),
+                        supports_extension_reload,
+                        extension_version: live_extension_version,
+                        compatible,
+                        reload_tx,
+                    },
+                );
                 *active = Some(Active {
                     profile: profile_id,
                     expected_agent: expected_agent_id,
                     credential,
                     attachment,
                     cmd_rx,
+                    reload_rx,
                 });
                 Reply::Attached {
                     generation,
@@ -476,12 +604,17 @@ impl Service {
                 bridge_protocol_version,
                 compatible_nession,
                 extension_version,
+                supports_extension_reload,
             } => {
                 let Some(lease) = same_generation(active.as_ref(), generation) else {
                     return Reply::Denied {};
                 };
                 let mut auth = self.auth.lock().await;
-                if auth.active.get(&lease.profile) != Some(&lease.attachment) {
+                if !auth
+                    .active
+                    .get(&lease.profile)
+                    .is_some_and(|live| live.attachment == lease.attachment)
+                {
                     *active = None;
                     return Reply::Denied {};
                 }
@@ -505,6 +638,7 @@ impl Service {
                     }
                     None => None,
                 };
+                let live_extension_version = extension_version.clone();
                 let mut compatible = None;
                 if remote_control_enabled.is_some()
                     || chrome_permissions_ready.is_some()
@@ -531,6 +665,21 @@ impl Service {
                         .await
                     {
                         compatible = Some(ok);
+                    }
+                }
+                if let Some(live) = auth
+                    .active
+                    .get_mut(&lease.profile)
+                    .filter(|live| live.attachment == lease.attachment)
+                {
+                    if let Some(version) = live_extension_version {
+                        live.extension_version = Some(version);
+                    }
+                    if let Some(ok) = compatible {
+                        live.compatible = ok;
+                    }
+                    if let Some(supported) = supports_extension_reload {
+                        live.supports_extension_reload = supported;
                     }
                 }
                 let authorized = tabs
@@ -571,7 +720,11 @@ impl Service {
                     return Reply::Denied {};
                 };
                 let mut auth = self.auth.lock().await;
-                if auth.active.get(&lease.profile) != Some(&lease.attachment) {
+                if !auth
+                    .active
+                    .get(&lease.profile)
+                    .is_some_and(|live| live.attachment == lease.attachment)
+                {
                     *active = None;
                     return Reply::Denied {};
                 }
@@ -653,6 +806,7 @@ mod tests {
                     bridge_protocol_version: None,
                     compatible_nession: None,
                     extension_version: None,
+                    supports_extension_reload: None,
                 }
             )
             .await,
@@ -686,6 +840,7 @@ mod tests {
             bridge_protocol_version: None,
             compatible_nession: None,
             extension_version: None,
+            supports_extension_reload: false,
         };
         assert!(matches!(
             request(&mut second, attach(Uuid::new_v4(), "fixture-agent")).await,
@@ -717,6 +872,7 @@ mod tests {
             bridge_protocol_version: None,
             compatible_nession: None,
             extension_version: None,
+            supports_extension_reload: None,
         };
         assert!(matches!(
             request(&mut first, inventory).await,
@@ -761,6 +917,7 @@ mod tests {
                 bridge_protocol_version: None,
                 compatible_nession: None,
                 extension_version: None,
+                supports_extension_reload: false,
             },
         )
         .await
@@ -787,6 +944,7 @@ mod tests {
                     bridge_protocol_version: None,
                     compatible_nession: None,
                     extension_version: None,
+                    supports_extension_reload: None,
                 },
             )
             .await,
@@ -893,6 +1051,7 @@ mod tests {
                 bridge_protocol_version: None,
                 compatible_nession: None,
                 extension_version: None,
+                supports_extension_reload: false,
             },
         )
         .await
@@ -919,6 +1078,7 @@ mod tests {
                     bridge_protocol_version: None,
                     compatible_nession: None,
                     extension_version: None,
+                    supports_extension_reload: None,
                 },
             )
             .await,
@@ -1020,6 +1180,7 @@ mod tests {
             bridge_protocol_version: Some(BRIDGE_PROTOCOL_VERSION),
             compatible_nession: Some(env!("CARGO_PKG_VERSION").into()),
             extension_version: Some(env!("CARGO_PKG_VERSION").into()),
+            supports_extension_reload: false,
         };
         assert!(!bad_attach.valid());
 
@@ -1042,6 +1203,7 @@ mod tests {
                 bridge_protocol_version: Some(BRIDGE_PROTOCOL_VERSION),
                 compatible_nession: Some(env!("CARGO_PKG_VERSION").into()),
                 extension_version: Some(env!("CARGO_PKG_VERSION").into()),
+                supports_extension_reload: false,
             },
         )
         .await
@@ -1073,6 +1235,7 @@ mod tests {
                     bridge_protocol_version: Some(BRIDGE_PROTOCOL_VERSION),
                     compatible_nession: Some(env!("CARGO_PKG_VERSION").into()),
                     extension_version: Some(env!("CARGO_PKG_VERSION").into()),
+                    supports_extension_reload: None,
                 },
             )
             .await,
@@ -1163,6 +1326,7 @@ mod tests {
                 bridge_protocol_version: None,
                 compatible_nession: None,
                 extension_version: None,
+                supports_extension_reload: false,
             },
         )
         .await
@@ -1211,6 +1375,7 @@ mod tests {
                 bridge_protocol_version: Some(BRIDGE_PROTOCOL_VERSION),
                 compatible_nession: Some("1.8.0".into()),
                 extension_version: Some("1.8.0".into()),
+                supports_extension_reload: None,
             },
         )
         .await
@@ -1224,6 +1389,294 @@ mod tests {
             .unwrap();
         assert_eq!(status.readiness, ChromeRemoteReadiness::UpgradeRequired);
         assert_eq!(status.compatible_nession.as_deref(), Some("1.8.0"));
+        endpoint.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn reload_extensions_enforces_admin_boundary_capability_negotiation_and_upgrade_required_5872(
+    ) {
+        use nession_chrome::model::ChromeRemoteReadiness;
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        fs::set_permissions(&root, Permissions::from_mode(0o700)).unwrap();
+        let socket = root.join("agent-reload.sock");
+        let manager = ChromeManager::open(
+            "fixture-agent".into(),
+            ExtensionContext::new("chrome", root),
+            None,
+        )
+        .await
+        .unwrap();
+        let endpoint = Endpoint::start(&socket, Arc::clone(&manager), Some("Fixture Agent"))
+            .await
+            .unwrap();
+        let release_id = crate::installation::identity(false).unwrap().id;
+        let version = env!("CARGO_PKG_VERSION").to_string();
+
+        // Unknown extension ID is rejected even from a direct unattached CLI connection.
+        assert!(local::reload_extensions(
+            &socket,
+            Uuid::new_v4(),
+            version.clone(),
+            None,
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+        )
+        .await
+        .is_err());
+
+        async fn pair_and_attach(
+            socket: &Path,
+            alias: &str,
+            compatible_nession: Option<String>,
+            extension_version: Option<String>,
+            bridge_protocol_version: Option<u32>,
+            supports_extension_reload: bool,
+        ) -> (UnixStream, Uuid, String, Uuid, Option<bool>) {
+            let mut stream = local::connect(socket).await.unwrap();
+            let profile_id = Uuid::new_v4();
+            let nonce = local::approve(socket).await.unwrap();
+            let Reply::Paired { credential } = request(
+                &mut stream,
+                Request::Pair {
+                    profile_id,
+                    expected_agent_id: "fixture-agent".into(),
+                    nonce,
+                    alias: alias.into(),
+                },
+            )
+            .await
+            else {
+                panic!("pair failed for {alias}");
+            };
+            let Reply::Attached {
+                generation,
+                compatible,
+                ..
+            } = request(
+                &mut stream,
+                Request::Attach {
+                    profile_id,
+                    expected_agent_id: "fixture-agent".into(),
+                    credential: credential.clone(),
+                    remote_control_supported: true,
+                    remote_control_enabled: true,
+                    chrome_permissions_ready: true,
+                    default_profile: false,
+                    domain_allowlist_enabled: false,
+                    allowed_domains: Vec::new(),
+                    bridge_protocol_version,
+                    compatible_nession,
+                    extension_version,
+                    supports_extension_reload,
+                },
+            )
+            .await
+            else {
+                panic!("attach failed for {alias}");
+            };
+            (stream, profile_id, credential, generation, compatible)
+        }
+
+        // 1. Legacy profile (<= v1.10.0) omits supports_extension_reload.
+        let (mut legacy_stream, legacy_profile, _, legacy_gen, _) = pair_and_attach(
+            &socket,
+            "Legacy",
+            Some(version.clone()),
+            Some(version.clone()),
+            Some(BRIDGE_PROTOCOL_VERSION),
+            false,
+        )
+        .await;
+
+        // 2. Compatible modern profile.
+        let (mut modern_stream, modern_profile, _, modern_gen, modern_compat) = pair_and_attach(
+            &socket,
+            "Modern",
+            Some(version.clone()),
+            Some(version.clone()),
+            Some(BRIDGE_PROTOCOL_VERSION),
+            true,
+        )
+        .await;
+        assert_eq!(modern_compat, Some(true));
+
+        // 3. Upgrade-required modern profile (still eligible for ReloadExtension).
+        let (mut stale_stream, stale_profile, stale_cred, stale_gen, stale_compat) =
+            pair_and_attach(
+                &socket,
+                "Stale Modern",
+                Some("1.9.0".into()),
+                Some("1.9.0".into()),
+                Some(BRIDGE_PROTOCOL_VERSION),
+                true,
+            )
+            .await;
+        assert_eq!(stale_compat, Some(false));
+
+        // Attached connection sending ReloadExtensions is denied and disconnected.
+        let (mut rogue_stream, _, _, _, _) = pair_and_attach(
+            &socket,
+            "Rogue",
+            Some(version.clone()),
+            Some(version.clone()),
+            Some(BRIDGE_PROTOCOL_VERSION),
+            false,
+        )
+        .await;
+        let denied = request(
+            &mut rogue_stream,
+            Request::ReloadExtensions {
+                request_id: Uuid::new_v4(),
+                target_version: version.clone(),
+                target_commit: None,
+                expected_extension_id: release_id.clone(),
+            },
+        )
+        .await;
+        assert!(matches!(denied, Reply::Denied {}));
+        assert!(local::read_async::<Reply>(&mut rogue_stream)
+            .await
+            .unwrap()
+            .is_none());
+        drop(rogue_stream);
+        // Wait briefly for the disconnected rogue profile to be removed.
+        for _ in 0..20 {
+            if local::installation_details(&socket)
+                .await
+                .unwrap()
+                .connected_profiles
+                == 3
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        let before = local::installation_details(&socket).await.unwrap();
+        assert_eq!(before.connected_profiles, 3);
+        assert!(before
+            .profiles
+            .iter()
+            .any(|p| p.profile_id == legacy_profile && !p.supports_extension_reload));
+        assert!(before
+            .profiles
+            .iter()
+            .any(|p| p.profile_id == modern_profile
+                && p.supports_extension_reload
+                && p.compatible));
+        assert!(before.profiles.iter().any(|p| p.profile_id == stale_profile
+            && p.supports_extension_reload
+            && !p.compatible));
+
+        let req_id = Uuid::new_v4();
+        let target_commit = "c".repeat(40);
+        let summary = local::reload_extensions(
+            &socket,
+            req_id,
+            version.clone(),
+            Some(target_commit.clone()),
+            release_id.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(summary.connected_profiles, 3);
+        assert_eq!(summary.notified_profiles, 2);
+        assert_eq!(summary.unsupported_profiles, 1);
+
+        // Both reload-capable profiles (including upgrade_required) receive the push frame.
+        for stream in [&mut modern_stream, &mut stale_stream] {
+            let incoming: Reply = timeout(local::DEADLINE, local::read_async(stream))
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            match incoming {
+                Reply::ReloadExtension {
+                    request_id,
+                    target_version,
+                    target_commit: commit,
+                    expected_extension_id,
+                } => {
+                    assert_eq!(request_id, req_id);
+                    assert_eq!(target_version, version);
+                    assert_eq!(commit.as_deref(), Some(target_commit.as_str()));
+                    assert_eq!(expected_extension_id, release_id);
+                }
+                _ => panic!("expected Reply::ReloadExtension"),
+            }
+        }
+
+        // Legacy profile receives NO push frame and continues exchanging Inventory -> Ack.
+        assert!(matches!(
+            request(
+                &mut legacy_stream,
+                Request::Inventory {
+                    generation: legacy_gen,
+                    tabs: Vec::new(),
+                    remote_control_enabled: None,
+                    chrome_permissions_ready: None,
+                    default_profile: None,
+                    domain_allowlist_enabled: None,
+                    allowed_domains: None,
+                    bridge_protocol_version: Some(BRIDGE_PROTOCOL_VERSION),
+                    compatible_nession: Some(version.clone()),
+                    extension_version: Some(version.clone()),
+                    supports_extension_reload: None,
+                },
+            )
+            .await,
+            Reply::Ack { .. }
+        ));
+
+        // Simulate stale modern profile reconnecting after hot-reload with compatible version.
+        drop(stale_stream);
+        let mut reconnected = local::connect(&socket).await.unwrap();
+        let Reply::Attached {
+            generation: new_stale_gen,
+            compatible: new_stale_compat,
+            ..
+        } = request(
+            &mut reconnected,
+            Request::Attach {
+                profile_id: stale_profile,
+                expected_agent_id: "fixture-agent".into(),
+                credential: stale_cred,
+                remote_control_supported: true,
+                remote_control_enabled: true,
+                chrome_permissions_ready: true,
+                default_profile: false,
+                domain_allowlist_enabled: false,
+                allowed_domains: Vec::new(),
+                bridge_protocol_version: Some(BRIDGE_PROTOCOL_VERSION),
+                compatible_nession: Some(version.clone()),
+                extension_version: Some(version.clone()),
+                supports_extension_reload: true,
+            },
+        )
+        .await
+        else {
+            panic!("reconnected attach failed");
+        };
+        assert_ne!(new_stale_gen, stale_gen);
+        assert_eq!(new_stale_compat, Some(true));
+
+        let after = local::installation_details(&socket).await.unwrap();
+        assert!(after.profiles.iter().any(|p| p.profile_id == stale_profile
+            && p.instance_id == new_stale_gen
+            && p.extension_version.as_deref() == Some(version.as_str())
+            && p.compatible));
+        let inst = manager
+            .list()
+            .await
+            .into_iter()
+            .find(|i| i.instance_id == Some(new_stale_gen.to_string()))
+            .unwrap();
+        assert_eq!(
+            inst.remote_control.unwrap().readiness,
+            ChromeRemoteReadiness::Ready
+        );
+        let _ = modern_gen;
         endpoint.shutdown().await;
     }
 }

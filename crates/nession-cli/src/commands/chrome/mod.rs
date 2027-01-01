@@ -45,13 +45,15 @@ pub async fn dispatch(
             Err(anyhow!("development installations require --extension-dir"))
         }
         ChromeAction::Install { release, .. } => {
-            managed::activate(&directory, &identity, release, false).await
+            managed::activate(&directory, &identity, release, false, true).await
         }
-        ChromeAction::Upgrade { release } => {
-            upgrade::run(&directory, &identity, release, development).await
+        ChromeAction::Upgrade { release, no_reload } => {
+            upgrade::run(&directory, &identity, release, development, no_reload).await
         }
-        ChromeAction::Rollback if !development => rollback::run(&directory, &identity).await,
-        ChromeAction::Rollback => Err(anyhow!("rollback requires a release installation")),
+        ChromeAction::Rollback { no_reload } if !development => {
+            rollback::run(&directory, &identity, no_reload).await
+        }
+        ChromeAction::Rollback { .. } => Err(anyhow!("rollback requires a release installation")),
         ChromeAction::Status => {
             if !development {
                 managed::status(&directory).await?;

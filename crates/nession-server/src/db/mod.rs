@@ -368,6 +368,11 @@ impl Database {
         // in-memory database alive rather than giving each pooled connection
         // its own empty DB.
         opts.max_connections(1).sqlx_logging(false);
+        if db_path.contains(":memory:") {
+            opts.min_connections(1)
+                .idle_timeout(None::<std::time::Duration>)
+                .max_lifetime(None::<std::time::Duration>);
+        }
 
         let conn = sea_orm::Database::connect(opts)
             .await

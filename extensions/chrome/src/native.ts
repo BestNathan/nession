@@ -10,7 +10,11 @@ export class NativeConnection {
   #pending?: { resolve: (reply: Record<string, unknown>) => void; reject: () => void };
   #closed = false;
 
-  constructor(onClose: () => void, onCommand?: (message: Record<string, unknown>) => void) {
+  constructor(
+    onClose: () => void,
+    onCommand?: (message: Record<string, unknown>) => void,
+    onReload?: (message: Record<string, unknown>) => void,
+  ) {
     this.#port.onDisconnect.addListener(() => {
       // Consume lastError without displaying browser-supplied diagnostics.
       void chrome.runtime.lastError;
@@ -34,6 +38,10 @@ export class NativeConnection {
       const record = reply as Record<string, unknown>;
       if (record.type === "command") {
         onCommand?.(record);
+        return;
+      }
+      if (record.type === "reload_extension") {
+        onReload?.(record);
         return;
       }
       if (!this.#pending) {

@@ -132,7 +132,7 @@ fn command_path(command: &Commands) -> &'static str {
         Commands::Chrome { action, .. } => match action {
             ChromeAction::Install { .. } => "chrome install",
             ChromeAction::Upgrade { .. } => "chrome upgrade",
-            ChromeAction::Rollback => "chrome rollback",
+            ChromeAction::Rollback { .. } => "chrome rollback",
             ChromeAction::Status => "chrome status",
             ChromeAction::Uninstall => "chrome uninstall",
             ChromeAction::Pair => "chrome pair",

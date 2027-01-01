@@ -19,7 +19,7 @@ pub fn is_remote(action: &ChromeAction) -> bool {
         action,
         ChromeAction::Install { .. }
             | ChromeAction::Upgrade { .. }
-            | ChromeAction::Rollback
+            | ChromeAction::Rollback { .. }
             | ChromeAction::Status
             | ChromeAction::Uninstall
             | ChromeAction::Pair
@@ -688,7 +688,7 @@ pub async fn run(server_url: &str, auth_token: &str, action: ChromeAction) -> Re
         | ChromeAction::Status
         | ChromeAction::Uninstall
         | ChromeAction::Upgrade { .. }
-        | ChromeAction::Rollback
+        | ChromeAction::Rollback { .. }
         | ChromeAction::Pair => unreachable!("local Chrome actions do not use remote transport"),
     }
 }

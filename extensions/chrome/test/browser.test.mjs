@@ -30,7 +30,7 @@ async function until(assertion) {
   }
 }
 
-test("real Agent and installed host pair two disposable Chrome profiles and revoke debugger access", { timeout: 150_000 }, async (t) => {
+test("real Agent and installed host pair two disposable Chrome profiles and revoke debugger access", { timeout: 170_000 }, async (t) => {
   const executablePath = process.env.NESSION_CHROME_FIXTURE_EXECUTABLE;
   if (executablePath !== undefined) {
     assert.ok(isAbsolute(executablePath), "Chrome fixture executable must be an absolute path");
@@ -301,12 +301,12 @@ test("real Agent and installed host pair two disposable Chrome profiles and revo
     await debuggerAttached(a.popup, nextUrl, true);
   }
   if (releaseFixture) {
-    const upgrade = await command("upgrade", "--chrome-data-dir", a.data, ...releaseArgs(releaseFixture.upgrade));
+    const upgrade = await command("upgrade", "--no-reload", "--chrome-data-dir", a.data, ...releaseArgs(releaseFixture.upgrade));
     assert.match(upgrade.stdout, /Reload the extension/);
   }
   await reloadAndRead(true);
   if (releaseFixture) {
-    const rollback = await command("rollback", "--chrome-data-dir", a.data);
+    const rollback = await command("rollback", "--no-reload", "--chrome-data-dir", a.data);
     assert.match(rollback.stdout, /Reload the extension/);
     await reloadAndRead(false);
     const status = (await command("status", "--chrome-data-dir", a.data)).stdout;
@@ -338,6 +338,7 @@ test("real Agent and installed host pair two disposable Chrome profiles and revo
 
   await verifyPairedExtensionBoundsAndClick5522({ cli, agent, tmux, executablePath });
   await verifyRemoteAuthOwnedTabFlow5712({ cli, agent, tmux, executablePath });
+  await verifyHotReloadUpgradeRollback5872({ cli, agent, tmux, executablePath });
 });
 
 async function reserveLocalPort() {
@@ -1435,6 +1436,443 @@ async function verifyRemoteAuthOwnedTabFlow5712({ cli, agent, tmux, executablePa
       if (originBServer) {
         originBServer.closeAllConnections?.();
         await new Promise((done) => originBServer.close(done));
+      }
+      await exec(tmux, ["-S", tmuxSocket, "kill-server"], { cwd: root, env }).catch(() => {});
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+}
+
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let j = 0; j < 8; j++) {
+      c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(buffer) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buffer.length; i++) {
+    c = CRC32_TABLE[(c ^ buffer[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function makeStoredZip(entries) {
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+  for (const { name, data } of entries) {
+    const nameBuf = Buffer.from(name, "utf8");
+    const content = Buffer.isBuffer(data) ? data : Buffer.from(data, "utf8");
+    const crc = crc32(content);
+    const localHeader = Buffer.alloc(30);
+    localHeader.writeUInt32LE(0x04034b50, 0);
+    localHeader.writeUInt16LE(20, 4); // version needed
+    localHeader.writeUInt16LE(0, 6); // flags
+    localHeader.writeUInt16LE(0, 8); // stored
+    localHeader.writeUInt16LE(0, 10); // mod time
+    localHeader.writeUInt16LE(0, 12); // mod date
+    localHeader.writeUInt32LE(crc, 14);
+    localHeader.writeUInt32LE(content.length, 18);
+    localHeader.writeUInt32LE(content.length, 22);
+    localHeader.writeUInt16LE(nameBuf.length, 26);
+    localHeader.writeUInt16LE(0, 28); // extra len
+    localParts.push(localHeader, nameBuf, content);
+
+    const centralHeader = Buffer.alloc(46);
+    centralHeader.writeUInt32LE(0x02014b50, 0);
+    centralHeader.writeUInt16LE((3 << 8) | 20, 4); // UNIX + 2.0
+    centralHeader.writeUInt16LE(20, 6); // version needed
+    centralHeader.writeUInt16LE(0, 8); // flags
+    centralHeader.writeUInt16LE(0, 10); // stored
+    centralHeader.writeUInt16LE(0, 12); // mod time
+    centralHeader.writeUInt16LE(0, 14); // mod date
+    centralHeader.writeUInt32LE(crc, 16);
+    centralHeader.writeUInt32LE(content.length, 20);
+    centralHeader.writeUInt32LE(content.length, 24);
+    centralHeader.writeUInt16LE(nameBuf.length, 28);
+    centralHeader.writeUInt16LE(0, 30); // extra len
+    centralHeader.writeUInt16LE(0, 32); // comment len
+    centralHeader.writeUInt16LE(0, 34); // disk start
+    centralHeader.writeUInt16LE(0, 36); // internal attrs
+    centralHeader.writeUInt32LE((0o100644 << 16) >>> 0, 38); // external attrs (regular file 0644)
+    centralHeader.writeUInt32LE(offset, 42);
+    centralParts.push(centralHeader, nameBuf);
+    offset += localHeader.length + nameBuf.length + content.length;
+  }
+  const centralBuf = Buffer.concat(centralParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centralBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+  return Buffer.concat([...localParts, centralBuf, eocd]);
+}
+
+function patchDistBundle(baseFiles, { extensionVersion, compatibleNession }) {
+  const manifestObj = JSON.parse(baseFiles["manifest.json"]);
+  manifestObj.version = extensionVersion;
+  let extMatched = false;
+  let compatMatched = false;
+  const patchedBackground = baseFiles["background.js"]
+    .replace(/((?:const|let|var)\s+EXTENSION_VERSION\s*=\s*)"[^"]+"/, (_m, prefix) => {
+      extMatched = true;
+      return `${prefix}${JSON.stringify(extensionVersion)}`;
+    })
+    .replace(/((?:const|let|var)\s+COMPATIBLE_NESSION\s*=\s*)"[^"]+"/, (_m, prefix) => {
+      compatMatched = true;
+      return `${prefix}${JSON.stringify(compatibleNession)}`;
+    });
+  assert.equal(extMatched, true, "expected EXTENSION_VERSION assignment in dist/background.js");
+  assert.equal(compatMatched, true, "expected COMPATIBLE_NESSION assignment in dist/background.js");
+  return {
+    "manifest.json": JSON.stringify(manifestObj, null, 2),
+    "background.js": patchedBackground,
+    "popup.js": baseFiles["popup.js"],
+    "popup.css": baseFiles["popup.css"],
+    "popup.html": baseFiles["popup.html"],
+  };
+}
+
+function sha256Hex(data) {
+  return createHash("sha256").update(data).digest("hex");
+}
+
+async function writeReleaseBundleDir({ dir, files, version, extensionVersion, commit }) {
+  await mkdir(dir, { recursive: true });
+  const fileNames = ["manifest.json", "background.js", "popup.js", "popup.css", "popup.html"];
+  const zipBytes = makeStoredZip(fileNames.map((name) => ({ name, data: files[name] })));
+  const archive = `nession-chrome-extension-${version}.zip`;
+  const metadata = JSON.stringify({
+    schema: 1,
+    tag: `v${version}`,
+    commit,
+    extension_version: extensionVersion,
+    extension_id: release.id,
+    compatible_nession: version,
+    archive,
+    size: zipBytes.length,
+    sha256: sha256Hex(zipBytes),
+  });
+  await writeFile(join(dir, archive), zipBytes);
+  await writeFile(join(dir, "chrome-extension-release.json"), metadata);
+  const fileHashes = Object.fromEntries(fileNames.map((name) => [name, sha256Hex(files[name])]));
+  return { dir, metadata, metadataSha256: sha256Hex(metadata), fileHashes };
+}
+
+async function verifyHotReloadUpgradeRollback5872({ cli, agent, tmux, executablePath }) {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "nx5872-"));
+  const runtime = join(root, "r");
+  const home = join(root, "n");
+  const executableDir = join(root, "bin");
+  const tmuxSocket = join(runtime, "tmux.sock");
+  await Promise.all([mkdir(home, { mode: 0o700 }), mkdir(runtime, { mode: 0o700 }), mkdir(executableDir)]);
+  await symlink(tmux, join(executableDir, "tmux"));
+  const agentPort = await reserveLocalPort();
+  const config = join(root, "agent.toml");
+  const fixtureToken = randomUUID();
+  await writeFile(config, [
+    'agent_id = "chrome-5872"',
+    'display_name = "Hot Reload Fixture Agent"',
+    'server_url = ""',
+    'auth_token = ""',
+    `listen_address = "127.0.0.1:${agentPort}"`,
+    "disable_address_autodetect = true",
+    `agent_token = ${JSON.stringify(fixtureToken)}`,
+    `default_working_dir = ${JSON.stringify(root)}`,
+    `tmux_socket_path = ${JSON.stringify(tmuxSocket)}`,
+    'attach_mode = "plain"',
+    "",
+    "[mcp]",
+    "enabled = true",
+    "",
+  ].join("\n"), { mode: 0o600 });
+  const env = {
+    PATH: `${executableDir}:/usr/bin:/bin`,
+    LANG: "C",
+    NESSION_HOME: home,
+    NESSION_RUNTIME_DIR: runtime,
+    NESSION_NO_UPDATE_CHECK: "1",
+  };
+  const command = (...args) => exec(cli, ["chrome", ...args], { cwd: root, env, timeout: 12_000 });
+  let context;
+  let daemon;
+  try {
+    const fileNames = ["manifest.json", "background.js", "popup.js", "popup.css", "popup.html"];
+    const baseFiles = Object.fromEntries(await Promise.all(
+      fileNames.map(async (name) => [name, await readFile(join("dist", name), "utf8")]),
+    ));
+    const distManifest = JSON.parse(baseFiles["manifest.json"]);
+    assert.deepEqual(distManifest.permissions, ["activeTab", "debugger", "nativeMessaging", "storage"]);
+    assert.equal(distManifest.host_permissions, undefined);
+
+    const currentVersion = distManifest.version;
+    const olderVersion = currentVersion === "0.99.0" ? "0.98.0" : "0.99.0";
+    const patchVersion = `${currentVersion}.1`;
+
+    const staleFiles = patchDistBundle(baseFiles, { extensionVersion: olderVersion, compatibleNession: olderVersion });
+    const bundle1Files = patchDistBundle(baseFiles, { extensionVersion: currentVersion, compatibleNession: currentVersion });
+    const bundle2Files = patchDistBundle(baseFiles, { extensionVersion: patchVersion, compatibleNession: currentVersion });
+
+    const staleBundle = await writeReleaseBundleDir({
+      dir: join(root, "rel-stale"),
+      files: staleFiles,
+      version: olderVersion,
+      extensionVersion: olderVersion,
+      commit: "0".repeat(40),
+    });
+    const bundle1 = await writeReleaseBundleDir({
+      dir: join(root, "rel-current"),
+      files: bundle1Files,
+      version: currentVersion,
+      extensionVersion: currentVersion,
+      commit: "1".repeat(40),
+    });
+    const bundle2 = await writeReleaseBundleDir({
+      dir: join(root, "rel-patch"),
+      files: bundle2Files,
+      version: currentVersion,
+      extensionVersion: patchVersion,
+      commit: "2".repeat(40),
+    });
+
+    const data = join(root, "profile-5872");
+    const hostDir = join(data, "NativeMessagingHosts");
+    const storeKey = sha256Hex(Buffer.from(hostDir, "utf8"));
+    const storeRoot = join(home, "chrome", storeKey);
+    const currentDir = join(storeRoot, "installed", "current");
+    await mkdir(storeRoot, { recursive: true, mode: 0o700 });
+    await mkdir(currentDir, { recursive: true, mode: 0o755 });
+    for (const name of fileNames) {
+      await writeFile(join(currentDir, name), staleFiles[name]);
+    }
+    await writeFile(join(currentDir, ".nession-chrome-release.json"), staleBundle.metadata);
+    await writeFile(join(currentDir, ".nession-chrome-files.json"), JSON.stringify(staleBundle.fileHashes));
+    await command("install", "--chrome-data-dir", data, "--extension-dir", currentDir);
+
+    daemon = spawn(agent, [config], { cwd: root, env, stdio: ["ignore", "ignore", "pipe"] });
+    let errors = "";
+    daemon.stderr.setEncoding("utf8");
+    daemon.stderr.on("data", (chunk) => { errors = (errors + chunk).slice(-3000); });
+    await until(async () => {
+      assert.equal(daemon.exitCode, null, errors.replaceAll(fixtureToken, "[fixture-token]") || "Agent exited early");
+      assert.match((await command("status", "--chrome-data-dir", join(root, "unused"))).stdout, /Hot Reload Fixture Agent/);
+    });
+
+    context = await chromium.launchPersistentContext(data, {
+      channel: "chromium", executablePath, headless: true, chromiumSandbox: true,
+      args: ["--enable-unsafe-extension-debugging", `--disable-extensions-except=${currentDir}`, `--load-extension=${currentDir}`],
+    });
+    context.setDefaultTimeout(quiet.timeout);
+    let swStarted = 0;
+    context.on("serviceworker", () => { swStarted += 1; });
+    // Real Load unpacked profiles always run with Developer mode enabled;
+    // fresh --load-extension fixture profiles default it off unless toggled.
+    const extensionsSetup = await context.newPage();
+    await extensionsSetup.goto("chrome://extensions");
+    await extensionsSetup.locator("#devMode").click(quiet);
+    await extensionsSetup.close();
+    let popup = await context.newPage();
+    await popup.goto(`chrome-extension://${release.id}/popup.html`);
+    await popup.getByText("This profile is ready to pair.").waitFor(quiet);
+    const pairCode = (await command("pair")).stdout.trim();
+    await popup.getByLabel("Profile alias").fill("Hot Reload 5872");
+    await popup.getByLabel("Code approved on the local Agent").fill(pairCode);
+    await popup.getByRole("button", { name: "Pair profile" }).click();
+    await popup.getByText("Profile paired.").waitFor(quiet);
+    await popup.getByLabel("Allow AI to use this browser remotely").check(quiet);
+    await popup.locator("#version-meta").getByText(`Extension v${olderVersion}`, { exact: false }).waitFor(quiet);
+    assert.equal(await popup.evaluate(() => chrome.runtime.getManifest().version), olderVersion);
+
+    const mcpUrl = `http://127.0.0.1:${agentPort}/mcp`;
+    const initRes = await fetch(mcpUrl, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        authorization: `Bearer ${fixtureToken}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0", id: 1, method: "initialize",
+        params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "browser-test-5872", version: "1.0.0" } },
+      }),
+    });
+    assert.equal(initRes.status, 200);
+    const mcpSessionId = initRes.headers.get("mcp-session-id");
+    assert.ok(mcpSessionId, "expected mcp-session-id");
+    let rpcId = 2;
+    async function mcpCall(name, args) {
+      const res = await fetch(mcpUrl, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          authorization: `Bearer ${fixtureToken}`,
+          "mcp-session-id": mcpSessionId,
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: rpcId++, method: "tools/call", params: { name, arguments: args } }),
+      });
+      assert.equal(res.status, 200);
+      const body = parseMcpBody(await res.text());
+      assert.ok(!body.error, `MCP error: ${JSON.stringify(body.error)}`);
+      const text = body.result.content.find((c) => c.type === "text")?.text;
+      assert.ok(text, `missing text in ${name}`);
+      return JSON.parse(text);
+    }
+
+    async function waitForInstance(predicate) {
+      return until(async () => {
+        const listed = await mcpCall("nession_chrome_list", { agent_id: "chrome-5872" });
+        assert.equal(listed.outcome, "ok");
+        const inst = listed.instances.find((i) => i.ownership === "external" && i.connection === "connected");
+        assert.ok(inst?.instance_id, "expected connected external instance");
+        const status = await mcpCall("nession_chrome_auth_status", {
+          agent_id: "chrome-5872", chrome_id: inst.chrome_id, expected_instance_id: inst.instance_id,
+        });
+        assert.equal(status.outcome, "ok");
+        predicate(inst, status.remote_control);
+        return { inst, rc: status.remote_control };
+      });
+    }
+
+    const { inst: initial } = await waitForInstance((_inst, rc) => {
+      assert.equal(rc.readiness, "upgrade_required");
+      assert.equal(rc.extension_version, olderVersion);
+    });
+    const instanceId0 = initial.instance_id;
+
+    // 1. Upgrade olderVersion -> currentVersion without restarting Chrome or clicking chrome://extensions.
+    const swBeforeUpgrade1 = swStarted;
+    const popupClosed1 = popup.waitForEvent("close", quiet);
+    const upgrade1 = await command(
+      "upgrade",
+      "--chrome-data-dir", data,
+      "--bundle-dir", bundle1.dir,
+      "--metadata-sha256", bundle1.metadataSha256,
+    );
+    await popupClosed1;
+    assert.match(upgrade1.stdout, /Hot-reload: reloaded 1 Chrome profile/);
+    assert.ok(swStarted > swBeforeUpgrade1, "expected MV3 Service Worker restart after upgrade");
+
+    const { inst: after1 } = await waitForInstance((inst, rc) => {
+      assert.notEqual(inst.instance_id, instanceId0);
+      assert.equal(rc.readiness, "ready");
+      assert.equal(rc.extension_version, currentVersion);
+    });
+    const instanceId1 = after1.instance_id;
+
+    popup = await context.newPage();
+    await until(() => popup.goto(`chrome-extension://${release.id}/popup.html`, { timeout: 2_000 }));
+    await popup.locator("#version-meta").getByText(`Extension v${currentVersion}`, { exact: false }).waitFor(quiet);
+    assert.equal(await popup.evaluate(() => chrome.runtime.getManifest().version), currentVersion);
+    const guard1 = await popup.evaluate(async () => (await chrome.storage.local.get("last_reload_attempt")).last_reload_attempt);
+    assert.equal(guard1?.from_version, olderVersion);
+    assert.equal(guard1?.target_version, currentVersion);
+    assert.match(guard1?.request_id ?? "", /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/);
+
+    // 2. Upgrade currentVersion -> patchVersion, then rollback patchVersion -> currentVersion.
+    const swBeforeUpgrade2 = swStarted;
+    const upgrade2 = await command(
+      "upgrade",
+      "--chrome-data-dir", data,
+      "--bundle-dir", bundle2.dir,
+      "--metadata-sha256", bundle2.metadataSha256,
+    );
+    assert.match(upgrade2.stdout, /Hot-reload: reloaded 1 Chrome profile/);
+    assert.ok(swStarted > swBeforeUpgrade2, "expected MV3 Service Worker restart after patch upgrade");
+    const { inst: after2 } = await waitForInstance((inst, rc) => {
+      assert.notEqual(inst.instance_id, instanceId1);
+      assert.equal(rc.readiness, "ready");
+      assert.equal(rc.extension_version, patchVersion);
+    });
+    const instanceId2 = after2.instance_id;
+
+    const swBeforeRollback1 = swStarted;
+    const rollback1 = await command("rollback", "--chrome-data-dir", data);
+    assert.match(rollback1.stdout, /Hot-reload: reloaded 1 Chrome profile/);
+    assert.ok(swStarted > swBeforeRollback1, "expected MV3 Service Worker restart after rollback");
+    const { inst: after3 } = await waitForInstance((inst, rc) => {
+      assert.notEqual(inst.instance_id, instanceId2);
+      assert.equal(rc.readiness, "ready");
+      assert.equal(rc.extension_version, currentVersion);
+    });
+    const instanceId3 = after3.instance_id;
+
+    popup = await context.newPage();
+    await until(() => popup.goto(`chrome-extension://${release.id}/popup.html`, { timeout: 2_000 }));
+    await popup.locator("#version-meta").getByText(`Extension v${currentVersion}`, { exact: false }).waitFor(quiet);
+    assert.equal(await popup.evaluate(() => chrome.runtime.getManifest().version), currentVersion);
+
+    // 3. --no-reload opt-out does not trigger reload.
+    const upgradeNoReload = await command(
+      "upgrade",
+      "--no-reload",
+      "--chrome-data-dir", data,
+      "--bundle-dir", bundle2.dir,
+      "--metadata-sha256", bundle2.metadataSha256,
+    );
+    assert.match(upgradeNoReload.stdout, /--no-reload/);
+    assert.match(upgradeNoReload.stdout, /chrome:\/\/extensions/);
+    await sleep(300);
+    await waitForInstance((inst, rc) => {
+      assert.equal(inst.instance_id, instanceId3);
+      assert.equal(rc.extension_version, currentVersion);
+    });
+
+    const rollbackNoReload = await command("rollback", "--no-reload", "--chrome-data-dir", data);
+    assert.match(rollbackNoReload.stdout, /--no-reload/);
+    await waitForInstance((inst) => assert.equal(inst.instance_id, instanceId3));
+
+    // 4. Offline Agent graceful fallback exits 0 after atomic disk activation.
+    const exit = once(daemon, "exit");
+    daemon.kill("SIGTERM");
+    const force = setTimeout(() => daemon.kill("SIGKILL"), 3_000);
+    try { await exit; } finally { clearTimeout(force); }
+
+    const upgradeOffline = await command(
+      "upgrade",
+      "--chrome-data-dir", data,
+      "--bundle-dir", bundle2.dir,
+      "--metadata-sha256", bundle2.metadataSha256,
+    );
+    assert.match(upgradeOffline.stdout, /offline/);
+    assert.match(upgradeOffline.stdout, /chrome:\/\/extensions/);
+    const diskManifest = JSON.parse(await readFile(join(currentDir, "manifest.json"), "utf8"));
+    assert.equal(diskManifest.version, patchVersion);
+
+    console.log(JSON.stringify({
+      chrome_hot_reload_5872_evidence: {
+        initial_readiness: "upgrade_required",
+        initial_extension_version: olderVersion,
+        after_upgrade_readiness: "ready",
+        after_upgrade_extension_version: currentVersion,
+        after_patch_upgrade_extension_version: patchVersion,
+        after_rollback_extension_version: currentVersion,
+        distinct_instance_ids: new Set([instanceId0, instanceId1, instanceId2, instanceId3]).size === 4,
+        loop_guard_persisted: true,
+        no_reload_opt_out_verified: true,
+        offline_graceful_fallback_exit_0: true,
+      },
+    }));
+  } finally {
+    try {
+      if (context) await context.close();
+      if (daemon && daemon.exitCode === null && daemon.signalCode === null) {
+        const exit = once(daemon, "exit");
+        daemon.kill("SIGTERM");
+        const force = setTimeout(() => daemon.kill("SIGKILL"), 3_000);
+        try { await exit; } finally { clearTimeout(force); }
       }
       await exec(tmux, ["-S", tmuxSocket, "kill-server"], { cwd: root, env }).catch(() => {});
     } finally {

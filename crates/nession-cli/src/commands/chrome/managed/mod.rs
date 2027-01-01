@@ -1,15 +1,17 @@
 //! Keep the Chrome load path stable across version changes and serialize writers.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::Read;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use anyhow::{ensure, Context, Result};
 use nession_chrome_bridge::installation::Identity;
 use rustix::fs::{renameat_with, RenameFlags, CWD};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 use crate::args::ChromeReleaseArgs;
 use crate::lifecycle::{discovery, pid_file};
@@ -135,6 +137,7 @@ pub(super) fn activate_path(
     active: &Path,
     replace: bool,
     load_path: &Path,
+    print_reload_hint: bool,
 ) -> Result<()> {
     let switch = |from: &Path, to: &Path| -> Result<()> {
         if replace {
@@ -145,11 +148,100 @@ pub(super) fn activate_path(
         Ok(())
     };
     switch(staged, active)?;
-    if let Err(error) = super::install::run(host, load_path, id) {
+    if let Err(error) = super::install::run_with_hint(host, load_path, id, print_reload_hint) {
         switch(active, staged).context("could not restore prior Chrome bundle")?;
         return Err(error);
     }
     Ok(())
+}
+
+pub(super) async fn finish_hot_reload(
+    id: &Identity,
+    target_version: &str,
+    target_commit: Option<&str>,
+    no_reload: bool,
+) {
+    if no_reload {
+        println!("Hot-reload skipped (--no-reload). Reload the extension in chrome://extensions.");
+        return;
+    }
+    let Ok(socket) = nession_chrome_bridge::endpoint::socket_path() else {
+        println!("Hot-reload: local Agent offline. Reload the extension in chrome://extensions.");
+        return;
+    };
+    let Ok(before) = nession_chrome_bridge::local::installation_details(&socket).await else {
+        println!("Hot-reload: local Agent offline. Reload the extension in chrome://extensions.");
+        return;
+    };
+    let before_instances: HashMap<Uuid, Uuid> = before
+        .profiles
+        .into_iter()
+        .filter(|profile| profile.supports_extension_reload)
+        .map(|profile| (profile.profile_id, profile.instance_id))
+        .collect();
+    let summary = match nession_chrome_bridge::local::reload_extensions(
+        &socket,
+        Uuid::new_v4(),
+        target_version.to_owned(),
+        target_commit.map(str::to_owned),
+        id.id.clone(),
+    )
+    .await
+    {
+        Ok(summary) => summary,
+        Err(_) => {
+            println!("Hot-reload: local Agent unavailable or rejected reload request. Reload the extension manually in chrome://extensions.");
+            return;
+        }
+    };
+    if summary.connected_profiles == 0 {
+        println!("Hot-reload: no connected Chrome profiles (offline). Reload the extension in chrome://extensions when Chrome is running.");
+        return;
+    }
+    if summary.notified_profiles == 0 {
+        println!(
+            "Hot-reload: unsupported ({} connected legacy Chrome profile(s)). Reload the extension manually in chrome://extensions.",
+            summary.unsupported_profiles
+        );
+        return;
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut reloaded = 0usize;
+    loop {
+        if let Ok(details) = nession_chrome_bridge::local::installation_details(&socket).await {
+            reloaded = details
+                .profiles
+                .iter()
+                .filter(|profile| {
+                    profile.supports_extension_reload
+                        && profile.extension_version.as_deref() == Some(target_version)
+                        && before_instances.get(&profile.profile_id) != Some(&profile.instance_id)
+                })
+                .count();
+            if reloaded >= summary.notified_profiles {
+                break;
+            }
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    if reloaded >= summary.notified_profiles {
+        if summary.unsupported_profiles == 0 {
+            println!("Hot-reload: reloaded {reloaded} Chrome profile(s) to {target_version}.");
+        } else {
+            println!(
+                "Hot-reload: reloaded {reloaded} Chrome profile(s) to {target_version}; {} legacy profile(s) unsupported. Reload legacy profiles manually in chrome://extensions.",
+                summary.unsupported_profiles
+            );
+        }
+    } else {
+        println!(
+            "Hot-reload: pending ({reloaded}/{} reloaded to {target_version} within 5s; {} unsupported). Reload the extension manually in chrome://extensions if it has not updated.",
+            summary.notified_profiles, summary.unsupported_profiles
+        );
+    }
 }
 
 pub async fn activate(
@@ -157,6 +249,7 @@ pub async fn activate(
     id: &Identity,
     args: ChromeReleaseArgs,
     upgrade: bool,
+    no_reload: bool,
 ) -> Result<()> {
     let version = args.version.as_deref().unwrap_or(env!("CARGO_PKG_VERSION"));
     compatible(version).await?;
@@ -167,57 +260,88 @@ pub async fn activate(
         args.metadata_sha256.as_deref(),
     )
     .await?;
-    let root = store(host)?;
-    let _guard = lock(&root)?;
-    compatible(version).await?;
-    let live = root.join("installed");
-    let active = live.join("current");
-    let current = owned(&active)?;
-    if let Some(installed) = &current {
-        if installed.sha256 == bundle.receipt.sha256 && installed.commit == bundle.receipt.commit {
-            super::install::run(host, &active, id)?;
-            return Ok(());
-        }
-        ensure!(
-            upgrade,
-            "use nession chrome upgrade to replace the installed bundle"
-        );
-    }
-    let staged = tempfile::Builder::new()
-        .prefix(&format!("{version}-"))
-        .tempdir_in(&root)?;
-    let next = staged.path().join("current");
-    fs::create_dir(&next)?;
-    bundle.extract(&next)?;
-    ensure!(
-        nession_chrome_bridge::installation::bundle_version(&next, id)?
-            == bundle.receipt.extension_version,
-        "manifest version differs from verified receipt"
-    );
-    fs::write(next.join(RECORD), &bundle.metadata)?;
-    fs::write(next.join(HASHES), serde_json::to_vec(&file_hashes(&next)?)?)?;
-    if current.is_some() {
-        // Both generations travel in one atomic directory exchange.
-        owned(&live.join("previous"))?;
-        for entry in live.read_dir()? {
+    let (target_version, target_commit) = {
+        let root = store(host)?;
+        let _guard = lock(&root)?;
+        compatible(version).await?;
+        let live = root.join("installed");
+        let active = live.join("current");
+        let current = owned(&active)?;
+        if let Some(installed) = &current {
+            if installed.sha256 == bundle.receipt.sha256
+                && installed.commit == bundle.receipt.commit
+            {
+                super::install::run_with_hint(host, &active, id, !upgrade)?;
+                (
+                    bundle.receipt.extension_version.clone(),
+                    bundle.receipt.commit.clone(),
+                )
+            } else {
+                ensure!(
+                    upgrade,
+                    "use nession chrome upgrade to replace the installed bundle"
+                );
+                let staged = tempfile::Builder::new()
+                    .prefix(&format!("{version}-"))
+                    .tempdir_in(&root)?;
+                let next = staged.path().join("current");
+                fs::create_dir(&next)?;
+                bundle.extract(&next)?;
+                ensure!(
+                    nession_chrome_bridge::installation::bundle_version(&next, id)?
+                        == bundle.receipt.extension_version,
+                    "manifest version differs from verified receipt"
+                );
+                fs::write(next.join(RECORD), &bundle.metadata)?;
+                fs::write(next.join(HASHES), serde_json::to_vec(&file_hashes(&next)?)?)?;
+                // Both generations travel in one atomic directory exchange.
+                owned(&live.join("previous"))?;
+                for entry in live.read_dir()? {
+                    ensure!(
+                        matches!(entry?.file_name().to_str(), Some("current" | "previous")),
+                        "unexpected Chrome installation entry"
+                    );
+                }
+                let previous = staged.path().join("previous");
+                fs::create_dir(&previous)?;
+                for entry in active.read_dir()? {
+                    let entry = entry?;
+                    fs::hard_link(entry.path(), previous.join(entry.file_name()))?;
+                }
+                activate_path(host, id, staged.path(), &live, true, &active, false)?;
+                (
+                    bundle.receipt.extension_version.clone(),
+                    bundle.receipt.commit.clone(),
+                )
+            }
+        } else {
+            let staged = tempfile::Builder::new()
+                .prefix(&format!("{version}-"))
+                .tempdir_in(&root)?;
+            let next = staged.path().join("current");
+            fs::create_dir(&next)?;
+            bundle.extract(&next)?;
             ensure!(
-                matches!(entry?.file_name().to_str(), Some("current" | "previous")),
-                "unexpected Chrome installation entry"
+                nession_chrome_bridge::installation::bundle_version(&next, id)?
+                    == bundle.receipt.extension_version,
+                "manifest version differs from verified receipt"
             );
+            fs::write(next.join(RECORD), &bundle.metadata)?;
+            fs::write(next.join(HASHES), serde_json::to_vec(&file_hashes(&next)?)?)?;
+            ensure!(
+                !live.try_exists()?,
+                "unrecognized managed Chrome installation"
+            );
+            activate_path(host, id, staged.path(), &live, false, &active, !upgrade)?;
+            (
+                bundle.receipt.extension_version.clone(),
+                bundle.receipt.commit.clone(),
+            )
         }
-        let previous = staged.path().join("previous");
-        fs::create_dir(&previous)?;
-        for entry in active.read_dir()? {
-            let entry = entry?;
-            fs::hard_link(entry.path(), previous.join(entry.file_name()))?;
-        }
-    } else {
-        ensure!(
-            !live.try_exists()?,
-            "unrecognized managed Chrome installation"
-        );
+    };
+    if upgrade {
+        finish_hot_reload(id, &target_version, Some(&target_commit), no_reload).await;
     }
-    activate_path(host, id, staged.path(), &live, current.is_some(), &active)?;
     Ok(())
 }
 
