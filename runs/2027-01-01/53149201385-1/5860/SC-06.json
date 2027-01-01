@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "318c89d8b10e76565922dcf88cd94ce350dad586263847b2f166a4090d1c9d15",
+  "run_id": 53149201385,
+  "run_attempt": 1,
+  "issue": 5860,
+  "criterion": "SC-06",
+  "criterion_text": "Against an isolated private canary GitHub repo (or local bare Git + CAS test harness), a real incremental multi-session sync (including a `>16 MiB` synthetic transcript and a simulated `.jsonl.zst` Codex rollout) proves single-segment cap compliance, resume-without-reupload, idempotent retry, and pack-size bounds.",
+  "stage": "post-merge",
+  "target_sha": "6b63c407b62cb4e3a2dda6f4b106d80e7eef2ffb",
+  "contract_sha256": "0bb38f1f8c97bad612dde613eda91eb37e8338f8f55d19d81ce991a27bbc08d3",
+  "case_revision": "6b63c407b62cb4e3a2dda6f4b106d80e7eef2ffb",
+  "case_tree_sha": "83076ed5dfefe7cb2903f0e86b268fd979afc26c",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2027-01-01T14:10:25.616Z",
+  "finished_at": "2027-01-01T14:11:39.674Z",
+  "duration_ms": 74058,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Issue #5860 SC-06 isolated local bare Git, LocalCasAdapter, and loopback mock S3 harness passed (9.26s) with zero real credentials or remote pushes.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "target_sha=6b63c407b62cb4e3a2dda6f4b106d80e7eef2ffb; command=cargo test -p nession-memory --test sc06_e2e_local_harness -- --nocapture; exit_code=0; duration=9.26s; isolated_tmp=cleaned"
+        },
+        {
+          "type": "test",
+          "value": "crates/nession-memory/tests/sc06_e2e_local_harness.rs::local_bare_git_cas_and_mock_s3_harness_handles_over_16mib_and_zst ... ok (1 passed; 0 failed; 0 ignored); verified >16 MiB single-segment cap, .jsonl.zst Codex rollout, resume-without-reupload no-op cycle, LocalCasAdapter+mock-S3 idempotent retry, and pack-size bounds"
+        }
+      ],
+      "duration_ms": 66899,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 53149201385,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "6b63c407b62cb4e3a2dda6f4b106d80e7eef2ffb",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/53149201385",
+    "record_path": "runs/2027-01-01/53149201385-1/5860/SC-06.json",
+    "source_result_sha256": "60f53075c62ceb4cb12f89288bf54d749666921785ba16de858b1853d723a685"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-53149201385-1",
+    "sha256": "60f53075c62ceb4cb12f89288bf54d749666921785ba16de858b1853d723a685",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/53149201385",
+    "durability": "time-limited; object archival not configured"
+  }
+}
