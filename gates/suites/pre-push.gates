@@ -8,6 +8,10 @@ web-test-unit
 protocol-integrity
 mcp-tool-compatibility
 mcp-tool-compatibility-selftest
+domain-mcp-exposure-contract
+domain-mcp-exposure-contract-selftest
+cross-boundary-handshake-contract
+cross-boundary-handshake-contract-selftest
 protocol-codegen-drift
 protocol-integrity-selftest
 websocket-route-inventory

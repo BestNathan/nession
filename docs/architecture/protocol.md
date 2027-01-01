@@ -807,6 +807,29 @@ Lifecycle and migration guidance travel **outside** business `data` / `result` /
 | A notification's first segment names the runtime that emits it | the same gate — rule 4, over the declared wires no generated binding carries |
 | Every control wire has a branch in every runtime | the same gate — rule 5, over the same set filtered by the `control.` prefix |
 | The gate still catches each of those | `just protocol-check-selftest` — each rule injected into a fixture tree, **with a negative case**, and the run must fail with that rule named |
+| Cross-binary handshake invariants hold across Chrome extension/bridge, CLI, and MCP | `cross-boundary-handshake-contract` (`scripts/cross-boundary-handshake-gate.mjs` + `cross-boundary-handshake-contract-selftest`, `#5887`) — single-source versions (no `0.1.0` placeholder), synchronized protocol constants, fail-closed mismatch handling, and capability-gated optional push frames |
+| Every Server-owned protocol domain and extension owner has an explicit MCP exposure decision | `domain-mcp-exposure-contract` (`scripts/domain-mcp-exposure-gate.mjs` + `domain-mcp-exposure-contract-selftest`, `#5887`) against `crates/nession-mcp/catalog/domain-mcp-exposure.v1.json` |
+
+### Cross-boundary handshake and capability negotiation (`#5887`)
+
+Independently packaged clients (Chrome extension JS, `nession-chrome-bridge`,
+CLI, and MCP) are governed by the `cross-boundary-handshake-contract` Gate
+(`scripts/cross-boundary-handshake-gate.mjs`) and its deterministic selftest
+(`cross-boundary-handshake-contract-selftest`):
+
+- **Single-source versions and constants:** release versions derive from
+  `Cargo.toml` / `web/package.json` with zero `0.1.0` placeholders, and
+  `BRIDGE_PROTOCOL_VERSION` and MCP `SUPPORTED_PROTOCOL_VERSIONS` stay aligned
+  across their owning binaries and canonical catalog.
+- **Fail-closed mismatch handling:** version or protocol incompatibility reports
+  `upgrade_required` (Chrome Rust `readiness()` and extension
+  `evaluateCompatibility()`), refuses mismatched CLI/Agent releases, or fails
+  with `tool_contract_incompatible` (remote MCP negotiation) — never silent
+  `ready`.
+- **Capability-gated optional push frames:** legacy clients that omit explicit
+  capability advertisement (`supports_extension_reload: true`) never receive
+  `reload_extension` push frames, and legacy `2025-03-26` MCP peers never receive
+  modern Skills/Resources capabilities.
 
 ### The one thing two lists cannot see (the gate)
 

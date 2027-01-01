@@ -10,6 +10,8 @@ build-cache-verifier
 tmux-socket-isolation
 protocol-integrity
 mcp-tool-compatibility
+domain-mcp-exposure-contract
+cross-boundary-handshake-contract
 server-handler-locality
 protocol-codegen-drift
 rust-coverage

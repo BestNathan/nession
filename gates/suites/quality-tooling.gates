@@ -72,6 +72,10 @@ gate-router-contract
 protocol-integrity
 protocol-integrity-selftest
 mcp-tool-compatibility-selftest
+domain-mcp-exposure-contract
+domain-mcp-exposure-contract-selftest
+cross-boundary-handshake-contract
+cross-boundary-handshake-contract-selftest
 test-isolation
 test-isolation-selftest
 tmux-socket-isolation
