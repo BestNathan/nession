@@ -33,6 +33,7 @@ use nession_protocol::contracts::coding_agent::commands::{
     SubmitRequestV2, TransportAckStatus,
 };
 use nession_protocol::contracts::coding_agent::common::{CodingAgentSessionRef, ControlTransport};
+use nession_protocol::contracts::coding_agent::CodingAgentProviderId;
 use nession_protocol::{CommandResponseError, ContractVersion};
 use nession_server::db::Database;
 use nession_server::registry::AgentStatus;
@@ -414,7 +415,7 @@ async fn real_server_agent_loopback_create_enter_v2_submit_v2() {
                     operation: CodingAgentOperation::EnterNew,
                     session_ref: session_ref.clone(),
                     expected_session_instance_id: instance_id.clone(),
-                    provider_id: "claude".to_string(),
+                    provider_id: CodingAgentProviderId::Claude,
                     expected_runtime_generation: None,
                     expected_conversation_ref: None,
                     expected_turn_ref: None,
@@ -449,7 +450,7 @@ async fn real_server_agent_loopback_create_enter_v2_submit_v2() {
                     operation: CodingAgentOperation::SubmitText,
                     session_ref: session_ref.clone(),
                     expected_session_instance_id: instance_id.clone(),
-                    provider_id: "claude".to_string(),
+                    provider_id: CodingAgentProviderId::Claude,
                     expected_runtime_generation: Some(runtime_ref.runtime_generation),
                     expected_conversation_ref: None,
                     expected_turn_ref: None,
@@ -488,7 +489,7 @@ async fn real_server_agent_loopback_create_enter_v2_submit_v2() {
                     operation: CodingAgentOperation::EnterNew,
                     session_ref: session_ref.clone(),
                     expected_session_instance_id: instance_id.clone(),
-                    provider_id: "nonexistent-provider".to_string(),
+                    provider_id: CodingAgentProviderId::Codex,
                     expected_runtime_generation: None,
                     expected_conversation_ref: None,
                     expected_turn_ref: None,
@@ -524,7 +525,7 @@ async fn real_server_agent_loopback_create_enter_v2_submit_v2() {
                     operation: CodingAgentOperation::EnterNew,
                     session_ref,
                     expected_session_instance_id: instance_id,
-                    provider_id: "claude".to_string(),
+                    provider_id: CodingAgentProviderId::Claude,
                     expected_runtime_generation: None,
                     expected_conversation_ref: None,
                     expected_turn_ref: None,

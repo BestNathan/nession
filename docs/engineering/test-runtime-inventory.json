@@ -21630,7 +21630,7 @@
     },
     {
       "file": "crates/nession-workspace-tests/tests/integration/typed_agent_rpc.rs",
-      "line": 276,
+      "line": 277,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
