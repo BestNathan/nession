@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "kind": "e2e_failure_admission_observation",
+  "source": {
+    "repository": "BestNathan/nession",
+    "workflow_path": ".github/workflows/e2e-full-regression.yml",
+    "event": "workflow_dispatch",
+    "branch": "main",
+    "conclusion": "failure",
+    "run_id": 53104777350,
+    "run_attempt": 1,
+    "target_sha": "6e8cebbdbe1f51682a1e2a5c9b2f69be9795de04",
+    "completed_at": "2027-01-01T07:48:49Z",
+    "acceptance_record_path": "runs/6e8cebbdbe1f51682a1e2a5c9b2f69be9795de04/full-regression/53104777350-1.json"
+  },
+  "artifact": {
+    "id": 18389711292,
+    "digest": "sha256:cf57306b500e7e69d06a8d44ff03324aefc4c2ecaf53f1a074201aa2b4147b5a"
+  },
+  "fingerprint": null,
+  "classification": "flaky_only_not_pass",
+  "observed_at": "2027-01-01T07:48:49Z",
+  "result_ids": [
+    "terminal-consistency-faults"
+  ],
+  "acceptance_record_path": "runs/6e8cebbdbe1f51682a1e2a5c9b2f69be9795de04/full-regression/53104777350-1.json",
+  "failure_signatures": [
+    {
+      "test_id": "terminal-consistency-faults",
+      "kind": "flaky_only",
+      "actionable": false,
+      "signature": null
+    }
+  ]
+}
