@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "70c321836c0786e7e641466a41b223d5623d6988560dfcfc4e7bf0a55f005106",
+  "run_id": 53191047114,
+  "run_attempt": 1,
+  "issue": 5859,
+  "criterion": "SC-06",
+  "criterion_text": "End-to-end Memory P0 → P1 integration passes against an isolated private canary memory repo (or authorized local Git bare + CAS fixture) verifying no duplicate full-session uploads, conflict-free multi-node refs, secret rejection, tiered `<=7d`/cold recall, and versioned conflict provenance.",
+  "stage": "post-merge",
+  "target_sha": "e3128f7272df5a40619c6ee356e97d951afbbb9c",
+  "contract_sha256": "fd000e9986fa2cc353ade1ef3a21c3e6aac328c73d01145313e349808a1a1296",
+  "case_revision": "e3128f7272df5a40619c6ee356e97d951afbbb9c",
+  "case_tree_sha": "f8ff2c1f004431600e1e8b32110674e112fefc32",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2027-01-01T20:00:13.478Z",
+  "finished_at": "2027-01-01T20:01:15.845Z",
+  "duration_ms": 62366,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Issue #5859 SC-06 end-to-end P0->P1 local bare Git and LocalCasAdapter verification passed (0.37s) with zero real credentials or remote pushes.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "target_sha=e3128f7272df5a40619c6ee356e97d951afbbb9c; command=cargo test -p nession-memory --test sc06_parent_p0_p1_e2e -- --nocapture; exit_code=0; duration=0.37s; isolated_tmp=cleaned"
+        },
+        {
+          "type": "test",
+          "value": "crates/nession-memory/tests/sc06_parent_p0_p1_e2e.rs::parent_p0_to_p1_end_to_end_local_bare_git_and_cas_proves_all_sc06_invariants ... ok (1 passed; 0 failed; 0 ignored); verified incremental+no-op sync, conflict-free multi-node refs/memory/nodes/* + promote_node_refs, fail-closed RedactionGate, tiered <=7d hot default vs explicit cold drill-down, and P1 staging->main + contested + version+1 with verified P0 provenance anchors"
+        }
+      ],
+      "duration_ms": 54745,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 53191047114,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "e3128f7272df5a40619c6ee356e97d951afbbb9c",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/53191047114",
+    "record_path": "runs/2027-01-01/53191047114-1/5859/SC-06.json",
+    "source_result_sha256": "07e3eb53de17551ed42c9e41658a0b3e18fe34740322d43cf210bff4d8eecbe7"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-53191047114-1",
+    "sha256": "07e3eb53de17551ed42c9e41658a0b3e18fe34740322d43cf210bff4d8eecbe7",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/53191047114",
+    "durability": "time-limited; object archival not configured"
+  }
+}
