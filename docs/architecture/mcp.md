@@ -28,12 +28,12 @@ MCP client ── Streamable HTTP /mcp ──▶ nession-mcp
 
 ## Tools
 
-The canonical live catalog contains **76 Tools**: **37 baseline** Tools plus
-**39 Extension-contributed** Tools (5 `claude-code`, 10 `nession-coding-agent`,
-24 `nession-chrome`), tracked with 11 retired tombstones in
+The canonical live catalog contains **77 Tools**: **37 baseline** Tools plus
+**40 Extension-contributed** Tools (5 `claude-code`, 10 `nession-coding-agent`,
+25 `nession-chrome`), tracked with 11 retired tombstones in
 `crates/nession-mcp/catalog/mcp-tool-lifecycle.v1.json` and exported as a single
 source of truth in `crates/nession-mcp/catalog/mcp-canonical-catalog.v1.json`
-(`#5819`, `#5820`, `#5879`).
+(`#5819`, `#5820`, `#5879`, `#5883`).
 
 The baseline catalog has thirty-seven Tools (36 active + 1 deprecated alias):
 

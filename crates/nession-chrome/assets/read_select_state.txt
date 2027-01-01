@@ -1,0 +1,26 @@
+function readSelectState() {
+  if (!this) {
+    return { tag: null, value: null, selected_label: null };
+  }
+  const win = this.ownerDocument && this.ownerDocument.defaultView;
+  const SelectCtor = (win && win.HTMLSelectElement) || HTMLSelectElement;
+  if (this instanceof SelectCtor) {
+    const idx = typeof this.selectedIndex === "number" ? this.selectedIndex : -1;
+    const opt = idx >= 0 && this.options ? this.options[idx] : null;
+    const rawValue = this.value == null ? "" : String(this.value);
+    const rawLabel = opt ? String((opt.label || opt.textContent || "").trim()) : "";
+    return {
+      tag: "select",
+      value: rawValue.slice(0, 200),
+      selected_label: rawLabel.slice(0, 200),
+    };
+  }
+  const tag = typeof this.tagName === "string" ? this.tagName.toLowerCase() : null;
+  const attrVal = typeof this.getAttribute === "function" ? this.getAttribute("data-value") : null;
+  const text = String(this.textContent || "").trim();
+  return {
+    tag,
+    value: attrVal == null ? null : String(attrVal).slice(0, 200),
+    selected_label: text ? text.slice(0, 200) : null,
+  };
+}

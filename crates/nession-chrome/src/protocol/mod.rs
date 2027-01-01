@@ -16,6 +16,7 @@ pub mod press;
 pub mod reload;
 pub mod screenshot;
 pub mod scroll;
+pub mod select_option;
 pub mod snapshot;
 pub mod start;
 pub mod status;
@@ -67,6 +68,7 @@ pub fn descriptors() -> Result<Vec<ProtocolDescriptor>, IdentityError> {
         type_text::descriptor()?,
         press::descriptor()?,
         scroll::descriptor()?,
+        select_option::descriptor()?,
         lease_acquire::descriptor()?,
         lease_release::descriptor()?,
         view_subscribe::descriptor()?,
@@ -87,7 +89,7 @@ mod tests {
             Ok(d) => d,
             Err(e) => panic!("nession-chrome descriptors should be valid: {e}"),
         };
-        assert_eq!(descs.len(), 28);
+        assert_eq!(descs.len(), 29);
         for d in descs {
             assert_eq!(d.owner, OWNER);
             assert_eq!(d.contracts.len(), 1);

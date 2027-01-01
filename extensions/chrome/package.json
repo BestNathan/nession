@@ -6,7 +6,7 @@
   "scripts": {
     "build": "tsc --noEmit && node build.mjs",
     "build:development": "tsc --noEmit && node build.mjs development",
-    "test:unit": "node --test test/domainAllowlist.test.mjs test/reloadGuard.test.mjs test/version.test.mjs",
+    "test:unit": "node --test test/domainAllowlist.test.mjs test/reloadGuard.test.mjs test/version.test.mjs test/keyDispatch.test.mjs",
     "test:browser": "node --test test/browser.test.mjs"
   },
   "devDependencies": {

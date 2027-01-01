@@ -1,3 +1,6 @@
+import clearInputJs from '../../../crates/nession-chrome/assets/clear_input.txt';
+import readSelectStateJs from '../../../crates/nession-chrome/assets/read_select_state.txt';
+import selectOptionJs from '../../../crates/nession-chrome/assets/select_option.txt';
 import visibleText from '../../../crates/nession-chrome/assets/visible_text.txt';
 import { extractCanonicalHost, isUrlAllowedByAllowlist } from "./domainAllowlist";
 import type { Access, LocalTab } from "./messages";
@@ -52,7 +55,16 @@ export type ExternalTabCommand =
       x?: number | null;
       y?: number | null;
       text: string;
+      clear?: boolean;
       submit: boolean;
+    }
+  | {
+      op: "select_option";
+      local_id: string;
+      backend_node_id: number;
+      value?: string | null;
+      label?: string | null;
+      index?: number | null;
     }
   | { op: "press"; local_id: string; key: string; modifiers: string[] }
   | { op: "scroll"; local_id: string; x: number; y: number; delta_x: number; delta_y: number };
@@ -61,6 +73,11 @@ export type ExternalTabReply =
   | { kind: "owned_tab_opened"; url: string; origin: string; title: string }
   | { kind: "owned_tab_closed"; closed: boolean }
   | { kind: "action"; url: string; origin: string; navigated: boolean }
+  | {
+      kind: "select_option";
+      outcome: { url: string; origin: string; navigated: boolean };
+      selected: { value: string; label: string; index: number };
+    }
   | {
       kind: "snapshot";
       url: string;
@@ -71,6 +88,9 @@ export type ExternalTabReply =
         ref_id: string;
         role: string;
         name: string;
+        tag?: string;
+        value?: string;
+        selected_label?: string;
         interactive: boolean;
         disabled: boolean;
         redacted: boolean;
@@ -103,6 +123,7 @@ const MUTATING_OPS = new Set([
   "forward",
   "click",
   "type",
+  "select_option",
   "press",
   "scroll",
 ]);
@@ -176,18 +197,221 @@ function modifierMask(modifiers: string[]): number {
   return mask;
 }
 
-const KEY_CODES: Record<string, [string, string, number]> = {
-  Enter: ["Enter", "Enter", 13],
+export type KeyEventSpec = {
+  key: string;
+  code: string;
+  windowsVirtualKeyCode: number;
+  text?: string;
+  unmodifiedText?: string;
+  commands: string[];
+};
+
+const ASCII_PRINTABLE_KEYS: Record<string, [string, number]> = {
+  a: ["KeyA", 65], A: ["KeyA", 65],
+  b: ["KeyB", 66], B: ["KeyB", 66],
+  c: ["KeyC", 67], C: ["KeyC", 67],
+  d: ["KeyD", 68], D: ["KeyD", 68],
+  e: ["KeyE", 69], E: ["KeyE", 69],
+  f: ["KeyF", 70], F: ["KeyF", 70],
+  g: ["KeyG", 71], G: ["KeyG", 71],
+  h: ["KeyH", 72], H: ["KeyH", 72],
+  i: ["KeyI", 73], I: ["KeyI", 73],
+  j: ["KeyJ", 74], J: ["KeyJ", 74],
+  k: ["KeyK", 75], K: ["KeyK", 75],
+  l: ["KeyL", 76], L: ["KeyL", 76],
+  m: ["KeyM", 77], M: ["KeyM", 77],
+  n: ["KeyN", 78], N: ["KeyN", 78],
+  o: ["KeyO", 79], O: ["KeyO", 79],
+  p: ["KeyP", 80], P: ["KeyP", 80],
+  q: ["KeyQ", 81], Q: ["KeyQ", 81],
+  r: ["KeyR", 82], R: ["KeyR", 82],
+  s: ["KeyS", 83], S: ["KeyS", 83],
+  t: ["KeyT", 84], T: ["KeyT", 84],
+  u: ["KeyU", 85], U: ["KeyU", 85],
+  v: ["KeyV", 86], V: ["KeyV", 86],
+  w: ["KeyW", 87], W: ["KeyW", 87],
+  x: ["KeyX", 88], X: ["KeyX", 88],
+  y: ["KeyY", 89], Y: ["KeyY", 89],
+  z: ["KeyZ", 90], Z: ["KeyZ", 90],
+  "0": ["Digit0", 48], ")": ["Digit0", 48],
+  "1": ["Digit1", 49], "!": ["Digit1", 49],
+  "2": ["Digit2", 50], "@": ["Digit2", 50],
+  "3": ["Digit3", 51], "#": ["Digit3", 51],
+  "4": ["Digit4", 52], "$": ["Digit4", 52],
+  "5": ["Digit5", 53], "%": ["Digit5", 53],
+  "6": ["Digit6", 54], "^": ["Digit6", 54],
+  "7": ["Digit7", 55], "&": ["Digit7", 55],
+  "8": ["Digit8", 56], "*": ["Digit8", 56],
+  "9": ["Digit9", 57], "(": ["Digit9", 57],
+  "`": ["Backquote", 192], "~": ["Backquote", 192],
+  "-": ["Minus", 189], "_": ["Minus", 189],
+  "=": ["Equal", 187], "+": ["Equal", 187],
+  "[": ["BracketLeft", 219], "{": ["BracketLeft", 219],
+  "]": ["BracketRight", 221], "}": ["BracketRight", 221],
+  "\\": ["Backslash", 220], "|": ["Backslash", 220],
+  ";": ["Semicolon", 186], ":": ["Semicolon", 186],
+  "'": ["Quote", 222], '"': ["Quote", 222],
+  ",": ["Comma", 188], "<": ["Comma", 188],
+  ".": ["Period", 190], ">": ["Period", 190],
+  "/": ["Slash", 191], "?": ["Slash", 191],
+};
+
+function editingCommands(key: string, modifiers: number): string[] {
+  const hasAlt = (modifiers & 1) !== 0;
+  const hasCtrl = (modifiers & 2) !== 0;
+  const hasMeta = (modifiers & 4) !== 0;
+  const hasShift = (modifiers & 8) !== 0;
+  const primary = (hasCtrl || hasMeta) && !hasAlt;
+
+  if (primary && !hasShift) {
+    if (key === "a" || key === "A") return ["selectAll"];
+    if (key === "c" || key === "C") return ["copy"];
+    if (key === "x" || key === "X") return ["cut"];
+    if (key === "v" || key === "V") return ["paste"];
+    if (key === "z" || key === "Z") return ["undo"];
+    if (key === "y" || key === "Y") return ["redo"];
+    if (key === "Backspace" && hasMeta) return ["deleteToBeginningOfLine"];
+    if (key === "Backspace" && hasCtrl) return ["deleteWordBackward"];
+    if (key === "Delete" && hasCtrl) return ["deleteWordForward"];
+    if (key === "ArrowLeft" && hasMeta) return ["moveToBeginningOfLine"];
+    if (key === "ArrowRight" && hasMeta) return ["moveToEndOfLine"];
+    if (key === "ArrowLeft" && hasCtrl) return ["moveWordBackward"];
+    if (key === "ArrowRight" && hasCtrl) return ["moveWordForward"];
+    if (key === "ArrowUp" && hasMeta) return ["moveToBeginningOfDocument"];
+    if (key === "ArrowDown" && hasMeta) return ["moveToEndOfDocument"];
+    return [];
+  }
+  if (primary && hasShift) {
+    if (key === "z" || key === "Z") return ["redo"];
+    if (key === "ArrowLeft" && hasMeta) return ["moveToBeginningOfLineAndModifySelection"];
+    if (key === "ArrowRight" && hasMeta) return ["moveToEndOfLineAndModifySelection"];
+    return [];
+  }
+  if (modifiers === 1) {
+    if (key === "Backspace") return ["deleteWordBackward"];
+    if (key === "Delete") return ["deleteWordForward"];
+    if (key === "ArrowLeft") return ["moveWordBackward"];
+    if (key === "ArrowRight") return ["moveWordForward"];
+  }
+  return [];
+}
+
+const SPECIAL_KEY_CODES: Record<string, [string, string, number, string?]> = {
+  Enter: ["Enter", "Enter", 13, "\r"],
   Tab: ["Tab", "Tab", 9],
   Escape: ["Escape", "Escape", 27],
   Backspace: ["Backspace", "Backspace", 8],
   Delete: ["Delete", "Delete", 46],
+  Insert: ["Insert", "Insert", 45],
+  Home: ["Home", "Home", 36],
+  End: ["End", "End", 35],
+  PageUp: ["PageUp", "PageUp", 33],
+  PageDown: ["PageDown", "PageDown", 34],
   ArrowUp: ["ArrowUp", "ArrowUp", 38],
   ArrowDown: ["ArrowDown", "ArrowDown", 40],
   ArrowLeft: ["ArrowLeft", "ArrowLeft", 37],
   ArrowRight: ["ArrowRight", "ArrowRight", 39],
-  Space: [" ", "Space", 32],
+  Space: [" ", "Space", 32, " "],
+  " ": [" ", "Space", 32, " "],
 };
+
+export function buildKeyEventSpec(rawKey: string, modifiers: number): KeyEventSpec {
+  const hasNonShiftMod = (modifiers & (1 | 2 | 4)) !== 0;
+  const hasShift = (modifiers & 8) !== 0;
+  const commands = editingCommands(rawKey, modifiers);
+  const special = SPECIAL_KEY_CODES[rawKey];
+  if (special) {
+    const [key, code, windowsVirtualKeyCode, text] = special;
+    return {
+      key,
+      code,
+      windowsVirtualKeyCode,
+      ...(!hasNonShiftMod && text !== undefined ? { text, unmodifiedText: text } : {}),
+      commands,
+    };
+  }
+  if (rawKey.length === 1 && Object.hasOwn(ASCII_PRINTABLE_KEYS, rawKey)) {
+    const [code, windowsVirtualKeyCode] = ASCII_PRINTABLE_KEYS[rawKey];
+    const effectiveKey =
+      hasShift && rawKey >= "a" && rawKey <= "z" ? rawKey.toUpperCase() : rawKey;
+    return {
+      key: effectiveKey,
+      code,
+      windowsVirtualKeyCode,
+      ...(!hasNonShiftMod ? { text: effectiveKey, unmodifiedText: rawKey } : {}),
+      commands,
+    };
+  }
+  return { key: rawKey, code: rawKey, windowsVirtualKeyCode: 0, commands };
+}
+
+async function dispatchCdpKey(tabId: number, rawKey: string, modifiers: number): Promise<void> {
+  const spec = buildKeyEventSpec(rawKey, modifiers);
+  const down: Record<string, unknown> = {
+    type: "keyDown",
+    key: spec.key,
+    code: spec.code,
+    modifiers,
+  };
+  if (spec.windowsVirtualKeyCode !== 0) {
+    down.windowsVirtualKeyCode = spec.windowsVirtualKeyCode;
+  }
+  if (spec.text !== undefined) {
+    down.text = spec.text;
+  }
+  if (spec.unmodifiedText !== undefined) {
+    down.unmodifiedText = spec.unmodifiedText;
+  }
+  if (spec.commands.length > 0) {
+    down.commands = spec.commands;
+  }
+  await sendCdp(tabId, "Input.dispatchKeyEvent", down);
+  const up: Record<string, unknown> = {
+    type: "keyUp",
+    key: spec.key,
+    code: spec.code,
+    modifiers,
+  };
+  if (spec.windowsVirtualKeyCode !== 0) {
+    up.windowsVirtualKeyCode = spec.windowsVirtualKeyCode;
+  }
+  await sendCdp(tabId, "Input.dispatchKeyEvent", up);
+}
+
+async function populateSelectState(
+  tabId: number,
+  backendNodeId: number,
+  el: { tag?: string; value?: string; selected_label?: string },
+): Promise<void> {
+  try {
+    const resolved = await sendCdp<{ object?: { objectId?: string } }>(tabId, "DOM.resolveNode", {
+      backendNodeId,
+    });
+    const objectId = resolved.object?.objectId;
+    if (!objectId) return;
+    try {
+      const resp = await sendCdp<{
+        result?: { value?: { tag?: string | null; value?: string | null; selected_label?: string | null } };
+      }>(tabId, "Runtime.callFunctionOn", {
+        objectId,
+        functionDeclaration: readSelectStateJs,
+        returnByValue: true,
+      });
+      const val = resp.result?.value;
+      if (val && typeof val === "object") {
+        if (typeof val.tag === "string") el.tag = Array.from(val.tag).slice(0, 64).join("");
+        if (typeof val.value === "string") el.value = Array.from(val.value).slice(0, 200).join("");
+        if (typeof val.selected_label === "string") {
+          el.selected_label = Array.from(val.selected_label).slice(0, 200).join("");
+        }
+      }
+    } finally {
+      await sendCdp(tabId, "Runtime.releaseObject", { objectId }).catch(() => {});
+    }
+  } catch {
+    // Best-effort select state read; snapshot continues with AX metadata.
+  }
+}
 
 const MAX_SAME_ORIGIN_FRAMES = 16;
 
@@ -351,6 +575,9 @@ function buildSnapshot(
     ref_id: string;
     role: string;
     name: string;
+    tag?: string;
+    value?: string;
+    selected_label?: string;
     interactive: boolean;
     disabled: boolean;
     redacted: boolean;
@@ -400,10 +627,15 @@ function buildSnapshot(
       "switch",
       "slider",
     ].includes(role.toLowerCase());
+    const lowerRole = role.toLowerCase();
+    const rawValue = !password && (lowerRole === "combobox" || lowerRole === "listbox")
+      ? String((node.value as { value?: unknown } | undefined)?.value ?? "").trim()
+      : "";
     elements.push({
       ref_id,
       role,
       name: password ? "[REDACTED]" : Array.from(name).slice(0, 200).join(""),
+      ...(rawValue ? { selected_label: Array.from(rawValue).slice(0, 200).join("") } : {}),
       interactive,
       disabled: propBool("disabled"),
       redacted: password,
@@ -651,6 +883,9 @@ export async function executeTabCommand(
             } catch {
               // Hidden or detached nodes omit bounds; click fails closed as stale.
             }
+            if (!el.redacted && (lowerRole === "combobox" || lowerRole === "listbox")) {
+              await populateSelectState(tabId, bid, el);
+            }
           }
         }
         return {
@@ -775,33 +1010,139 @@ export async function executeTabCommand(
             clickCount: 1,
           });
         }
-        await sendCdp(tabId, "Input.insertText", { text: command.text });
+        if (command.clear) {
+          await sendCdp(tabId, "DOM.enable").catch(() => {});
+          let objectId: string | undefined;
+          if (typeof command.backend_node_id === "number") {
+            try {
+              const resolved = await sendCdp<{ object?: { objectId?: string } }>(
+                tabId,
+                "DOM.resolveNode",
+                { backendNodeId: command.backend_node_id },
+              );
+              objectId = resolved.object?.objectId;
+            } catch {
+              return denied("stale", "chrome_element_ref_stale");
+            }
+          } else {
+            const doc = await sendCdp<{ root?: { nodeId?: number } }>(
+              tabId,
+              "DOM.getDocument",
+              { depth: 0 },
+            );
+            const rootId = doc.root?.nodeId;
+            if (!rootId) return denied("invalid_request", "chrome_clear_no_focused_element");
+            const focused = await sendCdp<{ nodeId?: number }>(tabId, "DOM.querySelector", {
+              nodeId: rootId,
+              selector: ":focus",
+            });
+            if (!focused.nodeId) return denied("invalid_request", "chrome_clear_no_focused_element");
+            const resolved = await sendCdp<{ object?: { objectId?: string } }>(
+              tabId,
+              "DOM.resolveNode",
+              { nodeId: focused.nodeId },
+            );
+            objectId = resolved.object?.objectId;
+          }
+          if (!objectId) return denied("stale", "chrome_element_ref_stale");
+          let clearResult: { ok?: boolean; code?: string; error?: string; remaining_non_empty?: boolean } | undefined;
+          try {
+            const resp = await sendCdp<{
+              result?: {
+                value?: { ok?: boolean; code?: string; error?: string; remaining_non_empty?: boolean };
+              };
+            }>(tabId, "Runtime.callFunctionOn", {
+              objectId,
+              functionDeclaration: clearInputJs,
+              returnByValue: true,
+            });
+            clearResult = resp.result?.value;
+          } finally {
+            await sendCdp(tabId, "Runtime.releaseObject", { objectId }).catch(() => {});
+          }
+          if (!clearResult?.ok) {
+            return denied(clearResult?.code ?? "invalid_request", clearResult?.error ?? "chrome_element_not_editable");
+          }
+          if (clearResult.remaining_non_empty && command.text.length > 0) {
+            await dispatchCdpKey(tabId, "a", 2);
+          }
+        }
+        if (command.text.length > 0) {
+          await sendCdp(tabId, "Input.insertText", { text: command.text });
+        }
         if (command.submit) {
-          await sendCdp(tabId, "Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
-          await sendCdp(tabId, "Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+          await dispatchCdpKey(tabId, "Enter", 0);
         }
         return { kind: "action", url: currentUrl, origin: currentOrigin, navigated: false };
       }
+      case "select_option": {
+        if (typeof command.backend_node_id !== "number") {
+          return denied("stale", "chrome_element_ref_stale");
+        }
+        const hasVal = command.value !== undefined && command.value !== null;
+        const hasLabel = command.label !== undefined && command.label !== null;
+        const hasIndex = command.index !== undefined && command.index !== null;
+        const matchCount = Number(hasVal) + Number(hasLabel) + Number(hasIndex);
+        if (matchCount === 0) return denied("invalid_request", "chrome_select_option_matcher_required");
+        if (matchCount > 1) return denied("invalid_request", "chrome_select_option_matcher_conflict");
+        const matcherKind = hasVal ? "value" : hasLabel ? "label" : "index";
+        const matcherValue = hasVal ? command.value : hasLabel ? command.label : command.index;
+        await sendCdp(tabId, "DOM.enable").catch(() => {});
+        await sendCdp(tabId, "DOM.scrollIntoViewIfNeeded", {
+          backendNodeId: command.backend_node_id,
+        }).catch(() => {});
+        let objectId: string | undefined;
+        try {
+          const resolved = await sendCdp<{ object?: { objectId?: string } }>(
+            tabId,
+            "DOM.resolveNode",
+            { backendNodeId: command.backend_node_id },
+          );
+          objectId = resolved.object?.objectId;
+        } catch {
+          return denied("stale", "chrome_element_ref_stale");
+        }
+        if (!objectId) return denied("stale", "chrome_element_ref_stale");
+        let selResult: {
+          ok?: boolean;
+          code?: string;
+          error?: string;
+          value?: string;
+          label?: string;
+          index?: number;
+        } | undefined;
+        try {
+          const resp = await sendCdp<{
+            result?: { value?: typeof selResult };
+          }>(tabId, "Runtime.callFunctionOn", {
+            objectId,
+            functionDeclaration: selectOptionJs,
+            arguments: [{ value: matcherKind }, { value: matcherValue }],
+            returnByValue: true,
+          });
+          selResult = resp.result?.value;
+        } finally {
+          await sendCdp(tabId, "Runtime.releaseObject", { objectId }).catch(() => {});
+        }
+        if (!selResult?.ok) {
+          return denied(
+            selResult?.code ?? "unavailable",
+            selResult?.error ?? "chrome_extension_command_failed",
+          );
+        }
+        return {
+          kind: "select_option",
+          outcome: { url: currentUrl, origin: currentOrigin, navigated: false },
+          selected: {
+            value: String(selResult.value ?? ""),
+            label: String(selResult.label ?? ""),
+            index: Number(selResult.index ?? 0),
+          },
+        };
+      }
       case "press": {
-        const mapped = KEY_CODES[command.key];
-        const key = mapped ? mapped[0] : command.key;
-        const code = mapped ? mapped[1] : command.key;
-        const vk = mapped ? mapped[2] : 0;
         const modifiers = modifierMask(command.modifiers ?? []);
-        await sendCdp(tabId, "Input.dispatchKeyEvent", {
-          type: "keyDown",
-          key,
-          code,
-          windowsVirtualKeyCode: vk,
-          modifiers,
-        });
-        await sendCdp(tabId, "Input.dispatchKeyEvent", {
-          type: "keyUp",
-          key,
-          code,
-          windowsVirtualKeyCode: vk,
-          modifiers,
-        });
+        await dispatchCdpKey(tabId, command.key, modifiers);
         return { kind: "action", url: currentUrl, origin: currentOrigin, navigated: false };
       }
       case "scroll": {

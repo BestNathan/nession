@@ -59,6 +59,10 @@ target?: ChromeActionTarget | null,
  */
 text: string, 
 /**
+ * Whether to clear the target `<input>` or `<textarea>` before inserting text (default `false`).
+ */
+clear: boolean, 
+/**
  * Whether to press Enter after typing (default `false`).
  */
 submit: boolean, 
@@ -201,6 +205,10 @@ target?: ChromeActionTarget | null,
  * Literal UTF-8 text to type into the target or focused element.
  */
 text: string, 
+/**
+ * Whether to clear the target `<input>` or `<textarea>` before inserting text (default `false`).
+ */
+clear: boolean, 
 /**
  * Whether to press Enter after typing (default `false`).
  */

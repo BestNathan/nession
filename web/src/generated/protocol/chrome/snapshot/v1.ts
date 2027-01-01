@@ -135,6 +135,14 @@ name: string,
  */
 tag?: string | null, 
 /**
+ * Current selected option `value` for native `<select>` elements (or `data-value` when exposed).
+ */
+value?: string | null, 
+/**
+ * Current selected option visible label/text for `<select>` / `combobox` elements.
+ */
+selected_label?: string | null, 
+/**
  * Whether the element accepts user interaction.
  */
 interactive: boolean, 

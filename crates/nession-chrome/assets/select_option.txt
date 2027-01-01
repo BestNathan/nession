@@ -1,0 +1,63 @@
+function selectOption(matcherKind, matcherValue) {
+  const win = this && this.ownerDocument && this.ownerDocument.defaultView;
+  const SelectCtor = (win && win.HTMLSelectElement) || HTMLSelectElement;
+  if (!this || !(this instanceof SelectCtor)) {
+    return { ok: false, code: "invalid_request", error: "chrome_element_not_select" };
+  }
+  if (this.disabled || (typeof this.closest === "function" && this.closest("fieldset:disabled"))) {
+    return { ok: false, code: "conflict", error: "chrome_element_disabled" };
+  }
+  const options = Array.from(this.options || []);
+  let targetIndex = -1;
+  if (matcherKind === "value") {
+    const want = String(matcherValue);
+    targetIndex = options.findIndex((o) => o.value === want);
+  } else if (matcherKind === "label") {
+    const want = String(matcherValue);
+    targetIndex = options.findIndex((o) => (o.label || o.textContent || "") === want);
+    if (targetIndex < 0) {
+      const wantTrim = want.trim();
+      targetIndex = options.findIndex((o) => (o.label || o.textContent || "").trim() === wantTrim);
+    }
+  } else if (matcherKind === "index") {
+    const idx = Number(matcherValue);
+    if (Number.isInteger(idx) && idx >= 0 && idx < options.length) {
+      targetIndex = idx;
+    }
+  } else {
+    return { ok: false, code: "invalid_request", error: "chrome_select_option_matcher_required" };
+  }
+  if (targetIndex < 0) {
+    return { ok: false, code: "not_found", error: "chrome_select_option_not_found" };
+  }
+  const chosen = options[targetIndex];
+  if (
+    chosen.disabled ||
+    (typeof chosen.closest === "function" && chosen.closest("optgroup:disabled"))
+  ) {
+    return { ok: false, code: "conflict", error: "chrome_select_option_disabled" };
+  }
+  if (typeof this.focus === "function") {
+    this.focus();
+  }
+  const desc = Object.getOwnPropertyDescriptor(SelectCtor.prototype, "value");
+  if (desc && typeof desc.set === "function") {
+    desc.set.call(this, chosen.value);
+  } else {
+    this.value = chosen.value;
+  }
+  if (this.selectedIndex !== targetIndex) {
+    this.selectedIndex = targetIndex;
+  }
+  const EventCtor = (win && win.Event) || Event;
+  this.dispatchEvent(new EventCtor("input", { bubbles: true }));
+  this.dispatchEvent(new EventCtor("change", { bubbles: true }));
+  const curIdx = typeof this.selectedIndex === "number" ? this.selectedIndex : targetIndex;
+  const cur = (this.options && this.options[curIdx]) || chosen;
+  return {
+    ok: true,
+    value: String(cur.value == null ? "" : cur.value),
+    label: String((cur.label || cur.textContent || "").trim()),
+    index: curIdx >= 0 ? curIdx : targetIndex,
+  };
+}

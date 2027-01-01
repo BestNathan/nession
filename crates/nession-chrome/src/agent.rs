@@ -11,9 +11,9 @@ use crate::manager::{ChromeManager, Fault};
 use crate::model::ChromeOutcomeCode;
 use crate::protocol::{
     self, auth_status, back, click, create, delete, disconnect, events, forward, lease_acquire,
-    lease_release, list, navigate, press, reload, screenshot, scroll, snapshot, start, status,
-    stop, tab_activate, tab_close, tab_open, tabs, type_text, view_frame, view_subscribe,
-    view_unsubscribe,
+    lease_release, list, navigate, press, reload, screenshot, scroll, select_option, snapshot,
+    start, status, stop, tab_activate, tab_close, tab_open, tabs, type_text, view_frame,
+    view_subscribe, view_unsubscribe,
 };
 
 pub struct ChromeExtension(pub Arc<ChromeManager>);
@@ -445,6 +445,7 @@ impl AgentExtension for ChromeExtension {
                                 request.lease_generation,
                                 request.target.as_ref(),
                                 &request.text,
+                                request.clear,
                                 request.submit,
                                 request.request_id.as_deref(),
                             )
@@ -515,6 +516,41 @@ impl AgentExtension for ChromeExtension {
                     outcome,
                     agent_id,
                     receipt,
+                    error,
+                })
+            }
+            select_option::WIRE => {
+                let request = request!(select_option::v1::ChromeSelectOptionRequestV1);
+                let result = match manager.check_agent(request.agent_id.as_deref()) {
+                    Ok(()) => {
+                        manager
+                            .select_option(
+                                &request.chrome_id,
+                                &request.expected_instance_id,
+                                &request.tab_id,
+                                request.expected_document_epoch,
+                                &request.lease_id,
+                                request.lease_generation,
+                                &request.target,
+                                request.value.as_deref(),
+                                request.label.as_deref(),
+                                request.index,
+                                request.request_id.as_deref(),
+                            )
+                            .await
+                    }
+                    Err(error) => Err(error),
+                };
+                let (outcome, pair, error) = outcome(result);
+                let (receipt, selected) = match pair {
+                    Some((r, s)) => (Some(r), Some(s)),
+                    None => (None, None),
+                };
+                serde_json::to_value(select_option::v1::ChromeSelectOptionResponseV1 {
+                    outcome,
+                    agent_id,
+                    receipt,
+                    selected,
                     error,
                 })
             }

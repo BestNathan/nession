@@ -200,6 +200,15 @@ export {
 } from '@/generated/protocol/chrome/scroll/v1';
 
 export {
+  PROTOCOL as SelectOptionProtocol,
+  VERSION as SelectOptionVersion,
+  WIRE as SelectOptionWire,
+  type ChromeSelectedOption,
+  type ChromeSelectOptionRequestV1,
+  type ChromeSelectOptionResponseV1,
+} from '@/generated/protocol/chrome/select-option/v1';
+
+export {
   PROTOCOL as LeaseAcquireProtocol,
   VERSION as LeaseAcquireVersion,
   WIRE as LeaseAcquireWire,
@@ -278,6 +287,7 @@ export const CHROME_AUTOMATION_UNITS = Object.freeze({
   type: 'chrome.type',
   press: 'chrome.press',
   scroll: 'chrome.scroll',
+  selectOption: 'chrome.select-option',
   leaseAcquire: 'chrome.lease-acquire',
   leaseRelease: 'chrome.lease-release',
   viewSubscribe: 'chrome.view-subscribe',

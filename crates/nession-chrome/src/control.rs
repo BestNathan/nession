@@ -14,8 +14,8 @@ use crate::adapter::ResolvedElementRef;
 use crate::manager::Fault;
 use crate::model::{
     ChromeActionReceipt, ChromeActionTarget, ChromeCoordinateTarget, ChromeEvent, ChromeEventKind,
-    ChromeLeaseHolderKind, ChromeLeaseView, ChromeOutcomeCode as Code, ChromeViewFrame,
-    ChromeViewStreamMode, ChromeViewportMetrics,
+    ChromeLeaseHolderKind, ChromeLeaseView, ChromeOutcomeCode as Code, ChromeSelectedOption,
+    ChromeViewFrame, ChromeViewStreamMode, ChromeViewportMetrics,
 };
 
 const DEFAULT_LEASE_TTL_MS: u64 = 60_000;
@@ -29,7 +29,7 @@ const MAX_SUBSCRIBERS_PER_TAB: usize = 16;
 #[derive(Debug, Clone)]
 enum RequestRecord {
     InFlight,
-    Completed(ChromeActionReceipt),
+    Completed(ChromeActionReceipt, Option<ChromeSelectedOption>),
     Failed,
     Indeterminate,
 }
@@ -374,6 +374,14 @@ impl TabState {
         &mut self,
         request_id: Option<&str>,
     ) -> Result<Option<ChromeActionReceipt>, Fault> {
+        self.begin_request_with_selection(request_id)
+            .map(|opt| opt.map(|(receipt, _)| receipt))
+    }
+
+    pub(crate) fn begin_request_with_selection(
+        &mut self,
+        request_id: Option<&str>,
+    ) -> Result<Option<(ChromeActionReceipt, Option<ChromeSelectedOption>)>, Fault> {
         let Some(id) = request_id else {
             return Ok(None);
         };
@@ -385,10 +393,10 @@ impl TabState {
             ));
         }
         match self.dedupe.get(trimmed) {
-            Some(RequestRecord::Completed(receipt)) => {
+            Some(RequestRecord::Completed(receipt, selected)) => {
                 let mut dup = receipt.clone();
                 dup.deduplicated = true;
-                return Ok(Some(dup));
+                return Ok(Some((dup, selected.clone())));
             }
             Some(RequestRecord::InFlight) => {
                 return Err(Fault::new(Code::Conflict, "chrome_request_in_flight"));
@@ -424,9 +432,20 @@ impl TabState {
         request_id: Option<&str>,
         receipt: &ChromeActionReceipt,
     ) {
+        self.finish_request_ok_with_selection(request_id, receipt, None);
+    }
+
+    pub(crate) fn finish_request_ok_with_selection(
+        &mut self,
+        request_id: Option<&str>,
+        receipt: &ChromeActionReceipt,
+        selected: Option<ChromeSelectedOption>,
+    ) {
         if let Some(id) = request_id.map(str::trim).filter(|s| !s.is_empty()) {
-            self.dedupe
-                .insert(id.to_owned(), RequestRecord::Completed(receipt.clone()));
+            self.dedupe.insert(
+                id.to_owned(),
+                RequestRecord::Completed(receipt.clone(), selected),
+            );
         }
     }
 

@@ -1,0 +1,45 @@
+function clearEditable() {
+  if (!this) {
+    return { ok: false, code: "invalid_request", error: "chrome_clear_no_focused_element" };
+  }
+  const win = this.ownerDocument && this.ownerDocument.defaultView;
+  const InputCtor = (win && win.HTMLInputElement) || HTMLInputElement;
+  const TextAreaCtor = (win && win.HTMLTextAreaElement) || HTMLTextAreaElement;
+  const EventCtor = (win && win.Event) || Event;
+  if (this instanceof InputCtor || this instanceof TextAreaCtor) {
+    if (this.disabled || this.readOnly) {
+      return { ok: false, code: "conflict", error: "chrome_element_disabled" };
+    }
+    if (typeof this.focus === "function") {
+      this.focus();
+    }
+    const proto = this instanceof TextAreaCtor ? TextAreaCtor.prototype : InputCtor.prototype;
+    const desc = Object.getOwnPropertyDescriptor(proto, "value");
+    if (desc && typeof desc.set === "function") {
+      desc.set.call(this, "");
+    } else {
+      this.value = "";
+    }
+    this.dispatchEvent(new EventCtor("input", { bubbles: true }));
+    return { ok: true, remaining_non_empty: String(this.value || "") !== "" };
+  }
+  if (this.isContentEditable) {
+    if (typeof this.focus === "function") {
+      this.focus();
+    }
+    const doc = this.ownerDocument;
+    const sel = win && typeof win.getSelection === "function" ? win.getSelection() : null;
+    if (doc && sel) {
+      const range = doc.createRange();
+      range.selectNodeContents(this);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      sel.deleteFromDocument();
+    } else {
+      this.textContent = "";
+    }
+    this.dispatchEvent(new EventCtor("input", { bubbles: true }));
+    return { ok: true, remaining_non_empty: String(this.textContent || "") !== "" };
+  }
+  return { ok: false, code: "invalid_request", error: "chrome_element_not_editable" };
+}

@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { ArrowLeft, ChevronDown, Copy, ExternalLink, RefreshCw, Search } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Select, SelectContent, SelectItem, SelectTrigger } from '@/components/ui/select';
 import { cn } from '@/shared/lib/utils';
 import { chromeLabelRole, chromeMonoRole, chromeSansRole } from '@/shared/typography/chromeRoles';
 import type {
@@ -190,6 +191,13 @@ function TimelinePanel({
   );
 }
 
+const LOG_LEVEL_LABELS: Record<'all' | 'info' | 'warn' | 'error', string> = {
+  all: 'All levels',
+  info: 'Info',
+  warn: 'Warn',
+  error: 'Error',
+};
+
 function LogToolbar({
   level,
   query,
@@ -217,18 +225,29 @@ function LogToolbar({
 }) {
   return (
     <div className="flex flex-wrap items-center gap-[var(--nession-shell-space-2)]">
-      <select
-        data-testid="timer-run-log-level-filter"
-        aria-label="Filter log level"
+      <Select
         value={level}
-        onChange={(e) => onLevelChange(e.target.value as 'all' | 'info' | 'warn' | 'error')}
-        className={cn('rounded-[var(--nession-radius-control)] border border-input bg-background px-[var(--nession-shell-space-2)] py-[var(--nession-shell-space-1)] text-foreground', chromeSansRole('caption'))}
+        onValueChange={(next) => {
+          if (next) {
+            onLevelChange(next as 'all' | 'info' | 'warn' | 'error');
+          }
+        }}
       >
-        <option value="all">All levels</option>
-        <option value="info">Info</option>
-        <option value="warn">Warn</option>
-        <option value="error">Error</option>
-      </select>
+        <SelectTrigger
+          data-testid="timer-run-log-level-filter"
+          aria-label="Filter log level"
+          size="field"
+          className="w-auto"
+        >
+          <span className="truncate">{LOG_LEVEL_LABELS[level]}</span>
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="all">{LOG_LEVEL_LABELS.all}</SelectItem>
+          <SelectItem value="info">{LOG_LEVEL_LABELS.info}</SelectItem>
+          <SelectItem value="warn">{LOG_LEVEL_LABELS.warn}</SelectItem>
+          <SelectItem value="error">{LOG_LEVEL_LABELS.error}</SelectItem>
+        </SelectContent>
+      </Select>
       <div className="relative min-w-0 flex-1">
         <Search aria-hidden className="pointer-events-none absolute top-1/2 left-[var(--nession-shell-space-2)] size-[length:var(--nession-icon-sm)] -translate-y-1/2 text-muted-foreground" />
         <Input data-testid="timer-run-log-search" aria-label="Search execution logs" placeholder="Filter logs…" value={query} onChange={(e) => onQueryChange(e.target.value)} className="pl-[var(--nession-shell-space-5)]" />

@@ -92,7 +92,7 @@ describe('ChromePlugin', () => {
     await plugin.snapshot({ agent_id: 'agent-1', chrome_id: 'c1', expected_instance_id: 'i1', tab_id: 't1' });
     await plugin.screenshot({ agent_id: 'agent-1', chrome_id: 'c1', expected_instance_id: 'i1', tab_id: 't1', full_page: false });
     await plugin.click({ agent_id: 'agent-1', chrome_id: 'c1', expected_instance_id: 'i1', tab_id: 't1', expected_document_epoch: 1, lease_id: 'l1', lease_generation: 1, target: { coordinate: { x: 1, y: 2, frame_seq: 1, viewport_width: 800, viewport_height: 600, device_scale_factor: 1 } } });
-    await plugin.typeText({ agent_id: 'agent-1', chrome_id: 'c1', expected_instance_id: 'i1', tab_id: 't1', expected_document_epoch: 1, lease_id: 'l1', lease_generation: 1, text: 'hi', submit: false });
+    await plugin.typeText({ agent_id: 'agent-1', chrome_id: 'c1', expected_instance_id: 'i1', tab_id: 't1', expected_document_epoch: 1, lease_id: 'l1', lease_generation: 1, text: 'hi', clear: false, submit: false });
     await plugin.press({ agent_id: 'agent-1', chrome_id: 'c1', expected_instance_id: 'i1', tab_id: 't1', expected_document_epoch: 1, lease_id: 'l1', lease_generation: 1, key: 'Enter', modifiers: [] });
     await plugin.scroll({ agent_id: 'agent-1', chrome_id: 'c1', expected_instance_id: 'i1', tab_id: 't1', expected_document_epoch: 1, lease_id: 'l1', lease_generation: 1, delta_x: 0, delta_y: 120 });
     await plugin.leaseRelease({ agent_id: 'agent-1', chrome_id: 'c1', expected_instance_id: 'i1', tab_id: 't1', lease_id: 'l1', lease_generation: 1 });

@@ -135,6 +135,7 @@ function createMockClient(overrides: Partial<ChromeClient> = {}): ChromeClient {
     typeText: vi.fn().mockResolvedValue({ outcome: 'ok', agent_id: 'agent-1', receipt: null }),
     press: vi.fn().mockResolvedValue({ outcome: 'ok', agent_id: 'agent-1', receipt: null }),
     scroll: vi.fn().mockResolvedValue({ outcome: 'ok', agent_id: 'agent-1', receipt: null }),
+    selectOption: vi.fn().mockResolvedValue({ outcome: 'ok', agent_id: 'agent-1', receipt: null, selected: null }),
     leaseAcquire: vi.fn().mockResolvedValue({
       outcome: 'ok',
       agent_id: 'agent-1',

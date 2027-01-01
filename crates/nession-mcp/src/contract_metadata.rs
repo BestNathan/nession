@@ -1065,7 +1065,7 @@ pub fn metadata_for_tool(name: &str) -> Option<ToolContractMetadata> {
             )],
         ),
 
-        // ── Extension: nession-chrome (24) ──────────────────────────────────
+        // ── Extension: nession-chrome (25) ──────────────────────────────────
         "nession_chrome_list" => meta(
             name,
             &["nession_server_list_agents"],
@@ -1306,22 +1306,42 @@ pub fn metadata_for_tool(name: &str) -> Option<ToolContractMetadata> {
         "nession_chrome_type" => meta(
             name,
             &["nession_chrome_snapshot", "nession_chrome_lease_acquire"],
-            vec![ex(
-                "type_into_element",
-                "Type text into a snapshot element ref inside a leased tab.",
-                json!({
-                    "agent_id": EXAMPLE_AGENT_ID,
-                    "chrome_id": "chrome-1",
-                    "expected_instance_id": "inst-1",
-                    "tab_id": "tab-1",
-                    "expected_document_epoch": 1,
-                    "lease_id": "lease-1",
-                    "lease_generation": 1,
-                    "target": { "snapshot_id": "snap-1", "element_ref": "el-7" },
-                    "text": "hello world",
-                    "submit": false
-                }),
-            )],
+            vec![
+                ex(
+                    "type_into_element",
+                    "Type text into a snapshot element ref inside a leased tab.",
+                    json!({
+                        "agent_id": EXAMPLE_AGENT_ID,
+                        "chrome_id": "chrome-1",
+                        "expected_instance_id": "inst-1",
+                        "tab_id": "tab-1",
+                        "expected_document_epoch": 1,
+                        "lease_id": "lease-1",
+                        "lease_generation": 1,
+                        "target": { "snapshot_id": "snap-1", "element_ref": "el-7" },
+                        "text": "hello world",
+                        "clear": false,
+                        "submit": false
+                    }),
+                ),
+                ex(
+                    "replace_input_text",
+                    "Safely clear a React-controlled input and insert a replacement value.",
+                    json!({
+                        "agent_id": EXAMPLE_AGENT_ID,
+                        "chrome_id": "chrome-1",
+                        "expected_instance_id": "inst-1",
+                        "tab_id": "tab-1",
+                        "expected_document_epoch": 1,
+                        "lease_id": "lease-1",
+                        "lease_generation": 1,
+                        "target": { "snapshot_id": "snap-1", "element_ref": "el-7" },
+                        "text": "1800",
+                        "clear": true,
+                        "submit": false
+                    }),
+                ),
+            ],
         ),
         "nession_chrome_press" => meta(
             name,
@@ -1360,6 +1380,42 @@ pub fn metadata_for_tool(name: &str) -> Option<ToolContractMetadata> {
                     "delta_y": 400.0
                 }),
             )],
+        ),
+        "nession_chrome_select_option" => meta(
+            name,
+            &["nession_chrome_snapshot", "nession_chrome_lease_acquire"],
+            vec![
+                ex(
+                    "select_by_value",
+                    "Select an option by its exact value attribute on a native <select> element.",
+                    json!({
+                        "agent_id": EXAMPLE_AGENT_ID,
+                        "chrome_id": "chrome-1",
+                        "expected_instance_id": "inst-1",
+                        "tab_id": "tab-1",
+                        "expected_document_epoch": 1,
+                        "lease_id": "lease-1",
+                        "lease_generation": 1,
+                        "target": { "snapshot_id": "snap-1", "element_ref": "el-5" },
+                        "value": "pinned"
+                    }),
+                ),
+                ex(
+                    "select_by_label",
+                    "Select an option by its visible label text on a native <select> element.",
+                    json!({
+                        "agent_id": EXAMPLE_AGENT_ID,
+                        "chrome_id": "chrome-1",
+                        "expected_instance_id": "inst-1",
+                        "tab_id": "tab-1",
+                        "expected_document_epoch": 1,
+                        "lease_id": "lease-1",
+                        "lease_generation": 1,
+                        "target": { "snapshot_id": "snap-1", "element_ref": "el-5" },
+                        "label": "Pinned revision"
+                    }),
+                ),
+            ],
         ),
         "nession_chrome_lease_acquire" => meta(
             name,

@@ -300,6 +300,7 @@ pub const CHROME_CLICK: &str = "chrome.click";
 pub const CHROME_TYPE: &str = "chrome.type";
 pub const CHROME_PRESS: &str = "chrome.press";
 pub const CHROME_SCROLL: &str = "chrome.scroll";
+pub const CHROME_SELECT_OPTION: &str = "chrome.select-option";
 pub const CHROME_LEASE_ACQUIRE: &str = "chrome.lease-acquire";
 pub const CHROME_LEASE_RELEASE: &str = "chrome.lease-release";
 pub const CHROME_VIEW_SUBSCRIBE: &str = "chrome.view-subscribe";

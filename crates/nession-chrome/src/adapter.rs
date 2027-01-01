@@ -15,8 +15,8 @@ use url::Url;
 
 use crate::manager::Fault;
 use crate::model::{
-    ChromeElementBounds, ChromeOutcomeCode as Code, ChromeSnapshotElement, ChromeTabAccess,
-    ChromeViewportMetrics,
+    ChromeElementBounds, ChromeOutcomeCode as Code, ChromeSelectedOption, ChromeSnapshotElement,
+    ChromeTabAccess, ChromeViewportMetrics,
 };
 use crate::process::CdpHandle;
 
@@ -214,7 +214,19 @@ pub enum ExternalTabCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         y: Option<f64>,
         text: String,
+        #[serde(default)]
+        clear: bool,
         submit: bool,
+    },
+    SelectOption {
+        local_id: uuid::Uuid,
+        backend_node_id: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<u32>,
     },
     Press {
         local_id: uuid::Uuid,
@@ -243,6 +255,10 @@ pub enum ExternalTabReply {
         closed: bool,
     },
     Action(AdapterActionOutcome),
+    SelectOption {
+        outcome: AdapterActionOutcome,
+        selected: ChromeSelectedOption,
+    },
     Snapshot(AdapterSnapshot),
     Screenshot(AdapterScreenshot),
     TabActivated {
@@ -445,11 +461,24 @@ pub fn parse_ax_tree_snapshot(
             .get("frameId")
             .and_then(Value::as_str)
             .map(str::to_owned);
+        let selected_label = if !is_password
+            && (role.eq_ignore_ascii_case("combobox") || role.eq_ignore_ascii_case("listbox"))
+        {
+            node.pointer("/value/value")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| truncate_utf8(s, 200))
+        } else {
+            None
+        };
         elements.push(ChromeSnapshotElement {
             ref_id,
             role,
             name: safe_name,
             tag: None,
+            value: None,
+            selected_label,
             interactive,
             disabled,
             redacted: is_password,
@@ -934,7 +963,7 @@ impl CdpDriver {
                 Fault::new(Code::Stale, "chrome_snapshot_document_changed"))?;
             let readable_text = value.get("text").and_then(Value::as_str).unwrap_or_default().to_owned();
             truncated |= value.get("truncated").and_then(Value::as_bool).unwrap_or(true);
-            // Populate CSS bounds for interactive elements via DOM.getBoxModel (bounded).
+            // Populate CSS bounds and <select>/combobox selected state via DOM (bounded).
             let _ = self.cdp.call("DOM.enable", json!({}), Some(&sid)).await;
             for el in &mut elements {
                 if !el.interactive {
@@ -966,6 +995,12 @@ impl CdpDriver {
                                 height: (y2 - y0).max(0.0),
                             });
                         }
+                    }
+                    if !el.redacted
+                        && (el.role.eq_ignore_ascii_case("combobox")
+                            || el.role.eq_ignore_ascii_case("listbox"))
+                    {
+                        self.populate_select_state(&sid, bid, el).await;
                     }
                 }
             }
@@ -1099,12 +1134,252 @@ impl CdpDriver {
         result
     }
 
+    async fn populate_select_state(
+        &self,
+        sid: &str,
+        backend_node_id: i64,
+        el: &mut ChromeSnapshotElement,
+    ) {
+        let Ok(resolved) = self
+            .cdp
+            .call(
+                "DOM.resolveNode",
+                json!({ "backendNodeId": backend_node_id }),
+                Some(sid),
+            )
+            .await
+        else {
+            return;
+        };
+        let Some(object_id) = resolved.pointer("/object/objectId").and_then(Value::as_str) else {
+            return;
+        };
+        if let Ok(resp) = self
+            .cdp
+            .call(
+                "Runtime.callFunctionOn",
+                json!({
+                    "objectId": object_id,
+                    "functionDeclaration": include_str!("../assets/read_select_state.txt"),
+                    "returnByValue": true,
+                }),
+                Some(sid),
+            )
+            .await
+        {
+            if let Some(obj) = resp.pointer("/result/value").and_then(Value::as_object) {
+                if let Some(tag) = obj.get("tag").and_then(Value::as_str) {
+                    el.tag = Some(truncate_utf8(tag, 64));
+                }
+                if let Some(val) = obj.get("value").and_then(Value::as_str) {
+                    el.value = Some(truncate_utf8(val, 200));
+                }
+                if let Some(lbl) = obj.get("selected_label").and_then(Value::as_str) {
+                    el.selected_label = Some(truncate_utf8(lbl, 200));
+                }
+            }
+        }
+        let _ = self
+            .cdp
+            .call(
+                "Runtime.releaseObject",
+                json!({ "objectId": object_id }),
+                Some(sid),
+            )
+            .await;
+    }
+
+    async fn clear_editable_target(
+        &self,
+        sid: &str,
+        backend_node_id: Option<i64>,
+    ) -> Result<bool, Fault> {
+        let _ = self.cdp.call("DOM.enable", json!({}), Some(sid)).await;
+        let object_id = if let Some(bid) = backend_node_id {
+            self.cdp
+                .call(
+                    "DOM.resolveNode",
+                    json!({ "backendNodeId": bid }),
+                    Some(sid),
+                )
+                .await
+                .map_err(|_| Fault::new(Code::Stale, "chrome_element_ref_stale"))?
+                .pointer("/object/objectId")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| Fault::new(Code::Stale, "chrome_element_ref_stale"))?
+        } else {
+            let doc = self
+                .cdp
+                .call("DOM.getDocument", json!({ "depth": 0 }), Some(sid))
+                .await
+                .map_err(|_| Fault::new(Code::Unavailable, "chrome_cdp_clear_failed"))?;
+            let root_id = doc
+                .pointer("/root/nodeId")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| {
+                    Fault::new(Code::InvalidRequest, "chrome_clear_no_focused_element")
+                })?;
+            let focused = self
+                .cdp
+                .call(
+                    "DOM.querySelector",
+                    json!({ "nodeId": root_id, "selector": ":focus" }),
+                    Some(sid),
+                )
+                .await
+                .map_err(|_| Fault::new(Code::InvalidRequest, "chrome_clear_no_focused_element"))?;
+            let node_id = focused
+                .get("nodeId")
+                .and_then(Value::as_i64)
+                .filter(|id| *id > 0)
+                .ok_or_else(|| {
+                    Fault::new(Code::InvalidRequest, "chrome_clear_no_focused_element")
+                })?;
+            self.cdp
+                .call("DOM.resolveNode", json!({ "nodeId": node_id }), Some(sid))
+                .await
+                .map_err(|_| Fault::new(Code::Stale, "chrome_element_ref_stale"))?
+                .pointer("/object/objectId")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| Fault::new(Code::Stale, "chrome_element_ref_stale"))?
+        };
+        let call_res = self
+            .cdp
+            .call(
+                "Runtime.callFunctionOn",
+                json!({
+                    "objectId": object_id,
+                    "functionDeclaration": include_str!("../assets/clear_input.txt"),
+                    "returnByValue": true,
+                }),
+                Some(sid),
+            )
+            .await;
+        let _ = self
+            .cdp
+            .call(
+                "Runtime.releaseObject",
+                json!({ "objectId": object_id }),
+                Some(sid),
+            )
+            .await;
+        let resp =
+            call_res.map_err(|_| Fault::new(Code::Unavailable, "chrome_cdp_clear_failed"))?;
+        let value = resp
+            .pointer("/result/value")
+            .ok_or_else(|| Fault::new(Code::Unavailable, "chrome_cdp_clear_failed"))?;
+        if value.get("ok").and_then(Value::as_bool) != Some(true) {
+            return Err(helper_fault(value, "chrome_element_not_editable"));
+        }
+        Ok(value
+            .get("remaining_non_empty")
+            .and_then(Value::as_bool)
+            .unwrap_or(false))
+    }
+
+    pub(crate) async fn select_option(
+        &self,
+        target_id: &str,
+        backend_node_id: i64,
+        matcher_kind: &str,
+        matcher_value: Value,
+    ) -> Result<(AdapterActionOutcome, ChromeSelectedOption), Fault> {
+        let sid = self.attach(target_id).await?;
+        let result = async {
+            let _ = self.cdp.call("DOM.enable", json!({}), Some(&sid)).await;
+            let _ = self
+                .cdp
+                .call(
+                    "DOM.scrollIntoViewIfNeeded",
+                    json!({ "backendNodeId": backend_node_id }),
+                    Some(&sid),
+                )
+                .await;
+            let resolved = self
+                .cdp
+                .call(
+                    "DOM.resolveNode",
+                    json!({ "backendNodeId": backend_node_id }),
+                    Some(&sid),
+                )
+                .await
+                .map_err(|_| Fault::new(Code::Stale, "chrome_element_ref_stale"))?;
+            let object_id = resolved
+                .pointer("/object/objectId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| Fault::new(Code::Stale, "chrome_element_ref_stale"))?
+                .to_owned();
+            let call_res = self
+                .cdp
+                .call(
+                    "Runtime.callFunctionOn",
+                    json!({
+                        "objectId": object_id,
+                        "functionDeclaration": include_str!("../assets/select_option.txt"),
+                        "arguments": [
+                            { "value": matcher_kind },
+                            { "value": matcher_value }
+                        ],
+                        "returnByValue": true,
+                    }),
+                    Some(&sid),
+                )
+                .await;
+            let _ = self
+                .cdp
+                .call(
+                    "Runtime.releaseObject",
+                    json!({ "objectId": object_id }),
+                    Some(&sid),
+                )
+                .await;
+            let resp = call_res
+                .map_err(|_| Fault::new(Code::Unavailable, "chrome_cdp_select_option_failed"))?;
+            let value = resp
+                .pointer("/result/value")
+                .ok_or_else(|| Fault::new(Code::Unavailable, "chrome_cdp_select_option_failed"))?;
+            if value.get("ok").and_then(Value::as_bool) != Some(true) {
+                return Err(helper_fault(value, "chrome_cdp_select_option_failed"));
+            }
+            let selected = ChromeSelectedOption {
+                value: value
+                    .get("value")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                label: value
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                index: u32::try_from(value.get("index").and_then(Value::as_u64).unwrap_or(0))
+                    .unwrap_or(0),
+            };
+            let (url, origin, _) = self.read_target_doc(&sid).await?;
+            Ok((
+                AdapterActionOutcome {
+                    url,
+                    origin,
+                    navigated: false,
+                },
+                selected,
+            ))
+        }
+        .await;
+        let _ = self.detach(&sid).await;
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn type_text(
         &self,
         target_id: &str,
         backend_node_id: Option<i64>,
         fallback_point: Option<(f64, f64)>,
         text: &str,
+        clear: bool,
         submit: bool,
     ) -> Result<AdapterActionOutcome, Fault> {
         let sid = self.attach(target_id).await?;
@@ -1141,10 +1416,21 @@ impl CdpDriver {
                     )
                     .await;
             }
-            self.cdp
-                .call("Input.insertText", json!({ "text": text }), Some(&sid))
-                .await
-                .map_err(|_| Fault::new(Code::Unavailable, "chrome_cdp_type_failed"))?;
+            if clear {
+                let remaining_non_empty =
+                    self.clear_editable_target(&sid, backend_node_id).await?;
+                if remaining_non_empty && !text.is_empty() {
+                    // React numeric inputs may coerce "" back to "0" during onChange;
+                    // select all so Input.insertText replaces it cleanly.
+                    self.dispatch_key(&sid, "a", 2).await?;
+                }
+            }
+            if !text.is_empty() {
+                self.cdp
+                    .call("Input.insertText", json!({ "text": text }), Some(&sid))
+                    .await
+                    .map_err(|_| Fault::new(Code::Unavailable, "chrome_cdp_type_failed"))?;
+            }
             if submit {
                 self.dispatch_key(&sid, "Enter", 0).await?;
             }
@@ -1171,7 +1457,7 @@ impl CdpDriver {
             match m.to_ascii_lowercase().as_str() {
                 "alt" => mask |= 1,
                 "control" | "ctrl" => mask |= 2,
-                "meta" | "cmd" => mask |= 4,
+                "meta" | "cmd" | "command" => mask |= 4,
                 "shift" => mask |= 8,
                 _ => return Err(Fault::new(Code::InvalidRequest, "chrome_invalid_modifier")),
             }
@@ -1271,28 +1557,26 @@ impl CdpDriver {
     }
 
     async fn dispatch_key(&self, sid: &str, key: &str, modifiers: u32) -> Result<(), Fault> {
-        let (code, vk) = match key {
-            "Enter" => ("Enter", 13),
-            "Tab" => ("Tab", 9),
-            "Escape" => ("Escape", 27),
-            "Backspace" => ("Backspace", 8),
-            "ArrowUp" => ("ArrowUp", 38),
-            "ArrowDown" => ("ArrowDown", 40),
-            "ArrowLeft" => ("ArrowLeft", 37),
-            "ArrowRight" => ("ArrowRight", 39),
-            "Space" | " " => ("Space", 32),
-            other => (other, 0),
-        };
+        let spec = build_key_event_spec(key, modifiers);
         let mut down = serde_json::Map::new();
         down.insert("type".into(), json!("keyDown"));
-        down.insert("key".into(), json!(key));
-        down.insert("code".into(), json!(code));
+        down.insert("key".into(), json!(spec.key));
+        down.insert("code".into(), json!(spec.code));
         down.insert("modifiers".into(), json!(modifiers));
-        if vk != 0 {
-            down.insert("windowsVirtualKeyCode".into(), json!(vk));
+        if spec.windows_virtual_key_code != 0 {
+            down.insert(
+                "windowsVirtualKeyCode".into(),
+                json!(spec.windows_virtual_key_code),
+            );
         }
-        if key == "Enter" {
-            down.insert("text".into(), json!("\r"));
+        if let Some(ref text) = spec.text {
+            down.insert("text".into(), json!(text));
+        }
+        if let Some(ref unmodified) = spec.unmodified_text {
+            down.insert("unmodifiedText".into(), json!(unmodified));
+        }
+        if !spec.commands.is_empty() {
+            down.insert("commands".into(), json!(spec.commands));
         }
         self.cdp
             .call("Input.dispatchKeyEvent", Value::Object(down), Some(sid))
@@ -1300,16 +1584,385 @@ impl CdpDriver {
             .map_err(|_| Fault::new(Code::Unavailable, "chrome_cdp_key_failed"))?;
         let mut up = serde_json::Map::new();
         up.insert("type".into(), json!("keyUp"));
-        up.insert("key".into(), json!(key));
-        up.insert("code".into(), json!(code));
+        up.insert("key".into(), json!(spec.key));
+        up.insert("code".into(), json!(spec.code));
         up.insert("modifiers".into(), json!(modifiers));
-        if vk != 0 {
-            up.insert("windowsVirtualKeyCode".into(), json!(vk));
+        if spec.windows_virtual_key_code != 0 {
+            up.insert(
+                "windowsVirtualKeyCode".into(),
+                json!(spec.windows_virtual_key_code),
+            );
         }
         self.cdp
             .call("Input.dispatchKeyEvent", Value::Object(up), Some(sid))
             .await
             .map_err(|_| Fault::new(Code::Unavailable, "chrome_cdp_key_failed"))?;
         Ok(())
+    }
+}
+
+/// Normalized CDP `Input.dispatchKeyEvent` specification shared with unit tests (#5883).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyEventSpec {
+    pub key: String,
+    pub code: String,
+    pub windows_virtual_key_code: u16,
+    pub text: Option<String>,
+    pub unmodified_text: Option<String>,
+    pub commands: Vec<&'static str>,
+}
+
+fn helper_fault(value: &Value, fallback: &'static str) -> Fault {
+    let code = match value.get("code").and_then(Value::as_str) {
+        Some("invalid_request") => Code::InvalidRequest,
+        Some("conflict") => Code::Conflict,
+        Some("not_found") => Code::NotFound,
+        Some("stale") => Code::Stale,
+        Some("permission_denied") => Code::PermissionDenied,
+        _ => Code::Unavailable,
+    };
+    let message: &'static str = match value.get("error").and_then(Value::as_str) {
+        Some("chrome_element_not_select") => "chrome_element_not_select",
+        Some("chrome_element_disabled") => "chrome_element_disabled",
+        Some("chrome_select_option_matcher_required") => "chrome_select_option_matcher_required",
+        Some("chrome_select_option_not_found") => "chrome_select_option_not_found",
+        Some("chrome_select_option_disabled") => "chrome_select_option_disabled",
+        Some("chrome_clear_no_focused_element") => "chrome_clear_no_focused_element",
+        Some("chrome_element_not_editable") => "chrome_element_not_editable",
+        _ => fallback,
+    };
+    Fault::new(code, message)
+}
+
+fn ascii_printable_spec(ch: char) -> Option<(&'static str, u16)> {
+    Some(match ch {
+        'a' | 'A' => ("KeyA", 65),
+        'b' | 'B' => ("KeyB", 66),
+        'c' | 'C' => ("KeyC", 67),
+        'd' | 'D' => ("KeyD", 68),
+        'e' | 'E' => ("KeyE", 69),
+        'f' | 'F' => ("KeyF", 70),
+        'g' | 'G' => ("KeyG", 71),
+        'h' | 'H' => ("KeyH", 72),
+        'i' | 'I' => ("KeyI", 73),
+        'j' | 'J' => ("KeyJ", 74),
+        'k' | 'K' => ("KeyK", 75),
+        'l' | 'L' => ("KeyL", 76),
+        'm' | 'M' => ("KeyM", 77),
+        'n' | 'N' => ("KeyN", 78),
+        'o' | 'O' => ("KeyO", 79),
+        'p' | 'P' => ("KeyP", 80),
+        'q' | 'Q' => ("KeyQ", 81),
+        'r' | 'R' => ("KeyR", 82),
+        's' | 'S' => ("KeyS", 83),
+        't' | 'T' => ("KeyT", 84),
+        'u' | 'U' => ("KeyU", 85),
+        'v' | 'V' => ("KeyV", 86),
+        'w' | 'W' => ("KeyW", 87),
+        'x' | 'X' => ("KeyX", 88),
+        'y' | 'Y' => ("KeyY", 89),
+        'z' | 'Z' => ("KeyZ", 90),
+        '0' | ')' => ("Digit0", 48),
+        '1' | '!' => ("Digit1", 49),
+        '2' | '@' => ("Digit2", 50),
+        '3' | '#' => ("Digit3", 51),
+        '4' | '$' => ("Digit4", 52),
+        '5' | '%' => ("Digit5", 53),
+        '6' | '^' => ("Digit6", 54),
+        '7' | '&' => ("Digit7", 55),
+        '8' | '*' => ("Digit8", 56),
+        '9' | '(' => ("Digit9", 57),
+        '`' | '~' => ("Backquote", 192),
+        '-' | '_' => ("Minus", 189),
+        '=' | '+' => ("Equal", 187),
+        '[' | '{' => ("BracketLeft", 219),
+        ']' | '}' => ("BracketRight", 221),
+        '\\' | '|' => ("Backslash", 220),
+        ';' | ':' => ("Semicolon", 186),
+        '\'' | '"' => ("Quote", 222),
+        ',' | '<' => ("Comma", 188),
+        '.' | '>' => ("Period", 190),
+        '/' | '?' => ("Slash", 191),
+        _ => return None,
+    })
+}
+
+fn editing_commands(key: &str, modifiers: u32) -> Vec<&'static str> {
+    let has_alt = (modifiers & 1) != 0;
+    let has_ctrl = (modifiers & 2) != 0;
+    let has_meta = (modifiers & 4) != 0;
+    let has_shift = (modifiers & 8) != 0;
+    let primary = (has_ctrl || has_meta) && !has_alt;
+
+    if primary && !has_shift {
+        return match key {
+            "a" | "A" => vec!["selectAll"],
+            "c" | "C" => vec!["copy"],
+            "x" | "X" => vec!["cut"],
+            "v" | "V" => vec!["paste"],
+            "z" | "Z" => vec!["undo"],
+            "y" | "Y" => vec!["redo"],
+            "Backspace" if has_meta => vec!["deleteToBeginningOfLine"],
+            "Backspace" if has_ctrl => vec!["deleteWordBackward"],
+            "Delete" if has_ctrl => vec!["deleteWordForward"],
+            "ArrowLeft" if has_meta => vec!["moveToBeginningOfLine"],
+            "ArrowRight" if has_meta => vec!["moveToEndOfLine"],
+            "ArrowLeft" if has_ctrl => vec!["moveWordBackward"],
+            "ArrowRight" if has_ctrl => vec!["moveWordForward"],
+            "ArrowUp" if has_meta => vec!["moveToBeginningOfDocument"],
+            "ArrowDown" if has_meta => vec!["moveToEndOfDocument"],
+            _ => Vec::new(),
+        };
+    }
+    if primary && has_shift {
+        return match key {
+            "z" | "Z" => vec!["redo"],
+            "ArrowLeft" if has_meta => vec!["moveToBeginningOfLineAndModifySelection"],
+            "ArrowRight" if has_meta => vec!["moveToEndOfLineAndModifySelection"],
+            _ => Vec::new(),
+        };
+    }
+    if modifiers == 1 {
+        return match key {
+            "Backspace" => vec!["deleteWordBackward"],
+            "Delete" => vec!["deleteWordForward"],
+            "ArrowLeft" => vec!["moveWordBackward"],
+            "ArrowRight" => vec!["moveWordForward"],
+            _ => Vec::new(),
+        };
+    }
+    Vec::new()
+}
+
+/// Build a cross-platform CDP `Input.dispatchKeyEvent` specification (#5883).
+pub fn build_key_event_spec(key: &str, modifiers: u32) -> KeyEventSpec {
+    let has_non_shift_mod = (modifiers & (1 | 2 | 4)) != 0;
+    let has_shift = (modifiers & 8) != 0;
+    let commands = editing_commands(key, modifiers);
+
+    match key {
+        "Enter" => KeyEventSpec {
+            key: "Enter".into(),
+            code: "Enter".into(),
+            windows_virtual_key_code: 13,
+            text: (!has_non_shift_mod).then(|| "\r".into()),
+            unmodified_text: (!has_non_shift_mod).then(|| "\r".into()),
+            commands,
+        },
+        "Tab" => KeyEventSpec {
+            key: "Tab".into(),
+            code: "Tab".into(),
+            windows_virtual_key_code: 9,
+            text: None,
+            unmodified_text: None,
+            commands,
+        },
+        "Escape" => KeyEventSpec {
+            key: "Escape".into(),
+            code: "Escape".into(),
+            windows_virtual_key_code: 27,
+            text: None,
+            unmodified_text: None,
+            commands,
+        },
+        "Backspace" => KeyEventSpec {
+            key: "Backspace".into(),
+            code: "Backspace".into(),
+            windows_virtual_key_code: 8,
+            text: None,
+            unmodified_text: None,
+            commands,
+        },
+        "Delete" => KeyEventSpec {
+            key: "Delete".into(),
+            code: "Delete".into(),
+            windows_virtual_key_code: 46,
+            text: None,
+            unmodified_text: None,
+            commands,
+        },
+        "Insert" => KeyEventSpec {
+            key: "Insert".into(),
+            code: "Insert".into(),
+            windows_virtual_key_code: 45,
+            text: None,
+            unmodified_text: None,
+            commands,
+        },
+        "Home" => KeyEventSpec {
+            key: "Home".into(),
+            code: "Home".into(),
+            windows_virtual_key_code: 36,
+            text: None,
+            unmodified_text: None,
+            commands,
+        },
+        "End" => KeyEventSpec {
+            key: "End".into(),
+            code: "End".into(),
+            windows_virtual_key_code: 35,
+            text: None,
+            unmodified_text: None,
+            commands,
+        },
+        "PageUp" => KeyEventSpec {
+            key: "PageUp".into(),
+            code: "PageUp".into(),
+            windows_virtual_key_code: 33,
+            text: None,
+            unmodified_text: None,
+            commands,
+        },
+        "PageDown" => KeyEventSpec {
+            key: "PageDown".into(),
+            code: "PageDown".into(),
+            windows_virtual_key_code: 34,
+            text: None,
+            unmodified_text: None,
+            commands,
+        },
+        "ArrowUp" => KeyEventSpec {
+            key: "ArrowUp".into(),
+            code: "ArrowUp".into(),
+            windows_virtual_key_code: 38,
+            text: None,
+            unmodified_text: None,
+            commands,
+        },
+        "ArrowDown" => KeyEventSpec {
+            key: "ArrowDown".into(),
+            code: "ArrowDown".into(),
+            windows_virtual_key_code: 40,
+            text: None,
+            unmodified_text: None,
+            commands,
+        },
+        "ArrowLeft" => KeyEventSpec {
+            key: "ArrowLeft".into(),
+            code: "ArrowLeft".into(),
+            windows_virtual_key_code: 37,
+            text: None,
+            unmodified_text: None,
+            commands,
+        },
+        "ArrowRight" => KeyEventSpec {
+            key: "ArrowRight".into(),
+            code: "ArrowRight".into(),
+            windows_virtual_key_code: 39,
+            text: None,
+            unmodified_text: None,
+            commands,
+        },
+        "Space" | " " => KeyEventSpec {
+            key: " ".into(),
+            code: "Space".into(),
+            windows_virtual_key_code: 32,
+            text: (!has_non_shift_mod).then(|| " ".into()),
+            unmodified_text: (!has_non_shift_mod).then(|| " ".into()),
+            commands,
+        },
+        other => {
+            let mut chars = other.chars();
+            if let (Some(ch), None) = (chars.next(), chars.next()) {
+                if let Some((code, vk)) = ascii_printable_spec(ch) {
+                    let effective_key = if has_shift && ch.is_ascii_lowercase() {
+                        ch.to_ascii_uppercase().to_string()
+                    } else {
+                        other.to_owned()
+                    };
+                    let text = (!has_non_shift_mod).then(|| effective_key.clone());
+                    let unmodified_text = (!has_non_shift_mod).then(|| other.to_owned());
+                    return KeyEventSpec {
+                        key: effective_key,
+                        code: code.into(),
+                        windows_virtual_key_code: vk,
+                        text,
+                        unmodified_text,
+                        commands,
+                    };
+                }
+            }
+            KeyEventSpec {
+                key: other.to_owned(),
+                code: other.to_owned(),
+                windows_virtual_key_code: 0,
+                text: None,
+                unmodified_text: None,
+                commands,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_event_spec_covers_printable_navigation_and_editing_shortcuts() {
+        let a = build_key_event_spec("a", 0);
+        assert_eq!(a.code, "KeyA");
+        assert_eq!(a.windows_virtual_key_code, 65);
+        assert_eq!(a.text.as_deref(), Some("a"));
+        assert!(a.commands.is_empty());
+
+        let shift_a = build_key_event_spec("a", 8);
+        assert_eq!(shift_a.key, "A");
+        assert_eq!(shift_a.code, "KeyA");
+        assert_eq!(shift_a.windows_virtual_key_code, 65);
+        assert_eq!(shift_a.text.as_deref(), Some("A"));
+
+        let digit = build_key_event_spec("7", 0);
+        assert_eq!(digit.code, "Digit7");
+        assert_eq!(digit.windows_virtual_key_code, 55);
+        assert_eq!(digit.text.as_deref(), Some("7"));
+
+        let punct = build_key_event_spec("-", 0);
+        assert_eq!(punct.code, "Minus");
+        assert_eq!(punct.windows_virtual_key_code, 189);
+        assert_eq!(punct.text.as_deref(), Some("-"));
+
+        let shifted_sym = build_key_event_spec("@", 0);
+        assert_eq!(shifted_sym.code, "Digit2");
+        assert_eq!(shifted_sym.windows_virtual_key_code, 50);
+        assert_eq!(shifted_sym.text.as_deref(), Some("@"));
+
+        for (k, vk) in [
+            ("Home", 36),
+            ("End", 35),
+            ("PageUp", 33),
+            ("PageDown", 34),
+            ("Delete", 46),
+            ("Insert", 45),
+        ] {
+            let s = build_key_event_spec(k, 0);
+            assert_eq!(s.code, k);
+            assert_eq!(s.windows_virtual_key_code, vk);
+            assert_eq!(s.text, None);
+        }
+
+        let meta_a = build_key_event_spec("a", 4);
+        assert_eq!(meta_a.code, "KeyA");
+        assert_eq!(meta_a.windows_virtual_key_code, 65);
+        assert_eq!(meta_a.text, None);
+        assert_eq!(meta_a.commands, vec!["selectAll"]);
+
+        let ctrl_a = build_key_event_spec("a", 2);
+        assert_eq!(ctrl_a.text, None);
+        assert_eq!(ctrl_a.commands, vec!["selectAll"]);
+
+        let meta_bs = build_key_event_spec("Backspace", 4);
+        assert_eq!(meta_bs.windows_virtual_key_code, 8);
+        assert_eq!(meta_bs.commands, vec!["deleteToBeginningOfLine"]);
+
+        let ctrl_bs = build_key_event_spec("Backspace", 2);
+        assert_eq!(ctrl_bs.commands, vec!["deleteWordBackward"]);
+
+        let alt_left = build_key_event_spec("ArrowLeft", 1);
+        assert_eq!(alt_left.commands, vec!["moveWordBackward"]);
+
+        let shift_z = build_key_event_spec("z", 4 | 8);
+        assert_eq!(shift_z.commands, vec!["redo"]);
+        assert_eq!(shift_z.text, None);
     }
 }

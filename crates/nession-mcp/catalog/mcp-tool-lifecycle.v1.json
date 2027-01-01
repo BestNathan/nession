@@ -532,6 +532,12 @@
       "since": "1.0.0"
     },
     {
+      "name": "nession_chrome_select_option",
+      "owner": "nession-chrome",
+      "status": "active",
+      "since": "1.10.0"
+    },
+    {
       "name": "nession_chrome_lease_acquire",
       "owner": "nession-chrome",
       "status": "active",

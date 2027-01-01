@@ -1,6 +1,6 @@
-//! Typed MCP Tool contributions for Agent-owned Chrome runtime and automation (#5309).
+//! Typed MCP Tool contributions for Agent-owned Chrome runtime and automation (#5309, #5883).
 //!
-//! All 23 tools are registered unconditionally for the lifetime of
+//! All 25 tools are registered unconditionally for the lifetime of
 //! `ChromeManager` so the MCP catalog never churns when Chrome goes online or
 //! offline (SC-05). `nession_chrome_screenshot` emits a native MCP image
 //! content block and strips `image_b64` from `structuredContent`.
@@ -100,6 +100,7 @@ mod nession_chrome_press;
 mod nession_chrome_reload;
 mod nession_chrome_screenshot;
 mod nession_chrome_scroll;
+mod nession_chrome_select_option;
 mod nession_chrome_snapshot;
 mod nession_chrome_start;
 mod nession_chrome_status;
@@ -151,6 +152,7 @@ impl McpToolProvider for ChromeTools {
             Arc::new(nession_chrome_type::Tool(Arc::clone(m))),
             Arc::new(nession_chrome_press::Tool(Arc::clone(m))),
             Arc::new(nession_chrome_scroll::Tool(Arc::clone(m))),
+            Arc::new(nession_chrome_select_option::Tool(Arc::clone(m))),
             Arc::new(nession_chrome_lease_acquire::Tool(Arc::clone(m))),
             Arc::new(nession_chrome_lease_release::Tool(Arc::clone(m))),
             Arc::new(nession_chrome_auth_status::Tool(Arc::clone(m))),
@@ -182,6 +184,7 @@ pub fn published_descriptors() -> Vec<McpToolDescriptor> {
         nession_chrome_type::descriptor(),
         nession_chrome_press::descriptor(),
         nession_chrome_scroll::descriptor(),
+        nession_chrome_select_option::descriptor(),
         nession_chrome_lease_acquire::descriptor(),
         nession_chrome_lease_release::descriptor(),
         nession_chrome_auth_status::descriptor(),

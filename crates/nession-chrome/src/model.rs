@@ -352,6 +352,12 @@ pub struct ChromeSnapshotElement {
     /// HTML tag name, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tag: Option<String>,
+    /// Current selected option `value` for native `<select>` elements (or `data-value` when exposed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    /// Current selected option visible label/text for `<select>` / `combobox` elements.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_label: Option<String>,
     /// Whether the element accepts user interaction.
     pub interactive: bool,
     /// Whether the element is disabled.
@@ -457,6 +463,18 @@ pub struct ChromeActionTarget {
     /// Frame-bound CSS coordinate target (alternative to `snapshot_id` + `element_ref`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coordinate: Option<ChromeCoordinateTarget>,
+}
+
+/// Confirmed option state selected on a native `<select>` control (#5883).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "codegen", derive(TS))]
+pub struct ChromeSelectedOption {
+    /// Option `value` attribute of the newly selected option.
+    pub value: String,
+    /// Trimmed visible label/text of the newly selected option.
+    pub label: String,
+    /// Zero-based `selectedIndex` of the newly selected option.
+    pub index: u32,
 }
 
 /// Outcome receipt of a tab mutation (#5309).
