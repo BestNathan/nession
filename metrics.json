@@ -836,19 +836,19 @@
       "schema_version": 1,
       "status": "available",
       "series": "semantic-history-preview-v2",
-      "snapshot_date": "2026-12-31",
-      "cutoff": "2026-12-31T16:00:00.000Z",
+      "snapshot_date": "2027-01-01",
+      "cutoff": "2027-01-01T16:00:00.000Z",
       "timezone": "Asia/Shanghai",
       "provenance": "reconstructed",
-      "source_sha": "4dd37699e290311f49e637b8d8738d50b8037647",
-      "source_digest": "b86a9d87442e992ca409da3fde607fe797458c9268728fd0d01618bf7a3f65d9",
-      "published_at": "2027-01-01T16:19:20.381Z",
+      "source_sha": "e0cd0f490715ffb80249588ecdbfa90d3e95e8e0",
+      "source_digest": "17044a8910e3076d6f0b3ce7773659eda943d39c21bcfc621f5af1250cfd1c75",
+      "published_at": "2027-01-01T16:33:05.820Z",
       "freshness": {
         "state": "fresh",
         "expected_latest_date": "2027-01-01",
-        "lag_days": 1,
+        "lag_days": 0,
         "stale_after_hours": 36,
-        "age_hours": 24.3
+        "age_hours": 0.6
       },
       "quality": {
         "status": "partial",
@@ -858,138 +858,128 @@
         "reason": "semantic_coverage_and_flow_incomplete"
       },
       "inventory": {
-        "physical_lines": 1729881,
-        "tracked_entries": 7634,
-        "regular_files": 7622,
-        "directories": 2563
+        "physical_lines": 1754080,
+        "tracked_entries": 7684,
+        "regular_files": 7672,
+        "directories": 2569
       },
       "lines": {
-        "physical": 1729881,
-        "code": 1180193,
-        "comment_only": 157483,
-        "blank": 124850,
-        "unknown": 267355,
-        "inline_comment": 858
+        "physical": 1754080,
+        "code": 1199407,
+        "comment_only": 158577,
+        "blank": 126505,
+        "unknown": 269591,
+        "inline_comment": 878
       },
       "purpose": {
-        "product": 471789,
-        "test": 506578,
-        "engineering": 96717,
-        "unclassified": 105109,
+        "product": 483058,
+        "test": 513755,
+        "engineering": 96858,
+        "unclassified": 105736,
         "other_total": 0,
         "other": [],
         "buckets": [
           {
             "key": "product",
             "label": "Product",
-            "code": 471789,
-            "share": 0.3998
+            "code": 483058,
+            "share": 0.4027
           },
           {
             "key": "test",
             "label": "Test",
-            "code": 506578,
-            "share": 0.4292
+            "code": 513755,
+            "share": 0.4283
           },
           {
             "key": "engineering",
             "label": "Engineering",
-            "code": 96717,
-            "share": 0.082
+            "code": 96858,
+            "share": 0.0808
           },
           {
             "key": "unclassified",
             "label": "Unclassified",
-            "code": 105109,
-            "share": 0.0891
+            "code": 105736,
+            "share": 0.0882
           }
         ]
       },
       "origin": {
-        "authored": 1166803,
-        "generated": 13390,
+        "authored": 1185946,
+        "generated": 13461,
         "vendor": 0,
         "unknown": 0,
-        "generated_share": 0.0113
+        "generated_share": 0.0112
       },
       "language": {
-        "denominator": 1180193,
+        "denominator": 1199407,
         "display": [
           {
             "key": "rust",
             "label": "Rust",
-            "code": 567762,
-            "share": 0.4811
+            "code": 584226,
+            "share": 0.4871
           },
           {
             "key": "js",
             "label": "JS",
-            "code": 302149,
-            "share": 0.256
+            "code": 303859,
+            "share": 0.2533
           },
           {
             "key": "ts_tsx",
             "label": "TS+TSX",
-            "code": 288725,
-            "share": 0.2446
+            "code": 289765,
+            "share": 0.2416
           },
           {
             "key": "shell",
             "label": "Shell",
             "code": 21557,
-            "share": 0.0183
+            "share": 0.018
           }
         ],
         "by_language": [
           {
             "name": "Rust",
-            "code": 567762,
-            "share": 0.4811
+            "code": 584226,
+            "share": 0.4871
           },
           {
             "name": "JavaScript",
-            "code": 302149,
-            "share": 0.256
+            "code": 303859,
+            "share": 0.2533
           },
           {
             "name": "TypeScript",
-            "code": 176792,
-            "share": 0.1498
+            "code": 177284,
+            "share": 0.1478
           },
           {
             "name": "TSX",
-            "code": 111933,
-            "share": 0.0948
+            "code": 112481,
+            "share": 0.0938
           },
           {
             "name": "Shell",
             "code": 21557,
-            "share": 0.0183
+            "share": 0.018
           }
         ]
       },
       "ratios": {
-        "test_to_product": 1.0737,
-        "recognized_share": 0.6822
+        "test_to_product": 1.0635,
+        "recognized_share": 0.6838
       },
       "diagnostics": {
-        "parse_error": 21,
-        "parser_unavailable": 1783,
-        "unclassified_lines": 137660
+        "parse_error": 20,
+        "parser_unavailable": 1788,
+        "unclassified_lines": 137990
       },
       "history": {
         "window_days": 30,
         "days": [
-          {
-            "date": "2026-12-02",
-            "status": "measured",
-            "series": "semantic-history-preview-v2",
-            "source_sha": "f5660b0bfd4288ccf92ab0d7ce45f66580efe43d",
-            "recognized_sloc": 734703,
-            "product_sloc": 246806,
-            "test_sloc": 355482,
-            "physical_lines": 1163567
-          },
           {
             "date": "2026-12-03",
             "status": "measured",
@@ -1279,26 +1269,36 @@
             "product_sloc": 471789,
             "test_sloc": 506578,
             "physical_lines": 1729881
+          },
+          {
+            "date": "2027-01-01",
+            "status": "measured",
+            "series": "semantic-history-preview-v2",
+            "source_sha": "e0cd0f490715ffb80249588ecdbfa90d3e95e8e0",
+            "recognized_sloc": 1199407,
+            "product_sloc": 483058,
+            "test_sloc": 513755,
+            "physical_lines": 1754080
           }
         ],
         "deltas": {
           "d7": {
             "kind": "stock_delta",
-            "baseline_date": "2026-12-24",
+            "baseline_date": "2026-12-25",
             "comparable": true,
-            "recognized_sloc": 217215,
-            "product_sloc": 121921,
-            "test_sloc": 74816,
-            "physical_lines": 279197
+            "recognized_sloc": 209282,
+            "product_sloc": 118386,
+            "test_sloc": 70169,
+            "physical_lines": 270702
           },
           "d30": {
             "kind": "stock_delta",
-            "baseline_date": "2026-12-01",
+            "baseline_date": "2026-12-02",
             "comparable": true,
-            "recognized_sloc": 477273,
-            "product_sloc": 236228,
-            "test_sloc": 165858,
-            "physical_lines": 611602
+            "recognized_sloc": 464704,
+            "product_sloc": 236252,
+            "test_sloc": 158273,
+            "physical_lines": 590513
           }
         }
       }
