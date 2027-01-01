@@ -49,6 +49,51 @@ impl ConnectionHandler {
         self.broadcast_sessions().await;
     }
 
+    /// Best-effort rollback of a newly created blank Worker Session by
+    /// delegating to the canonical `server.session.kill` owner.
+    pub(crate) async fn rollback_worker_session(
+        &mut self,
+        correlation_id: &str,
+        session_id: &str,
+        expected_instance_id: Option<&str>,
+    ) -> Result<(), String> {
+        let kill_payload = super::ClientSessionKillPayload {
+            session_id: session_id.to_string(),
+            expected_instance_id: expected_instance_id
+                .filter(|id| !id.is_empty() && *id != "unknown")
+                .map(str::to_string),
+        };
+        let encoded = serde_json::to_value(&kill_payload)
+            .map_err(|e| format!("Failed to encode session kill payload: {e}"))?;
+        let kill_msg = super::ProtocolMessage {
+            msg_type: "server.session.kill".to_string(),
+            id: format!("{correlation_id}-rollback-kill"),
+            timestamp: u64::try_from(chrono::Utc::now().timestamp().max(0)).unwrap_or(0),
+            payload: encoded,
+        };
+        let action = Box::pin(self.handle_client_session_kill(kill_msg))
+            .await
+            .map_err(|e| format!("Session rollback kill failed: {e}"))?;
+        let HandlerAction::Reply(Some(nession_runtime::frame::WsFrame::Text(raw))) = action else {
+            return Err("Session rollback kill returned no reply frame".to_string());
+        };
+        let envelope: Value = serde_json::from_str(&raw)
+            .map_err(|e| format!("Invalid session rollback kill envelope: {e}"))?;
+        let payload = envelope
+            .get("payload")
+            .cloned()
+            .ok_or_else(|| "Session rollback kill envelope omitted payload".to_string())?;
+        let resp: super::WebSessionKillResponse = serde_json::from_value(payload)
+            .map_err(|e| format!("Invalid session rollback kill payload: {e}"))?;
+        if resp.success {
+            Ok(())
+        } else {
+            Err(resp
+                .error
+                .unwrap_or_else(|| "Session kill refused".to_string()))
+        }
+    }
+
     pub(super) async fn batch_worker_provenance(
         &self,
         sessions: &[SessionInfo],

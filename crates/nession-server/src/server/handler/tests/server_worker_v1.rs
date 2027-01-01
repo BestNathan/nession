@@ -508,34 +508,34 @@ async fn worker_run_project_mode_resolves_live_github_issue_without_caching_body
                         &req_id,
                         "agent.coding-agent.submit",
                         nession_protocol::contracts::coding_agent::commands::SubmitResponseV2 {
-                            contract_version: 2,
-                            receipt: CommandReceipt {
-                                request_id: req_id.clone(),
-                                idempotency_key: "submit-1".into(),
-                                payload_fingerprint: "fp".into(),
-                                operation: nession_protocol::contracts::coding_agent::capabilities::CodingAgentOperation::SubmitText,
-                                session_ref: CodingAgentSessionRef {
-                                    agent_id: "agent-gh".into(),
-                                    session: created_session_name.clone(),
-                                    session_instance_id: Some("inst-worker-1".into()),
+                                contract_version: 2,
+                                receipt: CommandReceipt {
+                                    request_id: req_id.clone(),
+                                    idempotency_key: "submit-1".into(),
+                                    payload_fingerprint: "fp".into(),
+                                    operation: nession_protocol::contracts::coding_agent::capabilities::CodingAgentOperation::SubmitText,
+                                    session_ref: CodingAgentSessionRef {
+                                        agent_id: "agent-gh".into(),
+                                        session: created_session_name.clone(),
+                                        session_instance_id: Some("inst-worker-1".into()),
+                                    },
+                                    session_instance_id: "inst-worker-1".into(),
+                                    runtime_generation: Some(7),
+                                    conversation_ref: None,
+                                    transport_ack: TransportAckStatus::Admitted,
+                                    native_submit: NativeSubmitStatus::Accepted,
+                                    execution_outcome: ExecutionOutcome::Pending,
+                                    replayed: false,
+                                    reconciled: false,
+                                    recorded_at_ms: 2,
+                                    error: None,
                                 },
-                                session_instance_id: "inst-worker-1".into(),
-                                runtime_generation: Some(7),
                                 conversation_ref: None,
-                                transport_ack: TransportAckStatus::Admitted,
-                                native_submit: NativeSubmitStatus::Accepted,
-                                execution_outcome: ExecutionOutcome::Pending,
-                                replayed: false,
-                                reconciled: false,
-                                recorded_at_ms: 2,
+                                turn_ref: Some(CodingAgentTurnRef {
+                                    turn_id: "turn-5770".into(),
+                                    provenance: TurnRefProvenance::Native,
+                                }),
                                 error: None,
-                            },
-                            conversation_ref: None,
-                            turn_ref: Some(CodingAgentTurnRef {
-                                turn_id: "turn-5770".into(),
-                                provenance: TurnRefProvenance::Native,
-                            }),
-                            error: None,
                         },
                     )
                     .unwrap();
@@ -811,57 +811,12 @@ async fn worker_run_direct_mode_with_native_work_and_interactive_tui() {
                     &req_id,
                     "agent.coding-agent.enter",
                     nession_protocol::contracts::coding_agent::commands::EnterResponseV2 {
-                        contract_version: 2,
-                        receipt: CommandReceipt {
-                            request_id: req_id.clone(),
-                            idempotency_key: "enter-direct-1".into(),
-                            payload_fingerprint: "fp-direct".into(),
-                            operation: nession_protocol::contracts::coding_agent::capabilities::CodingAgentOperation::EnterNew,
-                            session_ref: CodingAgentSessionRef {
-                                agent_id: "agent-direct".into(),
-                                session: created_session_name.clone(),
-                                session_instance_id: Some("inst-direct-1".into()),
-                            },
-                            session_instance_id: "inst-direct-1".into(),
-                            runtime_generation: Some(11),
-                            conversation_ref: None,
-                            transport_ack: TransportAckStatus::Admitted,
-                            native_submit: NativeSubmitStatus::NotApplicable,
-                            execution_outcome: ExecutionOutcome::Succeeded,
-                            replayed: false,
-                            reconciled: false,
-                            recorded_at_ms: 1,
-                            error: None,
-                        },
-                        runtime_ref: Some(CodingAgentRuntimeRef {
-                            session_ref: CodingAgentSessionRef {
-                                agent_id: "agent-direct".into(),
-                                session: created_session_name.clone(),
-                                session_instance_id: Some("inst-direct-1".into()),
-                            },
-                            session_instance_id: "inst-direct-1".into(),
-                            runtime_instance_id: "rt-direct-1".into(),
-                            runtime_generation: 11,
-                            provider_id: "codex".into(),
-                        }),
-                        binding: None,
-                        control_mode: Some(ControlMode::NativeManaged),
-                        control_transport: Some(ControlTransport::ManagedPty),
-                        error: None,
-                    },
-                )
-                .unwrap(),
-                "agent.coding-agent.submit" => {
-                    let submit_resp = nession_protocol::encode_extension_command_response(
-                        &req_id,
-                        "agent.coding-agent.submit",
-                        nession_protocol::contracts::coding_agent::commands::SubmitResponseV2 {
                             contract_version: 2,
                             receipt: CommandReceipt {
                                 request_id: req_id.clone(),
-                                idempotency_key: "submit-direct-1".into(),
+                                idempotency_key: "enter-direct-1".into(),
                                 payload_fingerprint: "fp-direct".into(),
-                                operation: nession_protocol::contracts::coding_agent::capabilities::CodingAgentOperation::SubmitText,
+                                operation: nession_protocol::contracts::coding_agent::capabilities::CodingAgentOperation::EnterNew,
                                 session_ref: CodingAgentSessionRef {
                                     agent_id: "agent-direct".into(),
                                     session: created_session_name.clone(),
@@ -871,19 +826,63 @@ async fn worker_run_direct_mode_with_native_work_and_interactive_tui() {
                                 runtime_generation: Some(11),
                                 conversation_ref: None,
                                 transport_ack: TransportAckStatus::Admitted,
-                                native_submit: NativeSubmitStatus::Accepted,
-                                execution_outcome: ExecutionOutcome::Pending,
+                                native_submit: NativeSubmitStatus::NotApplicable,
+                                execution_outcome: ExecutionOutcome::Succeeded,
                                 replayed: false,
                                 reconciled: false,
-                                recorded_at_ms: 2,
+                                recorded_at_ms: 1,
                                 error: None,
                             },
-                            conversation_ref: None,
-                            turn_ref: Some(CodingAgentTurnRef {
-                                turn_id: "turn-native-1".into(),
-                                provenance: TurnRefProvenance::Native,
+                            runtime_ref: Some(CodingAgentRuntimeRef {
+                                session_ref: CodingAgentSessionRef {
+                                    agent_id: "agent-direct".into(),
+                                    session: created_session_name.clone(),
+                                    session_instance_id: Some("inst-direct-1".into()),
+                                },
+                                session_instance_id: "inst-direct-1".into(),
+                                runtime_instance_id: "rt-direct-1".into(),
+                                runtime_generation: 11,
+                                provider_id: "codex".into(),
                             }),
+                            binding: None,
+                            control_mode: Some(ControlMode::NativeManaged),
+                            control_transport: Some(ControlTransport::ManagedPty),
                             error: None,
+                    },
+                )
+                .unwrap(),
+                "agent.coding-agent.submit" => {
+                    let submit_resp = nession_protocol::encode_extension_command_response(
+                        &req_id,
+                        "agent.coding-agent.submit",
+                        nession_protocol::contracts::coding_agent::commands::SubmitResponseV2 {
+                                contract_version: 2,
+                                receipt: CommandReceipt {
+                                    request_id: req_id.clone(),
+                                    idempotency_key: "submit-direct-1".into(),
+                                    payload_fingerprint: "fp-direct".into(),
+                                    operation: nession_protocol::contracts::coding_agent::capabilities::CodingAgentOperation::SubmitText,
+                                    session_ref: CodingAgentSessionRef {
+                                        agent_id: "agent-direct".into(),
+                                        session: created_session_name.clone(),
+                                        session_instance_id: Some("inst-direct-1".into()),
+                                    },
+                                    session_instance_id: "inst-direct-1".into(),
+                                    runtime_generation: Some(11),
+                                    conversation_ref: None,
+                                    transport_ack: TransportAckStatus::Admitted,
+                                    // Realistic InteractiveTui (`InputDispatched`) receipt:
+                                    // `unified.rs` maps InputDispatched to Unknown + Pending + no error.
+                                    native_submit: NativeSubmitStatus::Unknown,
+                                    execution_outcome: ExecutionOutcome::Pending,
+                                    replayed: false,
+                                    reconciled: false,
+                                    recorded_at_ms: 2,
+                                    error: None,
+                                },
+                                conversation_ref: None,
+                                turn_ref: None,
+                                error: None,
                         },
                     )
                     .unwrap();
@@ -925,7 +924,7 @@ async fn worker_run_direct_mode_with_native_work_and_interactive_tui() {
     assert!(resp.success);
     assert!(resp.provider_entered);
     assert!(resp.prompt_submitted);
-    assert_eq!(resp.submission_receipt.as_deref(), Some("turn-native-1"));
+    assert!(resp.submission_receipt.is_some());
 
     let commands = captured.lock().await;
     let create_cmd = commands
@@ -943,12 +942,14 @@ async fn worker_run_direct_mode_with_native_work_and_interactive_tui() {
         .map(|(_, p)| p)
         .unwrap();
     assert_eq!(enter_cmd["control_transport"], "managed_pty");
+    assert_eq!(enter_cmd["envelope"]["provider_id"], "codex");
 
     let submit_cmd = commands
         .iter()
         .find(|(t, _)| t == "agent.coding-agent.submit")
         .map(|(_, p)| p)
         .unwrap();
+    assert_eq!(submit_cmd["envelope"]["provider_id"], "codex");
     let submitted_text = submit_cmd["blocks"][0]["text"].as_str().unwrap();
     assert!(submitted_text.contains("Run ops triage.\n\nWork: native:work-"));
     assert!(!submitted_text.contains("Inspect error spikes"));
@@ -1015,4 +1016,532 @@ async fn worker_run_fails_closed_when_sandbox_policy_unresolvable() {
     assert_eq!(run_reply["success"], false);
     assert_eq!(run_reply["error_kind"], "sandbox_refused");
     assert!(deps.session_registry.list().await.is_empty());
+}
+
+#[tokio::test]
+async fn worker_run_rolls_back_blank_session_on_enter_top_level_and_extension_error() {
+    for (case_name, enter_reply_fn) in [
+        (
+            "top_level_refusal",
+            (|req_id: &str| {
+                json!({
+                    "request_id": req_id,
+                    "command": "agent.coding-agent.enter",
+                    "success": false,
+                    "error": "overloaded",
+                    "message": "at execution bound",
+                    "result": {
+                        "error": "overloaded",
+                        "available": false
+                    }
+                })
+            }) as fn(&str) -> serde_json::Value,
+        ),
+        (
+            "extension_error_in_result",
+            (|req_id: &str| {
+                nession_protocol::encode_extension_command_response(
+                    req_id,
+                    "agent.coding-agent.enter",
+                    nession_protocol::encode_extension_error_result("not_found"),
+                )
+                .unwrap()
+            }) as fn(&str) -> serde_json::Value,
+        ),
+    ] {
+        let deps = TestDeps::new().await;
+        deps.db
+            .connection()
+            .execute_raw(Statement::from_sql_and_values(
+                DatabaseBackend::Sqlite,
+                "INSERT INTO native_works (work_id, title, description, status, project_id, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)",
+                vec![
+                    "work-rb-1".into(),
+                    "Rollback Test".into(),
+                    "Verify binding cleanup".into(),
+                    "open".into(),
+                    sea_orm::Value::String(None),
+                    1_i64.into(),
+                    1_i64.into(),
+                ],
+            ))
+            .await
+            .unwrap();
+
+        let mut h = deps.handler("tok");
+        h.authenticated_client = true;
+
+        let mut agent_rx = register_online_agent_with_manifest(
+            &h,
+            "agent-rb",
+            manifest_with_github_and_coding_agent_v2(),
+        )
+        .await;
+
+        let worker_id = format!("worker-rb-{case_name}").replace('_', "-");
+        let created = parse_reply(
+            h.handle_message(proto_msg(
+                "server.worker.create",
+                json!({
+                    "worker_id": worker_id,
+                    "name": "Rollback Worker",
+                    "target": {
+                        "kind": "direct",
+                        "agent_id": "agent-rb",
+                        "working_dir": "/srv/ops"
+                    },
+                    "env_selection": { "kind": "replace", "env_files": [] },
+                    "provider_id": "claude-code",
+                    "launch_mode": "managed_acp",
+                    "base_prompt": "Run checks."
+                }),
+            ))
+            .await
+            .unwrap(),
+        );
+        assert_eq!(created["success"], true, "{case_name}");
+
+        let broker = Arc::clone(&deps.command_broker);
+        let captured = Arc::new(tokio::sync::Mutex::new(
+            Vec::<(String, serde_json::Value)>::new(),
+        ));
+        let captured_task = Arc::clone(&captured);
+
+        let agent_task = tokio::spawn(async move {
+            while let Some(frame) = agent_rx.recv().await {
+                let WsFrame::Text(raw) = frame.message else {
+                    continue;
+                };
+                let env: serde_json::Value = serde_json::from_str(&raw).unwrap();
+                let msg_type = env["msg_type"].as_str().unwrap().to_string();
+                let payload = env["payload"].clone();
+                let req_id = payload["request_id"]
+                    .as_str()
+                    .or_else(|| payload["envelope"]["request_id"].as_str())
+                    .unwrap_or("")
+                    .to_string();
+                captured_task
+                    .lock()
+                    .await
+                    .push((msg_type.clone(), payload.clone()));
+
+                let reply = match msg_type.as_str() {
+                    "agent.session.create" => {
+                        let created_session_name = payload["name"].as_str().unwrap().to_string();
+                        json!({
+                            "request_id": req_id,
+                            "command": "agent.session.create",
+                            "success": true,
+                            "session_name": created_session_name,
+                            "instance_id": "inst-rollback-1",
+                            "metadata": {
+                                "revision": 1,
+                                "title": payload["initial_metadata"]["title"],
+                                "description": payload["initial_metadata"]["description"],
+                                "tags": payload["initial_metadata"]["tags"]
+                            }
+                        })
+                    }
+                    "agent.coding-agent.enter" => enter_reply_fn(&req_id),
+                    "agent.session.kill" => {
+                        let kill_reply = json!({
+                            "request_id": req_id,
+                            "command": "agent.session.kill",
+                            "success": true
+                        });
+                        let _ = broker
+                            .resolve_command("agent-rb", &req_id, kill_reply)
+                            .await;
+                        break;
+                    }
+                    _ => continue,
+                };
+                let _ = broker.resolve_command("agent-rb", &req_id, reply).await;
+            }
+        });
+
+        let run_reply = parse_reply(
+            tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                h.handle_message(proto_msg(
+                    "server.worker.run",
+                    json!({
+                        "worker_id": worker_id,
+                        "work_ref": { "kind": "native", "ref_key": "work-rb-1" }
+                    }),
+                )),
+            )
+            .await
+            .expect("worker run timed out")
+            .unwrap(),
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(5), agent_task)
+            .await
+            .expect("mock agent task timed out")
+            .unwrap();
+
+        let resp: WorkerRunResponsePayload = serde_json::from_value(run_reply).unwrap();
+        assert!(!resp.success, "{case_name}");
+        assert!(!resp.provider_entered, "{case_name}");
+        assert!(!resp.prompt_submitted, "{case_name}");
+        assert!(resp.session_id.is_none(), "{case_name}: {resp:?}");
+        assert!(resp.session_name.is_none(), "{case_name}: {resp:?}");
+        assert!(resp.instance_id.is_none(), "{case_name}: {resp:?}");
+        let err = resp.error.as_deref().unwrap_or("");
+        match case_name {
+            "top_level_refusal" => {
+                assert!(err.contains("overloaded"), "{err}");
+                assert!(err.contains("at execution bound"), "{err}");
+            }
+            "extension_error_in_result" => {
+                assert!(err.contains("not_found"), "{err}");
+            }
+            _ => unreachable!(),
+        }
+
+        let commands = captured.lock().await;
+        let kill_cmd = commands
+            .iter()
+            .find(|(t, _)| t == "agent.session.kill")
+            .map(|(_, p)| p)
+            .expect("expected rollback agent.session.kill");
+        assert_eq!(kill_cmd["expected_instance_id"], "inst-rollback-1");
+        assert!(deps.session_registry.list().await.is_empty(), "{case_name}");
+
+        let bindings = deps
+            .db
+            .list_work_session_bindings_for_work(&WorkerWorkRef {
+                kind: WorkerWorkRefKind::Native,
+                ref_key: "work-rb-1".to_string(),
+            })
+            .await
+            .unwrap();
+        assert!(bindings.is_empty(), "{case_name}: {bindings:?}");
+    }
+}
+
+#[tokio::test]
+async fn worker_run_returns_session_handle_and_warning_when_enter_rollback_kill_fails() {
+    let deps = TestDeps::new().await;
+    let mut h = deps.handler("tok");
+    h.authenticated_client = true;
+
+    let mut agent_rx = register_online_agent_with_manifest(
+        &h,
+        "agent-orphan",
+        manifest_with_github_and_coding_agent_v2(),
+    )
+    .await;
+
+    let created = parse_reply(
+        h.handle_message(proto_msg(
+            "server.worker.create",
+            json!({
+                "worker_id": "worker-orphan-warn",
+                "name": "Orphan Warn",
+                "target": {
+                    "kind": "direct",
+                    "agent_id": "agent-orphan",
+                    "working_dir": "/srv/ops"
+                },
+                "env_selection": { "kind": "replace", "env_files": [] },
+                "provider_id": "claude-code",
+                "launch_mode": "managed_acp",
+                "base_prompt": "Run checks."
+            }),
+        ))
+        .await
+        .unwrap(),
+    );
+    assert_eq!(created["success"], true);
+
+    let broker = Arc::clone(&deps.command_broker);
+    let agent_task = tokio::spawn(async move {
+        while let Some(frame) = agent_rx.recv().await {
+            let WsFrame::Text(raw) = frame.message else {
+                continue;
+            };
+            let env: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            let msg_type = env["msg_type"].as_str().unwrap().to_string();
+            let payload = env["payload"].clone();
+            let req_id = payload["request_id"]
+                .as_str()
+                .or_else(|| payload["envelope"]["request_id"].as_str())
+                .unwrap_or("")
+                .to_string();
+
+            let reply = match msg_type.as_str() {
+                "agent.session.create" => {
+                    let created_session_name = payload["name"].as_str().unwrap().to_string();
+                    json!({
+                        "request_id": req_id,
+                        "command": "agent.session.create",
+                        "success": true,
+                        "session_name": created_session_name,
+                        "instance_id": "inst-orphan-1",
+                        "metadata": {
+                            "revision": 1,
+                            "title": payload["initial_metadata"]["title"],
+                            "description": payload["initial_metadata"]["description"],
+                            "tags": payload["initial_metadata"]["tags"]
+                        }
+                    })
+                }
+                "agent.coding-agent.enter" => nession_protocol::encode_extension_command_response(
+                    &req_id,
+                    "agent.coding-agent.enter",
+                    nession_protocol::encode_extension_error_result("not_found"),
+                )
+                .unwrap(),
+                "agent.session.kill" => {
+                    let kill_reply = json!({
+                        "request_id": req_id,
+                        "command": "agent.session.kill",
+                        "success": false,
+                        "error": "tmux kill-session failed"
+                    });
+                    let _ = broker
+                        .resolve_command("agent-orphan", &req_id, kill_reply)
+                        .await;
+                    break;
+                }
+                _ => continue,
+            };
+            let _ = broker.resolve_command("agent-orphan", &req_id, reply).await;
+        }
+    });
+
+    let run_reply = parse_reply(
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            h.handle_message(proto_msg(
+                "server.worker.run",
+                json!({ "worker_id": "worker-orphan-warn" }),
+            )),
+        )
+        .await
+        .expect("worker run timed out")
+        .unwrap(),
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(5), agent_task)
+        .await
+        .expect("mock agent task timed out")
+        .unwrap();
+
+    let resp: WorkerRunResponsePayload = serde_json::from_value(run_reply).unwrap();
+    assert!(!resp.success);
+    assert!(!resp.provider_entered);
+    assert!(!resp.prompt_submitted);
+    let sid = resp.session_id.as_deref().expect("must return session_id");
+    assert!(resp.session_name.is_some());
+    assert_eq!(resp.instance_id.as_deref(), Some("inst-orphan-1"));
+    let err = resp.error.as_deref().unwrap_or("");
+    assert!(err.contains("not_found"), "{err}");
+    assert!(err.contains("warning: failed to roll back"), "{err}");
+    assert!(err.contains(sid), "{err}");
+    assert!(err.contains("inst-orphan-1"), "{err}");
+    assert!(err.contains("tmux kill-session failed"), "{err}");
+}
+
+#[tokio::test]
+async fn worker_run_does_not_rollback_session_when_submit_fails_after_enter() {
+    let deps = TestDeps::new().await;
+    let mut h = deps.handler("tok");
+    h.authenticated_client = true;
+
+    let mut agent_rx = register_online_agent_with_manifest(
+        &h,
+        "agent-submit-fail",
+        manifest_with_github_and_coding_agent_v2(),
+    )
+    .await;
+
+    let created = parse_reply(
+        h.handle_message(proto_msg(
+            "server.worker.create",
+            json!({
+                "worker_id": "worker-submit-fail",
+                "name": "Submit Fail",
+                "target": {
+                    "kind": "direct",
+                    "agent_id": "agent-submit-fail",
+                    "working_dir": "/srv/ops"
+                },
+                "env_selection": { "kind": "replace", "env_files": [] },
+                "provider_id": "claude-code",
+                "launch_mode": "managed_acp",
+                "base_prompt": "Run checks."
+            }),
+        ))
+        .await
+        .unwrap(),
+    );
+    assert_eq!(created["success"], true);
+
+    let broker = Arc::clone(&deps.command_broker);
+    let captured = Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
+    let captured_task = Arc::clone(&captured);
+
+    let agent_task = tokio::spawn(async move {
+        let mut created_session_name = String::new();
+        while let Some(frame) = agent_rx.recv().await {
+            let WsFrame::Text(raw) = frame.message else {
+                continue;
+            };
+            let env: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            let msg_type = env["msg_type"].as_str().unwrap().to_string();
+            let payload = env["payload"].clone();
+            let req_id = payload["request_id"]
+                .as_str()
+                .or_else(|| payload["envelope"]["request_id"].as_str())
+                .unwrap_or("")
+                .to_string();
+            captured_task.lock().await.push(msg_type.clone());
+
+            let reply = match msg_type.as_str() {
+                "agent.session.create" => {
+                    created_session_name = payload["name"].as_str().unwrap().to_string();
+                    json!({
+                        "request_id": req_id,
+                        "command": "agent.session.create",
+                        "success": true,
+                        "session_name": created_session_name,
+                        "instance_id": "inst-sf-1",
+                        "metadata": {
+                            "revision": 1,
+                            "title": payload["initial_metadata"]["title"],
+                            "description": payload["initial_metadata"]["description"],
+                            "tags": payload["initial_metadata"]["tags"]
+                        }
+                    })
+                }
+                "agent.coding-agent.enter" => nession_protocol::encode_extension_command_response(
+                    &req_id,
+                    "agent.coding-agent.enter",
+                    nession_protocol::contracts::coding_agent::commands::EnterResponseV2 {
+                            contract_version: 2,
+                            receipt: CommandReceipt {
+                                request_id: req_id.clone(),
+                                idempotency_key: "enter-sf-1".into(),
+                                payload_fingerprint: "fp".into(),
+                                operation: nession_protocol::contracts::coding_agent::capabilities::CodingAgentOperation::EnterNew,
+                                session_ref: CodingAgentSessionRef {
+                                    agent_id: "agent-submit-fail".into(),
+                                    session: created_session_name.clone(),
+                                    session_instance_id: Some("inst-sf-1".into()),
+                                },
+                                session_instance_id: "inst-sf-1".into(),
+                                runtime_generation: Some(3),
+                                conversation_ref: None,
+                                transport_ack: TransportAckStatus::Admitted,
+                                native_submit: NativeSubmitStatus::Accepted,
+                                execution_outcome: ExecutionOutcome::Succeeded,
+                                replayed: false,
+                                reconciled: false,
+                                recorded_at_ms: 1,
+                                error: None,
+                            },
+                            runtime_ref: Some(CodingAgentRuntimeRef {
+                                session_ref: CodingAgentSessionRef {
+                                    agent_id: "agent-submit-fail".into(),
+                                    session: created_session_name.clone(),
+                                    session_instance_id: Some("inst-sf-1".into()),
+                                },
+                                session_instance_id: "inst-sf-1".into(),
+                                runtime_instance_id: "rt-sf-1".into(),
+                                runtime_generation: 3,
+                                provider_id: "claude".into(),
+                            }),
+                            binding: None,
+                            control_mode: Some(ControlMode::NativeManaged),
+                            control_transport: Some(ControlTransport::NativeStreamJson),
+                            error: None,
+                    },
+                )
+                .unwrap(),
+                "agent.coding-agent.submit" => {
+                    let submit_err =
+                        nession_protocol::contracts::coding_agent::common::CodingAgentError::new(
+                            nession_protocol::contracts::coding_agent::common::CodingAgentErrorCode::Unavailable,
+                            "provider rejected prompt",
+                            true,
+                        );
+                    let submit_resp = nession_protocol::encode_extension_command_response(
+                        &req_id,
+                        "agent.coding-agent.submit",
+                        nession_protocol::contracts::coding_agent::commands::SubmitResponseV2 {
+                                contract_version: 2,
+                                receipt: CommandReceipt {
+                                    request_id: req_id.clone(),
+                                    idempotency_key: "submit-sf-1".into(),
+                                    payload_fingerprint: "fp".into(),
+                                    operation: nession_protocol::contracts::coding_agent::capabilities::CodingAgentOperation::SubmitText,
+                                    session_ref: CodingAgentSessionRef {
+                                        agent_id: "agent-submit-fail".into(),
+                                        session: created_session_name.clone(),
+                                        session_instance_id: Some("inst-sf-1".into()),
+                                    },
+                                    session_instance_id: "inst-sf-1".into(),
+                                    runtime_generation: Some(3),
+                                    conversation_ref: None,
+                                    transport_ack: TransportAckStatus::Rejected,
+                                    native_submit: NativeSubmitStatus::NotSent,
+                                    execution_outcome: ExecutionOutcome::Failed,
+                                    replayed: false,
+                                    reconciled: true,
+                                    recorded_at_ms: 2,
+                                    error: Some(submit_err.clone()),
+                                },
+                                conversation_ref: None,
+                                turn_ref: None,
+                                error: Some(submit_err),
+                        },
+                    )
+                    .unwrap();
+                    let _ = broker
+                        .resolve_command("agent-submit-fail", &req_id, submit_resp)
+                        .await;
+                    break;
+                }
+                _ => continue,
+            };
+            let _ = broker
+                .resolve_command("agent-submit-fail", &req_id, reply)
+                .await;
+        }
+    });
+
+    let run_reply = parse_reply(
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            h.handle_message(proto_msg(
+                "server.worker.run",
+                json!({ "worker_id": "worker-submit-fail" }),
+            )),
+        )
+        .await
+        .expect("worker run timed out")
+        .unwrap(),
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(5), agent_task)
+        .await
+        .expect("mock agent task timed out")
+        .unwrap();
+
+    let resp: WorkerRunResponsePayload = serde_json::from_value(run_reply).unwrap();
+    assert!(!resp.success);
+    assert!(resp.provider_entered);
+    assert!(!resp.prompt_submitted);
+    assert!(resp.session_id.is_some());
+    assert!(resp
+        .error
+        .as_deref()
+        .unwrap_or("")
+        .contains("provider rejected prompt"));
+    let commands = captured.lock().await;
+    assert!(
+        !commands.iter().any(|t| t == "agent.session.kill"),
+        "must not rollback session once provider_entered == true: {commands:?}"
+    );
 }

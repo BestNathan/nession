@@ -10,8 +10,8 @@
 
 use nession_protocol::contracts::coding_agent::capabilities::CodingAgentOperation;
 use nession_protocol::contracts::coding_agent::commands::{
-    CommandEnvelope, EnterModeV2, EnterRequestV2, NativeSubmitStatus, SubmitContentBlock,
-    SubmitRequestV2, TransportAckStatus,
+    CommandEnvelope, EnterModeV2, EnterRequestV2, ExecutionOutcome, NativeSubmitStatus,
+    SubmitContentBlock, SubmitRequestV2, TransportAckStatus,
 };
 use nession_protocol::contracts::coding_agent::common::{CodingAgentSessionRef, ControlTransport};
 use nession_protocol::contracts::env::v1::{EnvFileRef, EnvSource};
@@ -591,9 +591,71 @@ impl WorkerLauncher {
             )
             .await;
 
-        handler.broadcast_sessions_snapshot().await;
-
         if let Some(error) = dispatch_error {
+            if !provider_entered {
+                match handler
+                    .rollback_worker_session(correlation_id, &session_id, Some(&instance_id))
+                    .await
+                {
+                    Ok(()) => {
+                        if let Some(ref binding) = work_binding {
+                            let _ = handler
+                                .db_arc()
+                                .delete_work_session_binding(&binding.binding_id)
+                                .await;
+                        }
+                        handler.broadcast_sessions_snapshot().await;
+                        return WorkerLaunchOutcome {
+                            response: WorkerRunResponsePayload {
+                                success: false,
+                                session_id: None,
+                                agent_id: Some(target.agent_id),
+                                session_name: None,
+                                instance_id: None,
+                                project_id: create_reply.project_id.or(target.project_id),
+                                provenance: None,
+                                work_binding: None,
+                                composed_prompt: Some(composed_prompt),
+                                provider_entered: false,
+                                prompt_submitted: false,
+                                submission_receipt: None,
+                                error: Some(error),
+                                error_kind: Some(WorkerErrorKind::Unavailable),
+                            },
+                        };
+                    }
+                    Err(rollback_err) => {
+                        tracing::warn!(
+                            session_id = %session_id,
+                            instance_id = %instance_id,
+                            "Failed to roll back blank Worker session after provider enter failure: {rollback_err}"
+                        );
+                        handler.broadcast_sessions_snapshot().await;
+                        return WorkerLaunchOutcome {
+                            response: WorkerRunResponsePayload {
+                                success: false,
+                                session_id: Some(session_id.clone()),
+                                agent_id: Some(target.agent_id),
+                                session_name: Some(session_name),
+                                instance_id: Some(instance_id.clone()),
+                                project_id: create_reply.project_id.or(target.project_id),
+                                provenance: Some(provenance),
+                                work_binding,
+                                composed_prompt: Some(composed_prompt),
+                                provider_entered: false,
+                                prompt_submitted: false,
+                                submission_receipt: None,
+                                error: Some(format!(
+                                    "{error}; warning: failed to roll back blank session `{session_id}` (instance `{instance_id}`): {rollback_err}"
+                                )),
+                                error_kind: Some(WorkerErrorKind::Unavailable),
+                            },
+                        };
+                    }
+                }
+            }
+
+            handler.broadcast_sessions_snapshot().await;
             return WorkerLaunchOutcome {
                 response: WorkerRunResponsePayload {
                     success: false,
@@ -613,6 +675,8 @@ impl WorkerLauncher {
                 },
             };
         }
+
+        handler.broadcast_sessions_snapshot().await;
 
         WorkerLaunchOutcome {
             response: WorkerRunResponsePayload {
@@ -708,9 +772,11 @@ async fn dispatch_provider_and_prompt(
     };
     if enter_resp.receipt.transport_ack != TransportAckStatus::Admitted
         || enter_resp.error.is_some()
+        || enter_resp.receipt.error.is_some()
     {
         let reason = enter_resp
             .error
+            .or(enter_resp.receipt.error)
             .map(|e| e.message)
             .unwrap_or_else(|| "Provider enter rejected".to_string());
         return (false, false, None, Some(reason));
@@ -719,7 +785,8 @@ async fn dispatch_provider_and_prompt(
     let runtime_generation = enter_resp
         .runtime_ref
         .as_ref()
-        .map(|r| r.runtime_generation);
+        .map(|r| r.runtime_generation)
+        .or(enter_resp.receipt.runtime_generation);
     let submit_req = SubmitRequestV2 {
         contract_version: 2,
         agent_id: agent_id.to_string(),
@@ -757,8 +824,17 @@ async fn dispatch_provider_and_prompt(
             )
         }
     };
-    let submitted = submit_resp.receipt.native_submit == NativeSubmitStatus::Accepted
-        && submit_resp.error.is_none();
+    let submitted = submit_resp.error.is_none()
+        && submit_resp.receipt.error.is_none()
+        && submit_resp.receipt.transport_ack == TransportAckStatus::Admitted
+        && matches!(
+            submit_resp.receipt.execution_outcome,
+            ExecutionOutcome::Pending | ExecutionOutcome::Succeeded
+        )
+        && matches!(
+            submit_resp.receipt.native_submit,
+            NativeSubmitStatus::Accepted | NativeSubmitStatus::Unknown
+        );
     let receipt_id = submit_resp
         .turn_ref
         .map(|t| t.turn_id)
@@ -766,6 +842,7 @@ async fn dispatch_provider_and_prompt(
     if !submitted {
         let reason = submit_resp
             .error
+            .or(submit_resp.receipt.error)
             .map(|e| e.message)
             .unwrap_or_else(|| "Prompt submission was not accepted by provider".to_string());
         return (true, false, receipt_id, Some(reason));
