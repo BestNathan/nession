@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "973cac88307963a87d62ede7705a1df30d6285b9991998a65ebfbc8746c3ddd4",
+  "run_id": 53179927246,
+  "run_attempt": 1,
+  "issue": 5861,
+  "criterion": "SC-06",
+  "criterion_text": "On an isolated private canary memory repo, `staging → main` promotion, `<350 KiB` Chinese/English `main` file indexing via GitHub Code Search, and non-indexing verification of `staging`/`archive` branches produce reproducible latency and recall receipts.",
+  "stage": "post-merge",
+  "target_sha": "81e98f475bd3c033208c8499ed6b572ebf2c90b5",
+  "contract_sha256": "cfbc9e86d2e6bcded889fd12061d565a25c3fed1ad83c0449a4b46f6a601e9dc",
+  "case_revision": "81e98f475bd3c033208c8499ed6b572ebf2c90b5",
+  "case_tree_sha": "968073dc7845f76b3853d933bfb63a1f009dca6c",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pending",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2027-01-01T18:26:38.013Z",
+  "finished_at": "2027-01-01T18:26:44.820Z",
+  "duration_ms": 6807,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pending",
+      "summary": "Issue #5861 SC-06 canary Code Search proof Pending (app_not_installed_on_canary_repo): Scoped App token unavailable for BestNathan/nession-memory-canary (outcome=failure); install RUN_STORE_WRITER_APP_ID on nession-memory-canary with contents:read and metadata:read.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "target_sha=81e98f475bd3c033208c8499ed6b572ebf2c90b5; repo=BestNathan/nession-memory-canary; status=pending; prerequisite=app_not_installed_on_canary_repo"
+        },
+        {
+          "type": "runtime",
+          "value": "detail=Scoped App token unavailable for BestNathan/nession-memory-canary (outcome=failure); install RUN_STORE_WRITER_APP_ID on nession-memory-canary with contents:read and metadata:read."
+        }
+      ],
+      "duration_ms": 35,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 53179927246,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "81e98f475bd3c033208c8499ed6b572ebf2c90b5",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/53179927246",
+    "record_path": "runs/2027-01-01/53179927246-1/5861/SC-06.json",
+    "source_result_sha256": "af948bbd39eb7c93c04dafaa7e6305daeaa1fa2845507416b20c2dcfd486792a"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-53179927246-1",
+    "sha256": "af948bbd39eb7c93c04dafaa7e6305daeaa1fa2845507416b20c2dcfd486792a",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/53179927246",
+    "durability": "time-limited; object archival not configured"
+  }
+}
