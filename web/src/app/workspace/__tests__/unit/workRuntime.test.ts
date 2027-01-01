@@ -17,13 +17,8 @@ const codingAgentApi = {
   submit: vi.fn(),
 };
 
-const sessionsApi = {
-  createSession: vi.fn(),
-};
-
 vi.mock('@/capabilities/git', () => ({ githubApi }));
 vi.mock('@/capabilities/coding-agent', () => ({ codingAgentApi }));
-vi.mock('@/product/session', () => ({ sessionsApi }));
 
 const { buildWorkRuntimeBridge } = await import('../../workRuntime');
 
@@ -54,41 +49,13 @@ describe('buildWorkRuntimeBridge', () => {
     vi.clearAllMocks();
   });
 
-  it('delegates createSession, refreshSessions, and githubApi calls cleanly', async () => {
-    sessionsApi.createSession.mockResolvedValueOnce({
-      success: true,
-      session_id: 'agent-1:new',
-      instance_id: 'inst-new-01',
-    });
-    sessionsApi.createSession.mockResolvedValueOnce({
-      success: false,
-      error: 'denied',
-    });
+  it('delegates refreshSessions and githubApi calls cleanly', async () => {
     githubApi.repository.mockResolvedValueOnce({ resolution: 'resolved' });
     githubApi.issues.mockResolvedValueOnce({ items: [] });
     githubApi.issueDetail.mockResolvedValueOnce({ issue: null });
 
     const onRefreshSessions = vi.fn();
     const bridge = buildWorkRuntimeBridge({ sessions: [SESSION_V2], onRefreshSessions });
-
-    expect(
-      await bridge.createSession?.({ agentId: 'agent-1', name: 'new', workingDir: '/repo' }),
-    ).toEqual({
-      success: true,
-      sessionId: 'agent-1:new',
-      instanceId: 'inst-new-01',
-      error: undefined,
-    });
-    expect(sessionsApi.createSession).toHaveBeenCalledWith('agent-1', 'new', [], {
-      workingDir: '/repo',
-    });
-
-    expect(await bridge.createSession?.({ agentId: 'agent-1', name: 'fail' })).toEqual({
-      success: false,
-      sessionId: undefined,
-      instanceId: null,
-      error: 'denied',
-    });
 
     await bridge.refreshSessions?.();
     expect(onRefreshSessions).toHaveBeenCalledTimes(1);

@@ -118,10 +118,10 @@ fn prompt_composer_matches_append_and_substitution_rules() {
     };
 
     let appended = PromptComposer::compose("Base.", Some(&work), Some("Extra."));
-    assert!(appended.starts_with("Base.\n\n## Work Context\n- Source: native\n- Ref: work-101"));
+    assert!(appended.starts_with("Base.\n\nWork: native:work-101\nTitle: Refactor timer\n"));
     assert!(appended.ends_with("\n\n## Additional Instructions\nExtra."));
 
     let substituted = PromptComposer::compose("Before\n{{work}}\nAfter", Some(&work), None);
-    assert!(substituted.contains("Before\n## Work Context\n- Source: native"));
+    assert!(substituted.contains("Before\nWork: native:work-101"));
     assert!(substituted.ends_with("\nAfter"));
 }

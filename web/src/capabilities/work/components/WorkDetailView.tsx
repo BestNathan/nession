@@ -1,8 +1,9 @@
-import { useState } from 'react';
-import { ArrowLeft, ExternalLink, Pencil, RefreshCw, Trash2 } from 'lucide-react';
-import type { Agent, Session } from '@/types';
+import { useEffect, useState } from 'react';
+import { ArrowLeft, ChevronDown, ChevronRight, ExternalLink, Pencil, RefreshCw, Trash2 } from 'lucide-react';
+import type { Session } from '@/types';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Separator } from '@/components/ui/separator';
 import { resolveProjectLabel } from '@/capabilities/project';
 import type { Project } from '@/product/project/types';
@@ -34,7 +35,6 @@ export interface WorkDetailViewProps {
   loading: boolean;
   bindings: readonly WorkSessionBinding[];
   sessions: readonly Session[];
-  agents: readonly Agent[];
   projects?: readonly Project[];
   activeSession: Session | null;
   runtime: WorkRuntimeBridge | undefined;
@@ -49,11 +49,6 @@ export interface WorkDetailViewProps {
     session: Session;
     relationState: WorkRelationState;
   }) => Promise<{ ok: boolean; message: string }>;
-  onCreateAndBindSession: (params: {
-    agentId: string;
-    name: string;
-    workingDir?: string;
-  }) => Promise<{ ok: boolean; message: string }>;
   onDispatchComplete: (params: {
     session: Session;
     meta: WorkDispatchMeta;
@@ -62,6 +57,19 @@ export interface WorkDetailViewProps {
   onUpdateRelationState: (binding: WorkSessionBinding, next: WorkRelationState) => Promise<void>;
   onUnbind: (bindingId: string) => Promise<void>;
   onOpenSession?: (session: Session) => void;
+}
+
+function summarizeBodyMeta(description: string): { summary: string; lengthCue: string } {
+  const lines = description.split(/\r?\n/);
+  const summary = lines
+    .map((line) => line.replace(/^#+\s*/, '').trim())
+    .filter(Boolean)
+    .slice(0, 2)
+    .join(' ');
+  const charCount = description.length;
+  const lineCount = lines.length;
+  const lengthCue = lineCount > 1 ? `${lineCount} lines · ${charCount} chars` : `${charCount} chars`;
+  return { summary, lengthCue };
 }
 
 function WorkDetailHeader({
@@ -132,12 +140,78 @@ function WorkDetailHeader({
   );
 }
 
+function WorkDescriptionCollapsible({
+  description,
+  isExternal,
+  expanded,
+  onExpandedChange,
+}: {
+  description: string | null;
+  isExternal: boolean;
+  expanded: boolean;
+  onExpandedChange: (open: boolean) => void;
+}) {
+  if (!description) {
+    return <p className={cn('text-muted-foreground', chromeSansRole('caption'))}>No description provided.</p>;
+  }
+  const bodyMeta = summarizeBodyMeta(description);
+  return (
+    <Collapsible open={expanded} onOpenChange={onExpandedChange}>
+      <CollapsibleTrigger
+        type="button"
+        data-testid="work-body-toggle"
+        aria-expanded={expanded}
+        className="flex w-full items-center justify-between gap-[var(--nession-shell-space-2)] rounded-[var(--nession-radius-control)] border border-border bg-background/60 px-[var(--nession-shell-space-3)] py-[var(--nession-shell-space-2)] text-left transition-colors hover:bg-muted/50 focus-visible:outline-solid focus-visible:outline-[length:var(--nession-focus-ring-width)] focus-visible:outline-ring"
+      >
+        <span className="flex min-w-0 items-center gap-[var(--nession-shell-space-2)]">
+          {expanded ? (
+            <ChevronDown className={cn(WORK_ICON_SM, 'text-muted-foreground')} aria-hidden />
+          ) : (
+            <ChevronRight className={cn(WORK_ICON_SM, 'text-muted-foreground')} aria-hidden />
+          )}
+          <span className={cn('shrink-0 text-foreground', chromeSansRole('caption'))}>
+            Description
+          </span>
+          <span className={cn('shrink-0 text-muted-foreground', chromeSansRole('metadata'))}>
+            {bodyMeta.lengthCue}
+          </span>
+        </span>
+        <span className={cn('shrink-0 text-muted-foreground', chromeSansRole('metadata'))}>
+          {expanded ? 'Collapse' : 'Expand'}
+        </span>
+      </CollapsibleTrigger>
+      {!expanded ? (
+        <p
+          data-testid="work-body-summary"
+          className={cn('mt-[var(--nession-shell-space-2)] line-clamp-2 text-muted-foreground', chromeSansRole('caption'))}
+        >
+          {bodyMeta.summary}
+        </p>
+      ) : null}
+      <CollapsibleContent
+        data-testid="work-body-content"
+        className="pt-[var(--nession-shell-space-3)]"
+      >
+        {isExternal ? (
+          <div className="min-w-0">
+            <Markdown>{description}</Markdown>
+          </div>
+        ) : (
+          <p className={cn('whitespace-pre-wrap text-foreground', chromeSansRole('caption'))}>{description}</p>
+        )}
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
+
 function WorkDetailBody({
   workRef,
   capabilities,
   detail,
   loading,
   projects,
+  bodyExpanded,
+  onBodyExpandedChange,
   onRefresh,
 }: {
   workRef: WorkRef;
@@ -145,6 +219,8 @@ function WorkDetailBody({
   detail: WorkSourceDetailResult | null;
   loading: boolean;
   projects?: readonly Project[];
+  bodyExpanded: boolean;
+  onBodyExpandedChange: (open: boolean) => void;
   onRefresh: () => void;
 }) {
   if (loading && !detail) {
@@ -179,6 +255,8 @@ function WorkDetailBody({
     return null;
   }
   const { item } = detail;
+  const description = item.description?.trim() ? item.description : null;
+
   return (
     <div className={cn(WORK_CARD_CLASS, 'flex flex-col gap-[var(--nession-shell-space-3)]')}>
       <div className="flex flex-wrap items-center gap-[var(--nession-shell-space-2)]">
@@ -197,17 +275,12 @@ function WorkDetailBody({
         {item.author ? `Author: ${item.author}` : 'Source: Nession'}
         {item.updatedAt ? ` · Updated ${item.updatedAt}` : ''}
       </p>
-      {item.description ? (
-        capabilities.isExternal ? (
-          <div className="min-w-0">
-            <Markdown>{item.description}</Markdown>
-          </div>
-        ) : (
-          <p className={cn('whitespace-pre-wrap text-foreground', chromeSansRole('caption'))}>{item.description}</p>
-        )
-      ) : (
-        <p className={cn('text-muted-foreground', chromeSansRole('caption'))}>No description provided.</p>
-      )}
+      <WorkDescriptionCollapsible
+        description={description}
+        isExternal={capabilities.isExternal}
+        expanded={bodyExpanded}
+        onExpandedChange={onBodyExpandedChange}
+      />
     </div>
   );
 }
@@ -216,8 +289,13 @@ export function WorkDetailView(props: WorkDetailViewProps) {
   const { workRef, capabilities, detail, loading, bindings, isApp, onBack, onRefresh, onEdit, onDeleteConfirm } = props;
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [bodyExpanded, setBodyExpanded] = useState(false);
 
   const canonical = formatWorkRef(workRef);
+  useEffect(() => {
+    setBodyExpanded(false);
+  }, [canonical]);
+
   const item = detail?.kind === 'ok' ? detail.item : null;
   const displayTitle = item?.title ?? formatWorkRefShortLabel(workRef);
 
@@ -258,7 +336,16 @@ export function WorkDetailView(props: WorkDetailViewProps) {
           </div>
         </div>
       ) : null}
-      <WorkDetailBody workRef={workRef} capabilities={capabilities} detail={detail} loading={loading} projects={props.projects} onRefresh={onRefresh} />
+      <WorkDetailBody
+        workRef={workRef}
+        capabilities={capabilities}
+        detail={detail}
+        loading={loading}
+        projects={props.projects}
+        bodyExpanded={bodyExpanded}
+        onBodyExpandedChange={setBodyExpanded}
+        onRefresh={onRefresh}
+      />
       <Separator />
       <WorkBindingsSection
         workRef={workRef}
@@ -266,13 +353,11 @@ export function WorkDetailView(props: WorkDetailViewProps) {
         workDescription={item?.description ?? null}
         bindings={bindings}
         sessions={props.sessions}
-        agents={props.agents}
         activeSession={props.activeSession}
         runtime={props.runtime}
         panelMode={props.panelMode}
         onPanelModeChange={props.onPanelModeChange}
         onBindExisting={props.onBindExisting}
-        onCreateAndBindSession={props.onCreateAndBindSession}
         onDispatchComplete={props.onDispatchComplete}
         onUpdateRelationState={props.onUpdateRelationState}
         onUnbind={props.onUnbind}

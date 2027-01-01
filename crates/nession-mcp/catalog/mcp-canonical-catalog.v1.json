@@ -1,5 +1,5 @@
 {
-  "catalog_fingerprint": "sha256:55ab7f7f8629ec8a682df813bada979e549d0a0ebcd62af886eb1759dff3e7cd",
+  "catalog_fingerprint": "sha256:3b00f27f147dd973a7bc6b173a73e20fbe865125715c74397cf62f019eef3750",
   "protocol_versions": [
     "2026-07-28",
     "2025-03-26"
@@ -116,7 +116,7 @@
     }
   ],
   "schema_version": 1,
-  "tool_count": 68,
+  "tool_count": 76,
   "tools": [
     {
       "annotations": {
@@ -4136,6 +4136,7 @@
                 "properties": {
                   "instance_id": {
                     "description": "The durable tmux Session incarnation (`@nession_instance_id`).",
+                    "minLength": 1,
                     "type": "string"
                   },
                   "session_id": {
@@ -4645,6 +4646,7 @@
                 "properties": {
                   "instance_id": {
                     "description": "The durable tmux Session incarnation (`@nession_instance_id`).",
+                    "minLength": 1,
                     "type": "string"
                   },
                   "session_id": {
@@ -7241,6 +7243,1755 @@
       },
       "owner": "baseline",
       "prerequisites": [],
+      "routing": "agent"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "List Nession-owned Native Works from the Server with optional `status` and `project_id` filters (read-only). External GitHub Issue titles, bodies, and states are never persisted in Server DB; use `gh issue list` for GitHub Issues. Use `nession_server_work_get` to inspect one Native Work's full description.",
+      "examples": [
+        {
+          "arguments": {},
+          "description": "List all Nession-owned Native Works.",
+          "label": "list_all"
+        },
+        {
+          "arguments": {
+            "status": "open"
+          },
+          "description": "List open Native Works.",
+          "label": "filter_open"
+        }
+      ],
+      "inputSchema": {
+        "additionalProperties": false,
+        "examples": [
+          {},
+          {
+            "status": "open"
+          }
+        ],
+        "properties": {
+          "project_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "pattern": "^project-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional Project identity filter (`project-<uuid>`)."
+          },
+          "status": {
+            "anyOf": [
+              {
+                "description": "Lifecycle status of a Nession-owned Native Work. Allowed values: `open`: Work is open and not yet started. `in_progress`: Work is actively being executed. `done`: Work is completed. `archived`: Work is archived.",
+                "enum": [
+                  "open",
+                  "in_progress",
+                  "done",
+                  "archived"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional Native Work lifecycle status filter (`open`, `in_progress`, `done`, or `archived`)."
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "lifecycle": {
+        "name": "nession_server_work_list",
+        "owner": "baseline",
+        "since": "1.10.0",
+        "status": "active"
+      },
+      "name": "nession_server_work_list",
+      "outputSchema": {
+        "additionalProperties": false,
+        "description": "The success reply of `nession_server_work_list`.",
+        "properties": {
+          "works": {
+            "description": "Nession-owned Native Works matching the requested filters. External GitHub Issues are never persisted or returned here.",
+            "items": {
+              "additionalProperties": false,
+              "description": "A Nession-owned Native Work persisted in `native_works`.",
+              "properties": {
+                "checkout_mode": {
+                  "anyOf": [
+                    {
+                      "description": "Default checkout mode for Sessions created on a Project Location (#5787). Allowed values: `direct`: Run directly in the Location's root directory. `worktree`: Isolate the Session inside a Git worktree.",
+                      "enum": [
+                        "direct",
+                        "worktree"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Optional default checkout mode for Sessions dispatched on this Work (#5787)."
+                },
+                "created_at": {
+                  "description": "Creation timestamp (Unix seconds).",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "description": {
+                  "anyOf": [
+                    {
+                      "maxLength": 16000,
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Optional Markdown/plain description owned by Nession (<=16000 chars)."
+                },
+                "location_id": {
+                  "anyOf": [
+                    {
+                      "description": "Stable Server-minted Project Location identity (`loc-<uuid>`).",
+                      "maxLength": 40,
+                      "minLength": 40,
+                      "pattern": "^loc-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Optional stable Project Location anchor (`loc-<uuid>`, #5787)."
+                },
+                "project_id": {
+                  "anyOf": [
+                    {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "pattern": "^project-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Optional associated Project identity (`project-<uuid>`)."
+                },
+                "status": {
+                  "description": "Lifecycle status (`open`, `in_progress`, `done`, or `archived`).",
+                  "enum": [
+                    "open",
+                    "in_progress",
+                    "done",
+                    "archived"
+                  ],
+                  "type": "string"
+                },
+                "title": {
+                  "description": "Short human-readable title (1..=200 chars).",
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "updated_at": {
+                  "description": "Last modification timestamp (Unix seconds).",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "work_id": {
+                  "description": "Server-minted Native Work identifier (`work-<uuid>`).",
+                  "maxLength": 41,
+                  "minLength": 41,
+                  "pattern": "^work-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "work_id",
+                "title",
+                "status",
+                "created_at",
+                "updated_at"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "works"
+        ],
+        "type": "object"
+      },
+      "owner": "baseline",
+      "prerequisites": [],
+      "routing": "agent"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Read one Nession-owned Native Work by `work_id` (`work-<uuid>`) including its full description, status, and optional Project/Location metadata (read-only). Used by Coding Agents receiving minimal `native:work-<uuid>` reference prompts to fetch full task details on demand.",
+      "examples": [
+        {
+          "arguments": {
+            "work_id": "work-11111111-1111-4111-8111-111111111111"
+          },
+          "description": "Read one Native Work by work_id.",
+          "label": "get_work"
+        }
+      ],
+      "inputSchema": {
+        "additionalProperties": false,
+        "examples": [
+          {
+            "work_id": "work-11111111-1111-4111-8111-111111111111"
+          }
+        ],
+        "properties": {
+          "work_id": {
+            "description": "Server-minted Native Work identity (`work-<uuid>`).",
+            "maxLength": 41,
+            "minLength": 41,
+            "pattern": "^work-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "work_id"
+        ],
+        "type": "object"
+      },
+      "lifecycle": {
+        "name": "nession_server_work_get",
+        "owner": "baseline",
+        "since": "1.10.0",
+        "status": "active"
+      },
+      "name": "nession_server_work_get",
+      "outputSchema": {
+        "additionalProperties": false,
+        "description": "The success reply of `nession_server_work_get`.",
+        "properties": {
+          "work": {
+            "additionalProperties": false,
+            "description": "The requested Nession-owned Native Work record, including its full description.",
+            "properties": {
+              "checkout_mode": {
+                "anyOf": [
+                  {
+                    "description": "Default checkout mode for Sessions created on a Project Location (#5787). Allowed values: `direct`: Run directly in the Location's root directory. `worktree`: Isolate the Session inside a Git worktree.",
+                    "enum": [
+                      "direct",
+                      "worktree"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional default checkout mode for Sessions dispatched on this Work (#5787)."
+              },
+              "created_at": {
+                "description": "Creation timestamp (Unix seconds).",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "description": {
+                "anyOf": [
+                  {
+                    "maxLength": 16000,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional Markdown/plain description owned by Nession (<=16000 chars)."
+              },
+              "location_id": {
+                "anyOf": [
+                  {
+                    "description": "Stable Server-minted Project Location identity (`loc-<uuid>`).",
+                    "maxLength": 40,
+                    "minLength": 40,
+                    "pattern": "^loc-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional stable Project Location anchor (`loc-<uuid>`, #5787)."
+              },
+              "project_id": {
+                "anyOf": [
+                  {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "pattern": "^project-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional associated Project identity (`project-<uuid>`)."
+              },
+              "status": {
+                "description": "Lifecycle status (`open`, `in_progress`, `done`, or `archived`).",
+                "enum": [
+                  "open",
+                  "in_progress",
+                  "done",
+                  "archived"
+                ],
+                "type": "string"
+              },
+              "title": {
+                "description": "Short human-readable title (1..=200 chars).",
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              "updated_at": {
+                "description": "Last modification timestamp (Unix seconds).",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "work_id": {
+                "description": "Server-minted Native Work identifier (`work-<uuid>`).",
+                "maxLength": 41,
+                "minLength": 41,
+                "pattern": "^work-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "work_id",
+              "title",
+              "status",
+              "created_at",
+              "updated_at"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "work"
+        ],
+        "type": "object"
+      },
+      "owner": "baseline",
+      "prerequisites": [
+        "nession_server_work_list"
+      ],
+      "routing": "agent"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Create a new Nession-owned Native Work (non-destructive). Supply a `title` and optional `description`, `status` (defaults to `open`), `project_id`, `location_id`, and `checkout_mode`. Returns the persisted record with its Server-minted `work-<uuid>` ID. Native Work deletion is Web/CLI-only (`server.work.delete`).",
+      "examples": [
+        {
+          "arguments": {
+            "description": "Verify terminal scrollback alignment after temporary disconnects.",
+            "status": "open",
+            "title": "Investigate reconnect scroll drift"
+          },
+          "description": "Create a new Nession-owned Native Work.",
+          "label": "create_work"
+        }
+      ],
+      "inputSchema": {
+        "additionalProperties": false,
+        "examples": [
+          {
+            "description": "Verify terminal scrollback alignment after temporary disconnects.",
+            "status": "open",
+            "title": "Investigate reconnect scroll drift"
+          }
+        ],
+        "properties": {
+          "checkout_mode": {
+            "anyOf": [
+              {
+                "description": "Default checkout mode for Sessions created on a Project Location (#5787). Allowed values: `direct`: Run directly in the Location's root directory. `worktree`: Isolate the Session inside a Git worktree.",
+                "enum": [
+                  "direct",
+                  "worktree"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional default checkout mode (`direct` or `worktree`)."
+          },
+          "description": {
+            "anyOf": [
+              {
+                "maxLength": 16000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional Nession-owned Work description (<=16000 chars)."
+          },
+          "location_id": {
+            "anyOf": [
+              {
+                "description": "Stable Server-minted Project Location identity (`loc-<uuid>`).",
+                "maxLength": 40,
+                "minLength": 40,
+                "pattern": "^loc-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional stable Project Location anchor (`loc-<uuid>`)."
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "pattern": "^project-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional associated Project identity (`project-<uuid>`)."
+          },
+          "status": {
+            "anyOf": [
+              {
+                "description": "Lifecycle status of a Nession-owned Native Work. Allowed values: `open`: Work is open and not yet started. `in_progress`: Work is actively being executed. `done`: Work is completed. `archived`: Work is archived.",
+                "enum": [
+                  "open",
+                  "in_progress",
+                  "done",
+                  "archived"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional initial lifecycle status (`open`, `in_progress`, `done`, or `archived`; defaults to `open`)."
+          },
+          "title": {
+            "description": "Short human-readable Work title (required, 1..=200 chars, no control chars).",
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "type": "object"
+      },
+      "lifecycle": {
+        "name": "nession_server_work_create",
+        "owner": "baseline",
+        "since": "1.10.0",
+        "status": "active"
+      },
+      "name": "nession_server_work_create",
+      "outputSchema": {
+        "additionalProperties": false,
+        "description": "The success reply of `nession_server_work_create`.",
+        "properties": {
+          "work": {
+            "additionalProperties": false,
+            "description": "The newly created Nession-owned Native Work including its Server-minted `work_id`.",
+            "properties": {
+              "checkout_mode": {
+                "anyOf": [
+                  {
+                    "description": "Default checkout mode for Sessions created on a Project Location (#5787). Allowed values: `direct`: Run directly in the Location's root directory. `worktree`: Isolate the Session inside a Git worktree.",
+                    "enum": [
+                      "direct",
+                      "worktree"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional default checkout mode for Sessions dispatched on this Work (#5787)."
+              },
+              "created_at": {
+                "description": "Creation timestamp (Unix seconds).",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "description": {
+                "anyOf": [
+                  {
+                    "maxLength": 16000,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional Markdown/plain description owned by Nession (<=16000 chars)."
+              },
+              "location_id": {
+                "anyOf": [
+                  {
+                    "description": "Stable Server-minted Project Location identity (`loc-<uuid>`).",
+                    "maxLength": 40,
+                    "minLength": 40,
+                    "pattern": "^loc-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional stable Project Location anchor (`loc-<uuid>`, #5787)."
+              },
+              "project_id": {
+                "anyOf": [
+                  {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "pattern": "^project-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional associated Project identity (`project-<uuid>`)."
+              },
+              "status": {
+                "description": "Lifecycle status (`open`, `in_progress`, `done`, or `archived`).",
+                "enum": [
+                  "open",
+                  "in_progress",
+                  "done",
+                  "archived"
+                ],
+                "type": "string"
+              },
+              "title": {
+                "description": "Short human-readable title (1..=200 chars).",
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              "updated_at": {
+                "description": "Last modification timestamp (Unix seconds).",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "work_id": {
+                "description": "Server-minted Native Work identifier (`work-<uuid>`).",
+                "maxLength": 41,
+                "minLength": 41,
+                "pattern": "^work-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "work_id",
+              "title",
+              "status",
+              "created_at",
+              "updated_at"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "work"
+        ],
+        "type": "object"
+      },
+      "owner": "baseline",
+      "prerequisites": [],
+      "routing": "agent"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Update an existing Nession-owned Native Work's title, description, status, or optional Project/Location metadata (non-destructive). Read current state with `nession_server_work_get` first so omitted optional fields are not unintentionally cleared.",
+      "examples": [
+        {
+          "arguments": {
+            "description": "Root cause confirmed; testing fix.",
+            "status": "in_progress",
+            "title": "Investigate reconnect scroll drift",
+            "work_id": "work-11111111-1111-4111-8111-111111111111"
+          },
+          "description": "Update an existing Native Work.",
+          "label": "update_work"
+        }
+      ],
+      "inputSchema": {
+        "additionalProperties": false,
+        "examples": [
+          {
+            "description": "Root cause confirmed; testing fix.",
+            "status": "in_progress",
+            "title": "Investigate reconnect scroll drift",
+            "work_id": "work-11111111-1111-4111-8111-111111111111"
+          }
+        ],
+        "properties": {
+          "checkout_mode": {
+            "anyOf": [
+              {
+                "description": "Default checkout mode for Sessions created on a Project Location (#5787). Allowed values: `direct`: Run directly in the Location's root directory. `worktree`: Isolate the Session inside a Git worktree.",
+                "enum": [
+                  "direct",
+                  "worktree"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional default checkout mode (`direct` or `worktree`)."
+          },
+          "description": {
+            "anyOf": [
+              {
+                "maxLength": 16000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional updated description (<=16000 chars); omit or set `null` to clear."
+          },
+          "location_id": {
+            "anyOf": [
+              {
+                "description": "Stable Server-minted Project Location identity (`loc-<uuid>`).",
+                "maxLength": 40,
+                "minLength": 40,
+                "pattern": "^loc-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional stable Project Location anchor (`loc-<uuid>`)."
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "pattern": "^project-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional associated Project identity (`project-<uuid>`)."
+          },
+          "status": {
+            "description": "Updated lifecycle status (`open`, `in_progress`, `done`, or `archived`).",
+            "enum": [
+              "open",
+              "in_progress",
+              "done",
+              "archived"
+            ],
+            "type": "string"
+          },
+          "title": {
+            "description": "Updated Work title (1..=200 chars, no control chars).",
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "work_id": {
+            "description": "Server-minted Native Work identity (`work-<uuid>`).",
+            "maxLength": 41,
+            "minLength": 41,
+            "pattern": "^work-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "work_id",
+          "title",
+          "status"
+        ],
+        "type": "object"
+      },
+      "lifecycle": {
+        "name": "nession_server_work_update",
+        "owner": "baseline",
+        "since": "1.10.0",
+        "status": "active"
+      },
+      "name": "nession_server_work_update",
+      "outputSchema": {
+        "additionalProperties": false,
+        "description": "The success reply of `nession_server_work_update`.",
+        "properties": {
+          "work": {
+            "additionalProperties": false,
+            "description": "The updated Nession-owned Native Work record.",
+            "properties": {
+              "checkout_mode": {
+                "anyOf": [
+                  {
+                    "description": "Default checkout mode for Sessions created on a Project Location (#5787). Allowed values: `direct`: Run directly in the Location's root directory. `worktree`: Isolate the Session inside a Git worktree.",
+                    "enum": [
+                      "direct",
+                      "worktree"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional default checkout mode for Sessions dispatched on this Work (#5787)."
+              },
+              "created_at": {
+                "description": "Creation timestamp (Unix seconds).",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "description": {
+                "anyOf": [
+                  {
+                    "maxLength": 16000,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional Markdown/plain description owned by Nession (<=16000 chars)."
+              },
+              "location_id": {
+                "anyOf": [
+                  {
+                    "description": "Stable Server-minted Project Location identity (`loc-<uuid>`).",
+                    "maxLength": 40,
+                    "minLength": 40,
+                    "pattern": "^loc-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional stable Project Location anchor (`loc-<uuid>`, #5787)."
+              },
+              "project_id": {
+                "anyOf": [
+                  {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "pattern": "^project-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional associated Project identity (`project-<uuid>`)."
+              },
+              "status": {
+                "description": "Lifecycle status (`open`, `in_progress`, `done`, or `archived`).",
+                "enum": [
+                  "open",
+                  "in_progress",
+                  "done",
+                  "archived"
+                ],
+                "type": "string"
+              },
+              "title": {
+                "description": "Short human-readable title (1..=200 chars).",
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              "updated_at": {
+                "description": "Last modification timestamp (Unix seconds).",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "work_id": {
+                "description": "Server-minted Native Work identifier (`work-<uuid>`).",
+                "maxLength": 41,
+                "minLength": 41,
+                "pattern": "^work-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "work_id",
+              "title",
+              "status",
+              "created_at",
+              "updated_at"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "work"
+        ],
+        "type": "object"
+      },
+      "owner": "baseline",
+      "prerequisites": [
+        "nession_server_work_get"
+      ],
+      "routing": "agent"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "List pure-reference Work–Session bindings filtered by WorkRef (`work_ref_kind` + `work_ref_key`), Session incarnation (`agent_id`, `session_id`, `instance_id`), or `relation_state` (read-only). Historical bindings remain readable after a bound Session exits or disconnects.",
+      "examples": [
+        {
+          "arguments": {},
+          "description": "List all pure-reference Work-Session bindings.",
+          "label": "list_all"
+        },
+        {
+          "arguments": {
+            "work_ref_key": "github.com/bestnathan/nession#5879",
+            "work_ref_kind": "github_issue"
+          },
+          "description": "List bindings for one canonical GitHub Issue ref.",
+          "label": "by_github_issue"
+        }
+      ],
+      "inputSchema": {
+        "additionalProperties": false,
+        "examples": [
+          {},
+          {
+            "work_ref_key": "github.com/bestnathan/nession#5879",
+            "work_ref_kind": "github_issue"
+          }
+        ],
+        "properties": {
+          "agent_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional Agent node id filter."
+          },
+          "instance_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional tmux Session incarnation `instance_id` filter."
+          },
+          "relation_state": {
+            "anyOf": [
+              {
+                "description": "Work–Session assignment state (orthogonal to external GitHub Issue state). Allowed values: `queued`: Work is queued for this Smart Session. `active`: Work is actively assigned to this Smart Session. `done`: Work assignment on this Smart Session is complete.",
+                "enum": [
+                  "queued",
+                  "active",
+                  "done"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional binding state filter (`queued`, `active`, or `done`)."
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional Session id filter (`<agent_id>:<session_name>`)."
+          },
+          "work_ref_key": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional canonical Work key filter (`work-<uuid>` or `<host>/<owner>/<repo>#<number>`)."
+          },
+          "work_ref_kind": {
+            "anyOf": [
+              {
+                "description": "Discriminator for a pure-reference [`WorkRef`]. Allowed values: `native`: Nession-owned Native Work (`work-<uuid>`). `github_issue`: External GitHub Issue reference (`<host>/<owner>/<repo>#<number>`).",
+                "enum": [
+                  "native",
+                  "github_issue"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional Work source kind filter (`native` or `github_issue`). Required when filtering by `work_ref_key`."
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "lifecycle": {
+        "name": "nession_server_work_binding_list",
+        "owner": "baseline",
+        "since": "1.10.0",
+        "status": "active"
+      },
+      "name": "nession_server_work_binding_list",
+      "outputSchema": {
+        "additionalProperties": false,
+        "description": "The success reply of `nession_server_work_binding_list`.",
+        "properties": {
+          "bindings": {
+            "description": "Pure-reference Work–Session binding rows matching the filters.",
+            "items": {
+              "additionalProperties": false,
+              "description": "One M:N pure-reference Work ↔ Session incarnation binding.",
+              "properties": {
+                "agent_id": {
+                  "description": "Owning Agent node identifier.",
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "binding_id": {
+                  "description": "Server-minted binding identifier (`wb-<uuid>`).",
+                  "maxLength": 39,
+                  "minLength": 39,
+                  "pattern": "^wb-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                  "type": "string"
+                },
+                "bound_at": {
+                  "description": "Binding creation timestamp (Unix seconds).",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "dispatch_meta": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "description": "Minimal Coding Agent dispatch receipt metadata attached to a binding.",
+                      "properties": {
+                        "dispatched_at": {
+                          "description": "Dispatch timestamp (Unix seconds).",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "operation_request_id": {
+                          "description": "Correlation request id from the dispatch operation.",
+                          "maxLength": 128,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "provider_id": {
+                          "description": "Coding Agent provider id that accepted the dispatch (e.g. `claude-code`, `codex`, `agy`).",
+                          "maxLength": 128,
+                          "minLength": 1,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "provider_id",
+                        "operation_request_id",
+                        "dispatched_at"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Optional Coding Agent dispatch receipt metadata."
+                },
+                "instance_id": {
+                  "description": "Durable tmux Session incarnation identifier.",
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "relation_state": {
+                  "description": "Assignment state (`queued`, `active`, or `done`).",
+                  "enum": [
+                    "queued",
+                    "active",
+                    "done"
+                  ],
+                  "type": "string"
+                },
+                "session_id": {
+                  "description": "Bound Smart Session identifier (`<agent_id>:<session_name>`).",
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "sort_order": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Optional explicit display order for the binding."
+                },
+                "updated_at": {
+                  "description": "Last binding update timestamp (Unix seconds).",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "work_ref_key": {
+                  "description": "Canonical Work key (`work-<uuid>` or `<host>/<owner>/<repo>#<number>`).",
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "work_ref_kind": {
+                  "description": "Work source kind (`native` or `github_issue`).",
+                  "enum": [
+                    "native",
+                    "github_issue"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "binding_id",
+                "work_ref_kind",
+                "work_ref_key",
+                "agent_id",
+                "session_id",
+                "instance_id",
+                "relation_state",
+                "bound_at",
+                "updated_at"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "bindings"
+        ],
+        "type": "object"
+      },
+      "owner": "baseline",
+      "prerequisites": [],
+      "routing": "agent"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Bind a canonical pure-reference `WorkRef` (`native` or `github_issue`) to an active Smart Session incarnation running a Coding Agent (non-destructive). Bare shell Sessions are refused fail-closed by the Server. External GitHub Issue titles, bodies, and states are never persisted.",
+      "examples": [
+        {
+          "arguments": {
+            "agent_id": "agent-1",
+            "instance_id": "11111111-1111-4111-8111-111111111111",
+            "relation_state": "active",
+            "session_id": "agent-1:dev-task",
+            "work_ref_key": "github.com/bestnathan/nession#5879",
+            "work_ref_kind": "github_issue"
+          },
+          "description": "Bind a canonical WorkRef to an active Smart Session incarnation.",
+          "label": "bind_smart_session"
+        }
+      ],
+      "inputSchema": {
+        "additionalProperties": false,
+        "examples": [
+          {
+            "agent_id": "agent-1",
+            "instance_id": "11111111-1111-4111-8111-111111111111",
+            "relation_state": "active",
+            "session_id": "agent-1:dev-task",
+            "work_ref_key": "github.com/bestnathan/nession#5879",
+            "work_ref_kind": "github_issue"
+          }
+        ],
+        "properties": {
+          "agent_id": {
+            "description": "Owning Agent node identifier (from `nession_server_list_agents`).",
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "dispatch_meta": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "description": "Minimal Coding Agent dispatch receipt metadata attached to a binding.",
+                "properties": {
+                  "dispatched_at": {
+                    "description": "Dispatch timestamp (Unix seconds).",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "operation_request_id": {
+                    "description": "Correlation request id from the dispatch operation.",
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "provider_id": {
+                    "description": "Coding Agent provider id that accepted the dispatch (e.g. `claude-code`, `codex`, `agy`).",
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "provider_id",
+                  "operation_request_id",
+                  "dispatched_at"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional Coding Agent dispatch receipt metadata."
+          },
+          "instance_id": {
+            "description": "Durable tmux incarnation `instance_id` of the Smart Session (from `nession_agent_list_sessions`).",
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "relation_state": {
+            "anyOf": [
+              {
+                "description": "Work–Session assignment state (orthogonal to external GitHub Issue state). Allowed values: `queued`: Work is queued for this Smart Session. `active`: Work is actively assigned to this Smart Session. `done`: Work assignment on this Smart Session is complete.",
+                "enum": [
+                  "queued",
+                  "active",
+                  "done"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional assignment state (`queued`, `active`, or `done`; defaults to `active`)."
+          },
+          "session_id": {
+            "description": "Target Smart Session identifier (`<agent_id>:<session_name>`).",
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "sort_order": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional explicit display sort order."
+          },
+          "work_ref_key": {
+            "description": "Canonical Work key (`work-<uuid>` for `native`, or `<host>/<owner>/<repo>#<number>` for `github_issue`; never a raw URL).",
+            "maxLength": 512,
+            "minLength": 1,
+            "type": "string"
+          },
+          "work_ref_kind": {
+            "description": "Work source kind (`native` or `github_issue`).",
+            "enum": [
+              "native",
+              "github_issue"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "work_ref_kind",
+          "work_ref_key",
+          "agent_id",
+          "session_id",
+          "instance_id"
+        ],
+        "type": "object"
+      },
+      "lifecycle": {
+        "name": "nession_server_work_binding_create",
+        "owner": "baseline",
+        "since": "1.10.0",
+        "status": "active"
+      },
+      "name": "nession_server_work_binding_create",
+      "outputSchema": {
+        "additionalProperties": false,
+        "description": "The success reply of `nession_server_work_binding_create`.",
+        "properties": {
+          "binding": {
+            "additionalProperties": false,
+            "description": "The newly created pure-reference Work–Session binding.",
+            "properties": {
+              "agent_id": {
+                "description": "Owning Agent node identifier.",
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "binding_id": {
+                "description": "Server-minted binding identifier (`wb-<uuid>`).",
+                "maxLength": 39,
+                "minLength": 39,
+                "pattern": "^wb-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              "bound_at": {
+                "description": "Binding creation timestamp (Unix seconds).",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "dispatch_meta": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "description": "Minimal Coding Agent dispatch receipt metadata attached to a binding.",
+                    "properties": {
+                      "dispatched_at": {
+                        "description": "Dispatch timestamp (Unix seconds).",
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "operation_request_id": {
+                        "description": "Correlation request id from the dispatch operation.",
+                        "maxLength": 128,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "provider_id": {
+                        "description": "Coding Agent provider id that accepted the dispatch (e.g. `claude-code`, `codex`, `agy`).",
+                        "maxLength": 128,
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "provider_id",
+                      "operation_request_id",
+                      "dispatched_at"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional Coding Agent dispatch receipt metadata."
+              },
+              "instance_id": {
+                "description": "Durable tmux Session incarnation identifier.",
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "relation_state": {
+                "description": "Assignment state (`queued`, `active`, or `done`).",
+                "enum": [
+                  "queued",
+                  "active",
+                  "done"
+                ],
+                "type": "string"
+              },
+              "session_id": {
+                "description": "Bound Smart Session identifier (`<agent_id>:<session_name>`).",
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "sort_order": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional explicit display order for the binding."
+              },
+              "updated_at": {
+                "description": "Last binding update timestamp (Unix seconds).",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "work_ref_key": {
+                "description": "Canonical Work key (`work-<uuid>` or `<host>/<owner>/<repo>#<number>`).",
+                "maxLength": 512,
+                "minLength": 1,
+                "type": "string"
+              },
+              "work_ref_kind": {
+                "description": "Work source kind (`native` or `github_issue`).",
+                "enum": [
+                  "native",
+                  "github_issue"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "binding_id",
+              "work_ref_kind",
+              "work_ref_key",
+              "agent_id",
+              "session_id",
+              "instance_id",
+              "relation_state",
+              "bound_at",
+              "updated_at"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "binding"
+        ],
+        "type": "object"
+      },
+      "owner": "baseline",
+      "prerequisites": [
+        "nession_server_list_agents",
+        "nession_agent_list_sessions"
+      ],
+      "routing": "agent"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Update a Work–Session binding's `relation_state` (`queued`, `active`, or `done`), optional `sort_order`, or `dispatch_meta` (non-destructive). Historical bindings for exited Sessions remain updatable.",
+      "examples": [
+        {
+          "arguments": {
+            "binding_id": "wb-11111111-1111-4111-8111-111111111111",
+            "relation_state": "done"
+          },
+          "description": "Update a Work-Session binding relation_state.",
+          "label": "mark_done"
+        }
+      ],
+      "inputSchema": {
+        "additionalProperties": false,
+        "examples": [
+          {
+            "binding_id": "wb-11111111-1111-4111-8111-111111111111",
+            "relation_state": "done"
+          }
+        ],
+        "properties": {
+          "binding_id": {
+            "description": "Server-minted Work–Session binding identity (`wb-<uuid>`).",
+            "maxLength": 39,
+            "minLength": 39,
+            "pattern": "^wb-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "dispatch_meta": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "description": "Minimal Coding Agent dispatch receipt metadata attached to a binding.",
+                "properties": {
+                  "dispatched_at": {
+                    "description": "Dispatch timestamp (Unix seconds).",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "operation_request_id": {
+                    "description": "Correlation request id from the dispatch operation.",
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "provider_id": {
+                    "description": "Coding Agent provider id that accepted the dispatch (e.g. `claude-code`, `codex`, `agy`).",
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "provider_id",
+                  "operation_request_id",
+                  "dispatched_at"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional Coding Agent dispatch receipt metadata."
+          },
+          "relation_state": {
+            "description": "Updated assignment state (`queued`, `active`, or `done`).",
+            "enum": [
+              "queued",
+              "active",
+              "done"
+            ],
+            "type": "string"
+          },
+          "sort_order": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional explicit display sort order."
+          }
+        },
+        "required": [
+          "binding_id",
+          "relation_state"
+        ],
+        "type": "object"
+      },
+      "lifecycle": {
+        "name": "nession_server_work_binding_update",
+        "owner": "baseline",
+        "since": "1.10.0",
+        "status": "active"
+      },
+      "name": "nession_server_work_binding_update",
+      "outputSchema": {
+        "additionalProperties": false,
+        "description": "The success reply of `nession_server_work_binding_update`.",
+        "properties": {
+          "binding": {
+            "additionalProperties": false,
+            "description": "The updated Work–Session binding record.",
+            "properties": {
+              "agent_id": {
+                "description": "Owning Agent node identifier.",
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "binding_id": {
+                "description": "Server-minted binding identifier (`wb-<uuid>`).",
+                "maxLength": 39,
+                "minLength": 39,
+                "pattern": "^wb-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              "bound_at": {
+                "description": "Binding creation timestamp (Unix seconds).",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "dispatch_meta": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "description": "Minimal Coding Agent dispatch receipt metadata attached to a binding.",
+                    "properties": {
+                      "dispatched_at": {
+                        "description": "Dispatch timestamp (Unix seconds).",
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "operation_request_id": {
+                        "description": "Correlation request id from the dispatch operation.",
+                        "maxLength": 128,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "provider_id": {
+                        "description": "Coding Agent provider id that accepted the dispatch (e.g. `claude-code`, `codex`, `agy`).",
+                        "maxLength": 128,
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "provider_id",
+                      "operation_request_id",
+                      "dispatched_at"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional Coding Agent dispatch receipt metadata."
+              },
+              "instance_id": {
+                "description": "Durable tmux Session incarnation identifier.",
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "relation_state": {
+                "description": "Assignment state (`queued`, `active`, or `done`).",
+                "enum": [
+                  "queued",
+                  "active",
+                  "done"
+                ],
+                "type": "string"
+              },
+              "session_id": {
+                "description": "Bound Smart Session identifier (`<agent_id>:<session_name>`).",
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "sort_order": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional explicit display order for the binding."
+              },
+              "updated_at": {
+                "description": "Last binding update timestamp (Unix seconds).",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "work_ref_key": {
+                "description": "Canonical Work key (`work-<uuid>` or `<host>/<owner>/<repo>#<number>`).",
+                "maxLength": 512,
+                "minLength": 1,
+                "type": "string"
+              },
+              "work_ref_kind": {
+                "description": "Work source kind (`native` or `github_issue`).",
+                "enum": [
+                  "native",
+                  "github_issue"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "binding_id",
+              "work_ref_kind",
+              "work_ref_key",
+              "agent_id",
+              "session_id",
+              "instance_id",
+              "relation_state",
+              "bound_at",
+              "updated_at"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "binding"
+        ],
+        "type": "object"
+      },
+      "owner": "baseline",
+      "prerequisites": [
+        "nession_server_work_binding_list"
+      ],
+      "routing": "agent"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Remove (unbind) one Work–Session binding by `binding_id` (`wb-<uuid>`). Unbinding only removes the association row and never kills or modifies the running Session or external GitHub Issue.",
+      "examples": [
+        {
+          "arguments": {
+            "binding_id": "wb-11111111-1111-4111-8111-111111111111"
+          },
+          "description": "Remove a Work-Session binding without killing the Session.",
+          "label": "unbind_session"
+        }
+      ],
+      "inputSchema": {
+        "additionalProperties": false,
+        "examples": [
+          {
+            "binding_id": "wb-11111111-1111-4111-8111-111111111111"
+          }
+        ],
+        "properties": {
+          "binding_id": {
+            "description": "Server-minted Work–Session binding identity (`wb-<uuid>`).",
+            "maxLength": 39,
+            "minLength": 39,
+            "pattern": "^wb-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "binding_id"
+        ],
+        "type": "object"
+      },
+      "lifecycle": {
+        "name": "nession_server_work_binding_delete",
+        "owner": "baseline",
+        "since": "1.10.0",
+        "status": "active"
+      },
+      "name": "nession_server_work_binding_delete",
+      "outputSchema": {
+        "additionalProperties": false,
+        "description": "The success reply of `nession_server_work_binding_delete`.",
+        "properties": {
+          "binding_id": {
+            "description": "The removed binding identifier (`wb-<uuid>`).",
+            "maxLength": 39,
+            "minLength": 39,
+            "pattern": "^wb-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "success": {
+            "description": "Whether the binding row was removed. The associated Session is never killed.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "success",
+          "binding_id"
+        ],
+        "type": "object"
+      },
+      "owner": "baseline",
+      "prerequisites": [
+        "nession_server_work_binding_list"
+      ],
       "routing": "agent"
     },
     {

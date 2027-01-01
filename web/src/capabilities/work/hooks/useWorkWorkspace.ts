@@ -17,7 +17,6 @@ import type {
   WorkItemSummary,
   WorkNativeDraft,
   WorkRepositoryContext,
-  WorkRuntimeBridge,
   WorkSourceAdapter,
   WorkSourceDetailResult,
   WorkSourceError,
@@ -154,7 +153,6 @@ function useWorkMutations(params: {
   selectedRef: WorkRef | null;
   formMode: WorkFormMode;
   nativeAdapter: WorkSourceAdapter;
-  runtime: WorkRuntimeBridge | undefined;
   allBindings: readonly WorkSessionBinding[];
   setFormMode: (mode: WorkFormMode) => void;
   setFormError: (err: string | null) => void;
@@ -167,7 +165,7 @@ function useWorkMutations(params: {
   loadDetail: (ref: WorkRef, refresh?: boolean) => Promise<void>;
 }) {
   const {
-    selectedRef, formMode, nativeAdapter, runtime, allBindings,
+    selectedRef, formMode, nativeAdapter, allBindings,
     setFormMode, setFormError, setMutating, setSourceTab, setSelectedRef, setPanelMode,
     loadNative, loadBindings, loadDetail,
   } = params;
@@ -216,21 +214,6 @@ function useWorkMutations(params: {
     return { ok: true, message: `Bound ${session.session_name} as ${relationState}.` };
   };
 
-  const handleCreateAndBindSession = async ({ agentId, name, workingDir }: { agentId: string; name: string; workingDir?: string }) => {
-    if (!selectedRef || !runtime) { return { ok: false, message: 'Session creation bridge is unavailable.' }; }
-    const created = await runtime.createSession({ agentId, name, workingDir });
-    if (!created.success || !created.sessionId || !created.instanceId) {
-      return { ok: false, message: created.error ?? 'Session creation did not return a verified incarnation instance_id. No binding was created.' };
-    }
-    const bindRes = await workApi.createBinding({
-      work_ref_kind: selectedRef.work_ref_kind, work_ref_key: selectedRef.work_ref_key,
-      agent_id: agentId, session_id: created.sessionId, instance_id: created.instanceId, relation_state: 'active',
-    });
-    if (!bindRes.success) { return { ok: false, message: `Session ${name} was created, but auto-bind failed: ${bindRes.error ?? 'unknown error'}` }; }
-    await Promise.all([runtime.refreshSessions?.(), loadBindings()]);
-    return { ok: true, message: `Created Session ${name} and auto-bound as active.` };
-  };
-
   const handleDispatchComplete = async ({ session, meta }: { session: Session; meta: WorkDispatchMeta; outcomeLabel: string }) => {
     if (!selectedRef || !session.instance_id) { return; }
     const existing = allBindings.find(
@@ -263,7 +246,7 @@ function useWorkMutations(params: {
 
   return {
     handleSaveNative, handleDeleteNative, handleBindExisting,
-    handleCreateAndBindSession, handleDispatchComplete,
+    handleDispatchComplete,
     handleUpdateRelationState, handleUnbind,
   };
 }
@@ -327,7 +310,7 @@ export function useWorkWorkspace(ctx: WorkspaceContext, depth?: WorkspaceDepthCo
   useWorkAppDepth({ isApp, formMode, selectedRef, leave, depth });
 
   const mutations = useWorkMutations({
-    selectedRef, formMode, nativeAdapter, runtime, allBindings: loaders.allBindings,
+    selectedRef, formMode, nativeAdapter, allBindings: loaders.allBindings,
     setFormMode, setFormError, setMutating, setSourceTab, setSelectedRef, setPanelMode,
     loadNative: loaders.loadNative, loadBindings: loaders.loadBindings, loadDetail: loaders.loadDetail,
   });

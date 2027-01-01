@@ -3230,6 +3230,96 @@ impl EventService {
         row.map(|r| parse_attention_row(&r)).transpose()
     }
 
+    /// Verify whether `(agent_id, session_id, instance_id)` identifies an
+    /// active Smart Session incarnation eligible for Work bindings (#5879).
+    ///
+    /// A Session incarnation qualifies when either:
+    /// - its active `session_execution_projections` row carries a non-shell
+    ///   Coding Agent binding (`binding_state` neither `unbound` nor
+    ///   `unsupported`), or
+    /// - it has durable `worker_session_provenance` (atomic Worker launch path)
+    ///   and its Session row, if present, matches `agent_id` and is not exited.
+    pub async fn is_active_smart_session_incarnation(
+        &self,
+        agent_id: &str,
+        session_id: &str,
+        instance_id: &str,
+    ) -> Result<bool> {
+        let proj_row = self
+            .db
+            .connection()
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Sqlite,
+                "SELECT lifecycle, binding_provider_id, binding_state \
+                 FROM session_execution_projections \
+                 WHERE instance_id = ?1 AND agent_id = ?2 AND session_id = ?3",
+                [
+                    SeaValue::from(instance_id.to_string()),
+                    SeaValue::from(agent_id.to_string()),
+                    SeaValue::from(session_id.to_string()),
+                ],
+            ))
+            .await
+            .context("verify smart session binding projection")?;
+        if let Some(row) = proj_row {
+            let lifecycle: String = row.try_get("", "lifecycle")?;
+            if lifecycle == "terminated" {
+                return Ok(false);
+            }
+            if lifecycle == "active" {
+                let provider_id: Option<String> = row.try_get("", "binding_provider_id")?;
+                let binding_state: Option<String> = row.try_get("", "binding_state")?;
+                let has_coding_agent = provider_id
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|p| !p.is_empty() && !p.eq_ignore_ascii_case("shell"));
+                let state_ok = !matches!(
+                    binding_state.as_deref().unwrap_or("unbound"),
+                    "unbound" | "unsupported"
+                );
+                if has_coding_agent && state_ok {
+                    return Ok(true);
+                }
+            }
+        }
+
+        // Atomic WorkerLauncher path: a Worker-launched Session may be bound
+        // before its first Coding Agent binding event lands in projections.
+        let prov_row = self
+            .db
+            .connection()
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Sqlite,
+                "SELECT 1 AS found FROM worker_session_provenance \
+                 WHERE session_id = ?1 AND instance_id = ?2",
+                [
+                    SeaValue::from(session_id.to_string()),
+                    SeaValue::from(instance_id.to_string()),
+                ],
+            ))
+            .await
+            .context("verify worker session provenance for work binding")?;
+        if prov_row.is_none() {
+            return Ok(false);
+        }
+        let session_row = self
+            .db
+            .connection()
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Sqlite,
+                "SELECT agent_id, status FROM sessions WHERE session_id = ?1",
+                [SeaValue::from(session_id.to_string())],
+            ))
+            .await
+            .context("verify session row for worker work binding")?;
+        if let Some(row) = session_row {
+            let row_agent: String = row.try_get("", "agent_id")?;
+            let status: String = row.try_get("", "status")?;
+            return Ok(row_agent == agent_id && !status.eq_ignore_ascii_case("exited"));
+        }
+        Ok(true)
+    }
+
     /// Batch read authoritative Coding Agent binding projections for a set of
     /// live Session `instance_id`s in a single bounded SQLite query (#5707).
     /// Zero N+1 provider scans; marks `freshness = "stale"` for offline Agents.

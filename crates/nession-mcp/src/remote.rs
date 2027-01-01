@@ -474,6 +474,114 @@ impl ClusterBackend for RemoteClusterBackend {
         Self::close(connection).await;
         Ok(reply)
     }
+
+    async fn work_list(
+        &self,
+        payload: nession_protocol::contracts::work::v1::WorkListPayload,
+    ) -> Result<nession_protocol::contracts::work::v1::WorkListResponsePayload, ToolError> {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .work_list(payload)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
+    async fn work_get(
+        &self,
+        payload: nession_protocol::contracts::work::v1::WorkGetPayload,
+    ) -> Result<nession_protocol::contracts::work::v1::WorkGetResponsePayload, ToolError> {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .work_get(payload)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
+    async fn work_create(
+        &self,
+        payload: nession_protocol::contracts::work::v1::WorkCreatePayload,
+    ) -> Result<nession_protocol::contracts::work::v1::WorkCreateResponsePayload, ToolError> {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .work_create(payload)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
+    async fn work_update(
+        &self,
+        payload: nession_protocol::contracts::work::v1::WorkUpdatePayload,
+    ) -> Result<nession_protocol::contracts::work::v1::WorkUpdateResponsePayload, ToolError> {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .work_update(payload)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
+    async fn work_binding_list(
+        &self,
+        payload: nession_protocol::contracts::work::v1::WorkBindingListPayload,
+    ) -> Result<nession_protocol::contracts::work::v1::WorkBindingListResponsePayload, ToolError>
+    {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .work_binding_list(payload)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
+    async fn work_binding_create(
+        &self,
+        payload: nession_protocol::contracts::work::v1::WorkBindingCreatePayload,
+    ) -> Result<nession_protocol::contracts::work::v1::WorkBindingCreateResponsePayload, ToolError>
+    {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .work_binding_create(payload)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
+    async fn work_binding_update(
+        &self,
+        payload: nession_protocol::contracts::work::v1::WorkBindingUpdatePayload,
+    ) -> Result<nession_protocol::contracts::work::v1::WorkBindingUpdateResponsePayload, ToolError>
+    {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .work_binding_update(payload)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
+    async fn work_binding_delete(
+        &self,
+        payload: nession_protocol::contracts::work::v1::WorkBindingDeletePayload,
+    ) -> Result<nession_protocol::contracts::work::v1::WorkBindingDeleteResponsePayload, ToolError>
+    {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .work_binding_delete(payload)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
 }
 
 async fn connect_server(

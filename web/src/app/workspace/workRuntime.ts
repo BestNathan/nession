@@ -1,6 +1,5 @@
 import { githubApi } from '@/capabilities/git';
 import { codingAgentApi } from '@/capabilities/coding-agent';
-import { sessionsApi } from '@/product/session';
 import type {
   WorkCodingAgentBridge,
   WorkCodingAgentDispatchResult,
@@ -220,15 +219,6 @@ export function buildWorkRuntimeBridge(params: {
   return {
     sessions: params.sessions,
     onOpenSession: params.onOpenSession,
-    createSession: async ({ agentId, name, workingDir }) => {
-      const response = await sessionsApi.createSession(agentId, name, [], { workingDir });
-      return {
-        success: response.success,
-        sessionId: response.session_id,
-        instanceId: response.instance_id ?? null,
-        error: response.error,
-      };
-    },
     refreshSessions: params.onRefreshSessions
       ? async () => {
           params.onRefreshSessions?.();

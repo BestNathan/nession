@@ -23,10 +23,66 @@ export const VERSION = 1;
 
 export type WorkBindingListPayload = { work_ref_kind?: WorkRefKind | null, work_ref_key?: string | null, agent_id?: string | null, session_id?: string | null, instance_id?: string | null, relation_state?: WorkRelationState | null, };
 export type WorkBindingListResponsePayload = { bindings: Array<WorkSessionBinding>, error?: string | null, };
-export type WorkSessionBinding = { binding_id: string, work_ref_kind: WorkRefKind, work_ref_key: string, agent_id: string, session_id: string, instance_id: string, relation_state: WorkRelationState, sort_order?: number | null, dispatch_meta?: WorkDispatchMeta | null, bound_at: number, updated_at: number, };
+export type WorkSessionBinding = { 
+/**
+ * Server-minted binding identifier (`wb-<uuid>`).
+ */
+binding_id: string, 
+/**
+ * Work source kind (`native` or `github_issue`).
+ */
+work_ref_kind: WorkRefKind, 
+/**
+ * Canonical Work key (`work-<uuid>` or `<host>/<owner>/<repo>#<number>`).
+ */
+work_ref_key: string, 
+/**
+ * Owning Agent node identifier.
+ */
+agent_id: string, 
+/**
+ * Bound Smart Session identifier (`<agent_id>:<session_name>`).
+ */
+session_id: string, 
+/**
+ * Durable tmux Session incarnation identifier.
+ */
+instance_id: string, 
+/**
+ * Assignment state (`queued`, `active`, or `done`).
+ */
+relation_state: WorkRelationState, 
+/**
+ * Optional explicit display order for the binding.
+ */
+sort_order?: number | null, 
+/**
+ * Optional Coding Agent dispatch receipt metadata.
+ */
+dispatch_meta?: WorkDispatchMeta | null, 
+/**
+ * Binding creation timestamp (Unix seconds).
+ */
+bound_at: number, 
+/**
+ * Last binding update timestamp (Unix seconds).
+ */
+updated_at: number, };
 export type WorkRefKind = "native" | "github_issue";
 export type WorkRelationState = "queued" | "active" | "done";
-export type WorkDispatchMeta = { provider_id: string, operation_request_id: string, dispatched_at: number, };
+export type WorkDispatchMeta = { 
+/**
+ * Coding Agent provider id that accepted the dispatch (e.g. `claude-code`, `codex`, `agy`).
+ */
+provider_id: string, 
+/**
+ * Correlation request id from the dispatch operation.
+ */
+operation_request_id: string, 
+/**
+ * Dispatch timestamp (Unix seconds).
+ */
+dispatched_at: number, };
 
 // ── Operations ──
 

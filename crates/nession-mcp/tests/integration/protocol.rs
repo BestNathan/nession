@@ -1050,6 +1050,14 @@ async fn modern_stateless_requests_need_no_initialize_and_advertise_tools() {
             "nession_server_image_list",
             "nession_server_image_pull",
             "nession_server_image_pull_policy_get",
+            "nession_server_work_list",
+            "nession_server_work_get",
+            "nession_server_work_create",
+            "nession_server_work_update",
+            "nession_server_work_binding_list",
+            "nession_server_work_binding_create",
+            "nession_server_work_binding_update",
+            "nession_server_work_binding_delete",
             "nession_agent_list_sessions",
             "nession_agent_kill_session",
             "nession_agent_session_capture",
@@ -1288,7 +1296,7 @@ async fn every_successful_tool_call_returns_declared_structured_content() {
         .as_array()
         .expect("tools")
         .clone();
-    assert_eq!(tools.len(), 29);
+    assert_eq!(tools.len(), 37);
     let calls = [
         ("nession_server_list_agents", json!({})),
         ("nession_server_project_list", json!({})),
@@ -1676,7 +1684,7 @@ async fn the_legacy_initialize_lifecycle_still_works() {
             .as_array()
             .expect("tools")
             .len(),
-        29
+        37
     );
 
     let call = request(
@@ -2158,7 +2166,7 @@ async fn the_official_client_negotiates_modern_protocol_without_initialize() {
     assert_eq!(info.protocol_version, ProtocolVersion::V_2026_07_28);
 
     let tools = running.list_tools(None).await.expect("tools/list");
-    assert_eq!(tools.tools.len(), 29);
+    assert_eq!(tools.tools.len(), 37);
 
     let result = running
         .call_tool(CallToolRequestParams::new("nession_server_list_agents"))
@@ -2193,7 +2201,7 @@ async fn the_official_client_keeps_the_legacy_lifecycle() {
     );
 
     let tools = running.list_tools(None).await.expect("tools/list");
-    assert_eq!(tools.tools.len(), 29);
+    assert_eq!(tools.tools.len(), 37);
     let result = running
         .call_tool(
             CallToolRequestParams::new("nession_session_create").with_arguments(
@@ -2777,7 +2785,7 @@ async fn legacy_session_receives_list_changed_immediately_after_initialize() {
         .expect("channel open");
 
     let listed = client.list_tools(None).await.expect("tools/list");
-    assert_eq!(listed.tools.len(), 30);
+    assert_eq!(listed.tools.len(), 38);
     assert_eq!(
         listed
             .meta
@@ -2791,7 +2799,7 @@ async fn legacy_session_receives_list_changed_immediately_after_initialize() {
     server_task.abort();
 }
 
-/// `#5819` SC-01/02/05/07: full 68-tool vs 63-tool (without `claude-code`) live
+/// `#5819` SC-01/02/05/07: full 76-tool vs 71-tool (without `claude-code`) live
 /// `McpService` composition parity, connector validation, deterministic
 /// `catalogRevision` / distinct `catalogFingerprint`, `notifications/tools/list_changed`
 /// on reconfigure, and standardized `{ "error": { "kind", "reason", "message" } }`
@@ -2819,8 +2827,8 @@ async fn live_64_vs_59_composition_reconfigure_and_error_envelope_parity() {
     let catalog = Arc::new(nession_mcp::McpCatalog::baseline().expect("baseline catalog"));
     let initial_snap = catalog
         .reconfigure_from_manifest(&full_manifest, &[])
-        .expect("configure 68 tools");
-    assert_eq!(initial_snap.tools().len(), 68);
+        .expect("configure 76 tools");
+    assert_eq!(initial_snap.tools().len(), 76);
     let full_rev = initial_snap.revision();
     let full_fp = initial_snap.fingerprint().to_string();
 
@@ -2869,13 +2877,13 @@ async fn live_64_vs_59_composition_reconfigure_and_error_envelope_parity() {
         .await
         .expect("legacy client");
 
-    // 1. Live 68-tool `tools/list` passes strict connector validation with deterministic metadata.
+    // 1. Live 76-tool `tools/list` passes strict connector validation with deterministic metadata.
     let canonical_doc: Value =
         serde_json::from_str(include_str!("../../catalog/mcp-canonical-catalog.v1.json"))
             .expect("canonical catalog json");
-    let listed_64 = client.list_tools(None).await.expect("tools/list 68");
-    assert_eq!(listed_64.tools.len(), 68);
-    let meta_64 = listed_64.meta.as_ref().expect("meta on 68 tools/list");
+    let listed_64 = client.list_tools(None).await.expect("tools/list 76");
+    assert_eq!(listed_64.tools.len(), 76);
+    let meta_64 = listed_64.meta.as_ref().expect("meta on 76 tools/list");
     assert_eq!(
         meta_64
             .0
@@ -2914,24 +2922,24 @@ async fn live_64_vs_59_composition_reconfigure_and_error_envelope_parity() {
         );
     }
 
-    // 2. Reconfigure 68 -> 63 advances revision, produces a distinct fingerprint,
+    // 2. Reconfigure 76 -> 71 advances revision, produces a distinct fingerprint,
     //    and pushes `notifications/tools/list_changed`.
     let snap_59 = catalog
         .reconfigure_from_manifest(&partial_manifest, &[])
-        .expect("configure 63 tools");
-    assert_eq!(snap_59.tools().len(), 63);
+        .expect("configure 71 tools");
+    assert_eq!(snap_59.tools().len(), 71);
     assert!(snap_59.revision() > full_rev);
     assert_ne!(snap_59.fingerprint(), full_fp);
     service.notify_catalog_changed();
 
     tokio::time::timeout(Duration::from_secs(5), rx.recv())
         .await
-        .expect("expected notifications/tools/list_changed on 68 -> 63 reconfigure")
+        .expect("expected notifications/tools/list_changed on 76 -> 71 reconfigure")
         .expect("channel open");
 
-    let listed_59 = client.list_tools(None).await.expect("tools/list 63");
-    assert_eq!(listed_59.tools.len(), 63);
-    let meta_59 = listed_59.meta.as_ref().expect("meta on 63 tools/list");
+    let listed_59 = client.list_tools(None).await.expect("tools/list 71");
+    assert_eq!(listed_59.tools.len(), 71);
+    let meta_59 = listed_59.meta.as_ref().expect("meta on 71 tools/list");
     assert_eq!(
         meta_59
             .0

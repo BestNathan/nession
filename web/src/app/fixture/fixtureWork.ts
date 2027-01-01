@@ -7,11 +7,11 @@ const SAMPLE_NATIVE_1 = 'work-10101010-1010-4010-8010-101010101010';
 const SAMPLE_NATIVE_2 = 'work-20202020-2020-4020-8020-202020202020';
 const SAMPLE_NATIVE_3 = 'work-30303030-3030-4030-8030-303030303030';
 
-export type FixtureWorkScenario = 'normal' | 'no-github' | 'github-offline' | 'agent-busy';
+export type FixtureWorkScenario = 'normal' | 'no-github' | 'github-offline' | 'agent-busy' | 'long-layout';
 
 export function fixtureWorkScenario(search: string): FixtureWorkScenario {
   const raw = new URLSearchParams(search).get('work');
-  if (raw === 'no-github' || raw === 'github-offline' || raw === 'agent-busy') {
+  if (raw === 'no-github' || raw === 'github-offline' || raw === 'agent-busy' || raw === 'long-layout') {
     return raw;
   }
   return 'normal';
@@ -23,7 +23,6 @@ interface FixtureWorkState {
   sessions: Session[];
   nextWorkSeq: number;
   nextBindingSeq: number;
-  nextSessionSeq: number;
   nextReqSeq: number;
 }
 
@@ -106,7 +105,6 @@ function createInitialState(baseSessions: readonly Session[]): FixtureWorkState 
     sessions: [...baseSessions],
     nextWorkSeq: 4,
     nextBindingSeq: 4,
-    nextSessionSeq: 1,
     nextReqSeq: 1,
   };
 }
@@ -285,21 +283,6 @@ function buildRuntimeBridge(
   };
   return {
     sessions: state.sessions,
-    createSession: async ({ agentId, name }) => {
-      const instanceId = `inst-new-0${state.nextSessionSeq++}`;
-      const sessionId = `${agentId}:${name}`;
-      state.sessions.push({
-        agent_id: agentId,
-        session_id: sessionId,
-        session_name: name,
-        instance_id: instanceId,
-        status: 'active',
-        window_count: 1,
-        attached_clients: 0,
-        last_activity: new Date().toISOString(),
-      });
-      return { success: true, sessionId, instanceId };
-    },
     github: {
       repository: async () => {
         if (scenario === 'no-github') {
@@ -320,7 +303,20 @@ function buildRuntimeBridge(
         if (scenario === 'github-offline') {
           return offlineError;
         }
-        const issues = filter && filter !== 'all' ? GITHUB_ISSUES.filter((i) => i.state === filter) : GITHUB_ISSUES;
+        const sourceIssues = scenario === 'long-layout'
+          ? GITHUB_ISSUES.map((issue) =>
+              issue.number === 2541
+                ? {
+                    ...issue,
+                    body: Array.from(
+                      { length: 120 },
+                      (_, i) => `Line ${i + 1}: detailed requirement context that must start collapsed above the fold.`,
+                    ).join('\n'),
+                  }
+                : issue,
+            )
+          : GITHUB_ISSUES;
+        const issues = filter && filter !== 'all' ? sourceIssues.filter((i) => i.state === filter) : sourceIssues;
         return { state: 'ok', repository: repo, issues, has_more: false, next_cursor: null };
       },
       issueDetail: async ({ number }) => {
@@ -328,9 +324,19 @@ function buildRuntimeBridge(
           return offlineError;
         }
         const hit = GITHUB_ISSUES.find((i) => i.number === number);
-        return hit
-          ? { state: 'ok', repository: repo, issue: hit }
-          : { state: 'error', code: 'not_found', message: `Issue #${number} not found` };
+        if (!hit) {
+          return { state: 'error', code: 'not_found', message: `Issue #${number} not found` };
+        }
+        const issue = scenario === 'long-layout' && hit.number === 2541
+          ? {
+              ...hit,
+              body: Array.from(
+                { length: 120 },
+                (_, i) => `Line ${i + 1}: detailed requirement context that must start collapsed above the fold.`,
+              ).join('\n'),
+            }
+          : hit;
+        return { state: 'ok', repository: repo, issue };
       },
     },
     codingAgent: {
@@ -364,6 +370,25 @@ export function createFixtureWorkEnvironment(
     ...session,
     instance_id: session.instance_id ?? `inst-dev-0${index + 1}`,
   }));
+  if (scenario === 'long-layout') {
+    normalizedSessions.unshift({
+      agent_id: 'agent-fba281f7-1234-4567-89ab-cdef01234567',
+      session_id: 'agent-fba281f7-1234-4567-89ab-cdef01234567:nession-requirement-very-long-smart-session',
+      session_name: 'nession-requirement-very-long-smart-session',
+      instance_id: 'inst-long-5879',
+      status: 'active',
+      window_count: 1,
+      attached_clients: 1,
+      last_activity: '2027-01-01T11:00:00Z',
+      coding_agent_binding: {
+        provider_id: 'agy',
+        binding_state: 'verified',
+        activity: 'idle',
+        freshness: 'current',
+        updated_at_ms: 1_767_000_000_000,
+      },
+    });
+  }
   const state = createInitialState(normalizedSessions);
   const surface: PluginSurface = {
     connectionState: 'connected',

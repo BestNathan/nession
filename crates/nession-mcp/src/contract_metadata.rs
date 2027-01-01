@@ -17,6 +17,12 @@ pub const PROJECT_ID_PATTERN: &str =
 /// Standard `loc-<uuid>` regex pattern enforced across MCP contracts.
 pub const LOCATION_ID_PATTERN: &str =
     "^loc-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
+/// Standard `work-<uuid>` regex pattern enforced across Work MCP contracts.
+pub const WORK_ID_PATTERN: &str =
+    "^work-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
+/// Standard `wb-<uuid>` regex pattern enforced across Work binding MCP contracts.
+pub const WORK_BINDING_ID_PATTERN: &str =
+    "^wb-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
 /// Standard RFC 4122 UUID regex pattern enforced on `attempt_id`.
 pub const UUID_PATTERN: &str =
     "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$";
@@ -137,6 +143,19 @@ fn apply_field_constraints(tool_name: &str, path: &str, prop_name: &str, schema:
         }
         "location_id" => {
             insert_string_constraint(schema, "pattern", json!(LOCATION_ID_PATTERN));
+        }
+        "work_id" => {
+            insert_string_constraint(schema, "pattern", json!(WORK_ID_PATTERN));
+            insert_string_constraint(schema, "minLength", json!(41));
+            insert_string_constraint(schema, "maxLength", json!(41));
+        }
+        "binding_id" if tool_name.starts_with("nession_server_work_binding_") => {
+            insert_string_constraint(schema, "pattern", json!(WORK_BINDING_ID_PATTERN));
+            insert_string_constraint(schema, "minLength", json!(39));
+            insert_string_constraint(schema, "maxLength", json!(39));
+        }
+        "work_ref_key" | "instance_id" => {
+            insert_string_constraint(schema, "minLength", json!(1));
         }
         "attempt_id" => {
             insert_string_constraint(schema, "format", json!("uuid"));
@@ -637,6 +656,104 @@ pub fn metadata_for_tool(name: &str) -> Option<ToolContractMetadata> {
             name,
             &[],
             vec![ex("get_policy", "Read the Server's non-secret OCI pull allowlist and proxy status.", json!({}))],
+        ),
+
+        // ── Baseline: Server Work & Smart-Session Bindings (8, #5879) ───────
+        "nession_server_work_list" => meta(
+            name,
+            &[],
+            vec![
+                ex("list_all", "List all Nession-owned Native Works.", json!({})),
+                ex("filter_open", "List open Native Works.", json!({ "status": "open" })),
+            ],
+        ),
+        "nession_server_work_get" => meta(
+            name,
+            &["nession_server_work_list"],
+            vec![ex(
+                "get_work",
+                "Read one Native Work by work_id.",
+                json!({ "work_id": "work-11111111-1111-4111-8111-111111111111" }),
+            )],
+        ),
+        "nession_server_work_create" => meta(
+            name,
+            &[],
+            vec![ex(
+                "create_work",
+                "Create a new Nession-owned Native Work.",
+                json!({
+                    "title": "Investigate reconnect scroll drift",
+                    "description": "Verify terminal scrollback alignment after temporary disconnects.",
+                    "status": "open"
+                }),
+            )],
+        ),
+        "nession_server_work_update" => meta(
+            name,
+            &["nession_server_work_get"],
+            vec![ex(
+                "update_work",
+                "Update an existing Native Work.",
+                json!({
+                    "work_id": "work-11111111-1111-4111-8111-111111111111",
+                    "title": "Investigate reconnect scroll drift",
+                    "description": "Root cause confirmed; testing fix.",
+                    "status": "in_progress"
+                }),
+            )],
+        ),
+        "nession_server_work_binding_list" => meta(
+            name,
+            &[],
+            vec![
+                ex("list_all", "List all pure-reference Work-Session bindings.", json!({})),
+                ex(
+                    "by_github_issue",
+                    "List bindings for one canonical GitHub Issue ref.",
+                    json!({
+                        "work_ref_kind": "github_issue",
+                        "work_ref_key": "github.com/bestnathan/nession#5879"
+                    }),
+                ),
+            ],
+        ),
+        "nession_server_work_binding_create" => meta(
+            name,
+            &["nession_server_list_agents", "nession_agent_list_sessions"],
+            vec![ex(
+                "bind_smart_session",
+                "Bind a canonical WorkRef to an active Smart Session incarnation.",
+                json!({
+                    "work_ref_kind": "github_issue",
+                    "work_ref_key": "github.com/bestnathan/nession#5879",
+                    "agent_id": EXAMPLE_AGENT_ID,
+                    "session_id": "agent-1:dev-task",
+                    "instance_id": EXAMPLE_UUID,
+                    "relation_state": "active"
+                }),
+            )],
+        ),
+        "nession_server_work_binding_update" => meta(
+            name,
+            &["nession_server_work_binding_list"],
+            vec![ex(
+                "mark_done",
+                "Update a Work-Session binding relation_state.",
+                json!({
+                    "binding_id": "wb-11111111-1111-4111-8111-111111111111",
+                    "relation_state": "done"
+                }),
+            )],
+        ),
+        "nession_server_work_binding_delete" => meta(
+            name,
+            &["nession_server_work_binding_list"],
+            vec![ex(
+                "unbind_session",
+                "Remove a Work-Session binding without killing the Session.",
+                json!({ "binding_id": "wb-11111111-1111-4111-8111-111111111111" }),
+            )],
         ),
 
         // ── Baseline: Agent Session & Image Mount (9) ───────────────────────

@@ -37,9 +37,10 @@ directing callers to `#170` ENV bindings.
 
 ## Canonical `PromptComposer`
 
-`crates/nession-server/src/worker/prompt_composer.rs` is the single canonical
-prompt composer shared across manual runs, `#2541` Work dispatch, and `#5771`
-Timer `worker_execution`:
+`crates/nession-protocol/src/contracts/worker/prompt_composer.rs` (re-exported by
+`crates/nession-server/src/worker/prompt_composer.rs`) is the single canonical
+prompt composer shared across manual runs, `#2541`/`#5879` Work dispatch, and
+`#5771` Timer `worker_execution` / `session_submit_execution`:
 
 1. When `work_ref` is supplied, `WorkContextResolver` fetches live context
    (`native_works` when present, or live Agent `github.issue-detail` for
@@ -47,10 +48,18 @@ Timer `worker_execution`:
    SQLite.
 2. Unresolvable, malformed, or offline Work references fail closed with
    `work_unresolvable` **before** any Session is created.
-3. `PromptComposer::render_work_context` renders `## Work Context` Markdown.
-4. If `base_prompt` contains `{{work}}`, it is substituted in place; otherwise
-   `## Work Context` is appended to `base_prompt`.
-5. When `work_ref` is omitted, `{{work}}` is stripped cleanly.
+3. **Minimal reference-first rendering (#5879):** `PromptComposer::render_work_context`
+   never inlines full Issue bodies or unbounded Native Work descriptions:
+   - `github_issue`: canonical `<owner>/<repo>#<number>` (or
+     `<host>/<owner>/<repo>#<number>` for non-`github.com` hosts), optional
+     single-line title, and a 1-line `gh issue view <number> --repo <repo> --comments` cue.
+   - `native`: `native:work-<uuid>`, single-line title, and a 1-line
+     `nession_server_work_get (work_id: "<work_id>")` MCP fetch cue.
+4. Custom templates support `{{work}}`, `{{work_ref}}`, `{{work_kind}}`,
+   `{{title}}`, `{{repo}}`, `{{issue_number}}`, and `{{work_id}}`. Inapplicable
+   placeholders are stripped cleanly and extra blank lines collapsed; when no
+   placeholder appears in `base_prompt`, the minimal reference block is appended.
+5. When `work_ref` is omitted, all placeholders are stripped cleanly.
 6. Non-empty `extra_prompt` is appended last under
    `## Additional Instructions`.
 

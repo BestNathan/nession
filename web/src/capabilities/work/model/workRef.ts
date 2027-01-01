@@ -157,23 +157,161 @@ export function githubIssueExternalUrl(key: string): string | null {
   return `https://${parsed.host}/${parsed.owner}/${parsed.repo}/issues/${parsed.number}`;
 }
 
+export const WORK_PLACEHOLDER = '{{work}}';
+export const WORK_REF_PLACEHOLDER = '{{work_ref}}';
+export const WORK_KIND_PLACEHOLDER = '{{work_kind}}';
+export const WORK_TITLE_PLACEHOLDER = '{{title}}';
+export const WORK_REPO_PLACEHOLDER = '{{repo}}';
+export const WORK_ISSUE_NUMBER_PLACEHOLDER = '{{issue_number}}';
+export const WORK_ID_PLACEHOLDER = '{{work_id}}';
+
+const WORK_TEMPLATE_PLACEHOLDERS = [
+  WORK_PLACEHOLDER,
+  WORK_REF_PLACEHOLDER,
+  WORK_KIND_PLACEHOLDER,
+  WORK_TITLE_PLACEHOLDER,
+  WORK_REPO_PLACEHOLDER,
+  WORK_ISSUE_NUMBER_PLACEHOLDER,
+  WORK_ID_PLACEHOLDER,
+] as const;
+
+function collapseSingleLine(input: string | null | undefined): string {
+  if (!input) {
+    return '';
+  }
+  return input.trim().split(/\s+/).filter(Boolean).join(' ');
+}
+
+function collapseExcessBlankLines(input: string): string {
+  const normalized = input
+    .split(/\r?\n/)
+    .map((line) => (line.trim().length === 0 ? '' : line.trimEnd()))
+    .join('\n');
+  return normalized.replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function githubRepoSlug(host: string, owner: string, repo: string): string {
+  return host.toLowerCase() === 'github.com'
+    ? `${owner}/${repo}`
+    : `${host}/${owner}/${repo}`;
+}
+
+function normalizeNativeWorkId(refKey: string): string {
+  const trimmed = refKey.trim();
+  return trimmed.startsWith('native:') ? trimmed.slice('native:'.length) : trimmed;
+}
+
 /**
- * Deterministic editable prompt prefill for Flow B (Coding Agent dispatch).
- * External text is strictly placed in an editable field requiring explicit
- * human confirmation to prevent silent prompt injection.
+ * Deterministic minimal reference-first prompt prefill shared with Rust
+ * `PromptComposer::render_work_context` (#5879).
+ *
+ * Full external GitHub Issue bodies and unbounded Native Work descriptions are
+ * NEVER inlined into initial prompts; Coding Agents fetch details on demand.
  */
 export function buildWorkDispatchPrompt(params: {
   ref: WorkRef;
-  title: string;
+  title?: string | null;
   description?: string | null;
 }): string {
-  const lines = [
-    `WorkRef: ${formatWorkRef(params.ref)}`,
-    `Title: ${params.title}`,
-  ];
-  const body = params.description?.trim();
-  if (body) {
-    lines.push('', body);
+  // Intentionally ignore `params.description` to guarantee zero body dumping.
+  void params.description;
+  const singleLineTitle = collapseSingleLine(params.title);
+  const lines: string[] = [];
+
+  if (params.ref.work_ref_kind === 'github_issue') {
+    const parsed = parseGithubIssueKey(params.ref.work_ref_key);
+    if (parsed) {
+      const repoSlug = githubRepoSlug(parsed.host, parsed.owner, parsed.repo);
+      lines.push(`GitHub Issue: ${repoSlug}#${parsed.number}`);
+      if (singleLineTitle) {
+        lines.push(`Title: ${singleLineTitle}`);
+      }
+      lines.push(
+        `Fetch full details and comments via: gh issue view ${parsed.number} --repo ${repoSlug} --comments`,
+      );
+    } else {
+      lines.push(`GitHub Issue: ${params.ref.work_ref_key.trim()}`);
+      if (singleLineTitle) {
+        lines.push(`Title: ${singleLineTitle}`);
+      }
+    }
+  } else {
+    const workId = normalizeNativeWorkId(params.ref.work_ref_key);
+    lines.push(`Work: native:${workId}`);
+    if (singleLineTitle) {
+      lines.push(`Title: ${singleLineTitle}`);
+    }
+    lines.push(
+      `Fetch full details via MCP tool nession_server_work_get (work_id: "${workId}").`,
+    );
   }
+
   return lines.join('\n');
+}
+
+/**
+ * Render a custom Work prompt template using the canonical 7 placeholders
+ * (`{{work}}`, `{{work_ref}}`, `{{work_kind}}`, `{{title}}`, `{{repo}}`,
+ * `{{issue_number}}`, `{{work_id}}`), cleanly stripping inapplicable variables
+ * and collapsing extra blank lines (#5879).
+ */
+export function renderWorkPromptTemplate(
+  template: string,
+  params: {
+    ref?: WorkRef | null;
+    title?: string | null;
+    description?: string | null;
+  },
+): string {
+  const base = template.trim();
+  const hasPlaceholder = WORK_TEMPLATE_PLACEHOLDERS.some((p) => base.includes(p));
+
+  if (!params.ref) {
+    if (!hasPlaceholder) {
+      return base;
+    }
+    let stripped = base;
+    for (const placeholder of WORK_TEMPLATE_PLACEHOLDERS) {
+      stripped = stripped.split(placeholder).join('');
+    }
+    return collapseExcessBlankLines(stripped);
+  }
+
+  const block = buildWorkDispatchPrompt({
+    ref: params.ref,
+    title: params.title,
+    description: params.description,
+  });
+  if (!hasPlaceholder) {
+    return base ? `${base}\n\n${block}` : block;
+  }
+
+  const singleLineTitle = collapseSingleLine(params.title);
+  let workRef = formatWorkRef(params.ref);
+  let repo = '';
+  let issueNumber = '';
+  let workId = '';
+
+  if (params.ref.work_ref_kind === 'github_issue') {
+    const parsed = parseGithubIssueKey(params.ref.work_ref_key);
+    if (parsed) {
+      repo = githubRepoSlug(parsed.host, parsed.owner, parsed.repo);
+      issueNumber = String(parsed.number);
+      workRef = `github_issue:${parsed.host}/${parsed.owner}/${parsed.repo}#${parsed.number}`;
+    }
+  } else {
+    workId = normalizeNativeWorkId(params.ref.work_ref_key);
+    workRef = `native:${workId}`;
+  }
+
+  const rendered = base
+    .split(WORK_PLACEHOLDER).join(block)
+    .split(WORK_REF_PLACEHOLDER).join(workRef)
+    .split(WORK_KIND_PLACEHOLDER).join(params.ref.work_ref_kind)
+    .split(WORK_TITLE_PLACEHOLDER).join(singleLineTitle)
+    .split(WORK_REPO_PLACEHOLDER).join(repo)
+    .split(WORK_ISSUE_NUMBER_PLACEHOLDER).join(issueNumber)
+    .split(WORK_ID_PLACEHOLDER).join(workId);
+
+  return collapseExcessBlankLines(rendered);
 }
