@@ -25,6 +25,13 @@ pub(crate) const DEADLINE: Duration = Duration::from_secs(4);
 pub(crate) enum Request {
     Approve {},
     InstallationStatus {},
+    ReloadExtensions {
+        request_id: Uuid,
+        target_version: String,
+        #[serde(default)]
+        target_commit: Option<String>,
+        expected_extension_id: String,
+    },
     Status {},
     Pair {
         profile_id: Uuid,
@@ -54,6 +61,8 @@ pub(crate) enum Request {
         compatible_nession: Option<String>,
         #[serde(default)]
         extension_version: Option<String>,
+        #[serde(default)]
+        supports_extension_reload: bool,
     },
     Inventory {
         generation: Uuid,
@@ -74,6 +83,8 @@ pub(crate) enum Request {
         compatible_nession: Option<String>,
         #[serde(default)]
         extension_version: Option<String>,
+        #[serde(default)]
+        supports_extension_reload: Option<bool>,
     },
     Unpair {
         generation: Uuid,
@@ -110,12 +121,39 @@ pub(crate) enum Access {
     Interactive,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectedProfile {
+    pub profile_id: Uuid,
+    pub instance_id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extension_version: Option<String>,
+    #[serde(default)]
+    pub supports_extension_reload: bool,
+    #[serde(default)]
+    pub compatible: bool,
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Reply {
     InstallationStatus {
         version: String,
         connected_profiles: usize,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        profiles: Vec<ConnectedProfile>,
+    },
+    ReloadDispatched {
+        notified_profiles: usize,
+        unsupported_profiles: usize,
+        connected_profiles: usize,
+    },
+    ReloadExtension {
+        request_id: Uuid,
+        target_version: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_commit: Option<String>,
+        expected_extension_id: String,
     },
     Approval {
         nonce: String,
@@ -182,7 +220,7 @@ impl Request {
     pub(crate) fn valid(&self) -> bool {
         match self {
             Self::Status {} => true,
-            Self::Approve {} | Self::InstallationStatus {} => false,
+            Self::Approve {} | Self::InstallationStatus {} | Self::ReloadExtensions { .. } => false,
             Self::Pair {
                 profile_id,
                 expected_agent_id,
@@ -242,12 +280,31 @@ impl Request {
         }
     }
 
+    pub(crate) fn valid_admin(&self) -> bool {
+        match self {
+            Self::Approve {} | Self::InstallationStatus {} => true,
+            Self::ReloadExtensions {
+                request_id,
+                target_version,
+                target_commit,
+                expected_extension_id,
+            } => {
+                !request_id.is_nil()
+                    && label(target_version, 64)
+                    && target_commit.as_deref().is_none_or(|c| label(c, 64))
+                    && valid_extension_id(expected_extension_id)
+            }
+            _ => false,
+        }
+    }
+
     fn accepts(&self, reply: &Reply) -> bool {
         match (self, reply) {
             (_, Reply::Denied {}) => true,
             (Self::InstallationStatus {}, Reply::InstallationStatus { version, .. }) => {
                 label(version, 64)
             }
+            (Self::ReloadExtensions { .. }, Reply::ReloadDispatched { .. }) => true,
             (Self::Approve {}, Reply::Approval { nonce }) => secret(nonce),
             (
                 Self::Status {},
@@ -366,11 +423,12 @@ async fn exchange(socket: &mut UnixStream, request: &Request) -> io::Result<Repl
     Ok(reply)
 }
 
+pub(crate) fn valid_extension_id(extension_id: &str) -> bool {
+    extension_id.len() == 32 && extension_id.bytes().all(|b| (b'a'..=b'p').contains(&b))
+}
+
 fn validate_origin(extension_id: &str, origin: &str) -> io::Result<()> {
-    if extension_id.len() == 32
-        && extension_id.bytes().all(|b| (b'a'..=b'p').contains(&b))
-        && origin == format!("chrome-extension://{extension_id}/")
-    {
+    if valid_extension_id(extension_id) && origin == format!("chrome-extension://{extension_id}/") {
         return Ok(());
     }
     Err(rejected())
@@ -407,8 +465,9 @@ pub fn bridge(args: Vec<std::ffi::OsString>) -> io::Result<()> {
     let [socket, extension_id, origin] = args.as_slice() else {
         return Err(rejected());
     };
+    let launcher_extension_id = extension_id.to_str().ok_or_else(rejected)?.to_owned();
     validate_origin(
-        extension_id.to_str().ok_or_else(rejected)?,
+        &launcher_extension_id,
         origin.to_str().ok_or_else(rejected)?,
     )?;
 
@@ -458,7 +517,9 @@ pub fn bridge(args: Vec<std::ffi::OsString>) -> io::Result<()> {
                     let request = res?;
                     let allowed = match &request {
                         Request::Status {} => true,
-                        Request::Approve {} | Request::InstallationStatus {} => false,
+                        Request::Approve {}
+                        | Request::InstallationStatus {}
+                        | Request::ReloadExtensions { .. } => false,
                         Request::Pair { .. } | Request::Attach { .. } => generation.is_none(),
                         Request::Inventory {
                             generation: expected,
@@ -504,6 +565,15 @@ pub fn bridge(args: Vec<std::ffi::OsString>) -> io::Result<()> {
                         Reply::Command { .. } => {
                             // Reverse command from Agent to extension; does not consume control state.
                         }
+                        Reply::ReloadExtension {
+                            expected_extension_id,
+                            ..
+                        } => {
+                            // Push control frame from Agent to extension; does not consume control state.
+                            if expected_extension_id != &launcher_extension_id {
+                                continue;
+                            }
+                        }
                         Reply::Ack { .. } => {
                             if matches!(pending_control, Some(PendingControl::Unpair)) {
                                 generation = None;
@@ -544,15 +614,75 @@ pub async fn approve(path: &Path) -> io::Result<String> {
     .await?
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReloadDispatchSummary {
+    pub notified_profiles: usize,
+    pub unsupported_profiles: usize,
+    pub connected_profiles: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstallationDetails {
+    pub version: String,
+    pub connected_profiles: usize,
+    pub profiles: Vec<ConnectedProfile>,
+}
+
 /// Same-user CLI observation. The native messaging bridge rejects this request.
-pub async fn installation_status(path: &Path) -> io::Result<(String, usize)> {
+pub async fn installation_details(path: &Path) -> io::Result<InstallationDetails> {
     timeout(DEADLINE, async {
         let mut socket = connect(path).await?;
         match exchange(&mut socket, &Request::InstallationStatus {}).await? {
             Reply::InstallationStatus {
                 version,
                 connected_profiles,
-            } => Ok((version, connected_profiles)),
+                profiles,
+            } => Ok(InstallationDetails {
+                version,
+                connected_profiles,
+                profiles,
+            }),
+            _ => Err(rejected()),
+        }
+    })
+    .await?
+}
+
+/// Same-user CLI observation. The native messaging bridge rejects this request.
+pub async fn installation_status(path: &Path) -> io::Result<(String, usize)> {
+    let details = installation_details(path).await?;
+    Ok((details.version, details.connected_profiles))
+}
+
+/// Same-user CLI-only hot-reload dispatch. The native messaging bridge rejects this request.
+pub async fn reload_extensions(
+    path: &Path,
+    request_id: Uuid,
+    target_version: String,
+    target_commit: Option<String>,
+    expected_extension_id: String,
+) -> io::Result<ReloadDispatchSummary> {
+    let request = Request::ReloadExtensions {
+        request_id,
+        target_version,
+        target_commit,
+        expected_extension_id,
+    };
+    if !request.valid_admin() {
+        return Err(rejected());
+    }
+    timeout(DEADLINE, async {
+        let mut socket = connect(path).await?;
+        match exchange(&mut socket, &request).await? {
+            Reply::ReloadDispatched {
+                notified_profiles,
+                unsupported_profiles,
+                connected_profiles,
+            } => Ok(ReloadDispatchSummary {
+                notified_profiles,
+                unsupported_profiles,
+                connected_profiles,
+            }),
             _ => Err(rejected()),
         }
     })
@@ -651,5 +781,101 @@ mod tests {
         }
         assert!(permitted_origin("http://127.0.0.1:8080"));
         assert!(permitted_origin("https://fixture.test"));
+    }
+
+    #[test]
+    fn reload_extensions_request_is_admin_only_and_validates_payload() {
+        let id = "ipgmafgobhcfaklcloongomjaclabfcd";
+        let valid_req = Request::ReloadExtensions {
+            request_id: Uuid::new_v4(),
+            target_version: "1.10.0".into(),
+            target_commit: Some("a".repeat(40)),
+            expected_extension_id: id.into(),
+        };
+        assert!(!valid_req.valid());
+        assert!(valid_req.valid_admin());
+        assert!(read_request(&frame(&valid_req).unwrap()[..]).is_err());
+
+        for invalid in [
+            Request::ReloadExtensions {
+                request_id: Uuid::nil(),
+                target_version: "1.10.0".into(),
+                target_commit: None,
+                expected_extension_id: id.into(),
+            },
+            Request::ReloadExtensions {
+                request_id: Uuid::new_v4(),
+                target_version: "".into(),
+                target_commit: None,
+                expected_extension_id: id.into(),
+            },
+            Request::ReloadExtensions {
+                request_id: Uuid::new_v4(),
+                target_version: "1.10.0".into(),
+                target_commit: Some("bad\ncommit".into()),
+                expected_extension_id: id.into(),
+            },
+            Request::ReloadExtensions {
+                request_id: Uuid::new_v4(),
+                target_version: "1.10.0".into(),
+                target_commit: None,
+                expected_extension_id: "invalid-id".into(),
+            },
+            Request::ReloadExtensions {
+                request_id: Uuid::new_v4(),
+                target_version: "1.10.0".into(),
+                target_commit: None,
+                expected_extension_id: "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz".into(),
+            },
+        ] {
+            assert!(!invalid.valid());
+            assert!(!invalid.valid_admin());
+        }
+
+        // Legacy Attach JSON omitting supports_extension_reload defaults to false.
+        let legacy_json = serde_json::json!({
+            "type": "attach",
+            "profile_id": Uuid::new_v4(),
+            "expected_agent_id": "agent-1",
+            "credential": "a".repeat(32)
+        });
+        let legacy_req: Request = serde_json::from_value(legacy_json).unwrap();
+        assert!(matches!(
+            legacy_req,
+            Request::Attach {
+                supports_extension_reload: false,
+                ..
+            }
+        ));
+
+        let modern_json = serde_json::json!({
+            "type": "attach",
+            "profile_id": Uuid::new_v4(),
+            "expected_agent_id": "agent-1",
+            "credential": "a".repeat(32),
+            "supports_extension_reload": true
+        });
+        let modern_req: Request = serde_json::from_value(modern_json).unwrap();
+        assert!(matches!(
+            modern_req,
+            Request::Attach {
+                supports_extension_reload: true,
+                ..
+            }
+        ));
+
+        let reload_frame = frame(&Reply::ReloadExtension {
+            request_id: Uuid::new_v4(),
+            target_version: "1.10.0".into(),
+            target_commit: Some("b".repeat(40)),
+            expected_extension_id: id.into(),
+        })
+        .unwrap();
+        assert!(reload_frame.len() > 4);
+        assert!(valid_req.accepts(&Reply::ReloadDispatched {
+            notified_profiles: 1,
+            unsupported_profiles: 0,
+            connected_profiles: 1,
+        }));
     }
 }

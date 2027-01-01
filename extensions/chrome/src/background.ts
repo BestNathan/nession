@@ -9,6 +9,11 @@ import {
 import { BRIDGE_PROTOCOL_VERSION, isSecret, isUuid, label } from "./messages";
 import type { Agent, CompatibilityStatus, Connection, LocalTab, PopupCommand, PopupState } from "./messages";
 import { NativeConnection } from "./native";
+import {
+  deriveStartupManualReloadHint,
+  evaluateReloadAttempt,
+  LAST_RELOAD_ATTEMPT_KEY,
+} from "./reloadGuard";
 
 declare const __NESSION_EXTENSION_VERSION__: string;
 declare const __NESSION_COMPATIBLE_VERSION__: string;
@@ -42,6 +47,8 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 let busy = false;
 let dirty = false;
 let tabRevision = 0;
+let reloading = false;
+let manualReloadHint: string | undefined;
 
 const profile = initialize();
 
@@ -142,7 +149,13 @@ async function initialize() {
     "default_profile",
     "domain_allowlist_enabled",
     "allowed_domains",
+    LAST_RELOAD_ATTEMPT_KEY,
   ]);
+  manualReloadHint = deriveStartupManualReloadHint(
+    stored[LAST_RELOAD_ATTEMPT_KEY],
+    EXTENSION_VERSION,
+    Date.now(),
+  );
   const saved = stored.paired_agent as Partial<Pairing> | undefined;
   if (saved && label(saved.agent_id, 128) && label(saved.alias, 64) && isSecret(saved.credential)) {
     pairing = { agent_id: saved.agent_id, alias: saved.alias, credential: saved.credential };
@@ -212,6 +225,7 @@ async function connect() {
     const port = new NativeConnection(
       () => disconnected(port),
       (msg) => void handleRemoteCommand(port, msg),
+      (msg) => void handleReloadExtension(port, msg),
     );
     current = channel = port;
     const reply = await port.request({ type: "status" });
@@ -254,6 +268,7 @@ async function attach(port: NativeConnection) {
     bridge_protocol_version: BRIDGE_PROTOCOL_VERSION,
     compatible_nession: COMPATIBLE_NESSION,
     extension_version: EXTENSION_VERSION,
+    supports_extension_reload: true,
   });
   if (channel !== port) return;
   if (reply.type === "denied") {
@@ -294,6 +309,7 @@ async function reconcile(port: NativeConnection, epoch: string) {
       bridge_protocol_version: BRIDGE_PROTOCOL_VERSION,
       compatible_nession: COMPATIBLE_NESSION,
       extension_version: EXTENSION_VERSION,
+      supports_extension_reload: true,
     });
     if (channel !== port) return;
     if (reply.type === "denied") {
@@ -356,13 +372,50 @@ function revokeDisallowedOwnedTabs() {
   }
 }
 
-function withdrawAll() {
+function withdrawAll(): Promise<void> {
   tabRevision++;
   grants.clear();
   mainFrames.clear();
+  const tasks: Promise<void>[] = [];
   for (const id of attached) {
     attached.delete(id);
-    void detach(id);
+    tasks.push(detach(id));
+  }
+  return Promise.allSettled(tasks).then(() => {});
+}
+
+async function handleReloadExtension(port: NativeConnection, message: Record<string, unknown>) {
+  if (channel !== port || reloading) return;
+  let stored: Record<string, unknown>;
+  try {
+    stored = await chrome.storage.local.get(LAST_RELOAD_ATTEMPT_KEY);
+  } catch {
+    return;
+  }
+  if (channel !== port || reloading) return;
+  const decision = evaluateReloadAttempt({
+    message,
+    currentExtensionId: chrome.runtime.id,
+    currentVersion: EXTENSION_VERSION,
+    previous: stored[LAST_RELOAD_ATTEMPT_KEY],
+    nowMs: Date.now(),
+  });
+  if (!decision.allow) {
+    if (decision.manualHint) {
+      manualReloadHint = decision.manualHint;
+    }
+    return;
+  }
+  reloading = true;
+  try {
+    await chrome.storage.local.set({ [LAST_RELOAD_ATTEMPT_KEY]: decision.record });
+    await Promise.race([
+      withdrawAll(),
+      new Promise<void>((resolve) => setTimeout(resolve, 500)),
+    ]);
+    chrome.runtime.reload();
+  } catch {
+    reloading = false;
   }
 }
 
@@ -429,6 +482,7 @@ async function popup(command: PopupCommand): Promise<PopupState | boolean> {
         agent_version: agentVersion,
         agent_bridge_protocol_version: agentBridgeProtocolVersion,
         compatibility,
+        manual_reload_hint: manualReloadHint,
       };
     case "retry":
       if (!busy) {

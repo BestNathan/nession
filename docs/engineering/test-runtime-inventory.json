@@ -5,7 +5,7 @@
   "summary": {
     "crates": 24,
     "entries": 2471,
-    "references": 1566,
+    "references": 1567,
     "unresolved": 0
   },
   "crates": [
@@ -1083,7 +1083,7 @@
       "file": "crates/nession-chrome-bridge/src/endpoint.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 599
+      "line": 752
     },
     {
       "file": "crates/nession-chrome-bridge/src/installation.rs",
@@ -1095,7 +1095,7 @@
       "file": "crates/nession-chrome-bridge/src/local.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 577
+      "line": 707
     },
     {
       "file": "crates/nession-chrome-bridge/src/pairing.rs",
@@ -1479,7 +1479,7 @@
       "file": "crates/nession-cli/src/args.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1400
+      "line": 1407
     },
     {
       "file": "crates/nession-cli/src/commands/agent/doctor.rs",
@@ -15375,7 +15375,7 @@
     },
     {
       "file": "crates/nession-chrome-bridge/src/endpoint.rs",
-      "line": 933,
+      "line": 1093,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -15384,7 +15384,7 @@
     },
     {
       "file": "crates/nession-chrome-bridge/src/local.rs",
-      "line": 652,
+      "line": 782,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -16392,7 +16392,7 @@
     },
     {
       "file": "crates/nession-cli/tests/integration/chrome_release.rs",
-      "line": 47,
+      "line": 59,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -16401,11 +16401,20 @@
     },
     {
       "file": "crates/nession-cli/tests/integration/chrome_release.rs",
-      "line": 82,
+      "line": 94,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
       "reference": "let first = s.spawn(|| install(\"install\", &pin).output().unwrap());",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-cli/tests/integration/chrome_release.rs",
+      "line": 406,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let responder = tokio::spawn(async move {",
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {

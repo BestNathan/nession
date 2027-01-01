@@ -23,6 +23,7 @@ export type PopupState = {
   agent_version?: string;
   agent_bridge_protocol_version?: number;
   compatibility: CompatibilityStatus;
+  manual_reload_hint?: string;
 };
 export type PopupCommand =
   | { type: "status"; tab_id?: number }
@@ -56,6 +57,7 @@ export type NativeRequest =
       bridge_protocol_version?: number;
       compatible_nession?: string;
       extension_version?: string;
+      supports_extension_reload?: boolean;
     }
   | {
       type: "inventory";
@@ -69,6 +71,7 @@ export type NativeRequest =
       bridge_protocol_version?: number;
       compatible_nession?: string;
       extension_version?: string;
+      supports_extension_reload?: boolean;
     }
   | { type: "unpair"; generation: string };
 

@@ -91,6 +91,17 @@ rotate on re-pair. The Agent stores credential digests under its Chrome
 extension data root. Chrome stores only its scoped local credential. The
 socket lives in the Agent's private process runtime directory.
 
+On `nession chrome upgrade` and `nession chrome rollback`, the local CLI sends
+an admin-only `reload_extension` dispatch over the same-UID native socket
+(`chrome-native.sock`). Only extensions that advertise
+`supports_extension_reload: true` receive the push control frame (legacy
+`<= v1.10.0` extensions stay connected without receiving unknown frames). The
+extension validates `request_id`, `target_version`, and its own runtime ID,
+persists `last_reload_attempt` in `chrome.storage.local` with a 30-second
+same-pair cooldown to prevent reload loops, best-effort detaches active
+debugger grants (bounded to 500 ms), and invokes `chrome.runtime.reload()`
+without requiring any additional MV3 permissions.
+
 [Chrome Native Messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging)
 allows up to 1 MiB from the host and 64 MiB to the host. This adapter caps
 both directions at 16 KiB. The [Agent registry](../../docs/architecture/chrome-runtime.md)
@@ -138,7 +149,16 @@ Agent X.Y.Z, connected Chrome profiles: 1
 ```
 
 After explicitly updating the CLI and Agent to a compatible release, run
-`nession chrome upgrade` and reload the extension at the same path.
+`nession chrome upgrade`. By default, both `nession chrome upgrade` and
+`nession chrome rollback` trigger automatic hot-reload of connected,
+reload-capable Chrome profiles via the local native bridge and wait up to 5
+seconds for re-attachment on the target version (Developer mode must remain
+enabled in `chrome://extensions` for Chromium to reload unpacked bundles). Pass `--no-reload` to skip
+automatic hot-reload. Because on-disk activation is authoritative, if the
+Agent is offline, Chrome is closed, a legacy (`<= v1.10.0`) extension cannot
+self-reload, an unmanaged directory is loaded, or the wait times out, the CLI
+still exits 0 and prints instructions to click Reload manually in
+`chrome://extensions`.
 `nession chrome rollback` reactivates the previous compatible bundle.
 `nession chrome uninstall` removes managed bundles and the native host.
 The browser profile, permissions and pairing remain under Chrome's control.

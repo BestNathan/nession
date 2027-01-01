@@ -96,6 +96,35 @@ maps local grant IDs to opaque tab handles. Replacing or retiring an attachment
 withdraws its inventory. External lifecycle operations cannot stop Chrome or
 remove browser data. [Extension installation, local approval and tab grants](../../extensions/chrome/README.md)
 
+### Local-only extension hot-reload (#5872)
+
+After `nession chrome upgrade` or `nession chrome rollback` atomically swaps
+`installed/current` on disk, the CLI dispatches a local-only admin request
+(`Request::ReloadExtensions` -> `Reply::ReloadDispatched`) over
+`chrome-native.sock`. This channel enforces the existing same-UID admin
+boundary (`active.is_none()`, `Request::valid() == false`, rejected on the
+`__chrome-native` relay) and is never exposed over Server, MCP
+(`nession_chrome_*`), or Protocol Kernel `chrome.*` contracts.
+
+Extensions advertise `supports_extension_reload: true` in `Attach` (and
+`Inventory`). The Agent pushes `Reply::ReloadExtension` only to attached
+profiles that explicitly advertised that capability—including profiles
+currently in `upgrade_required` so upgrading the Agent before the extension
+auto-recovers—while counting legacy (`<= v1.10.0`) profiles in
+`unsupported_profiles` without sending unknown frames or closing their ports.
+On receipt, the extension validates `request_id`, `target_version`, and
+`expected_extension_id === chrome.runtime.id`, persists
+`last_reload_attempt` in `chrome.storage.local` (surviving
+`chrome.runtime.reload()`, unlike `chrome.storage.session`) to reject
+duplicate `request_id`s and unchanged `(from_version, target_version)` retries
+within a 30-second cooldown, best-effort detaches active debugger grants
+(bounded to 500 ms), and calls `chrome.runtime.reload()` with the unchanged
+minimal MV3 permission set (`activeTab`, `debugger`, `nativeMessaging`,
+`storage`). Both `upgrade` and `rollback` support `--no-reload` and exit 0
+with manual `chrome://extensions` guidance when the Agent is offline, Chrome
+is closed, a connected profile is legacy/unsupported, or re-attachment times
+out.
+
 ## Managed browser
 
 Set `executable` in the Agent's `[chrome]` configuration to an absolute path to

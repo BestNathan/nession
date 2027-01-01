@@ -70,9 +70,15 @@ async function refresh() {
         ? `Incompatible with Agent ${reply.agent_version ? `v${reply.agent_version}` : "(older version)"}`
         : "Agent version not connected";
     versionMeta.textContent = `Extension v${extVer} · ${compatText}`;
-    if (reply.compatibility === "upgrade_required") {
+    if (reply.compatibility === "upgrade_required" && reply.manual_reload_hint) {
+      compatibilityWarning.hidden = false;
+      compatibilityWarning.textContent = `${reply.manual_reload_hint} Or run \`nession chrome upgrade\`, then click Reload in chrome://extensions.`;
+    } else if (reply.compatibility === "upgrade_required") {
       compatibilityWarning.hidden = false;
       compatibilityWarning.textContent = "Upgrade required: extension and Agent protocol versions do not match. Run `nession chrome upgrade`, then click Reload in chrome://extensions.";
+    } else if (reply.manual_reload_hint) {
+      compatibilityWarning.hidden = false;
+      compatibilityWarning.textContent = reply.manual_reload_hint;
     } else {
       compatibilityWarning.hidden = true;
       compatibilityWarning.textContent = "";
