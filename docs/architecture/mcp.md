@@ -28,14 +28,14 @@ MCP client ── Streamable HTTP /mcp ──▶ nession-mcp
 
 ## Tools
 
-The canonical live catalog contains **77 Tools**: **37 baseline** Tools plus
+The canonical live catalog contains **95 Tools**: **55 baseline** Tools plus
 **40 Extension-contributed** Tools (5 `claude-code`, 10 `nession-coding-agent`,
 25 `nession-chrome`), tracked with 11 retired tombstones in
 `crates/nession-mcp/catalog/mcp-tool-lifecycle.v1.json` and exported as a single
 source of truth in `crates/nession-mcp/catalog/mcp-canonical-catalog.v1.json`
-(`#5819`, `#5820`, `#5879`, `#5883`).
+(`#5819`, `#5820`, `#5879`, `#5883`, `#5884`).
 
-The baseline catalog has thirty-seven Tools (36 active + 1 deprecated alias):
+The baseline catalog has fifty-five Tools (54 active + 1 deprecated alias):
 
 | Semantic owner | Tool | Operation |
 |---|---|---|
@@ -67,6 +67,24 @@ The baseline catalog has thirty-seven Tools (36 active + 1 deprecated alias):
 | Server | `nession_server_work_binding_create` | `server.work.binding.create` (non-destructive Smart-Session-only Work binding; bare shells refused fail-closed, #5879) |
 | Server | `nession_server_work_binding_update` | `server.work.binding.update` (non-destructive binding `relation_state` / `sort_order` / `dispatch_meta` update, #5879) |
 | Server | `nession_server_work_binding_delete` | `server.work.binding.delete` (unbind without killing the Session, #5879) |
+| Server | `nession_server_worker_list` | `server.worker.list` (read-only template discovery with `project_id`/`agent_id`/`target_kind` filters, #5884) |
+| Server | `nession_server_worker_get` | `server.worker.get` (read-only template definition and `revision`, #5884) |
+| Server | `nession_server_worker_create` | `server.worker.create` (non-destructive Worker creation; rejects `model`/`account_ref`, #5884) |
+| Server | `nession_server_worker_update` | `server.worker.update` (CAS update with required `expected_revision`; rejects `model`/`account_ref`, #5884) |
+| Server | `nession_server_worker_run` | `server.worker.run` (launch Session from Worker with optional pure `work_ref`, #5884) |
+| Server | `nession_server_timer_list` | `server.timer.list` (read-only Timer discovery with `owner_kind`/`owner_id`/`agent_id`/`status` filters, #5884) |
+| Server | `nession_server_timer_get` | `server.timer.get` (read-only definition, `revision`, and assignment status, #5884) |
+| Server | `nession_server_timer_create` | `server.timer.create` (non-destructive Timer creation with closed `worker_execution`/`session_submit_execution`, #5884) |
+| Server | `nession_server_timer_update` | `server.timer.update` (CAS update with required `expected_revision`; rejects `model`/`account_ref`, #5884) |
+| Server | `nession_server_timer_pause` | `server.timer.pause` (safe CAS pause with required `expected_revision`, #5884) |
+| Server | `nession_server_timer_resume` | `server.timer.resume` (CAS resume with required `expected_revision`, #5884) |
+| Server | `nession_server_timer_trigger` | `server.timer.trigger` (manual run trigger with optional `idempotency_key`, #5884) |
+| Server | `nession_server_timer_assignments` | `server.timer.assignments` (read-only Agent realization diagnostics, #5884) |
+| Server | `nession_server_timer_runs` | `server.timer.runs` (read-only bounded sanitized run history, #5884) |
+| Server | `nession_server_timer_run_timeline` | `server.timer.run-timeline` (on-demand redacted run timeline from executing Agent, #5884) |
+| Server | `nession_server_timer_run_log` | `server.timer.run-log` (bounded on-demand redacted execution log from executing Agent, #5884) |
+| Server | `nession_server_timer_keep_session` | `server.timer.keep-session` (pin active Timer-launched Session against auto-reclaim, #5884) |
+| Server | `nession_server_timer_cancel_run` | `server.timer.cancel-run` (cancel active run fenced by `timer_id`/`run_id`, #5884) |
 | Agent | `nession_agent_list_sessions` | the named Agent's live Session state |
 | Agent | `nession_agent_kill_session` | `agent.session.kill` on the named Agent, bound to the caller-observed instance |
 | Agent | `nession_agent_session_capture` | read the named Agent's active Session pane as normalized text, a deterministic PNG, or both from one snapshot |
@@ -332,6 +350,8 @@ its semantic backend use:
 | Server image library list/inspect | `ImageCatalogOutput` + `ImageCatalogEntry` + `ImageCatalogLayer` | Tool module (backed by `server.image.library.list` / `server.image.library.get`, #5791) |
 | Server OCI image pull | `ImagePullOutput` + `PullOperationSummary` | Tool module (includes `local_repository`, `local_tag`, `layer_digest`, `manifest_digest`, #5791) |
 | Server Work & bindings | `WorkListOutput` / `WorkGetOutput` / `WorkCreateOutput` / `WorkUpdateOutput` / `WorkBindingListOutput` / `WorkBindingCreateOutput` / `WorkBindingUpdateOutput` / `WorkBindingDeleteOutput` | Tool modules + Protocol contract (`server.work.*`, #5879; `server.work.delete` intentionally excluded) |
+| Server Worker lifecycle & run | `WorkerListOutput` / `WorkerGetOutput` / `WorkerCreateOutput` / `WorkerUpdateOutput` / `WorkerRunOutput` + `WorkerView` | Tool module (`#5884`, closed `#5819` schema, zero ENV secrets) |
+| Server Timer lifecycle & observability | `TimerListOutput` / `TimerGetOutput` / `TimerCreateOutput` / `TimerUpdateOutput` / `TimerPauseOutput` / `TimerResumeOutput` / `TimerTriggerOutput` / `TimerAssignmentsOutput` / `TimerRunsOutput` / `TimerRunTimelineOutput` / `TimerRunLogOutput` / `TimerKeepSessionOutput` / `TimerCancelRunOutput` | Tool module (`#5884`, closed `TimerExecutionView` without raw `config` JSON or ENV secrets) |
 | Agent Session kill | `SessionKillResponse` | Protocol contract |
 | Agent Session list | `SessionListOutput` + `SessionSummary` | Tool module |
 | Agent Session create | `SessionCreatedOutput` | Tool module |
@@ -569,6 +589,38 @@ and valid examples) via `crates/nession-mcp/src/tools/project_schema.rs`.
 and Location deletion/removal (`server.project.location.delete`) are
 intentionally **not** exposed over MCP and remain Web/CLI-only.
 
+### Worker and Timer Maintenance & Observability (`#5884`)
+
+Eighteen baseline Server-owned Tools expose reusable Worker templates (5) and
+Timer scheduling/observability (13) over the existing `server.worker.*` and
+`server.timer.*` Protocol Units with zero duplicated business logic:
+
+- **Workers (5):** `nession_server_worker_{list,get,create,update,run}`.
+  `create` and `update` reject `model` and `account_ref` fail-closed (`#170`
+  ENV ownership) and never echo ENV secret contents. `update` requires
+  `expected_revision` CAS and propagates `conflict` / `revision_conflict` with
+  `current_revision`. `run` supports `project` and `direct` targets plus
+  optional pure `work_ref` (`native` / `github_issue`).
+- **Timers (13):**
+  `nession_server_timer_{list,get,create,update,pause,resume,trigger,assignments,runs,run_timeline,run_log,keep_session,cancel_run}`.
+  `create` and `update` accept closed `worker_execution` and
+  `session_submit_execution` bindings (rejecting `model` / `account_ref`
+  fail-closed), and output projections (`TimerExecutionView`) never expose raw
+  `config` JSON or ENV secrets. `update`, `pause`, and `resume` require
+  `expected_revision` CAS. `run_timeline` and `run_log` degrade cleanly to
+  `available: false` with `unavailable_reason` (and diagnostic `detail`, never
+  a top-level error field) when the executing Agent is offline or pruned local
+  data.
+- **Strict Phase-1 non-destructive boundary:** `server.worker.delete` and
+  `server.timer.delete` are intentionally **not** exposed over MCP and remain
+  Web UI only; stop Timers safely with `nession_server_timer_pause`.
+- **Single contract source:** all 18 Tools are baseline tools tracked in
+  `crates/nession-mcp/catalog/mcp-tool-lifecycle.v1.json`, audited in
+  `crates/nession-mcp/src/annotations.rs`, enriched in
+  `crates/nession-mcp/src/contract_metadata.rs`, and exported into
+  `crates/nession-mcp/catalog/mcp-canonical-catalog.v1.json` (while
+  `mcp-owner-contracts.v1.json` remains Extension-only).
+
 ## Session Metadata access (#4007)
 
 Session Metadata is Agent-owned work context (`#2789`). MCP adds an access
@@ -662,6 +714,25 @@ crates/nession-mcp/src/
     ├── nession_server_project_location_observe.rs
     ├── nession_server_project_session_list.rs
     ├── nession_session_create.rs
+    ├── worker_timer_schema.rs   # #5819 closed schema helpers & #170 ENV guards for #5884 tools
+    ├── nession_server_worker_list.rs
+    ├── nession_server_worker_get.rs
+    ├── nession_server_worker_create.rs
+    ├── nession_server_worker_update.rs
+    ├── nession_server_worker_run.rs
+    ├── nession_server_timer_list.rs
+    ├── nession_server_timer_get.rs
+    ├── nession_server_timer_create.rs
+    ├── nession_server_timer_update.rs
+    ├── nession_server_timer_pause.rs
+    ├── nession_server_timer_resume.rs
+    ├── nession_server_timer_trigger.rs
+    ├── nession_server_timer_assignments.rs
+    ├── nession_server_timer_runs.rs
+    ├── nession_server_timer_run_timeline.rs
+    ├── nession_server_timer_run_log.rs
+    ├── nession_server_timer_keep_session.rs
+    ├── nession_server_timer_cancel_run.rs
     ├── nession_agent_list_sessions.rs
     ├── nession_agent_kill_session.rs
     ├── nession_agent_get_session_metadata.rs
@@ -1604,12 +1675,12 @@ MCP and owner execution boundaries on every call.
 
 ### Handler behavior inventory
 
-The table is a source audit of the 25 baseline handlers in
+The table is a source audit of the 47 baseline handlers in
 `crates/nession-mcp/src/tools/` and the 39 canonical Extension contributions
 across `claude-code` (5), `nession-coding-agent` (10), and `nession-chrome`
 (24). AGY capability operations route through `nession_coding_agent_*` with
 `provider_id="agy"` (the standalone legacy `AgyToolProvider` is not part of the
-canonical 64-tool catalog). The names have the common prefix `nession_`. All
+canonical 86-tool catalog). The names have the common prefix `nession_`. All
 entries use `idempotentHint=false` (read-only convention and conservative retry
 classification for mutations). The remaining columns are explicitly serialized
 in the same order as the standard flags.
@@ -1626,6 +1697,11 @@ in the same order as the standard flags.
 | server_session_env_binding_get | true | false | false | Server desired and observed binding read |
 | server_image_list | true | false | false | Image catalog list or inspect, no pull |
 | server_image_pull_policy_get | true | false | false | Read-only redacted Server OCI pull policy (`server.image.pull.policy.get`), no credentials or mutation (#5790) |
+| server_worker_list, server_worker_get | true | false | false | Read-only Server Worker template discovery and detail (`server.worker.{list,get}`), zero ENV secrets (#5884) |
+| server_timer_list, server_timer_get, server_timer_assignments, server_timer_runs, server_timer_run_timeline, server_timer_run_log | true | false | false | Read-only Server Timer discovery, diagnostics, run history, and redacted on-demand Agent timeline/log reads (#5884) |
+| server_worker_create, server_worker_update, server_timer_create, server_timer_update, server_timer_pause, server_timer_resume, server_timer_keep_session | false | false | false | Non-destructive closed-world Worker/Timer creates, CAS updates, pause/resume, and Session keep-pinning (#5884) |
+| server_timer_cancel_run | false | true | false | Cancels an active Timer run fenced by `timer_id` and `run_id` (#5884) |
+| server_worker_run, server_timer_trigger | false | true | true | Launches a Worker Session or triggers a Timer run on the target Agent (#5884) |
 | server_project_session_list | false | true | false | Optional force refresh reconciles durable registry and can release binding state |
 | agent_get_session_metadata | false | true | false | `SessionMetadataStore::read_current` can initialize or replace an invalid legacy tmux identity |
 | agent_mounts | false | true | false | Agent mount observation may resolve or repair Session identity |

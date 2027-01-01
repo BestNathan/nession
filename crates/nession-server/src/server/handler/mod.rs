@@ -409,6 +409,10 @@ impl ConnectionHandler {
         handler
     }
 
+    pub(crate) fn is_embedded_mcp(&self) -> bool {
+        self.embedded_mcp
+    }
+
     pub fn registered_agent_id(&self) -> Option<&String> {
         self.registered_agent_id.as_ref()
     }

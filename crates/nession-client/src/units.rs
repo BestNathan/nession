@@ -1613,6 +1613,62 @@ impl ClientConnection {
             .await
     }
 
+    /// `server.worker.list` — list Server-owned reusable Workers (#5770, #5884).
+    pub async fn worker_list(
+        &mut self,
+        payload: nession_protocol::contracts::worker::v1::WorkerListPayload,
+    ) -> Result<nession_protocol::contracts::worker::v1::WorkerListResponsePayload, ClientError>
+    {
+        self.request(proto_msg(wire::SERVER_WORKER_LIST, payload))
+            .await
+    }
+
+    /// `server.worker.get` — read one Worker definition and current revision (#5770, #5884).
+    pub async fn worker_get(
+        &mut self,
+        payload: nession_protocol::contracts::worker::v1::WorkerGetPayload,
+    ) -> Result<nession_protocol::contracts::worker::v1::WorkerGetResponsePayload, ClientError>
+    {
+        self.request(proto_msg(wire::SERVER_WORKER_GET, payload))
+            .await
+    }
+
+    /// `server.worker.create` — create a reusable Worker definition (#5770, #5884).
+    pub async fn worker_create(
+        &mut self,
+        payload: nession_protocol::contracts::worker::v1::WorkerCreatePayload,
+    ) -> Result<nession_protocol::contracts::worker::v1::WorkerMutationResponsePayload, ClientError>
+    {
+        self.request(proto_msg(wire::SERVER_WORKER_CREATE, payload))
+            .await
+    }
+
+    /// `server.worker.update` — CAS-guarded update of a Worker definition (#5770, #5884).
+    pub async fn worker_update(
+        &mut self,
+        payload: nession_protocol::contracts::worker::v1::WorkerUpdatePayload,
+    ) -> Result<nession_protocol::contracts::worker::v1::WorkerMutationResponsePayload, ClientError>
+    {
+        self.request(proto_msg(wire::SERVER_WORKER_UPDATE, payload))
+            .await
+    }
+
+    /// `server.worker.run` — launch a Session from a Worker template (#5770, #5884).
+    ///
+    /// Uses a longer timeout because launching creates a Session, enters the
+    /// configured provider, and submits the composed prompt.
+    pub async fn worker_run(
+        &mut self,
+        payload: nession_protocol::contracts::worker::v1::WorkerRunPayload,
+    ) -> Result<nession_protocol::contracts::worker::v1::WorkerRunResponsePayload, ClientError>
+    {
+        self.request_within(
+            proto_msg(wire::SERVER_WORKER_RUN, payload),
+            Duration::from_secs(60),
+        )
+        .await
+    }
+
     // ── Unified Coding Agent Protocol P0 consumers (#5710) ───────────────
 
     pub async fn coding_agent_providers_v3(
@@ -1771,6 +1827,22 @@ impl UnitRequest for nession_protocol::contracts::timer::v1::TimerTriggerNowPayl
 }
 impl UnitRequest for nession_protocol::contracts::timer::v1::TimerCancelRunPayload {
     type Reply = nession_protocol::contracts::timer::v1::TimerCancelRunResponsePayload;
+}
+
+impl UnitRequest for nession_protocol::contracts::worker::v1::WorkerListPayload {
+    type Reply = nession_protocol::contracts::worker::v1::WorkerListResponsePayload;
+}
+impl UnitRequest for nession_protocol::contracts::worker::v1::WorkerGetPayload {
+    type Reply = nession_protocol::contracts::worker::v1::WorkerGetResponsePayload;
+}
+impl UnitRequest for nession_protocol::contracts::worker::v1::WorkerCreatePayload {
+    type Reply = nession_protocol::contracts::worker::v1::WorkerMutationResponsePayload;
+}
+impl UnitRequest for nession_protocol::contracts::worker::v1::WorkerUpdatePayload {
+    type Reply = nession_protocol::contracts::worker::v1::WorkerMutationResponsePayload;
+}
+impl UnitRequest for nession_protocol::contracts::worker::v1::WorkerRunPayload {
+    type Reply = nession_protocol::contracts::worker::v1::WorkerRunResponsePayload;
 }
 
 impl UnitRequest for nession_protocol::contracts::coding_agent::ProvidersRequestV3 {

@@ -552,6 +552,24 @@ async fn embedded_mcp_authenticates_and_lists_the_shared_catalog() {
             "nession_server_work_binding_create",
             "nession_server_work_binding_update",
             "nession_server_work_binding_delete",
+            "nession_server_worker_list",
+            "nession_server_worker_get",
+            "nession_server_worker_create",
+            "nession_server_worker_update",
+            "nession_server_worker_run",
+            "nession_server_timer_list",
+            "nession_server_timer_get",
+            "nession_server_timer_create",
+            "nession_server_timer_update",
+            "nession_server_timer_pause",
+            "nession_server_timer_resume",
+            "nession_server_timer_trigger",
+            "nession_server_timer_assignments",
+            "nession_server_timer_runs",
+            "nession_server_timer_run_timeline",
+            "nession_server_timer_run_log",
+            "nession_server_timer_keep_session",
+            "nession_server_timer_cancel_run",
             "nession_agent_list_sessions",
             "nession_agent_kill_session",
             "nession_agent_session_capture",
@@ -568,6 +586,8 @@ async fn embedded_mcp_authenticates_and_lists_the_shared_catalog() {
         "nession_server_project_delete",
         "nession_server_project_location_remove",
         "nession_server_work_delete",
+        "nession_server_worker_delete",
+        "nession_server_timer_delete",
         "nession_server_list_sessions",
         "nession_server_get_info",
         "nession_server_capture_session_preview",
@@ -2101,5 +2121,1095 @@ async fn work_mcp_tools_crud_smart_session_guard_and_pure_reference_isolation() 
         .unwrap();
     assert_eq!(sessions_left, 1);
 
+    server.abort();
+}
+
+/// `#5884` SC-01/SC-02/SC-03: end-to-end Worker MCP lifecycle, CAS conflict
+/// refusal, `#170` ENV secret non-leakage, `model`/`account_ref` rejection,
+/// Project + Direct targets, and `worker_run` against a real Server+Agent WS.
+#[tokio::test]
+async fn embedded_mcp_worker_lifecycle_cas_and_security_guards() {
+    let (addr, server, db) = start_server(enabled_mcp()).await;
+
+    // Seed ENV profile containing a secret value that must never echo in any response.
+    db.upsert_env_file("worker.env", "API_KEY=worker-super-secret-value\n")
+        .await
+        .expect("seed worker env");
+
+    // Seed a Project + Existing Location referencing `agent-1` and `worker.env`.
+    let project_id = "project-123e4567-e89b-42d3-a456-426614174000";
+    let loc_id = "loc-00000000-0000-4000-8000-000000000001";
+    db.insert_project(&ProjectRow {
+        project_id: project_id.to_string(),
+        revision: 1,
+        name: "Worker Project".to_string(),
+        description: None,
+        source: None,
+        locations: vec![ProjectLocation {
+            location_id: loc_id.to_string(),
+            project_id: project_id.to_string(),
+            name: "main".to_string(),
+            is_default: true,
+            kind: nession_protocol::contracts::project::v1::LocationKind::Existing {
+                agent_id: "agent-1".to_string(),
+                path: "/srv/worker-proj".to_string(),
+            },
+            checkout_policy: Default::default(),
+            created_at: 1,
+            updated_at: 1,
+        }],
+        session_defaults: Some(ProjectSessionDefaults {
+            shell: None,
+            env_profile_ids: vec!["worker.env".to_string()],
+            sandbox_policy_ref: None,
+        }),
+        image_digest: None,
+        created_at: 1,
+        updated_at: 1,
+    })
+    .await
+    .expect("seed project");
+
+    // Connect a mock Agent advertising `agent.session.create-receipt` and coding-agent v2.
+    let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}"))
+        .await
+        .expect("agent socket");
+    let (mut agent_sink, mut agent_stream) = ws.split();
+    let register = json!({
+        "msg_type": "server.agent.register",
+        "id": "register-worker-agent",
+        "timestamp": 0,
+        "payload": {
+            "agent_id": "agent-1",
+            "hostname": "worker-host",
+            "ip_address": "127.0.0.1",
+            "port": 19991,
+            "auth_token": TOKEN,
+            "protocol_manifest": {
+                "provider": "test-agent",
+                "protocols": {
+                    "agent.session.create-receipt": { "versions": [1], "wire": ["agent.session.create-receipt"] },
+                    "agent.coding-agent.enter": { "versions": [2], "wire": ["agent.coding-agent.enter"] },
+                    "agent.coding-agent.submit": { "versions": [2], "wire": ["agent.coding-agent.submit"] }
+                }
+            },
+            "metadata": {
+                "tmux_version": "3.3",
+                "os_version": "Linux",
+                "nession_version": "1.10.0"
+            }
+        }
+    });
+    agent_sink
+        .send(WsMessage::Text(register.to_string()))
+        .await
+        .expect("register agent");
+    // Wait for registration ack so agent-1 is online.
+    let _ = tokio::time::timeout(Duration::from_secs(5), agent_stream.next())
+        .await
+        .expect("register ack timeout")
+        .expect("register ack");
+
+    let agent_task = tokio::spawn(async move {
+        while let Some(Ok(frame)) = agent_stream.next().await {
+            let Ok(text) = frame.to_text() else {
+                continue;
+            };
+            let Ok(parsed) = serde_json::from_str::<Value>(text) else {
+                continue;
+            };
+            let Some(request_id) = parsed["payload"]["request_id"].as_str() else {
+                continue;
+            };
+            let msg_type = parsed["msg_type"].as_str().unwrap_or("");
+            let response_payload = match msg_type {
+                "agent.directory.list" => json!({
+                    "request_id": request_id,
+                    "command": "directory.list",
+                    "success": true,
+                    "path": parsed["payload"]["path"],
+                    "repository": { "kind": "outside" },
+                    "entries": []
+                }),
+                "agent.session.create" => {
+                    let name = parsed["payload"]["name"].as_str().unwrap_or("wrk-run");
+                    let initial = &parsed["payload"]["initial_metadata"];
+                    let mut answer = json!({
+                        "request_id": request_id,
+                        "command": "session.create",
+                        "success": true,
+                        "session_name": name,
+                        "instance_id": "inst-worker-live-1"
+                    });
+                    if initial.is_object() {
+                        answer["metadata"] = json!({
+                            "revision": 1,
+                            "title": initial["title"].clone(),
+                            "description": initial["description"].clone(),
+                            "tags": initial["tags"].clone(),
+                            "created_at": 1,
+                            "updated_at": 1
+                        });
+                    }
+                    answer
+                }
+                "agent.coding-agent.enter" => {
+                    use nession_protocol::contracts::coding_agent::capabilities::CodingAgentOperation;
+                    use nession_protocol::contracts::coding_agent::commands::{
+                        CommandReceipt, EnterResponseV2, ExecutionOutcome, NativeSubmitStatus,
+                        TransportAckStatus,
+                    };
+                    use nession_protocol::contracts::coding_agent::common::{
+                        CodingAgentRuntimeRef, CodingAgentSessionRef, ControlMode, ControlTransport,
+                    };
+                    let session_name = parsed["payload"]["envelope"]["session_ref"]["session"]
+                        .as_str()
+                        .unwrap_or("wrk-run")
+                        .to_string();
+                    let provider_id = parsed["payload"]["envelope"]["provider_id"]
+                        .as_str()
+                        .unwrap_or(
+                            nession_protocol::contracts::coding_agent::CodingAgentProviderId::Claude
+                                .as_str(),
+                        )
+                        .to_string();
+                    nession_protocol::encode_extension_command_response(
+                        request_id,
+                        "agent.coding-agent.enter",
+                        EnterResponseV2 {
+                            contract_version: 2,
+                            receipt: CommandReceipt {
+                                request_id: request_id.to_string(),
+                                idempotency_key: "enter-1".into(),
+                                payload_fingerprint: "fp".into(),
+                                operation: CodingAgentOperation::EnterNew,
+                                session_ref: CodingAgentSessionRef {
+                                    agent_id: "agent-1".into(),
+                                    session: session_name.clone(),
+                                    session_instance_id: Some("inst-worker-live-1".into()),
+                                },
+                                session_instance_id: "inst-worker-live-1".into(),
+                                runtime_generation: Some(1),
+                                conversation_ref: None,
+                                transport_ack: TransportAckStatus::Admitted,
+                                native_submit: NativeSubmitStatus::NotApplicable,
+                                execution_outcome: ExecutionOutcome::Succeeded,
+                                replayed: false,
+                                reconciled: false,
+                                recorded_at_ms: 1,
+                                error: None,
+                            },
+                            runtime_ref: Some(CodingAgentRuntimeRef {
+                                session_ref: CodingAgentSessionRef {
+                                    agent_id: "agent-1".into(),
+                                    session: session_name,
+                                    session_instance_id: Some("inst-worker-live-1".into()),
+                                },
+                                session_instance_id: "inst-worker-live-1".into(),
+                                runtime_instance_id: "rt-1".into(),
+                                runtime_generation: 1,
+                                provider_id,
+                            }),
+                            binding: None,
+                            control_mode: Some(ControlMode::NativeManaged),
+                            control_transport: Some(ControlTransport::NativeStreamJson),
+                            error: None,
+                        },
+                    )
+                    .expect("encode EnterResponseV2")
+                }
+                "agent.coding-agent.submit" => {
+                    use nession_protocol::contracts::coding_agent::capabilities::CodingAgentOperation;
+                    use nession_protocol::contracts::coding_agent::commands::{
+                        CommandReceipt, ExecutionOutcome, NativeSubmitStatus, SubmitResponseV2,
+                        TransportAckStatus,
+                    };
+                    use nession_protocol::contracts::coding_agent::common::{
+                        CodingAgentSessionRef, CodingAgentTurnRef, TurnRefProvenance,
+                    };
+                    let session_name = parsed["payload"]["envelope"]["session_ref"]["session"]
+                        .as_str()
+                        .unwrap_or("wrk-run")
+                        .to_string();
+                    nession_protocol::encode_extension_command_response(
+                        request_id,
+                        "agent.coding-agent.submit",
+                        SubmitResponseV2 {
+                            contract_version: 2,
+                            receipt: CommandReceipt {
+                                request_id: request_id.to_string(),
+                                idempotency_key: "submit-1".into(),
+                                payload_fingerprint: "fp".into(),
+                                operation: CodingAgentOperation::SubmitText,
+                                session_ref: CodingAgentSessionRef {
+                                    agent_id: "agent-1".into(),
+                                    session: session_name,
+                                    session_instance_id: Some("inst-worker-live-1".into()),
+                                },
+                                session_instance_id: "inst-worker-live-1".into(),
+                                runtime_generation: Some(1),
+                                conversation_ref: None,
+                                transport_ack: TransportAckStatus::Admitted,
+                                native_submit: NativeSubmitStatus::Accepted,
+                                execution_outcome: ExecutionOutcome::Pending,
+                                replayed: false,
+                                reconciled: false,
+                                recorded_at_ms: 2,
+                                error: None,
+                            },
+                            conversation_ref: None,
+                            turn_ref: Some(CodingAgentTurnRef {
+                                turn_id: "turn-worker-receipt-1".into(),
+                                provenance: TurnRefProvenance::Native,
+                            }),
+                            error: None,
+                        },
+                    )
+                    .expect("encode SubmitResponseV2")
+                }
+                _ => continue,
+            };
+            let envelope = json!({
+                "msg_type": "server.agent.command-response",
+                "id": format!("resp-{request_id}"),
+                "timestamp": 0,
+                "payload": response_payload
+            });
+            let _ = agent_sink.send(WsMessage::Text(envelope.to_string())).await;
+        }
+    });
+
+    let session = initialize(addr).await;
+
+    // 1. Delete tool is strictly excluded in Phase 1.
+    let del_refused = call_tool(addr, &session, "nession_server_worker_delete", json!({})).await;
+    assert_eq!(del_refused["isError"], true);
+    assert_eq!(text_of(&del_refused)["error"]["kind"], "invalid_argument");
+
+    // 2. Reject `model` and `account_ref` fail-closed (#170 ENV boundary).
+    for forbidden in ["model", "account_ref"] {
+        let mut bad = json!({
+            "name": "Bad Worker",
+            "target": { "kind": "direct", "agent_id": "agent-1", "working_dir": "/srv/direct" },
+            "env_selection": { "kind": "replace", "env_files": ["worker.env"] },
+            "provider_id": "claude-code",
+            "base_prompt": "Check."
+        });
+        bad[forbidden] = json!("forbidden-val");
+        let refused = call_tool(addr, &session, "nession_server_worker_create", bad).await;
+        assert_eq!(refused["isError"], true, "{forbidden}: {refused}");
+        assert_eq!(text_of(&refused)["error"]["kind"], "invalid_argument");
+        assert_eq!(text_of(&refused)["error"]["reason"], "forbidden_field");
+    }
+
+    // 3. Create Project Worker (`inherit_project`) and Direct Worker (`replace`).
+    let proj_worker = call_tool(
+        addr,
+        &session,
+        "nession_server_worker_create",
+        json!({
+            "name": "Project Reviewer",
+            "description": "Project-backed worker",
+            "target": {
+                "kind": "project",
+                "project_id": project_id,
+                "location_id": loc_id,
+                "checkout_mode": "direct"
+            },
+            "env_selection": { "kind": "inherit_project" },
+            "provider_id": "claude-code",
+            "launch_mode": "managed_acp",
+            "permission_scope": "read_only",
+            "cleanup_policy": "reclaim_on_success",
+            "default_timeout_seconds": 600,
+            "base_prompt": "Review work.\n{{work}}"
+        }),
+    )
+    .await;
+    assert_eq!(proj_worker["isError"], false, "{proj_worker}");
+    assert!(!proj_worker
+        .to_string()
+        .contains("worker-super-secret-value"));
+    let proj_worker_id = text_of(&proj_worker)["worker"]["worker_id"]
+        .as_str()
+        .expect("worker_id")
+        .to_string();
+    assert_eq!(text_of(&proj_worker)["worker"]["revision"], 1);
+
+    let direct_worker = call_tool(
+        addr,
+        &session,
+        "nession_server_worker_create",
+        json!({
+            "name": "Direct Helper",
+            "target": { "kind": "direct", "agent_id": "agent-1", "working_dir": "/srv/direct" },
+            "env_selection": { "kind": "replace", "env_files": ["worker.env"] },
+            "provider_id": "codex",
+            "base_prompt": "Run diagnostics."
+        }),
+    )
+    .await;
+    assert_eq!(direct_worker["isError"], false, "{direct_worker}");
+    assert!(!direct_worker
+        .to_string()
+        .contains("worker-super-secret-value"));
+    let direct_worker_id = text_of(&direct_worker)["worker"]["worker_id"]
+        .as_str()
+        .expect("direct worker_id")
+        .to_string();
+
+    // 4. List with filters (`project_id`, `target_kind`).
+    let listed_proj = call_tool(
+        addr,
+        &session,
+        "nession_server_worker_list",
+        json!({ "project_id": project_id, "target_kind": "project" }),
+    )
+    .await;
+    assert_eq!(listed_proj["isError"], false, "{listed_proj}");
+    assert_eq!(
+        text_of(&listed_proj)["workers"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(
+        text_of(&listed_proj)["workers"][0]["worker_id"],
+        proj_worker_id
+    );
+
+    let listed_direct = call_tool(
+        addr,
+        &session,
+        "nession_server_worker_list",
+        json!({ "target_kind": "direct" }),
+    )
+    .await;
+    assert_eq!(listed_direct["isError"], false, "{listed_direct}");
+    assert_eq!(
+        text_of(&listed_direct)["workers"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(
+        text_of(&listed_direct)["workers"][0]["worker_id"],
+        direct_worker_id
+    );
+
+    // 5. Update with valid CAS revision -> 2, and stale CAS revision -> conflict (no mutation).
+    let updated = call_tool(
+        addr,
+        &session,
+        "nession_server_worker_update",
+        json!({
+            "worker_id": proj_worker_id,
+            "expected_revision": 1,
+            "name": "Project Reviewer v2",
+            "description": "Updated",
+            "target": {
+                "kind": "project",
+                "project_id": project_id,
+                "location_id": loc_id
+            },
+            "env_selection": { "kind": "inherit_project" },
+            "provider_id": "claude-code",
+            "launch_mode": "managed_acp",
+            "permission_scope": "read_only",
+            "cleanup_policy": "reclaim_on_success",
+            "default_timeout_seconds": 600,
+            "base_prompt": "Updated prompt.\n{{work}}"
+        }),
+    )
+    .await;
+    assert_eq!(updated["isError"], false, "{updated}");
+    assert_eq!(text_of(&updated)["worker"]["revision"], 2);
+
+    let stale = call_tool(
+        addr,
+        &session,
+        "nession_server_worker_update",
+        json!({
+            "worker_id": proj_worker_id,
+            "expected_revision": 1,
+            "name": "Should Fail",
+            "target": {
+                "kind": "project",
+                "project_id": project_id,
+                "location_id": loc_id
+            },
+            "env_selection": { "kind": "inherit_project" },
+            "provider_id": "claude-code",
+            "base_prompt": "Should fail."
+        }),
+    )
+    .await;
+    assert_eq!(stale["isError"], true, "{stale}");
+    assert_eq!(text_of(&stale)["error"]["kind"], "conflict");
+    assert_eq!(text_of(&stale)["error"]["reason"], "revision_conflict");
+    assert_eq!(text_of(&stale)["error"]["current_revision"], 2);
+
+    let got = call_tool(
+        addr,
+        &session,
+        "nession_server_worker_get",
+        json!({ "worker_id": proj_worker_id }),
+    )
+    .await;
+    assert_eq!(got["isError"], false, "{got}");
+    assert_eq!(text_of(&got)["worker"]["name"], "Project Reviewer v2");
+    assert_eq!(text_of(&got)["worker"]["revision"], 2);
+
+    // Seed a Native Work row so we prove `work_ref: { kind: "native", ... }` end-to-end.
+    db.insert_native_work(&nession_server::db::NativeWorkRow {
+        work_id: "work-int-5884".to_string(),
+        title: "Verify Worker MCP".to_string(),
+        description: Some("Ensure work_ref binding works".to_string()),
+        status: nession_protocol::contracts::work::v1::NativeWorkStatus::Open,
+        project_id: Some(project_id.to_string()),
+        location_id: Some(loc_id.to_string()),
+        checkout_mode: None,
+        created_at: 1,
+        updated_at: 1,
+    })
+    .await
+    .expect("seed native work");
+
+    // 6. Run Direct Worker (with `extra_prompt` and `idempotency_key`) and verify typed receipt + zero secret leak.
+    let run_reply = call_tool(
+        addr,
+        &session,
+        "nession_server_worker_run",
+        json!({
+            "worker_id": direct_worker_id,
+            "extra_prompt": "Focus on MCP schemas.",
+            "cleanup_policy_override": "retain_always",
+            "idempotency_key": "worker-run-int-1"
+        }),
+    )
+    .await;
+    assert_eq!(run_reply["isError"], false, "{run_reply}");
+    assert!(!run_reply.to_string().contains("worker-super-secret-value"));
+    let run_body = text_of(&run_reply);
+    assert_eq!(run_body["agent_id"], "agent-1");
+    assert_eq!(run_body["instance_id"], "inst-worker-live-1");
+    assert_eq!(run_body["provider_entered"], true);
+    assert_eq!(run_body["prompt_submitted"], true);
+    assert_eq!(run_body["submission_receipt"], "turn-worker-receipt-1");
+    assert!(run_body["session_id"]
+        .as_str()
+        .unwrap()
+        .starts_with("agent-1:"));
+
+    // 7. Run Project Worker with pure `work_ref` (`native:work-int-5884`) and verify binding + provenance.
+    let proj_run_reply = call_tool(
+        addr,
+        &session,
+        "nession_server_worker_run",
+        json!({
+            "worker_id": proj_worker_id,
+            "work_ref": {
+                "kind": "native",
+                "ref_key": "work-int-5884"
+            },
+            "extra_prompt": "Bind native work ref."
+        }),
+    )
+    .await;
+    assert_eq!(proj_run_reply["isError"], false, "{proj_run_reply}");
+    assert!(!proj_run_reply
+        .to_string()
+        .contains("worker-super-secret-value"));
+    let proj_run_body = text_of(&proj_run_reply);
+    assert_eq!(proj_run_body["project_id"], project_id);
+    assert_eq!(proj_run_body["provenance"]["worker_id"], proj_worker_id);
+    assert_eq!(proj_run_body["work_binding"]["work_ref"]["kind"], "native");
+    assert_eq!(
+        proj_run_body["work_binding"]["work_ref"]["ref_key"],
+        "work-int-5884"
+    );
+    assert_eq!(proj_run_body["submission_receipt"], "turn-worker-receipt-1");
+
+    agent_task.abort();
+    server.abort();
+}
+
+/// `#5884` SC-01/SC-02/SC-04: end-to-end Timer MCP lifecycle and observability
+/// over real Server+Agent+MCP covering both `worker_execution` and
+/// `session_submit_execution`, CAS update/pause/resume, trigger, runs,
+/// timeline, log, keep-session, cancel-run, and ENV/forbidden-field guards.
+#[tokio::test]
+async fn embedded_mcp_timer_lifecycle_observability_and_security_guards() {
+    let (addr, server, db) = start_server(enabled_mcp()).await;
+
+    db.upsert_env_file("timer.env", "SECRET_KEY=timer-super-secret-value\n")
+        .await
+        .expect("seed timer env");
+
+    let project_id = "project-123e4567-e89b-42d3-a456-426614174000";
+    let loc_id = "loc-00000000-0000-4000-8000-000000000001";
+    db.insert_project(&ProjectRow {
+        project_id: project_id.to_string(),
+        revision: 1,
+        name: "Timer Project".to_string(),
+        description: None,
+        source: None,
+        locations: vec![ProjectLocation {
+            location_id: loc_id.to_string(),
+            project_id: project_id.to_string(),
+            name: "main".to_string(),
+            is_default: true,
+            kind: nession_protocol::contracts::project::v1::LocationKind::Existing {
+                agent_id: "agent-1".to_string(),
+                path: "/srv/timer-proj".to_string(),
+            },
+            checkout_policy: Default::default(),
+            created_at: 1,
+            updated_at: 1,
+        }],
+        session_defaults: Some(ProjectSessionDefaults {
+            shell: None,
+            env_profile_ids: vec!["timer.env".to_string()],
+            sandbox_policy_ref: None,
+        }),
+        image_digest: None,
+        created_at: 1,
+        updated_at: 1,
+    })
+    .await
+    .expect("seed project");
+
+    // Register a live Agent supporting all `agent.timer.*` units and reporting one live Session.
+    let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}"))
+        .await
+        .expect("agent socket");
+    let (mut agent_sink, mut agent_stream) = ws.split();
+    let register = json!({
+        "msg_type": "server.agent.register",
+        "id": "register-timer-agent",
+        "timestamp": 0,
+        "payload": {
+            "agent_id": "agent-1",
+            "hostname": "timer-host",
+            "ip_address": "127.0.0.1",
+            "port": 19992,
+            "auth_token": TOKEN,
+            "protocol_manifest": {
+                "provider": "test-agent",
+                "protocols": {
+                    "agent.timer.apply": { "versions": [1], "wire": ["agent.timer.apply"] },
+                    "agent.timer.status": { "versions": [1], "wire": ["agent.timer.status"] },
+                    "agent.timer.run-now": { "versions": [1], "wire": ["agent.timer.run-now"] },
+                    "agent.timer.run-timeline": { "versions": [1], "wire": ["agent.timer.run-timeline"] },
+                    "agent.timer.run-log": { "versions": [1], "wire": ["agent.timer.run-log"] },
+                    "agent.timer.keep-session": { "versions": [1], "wire": ["agent.timer.keep-session"] },
+                    "agent.timer.cancel-run": { "versions": [1], "wire": ["agent.timer.cancel-run"] }
+                }
+            },
+            "metadata": {
+                "tmux_version": "3.3",
+                "os_version": "Linux",
+                "nession_version": "1.10.0"
+            }
+        }
+    });
+    agent_sink
+        .send(WsMessage::Text(register.to_string()))
+        .await
+        .expect("register agent");
+    let _ = tokio::time::timeout(Duration::from_secs(5), agent_stream.next())
+        .await
+        .expect("register ack timeout")
+        .expect("register ack");
+
+    // Publish one active Session `agent-1:dev` (`inst-dev-1`) so `session_submit_execution` validates placement.
+    let session_update = json!({
+        "msg_type": "server.agent.session-update",
+        "id": "sess-upd-1",
+        "timestamp": 1,
+        "payload": {
+            "agent_id": "agent-1",
+            "session_name": "dev",
+            "status": "active",
+            "instance_id": "inst-dev-1",
+            "window_count": 1,
+            "attached_clients": 0
+        }
+    });
+    agent_sink
+        .send(WsMessage::Text(session_update.to_string()))
+        .await
+        .expect("publish session");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let agent_task = tokio::spawn(async move {
+        while let Some(Ok(frame)) = agent_stream.next().await {
+            let Ok(text) = frame.to_text() else {
+                continue;
+            };
+            let Ok(parsed) = serde_json::from_str::<Value>(text) else {
+                continue;
+            };
+            let Some(request_id) = parsed["payload"]["request_id"].as_str() else {
+                continue;
+            };
+            let msg_type = parsed["msg_type"].as_str().unwrap_or("");
+            let response_payload = match msg_type {
+                "agent.timer.apply" => {
+                    let desired = &parsed["payload"]["desired"];
+                    let tid = desired["definition"]["timer_id"].as_str().unwrap_or("");
+                    let epoch = desired["epoch"].as_u64().unwrap_or(1);
+                    let rev = desired["definition"]["revision"].as_u64().unwrap_or(1);
+                    let enabled = desired["definition"]["enabled"].as_bool().unwrap_or(true);
+                    json!({
+                        "request_id": request_id,
+                        "command": "timer.apply",
+                        "success": true,
+                        "accepted": true,
+                        "observed": {
+                            "timer_id": tid,
+                            "epoch": epoch,
+                            "applied_revision": rev,
+                            "deployment_status": if enabled { "ready" } else { "disabled" },
+                            "provider_kind": "in_process",
+                            "observed_at_ms": 1000,
+                            "tombstoned": false
+                        }
+                    })
+                }
+                "agent.timer.status" => json!({
+                    "request_id": request_id,
+                    "command": "timer.status",
+                    "success": true,
+                    "active_provider": "in_process",
+                    "entries": []
+                }),
+                "agent.timer.run-now" => {
+                    let tid = parsed["payload"]["timer_id"].as_str().unwrap_or("");
+                    let epoch = parsed["payload"]["epoch"].as_u64().unwrap_or(1);
+                    let rev = parsed["payload"]["desired_revision"].as_u64().unwrap_or(1);
+                    let idem = parsed["payload"]["idempotency_key"].as_str().unwrap_or("");
+                    json!({
+                        "request_id": request_id,
+                        "command": "timer.run-now",
+                        "success": true,
+                        "accepted": true,
+                        "run": {
+                            "run_id": "run-int-1",
+                            "timer_id": tid,
+                            "agent_id": "agent-1",
+                            "epoch": epoch,
+                            "desired_revision": rev,
+                            "config_revision": 1,
+                            "planned_slot_ms": 1000,
+                            "idempotency_key": idem,
+                            "trigger_source": "manual",
+                            "executor_type": "worker_execution",
+                            "executor_version": 1,
+                            "status": "running",
+                            "attempt": 1,
+                            "created_at_ms": 1000,
+                            "possible_external_side_effect": false,
+                            "exactly_once_guaranteed": false,
+                            "local_log_retained": true,
+                            "updated_at_ms": 1000
+                        }
+                    })
+                }
+                "agent.timer.run-timeline" => json!({
+                    "request_id": request_id,
+                    "command": "timer.run-timeline",
+                    "success": true,
+                    "available": true,
+                    "events": [{
+                        "seq": 1,
+                        "ts_ms": 1000,
+                        "stage": "trigger_received",
+                        "level": "info",
+                        "summary": "triggered api_key=sk-should-redact"
+                    }],
+                    "truncated": false
+                }),
+                "agent.timer.run-log" => json!({
+                    "request_id": request_id,
+                    "command": "timer.run-log",
+                    "success": true,
+                    "available": true,
+                    "chunks": [{
+                        "offset": 0,
+                        "text": "hello timer api_key=sk-should-redact\n",
+                        "level": "info"
+                    }],
+                    "next_offset": 37,
+                    "has_more": false,
+                    "truncated": false
+                }),
+                "agent.timer.keep-session" => {
+                    let tid = parsed["payload"]["timer_id"].as_str().unwrap_or("");
+                    json!({
+                        "request_id": request_id,
+                        "command": "timer.keep-session",
+                        "success": true,
+                        "accepted": true,
+                        "run": {
+                            "run_id": "run-int-1",
+                            "timer_id": tid,
+                            "agent_id": "agent-1",
+                            "epoch": 1,
+                            "desired_revision": 1,
+                            "config_revision": 1,
+                            "planned_slot_ms": 1000,
+                            "idempotency_key": "idem-int-1",
+                            "trigger_source": "manual",
+                            "executor_type": "worker_execution",
+                            "executor_version": 1,
+                            "status": "running",
+                            "attempt": 1,
+                            "created_at_ms": 1000,
+                            "possible_external_side_effect": false,
+                            "exactly_once_guaranteed": false,
+                            "local_log_retained": true,
+                            "keep_session": true,
+                            "cleanup_status": "detached_keep_session",
+                            "updated_at_ms": 1001
+                        }
+                    })
+                }
+                "agent.timer.cancel-run" => {
+                    let tid = parsed["payload"]["timer_id"].as_str().unwrap_or("");
+                    json!({
+                        "request_id": request_id,
+                        "command": "timer.cancel-run",
+                        "success": true,
+                        "accepted": true,
+                        "run": {
+                            "run_id": "run-int-1",
+                            "timer_id": tid,
+                            "agent_id": "agent-1",
+                            "epoch": 1,
+                            "desired_revision": 1,
+                            "config_revision": 1,
+                            "planned_slot_ms": 1000,
+                            "idempotency_key": "idem-int-1",
+                            "trigger_source": "manual",
+                            "executor_type": "worker_execution",
+                            "executor_version": 1,
+                            "status": "cancelled",
+                            "attempt": 1,
+                            "created_at_ms": 1000,
+                            "possible_external_side_effect": false,
+                            "exactly_once_guaranteed": false,
+                            "local_log_retained": true,
+                            "updated_at_ms": 1002
+                        }
+                    })
+                }
+                _ => continue,
+            };
+            let envelope = json!({
+                "msg_type": "server.agent.command-response",
+                "id": format!("resp-{request_id}"),
+                "timestamp": 0,
+                "payload": response_payload
+            });
+            let _ = agent_sink.send(WsMessage::Text(envelope.to_string())).await;
+        }
+    });
+
+    let session = initialize(addr).await;
+
+    // 1. Delete tool is strictly excluded in Phase 1.
+    let del_refused = call_tool(addr, &session, "nession_server_timer_delete", json!({})).await;
+    assert_eq!(del_refused["isError"], true);
+    assert_eq!(text_of(&del_refused)["error"]["kind"], "invalid_argument");
+
+    // 2. Reject `model` and `account_ref` fail-closed.
+    for forbidden in ["model", "account_ref"] {
+        let mut payload = json!({
+            "owner": { "kind": "user", "owner_id": "u1" },
+            "name": "Bad Timer",
+            "schedule": { "kind": "interval", "every_seconds": 60 },
+            "execution": {
+                "kind": "worker_execution",
+                "worker_id": "worker-123e4567-e89b-42d3-a456-426614174000"
+            },
+            "placement_policy": { "kind": "agent", "agent_id": "agent-1" }
+        });
+        payload["execution"][forbidden] = json!("forbidden");
+        let refused = call_tool(addr, &session, "nession_server_timer_create", payload).await;
+        assert_eq!(refused["isError"], true);
+        assert_eq!(text_of(&refused)["error"]["reason"], "forbidden_field");
+    }
+
+    // 3. Create a Worker to back `worker_execution`.
+    let worker_res = call_tool(
+        addr,
+        &session,
+        "nession_server_worker_create",
+        json!({
+            "name": "Timer Worker",
+            "target": {
+                "kind": "project",
+                "project_id": project_id,
+                "location_id": loc_id
+            },
+            "env_selection": { "kind": "inherit_project" },
+            "provider_id": "claude-code",
+            "base_prompt": "Run scheduled task."
+        }),
+    )
+    .await;
+    assert_eq!(worker_res["isError"], false, "{worker_res}");
+    let worker_id = text_of(&worker_res)["worker"]["worker_id"]
+        .as_str()
+        .expect("worker_id")
+        .to_string();
+
+    // 4. Create `worker_execution` Timer (Project owner) and `session_submit_execution` Timer (User owner).
+    let t_worker = call_tool(
+        addr,
+        &session,
+        "nession_server_timer_create",
+        json!({
+            "timer_id": "timer-worker-1",
+            "owner": { "kind": "project", "project_id": project_id },
+            "name": "Worker Cron",
+            "schedule": { "kind": "cron", "expression": "0 9 * * 1-5", "timezone": "UTC" },
+            "execution": {
+                "kind": "worker_execution",
+                "worker_id": worker_id,
+                "version_mode": "follow_latest"
+            },
+            "placement_policy": { "kind": "agent", "agent_id": "agent-1" },
+            "overlap_policy": { "kind": "skip" },
+            "missed_slot": "skip"
+        }),
+    )
+    .await;
+    assert_eq!(t_worker["isError"], false, "{t_worker}");
+    assert!(!t_worker.to_string().contains("timer-super-secret-value"));
+    assert_eq!(text_of(&t_worker)["timer"]["revision"], 1);
+    assert_eq!(
+        text_of(&t_worker)["assignment"]["deployment_status"],
+        "ready"
+    );
+    assert_eq!(text_of(&t_worker)["assignment"]["applied_revision"], 1);
+
+    let t_submit = call_tool(
+        addr,
+        &session,
+        "nession_server_timer_create",
+        json!({
+            "timer_id": "timer-submit-1",
+            "owner": { "kind": "user", "owner_id": "user-1" },
+            "name": "Session Submit",
+            "schedule": { "kind": "interval", "every_seconds": 3600 },
+            "execution": {
+                "kind": "session_submit_execution",
+                "target_session": "dev",
+                "target_instance_id": "inst-dev-1",
+                "prompt": "Check status."
+            },
+            "placement_policy": {
+                "kind": "session_affinity",
+                "agent_id": "agent-1",
+                "session_name": "dev",
+                "instance_id": "inst-dev-1"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(t_submit["isError"], false, "{t_submit}");
+    assert_eq!(text_of(&t_submit)["timer"]["revision"], 1);
+
+    // 5. List, get, and assignments.
+    let list_proj = call_tool(
+        addr,
+        &session,
+        "nession_server_timer_list",
+        json!({ "owner_kind": "project", "owner_id": project_id, "status": "ready" }),
+    )
+    .await;
+    assert_eq!(list_proj["isError"], false, "{list_proj}");
+    assert_eq!(text_of(&list_proj)["timers"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        text_of(&list_proj)["timers"][0]["timer"]["timer_id"],
+        "timer-worker-1"
+    );
+
+    let got = call_tool(
+        addr,
+        &session,
+        "nession_server_timer_get",
+        json!({ "timer_id": "timer-worker-1" }),
+    )
+    .await;
+    assert_eq!(got["isError"], false, "{got}");
+    assert_eq!(
+        text_of(&got)["timer"]["execution"]["kind"],
+        "worker_execution"
+    );
+
+    let assigns = call_tool(
+        addr,
+        &session,
+        "nession_server_timer_assignments",
+        json!({ "timer_id": "timer-worker-1", "agent_id": "agent-1" }),
+    )
+    .await;
+    assert_eq!(assigns["isError"], false, "{assigns}");
+    assert_eq!(
+        text_of(&assigns)["assignments"][0]["provider_kind"],
+        "in_process"
+    );
+    assert!(!assigns.to_string().contains("timer-super-secret-value"));
+
+    // 6. CAS update, pause, and resume (stale fails without mutating).
+    let stale_upd = call_tool(
+        addr,
+        &session,
+        "nession_server_timer_update",
+        json!({
+            "timer_id": "timer-worker-1",
+            "expected_revision": 99,
+            "name": "Stale",
+            "schedule": { "kind": "cron", "expression": "0 9 * * 1-5", "timezone": "UTC" },
+            "execution": {
+                "kind": "worker_execution",
+                "worker_id": worker_id,
+                "version_mode": "follow_latest"
+            },
+            "placement_policy": { "kind": "agent", "agent_id": "agent-1" }
+        }),
+    )
+    .await;
+    assert_eq!(stale_upd["isError"], true, "{stale_upd}");
+    assert_eq!(text_of(&stale_upd)["error"]["kind"], "conflict");
+    assert_eq!(text_of(&stale_upd)["error"]["current_revision"], 1);
+
+    let upd = call_tool(
+        addr,
+        &session,
+        "nession_server_timer_update",
+        json!({
+            "timer_id": "timer-worker-1",
+            "expected_revision": 1,
+            "name": "Worker Cron v2",
+            "schedule": { "kind": "cron", "expression": "30 9 * * 1-5", "timezone": "UTC" },
+            "execution": {
+                "kind": "worker_execution",
+                "worker_id": worker_id,
+                "version_mode": "follow_latest"
+            },
+            "placement_policy": { "kind": "agent", "agent_id": "agent-1" }
+        }),
+    )
+    .await;
+    assert_eq!(upd["isError"], false, "{upd}");
+    assert_eq!(text_of(&upd)["timer"]["revision"], 2);
+
+    let stale_pause = call_tool(
+        addr,
+        &session,
+        "nession_server_timer_pause",
+        json!({ "timer_id": "timer-worker-1", "expected_revision": 1 }),
+    )
+    .await;
+    assert_eq!(stale_pause["isError"], true);
+    assert_eq!(text_of(&stale_pause)["error"]["kind"], "conflict");
+
+    let paused = call_tool(
+        addr,
+        &session,
+        "nession_server_timer_pause",
+        json!({ "timer_id": "timer-worker-1", "expected_revision": 2 }),
+    )
+    .await;
+    assert_eq!(paused["isError"], false, "{paused}");
+    assert_eq!(text_of(&paused)["timer"]["enabled"], false);
+    assert_eq!(text_of(&paused)["timer"]["revision"], 3);
+
+    let stale_resume = call_tool(
+        addr,
+        &session,
+        "nession_server_timer_resume",
+        json!({ "timer_id": "timer-worker-1", "expected_revision": 2 }),
+    )
+    .await;
+    assert_eq!(stale_resume["isError"], true);
+    assert_eq!(text_of(&stale_resume)["error"]["kind"], "conflict");
+
+    let resumed = call_tool(
+        addr,
+        &session,
+        "nession_server_timer_resume",
+        json!({ "timer_id": "timer-worker-1", "expected_revision": 3 }),
+    )
+    .await;
+    assert_eq!(resumed["isError"], false, "{resumed}");
+    assert_eq!(text_of(&resumed)["timer"]["enabled"], true);
+    assert_eq!(text_of(&resumed)["timer"]["revision"], 4);
+
+    // 7. Trigger, runs, timeline (redacted), log (redacted), keep_session, cancel_run.
+    let trig = call_tool(
+        addr,
+        &session,
+        "nession_server_timer_trigger",
+        json!({ "timer_id": "timer-worker-1", "idempotency_key": "idem-int-1" }),
+    )
+    .await;
+    assert_eq!(trig["isError"], false, "{trig}");
+    assert_eq!(text_of(&trig)["run"]["run_id"], "run-int-1");
+
+    let runs = call_tool(
+        addr,
+        &session,
+        "nession_server_timer_runs",
+        json!({ "timer_id": "timer-worker-1", "limit": 10 }),
+    )
+    .await;
+    assert_eq!(runs["isError"], false, "{runs}");
+    assert_eq!(text_of(&runs)["runs"][0]["run_id"], "run-int-1");
+
+    let timeline = call_tool(
+        addr,
+        &session,
+        "nession_server_timer_run_timeline",
+        json!({ "timer_id": "timer-worker-1", "run_id": "run-int-1" }),
+    )
+    .await;
+    assert_eq!(timeline["isError"], false, "{timeline}");
+    assert_eq!(text_of(&timeline)["available"], true);
+    assert!(!timeline.to_string().contains("sk-should-redact"));
+
+    let log = call_tool(
+        addr,
+        &session,
+        "nession_server_timer_run_log",
+        json!({ "timer_id": "timer-worker-1", "run_id": "run-int-1", "cursor_offset": 0, "limit_bytes": 1024 }),
+    )
+    .await;
+    assert_eq!(log["isError"], false, "{log}");
+    assert_eq!(text_of(&log)["available"], true);
+    assert_eq!(text_of(&log)["next_offset"], 37);
+    assert!(!log.to_string().contains("sk-should-redact"));
+
+    let kept = call_tool(
+        addr,
+        &session,
+        "nession_server_timer_keep_session",
+        json!({ "timer_id": "timer-worker-1", "run_id": "run-int-1" }),
+    )
+    .await;
+    assert_eq!(kept["isError"], false, "{kept}");
+    assert_eq!(text_of(&kept)["run"]["keep_session"], true);
+
+    let cancelled = call_tool(
+        addr,
+        &session,
+        "nession_server_timer_cancel_run",
+        json!({ "timer_id": "timer-worker-1", "run_id": "run-int-1" }),
+    )
+    .await;
+    assert_eq!(cancelled["isError"], false, "{cancelled}");
+    assert_eq!(text_of(&cancelled)["run"]["status"], "cancelled");
+
+    agent_task.abort();
     server.abort();
 }

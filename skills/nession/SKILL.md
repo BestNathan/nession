@@ -71,6 +71,8 @@ state-changing batch. PTY delivery alone does not prove submission. See
 | Create, inspect, observe, drive, or kill a Session | `references/session.md` |
 | Work with Projects and Project-scoped Sessions | `references/project.md` |
 | Manage Native Works and Smart-Session bindings | `references/work.md` |
+| Manage reusable Worker templates and launch Worker Sessions | `references/worker.md` |
+| Schedule Timers, inspect runs/timelines/logs, pause/resume safely | `references/timer.md` |
 | Manage ENV files, Session Environment Bindings, and EROFS images | `references/environment.md` |
 | Connect over MCP, authenticate, and interpret catalogs/errors | `references/mcp.md` |
 | Credentials, trust boundaries, and approval rules | `references/security.md` |

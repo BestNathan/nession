@@ -352,13 +352,27 @@
       "protocol_prefixes": [
         "server.timer."
       ],
-      "status": "planned",
-      "mcp_tools": [],
-      "omitted_operations": [],
-      "tracking_issues": [
-        "#5884"
+      "status": "partial",
+      "mcp_tools": [
+        "nession_server_timer_list",
+        "nession_server_timer_get",
+        "nession_server_timer_create",
+        "nession_server_timer_update",
+        "nession_server_timer_pause",
+        "nession_server_timer_resume",
+        "nession_server_timer_trigger",
+        "nession_server_timer_assignments",
+        "nession_server_timer_runs",
+        "nession_server_timer_run_timeline",
+        "nession_server_timer_run_log",
+        "nession_server_timer_keep_session",
+        "nession_server_timer_cancel_run"
       ],
-      "rationale": "Server-owned Timer management and run inspection MCP tools aligned with Skills are tracked in #5884."
+      "omitted_operations": [
+        "server.timer.delete"
+      ],
+      "tracking_issues": [],
+      "rationale": "Phase-1 non-destructive Server-owned Timer management, CAS lifecycle, trigger, and run observability MCP tools are exposed; destructive server.timer.delete is intentionally excluded from MCP per #5884."
     },
     {
       "domain": "work",
@@ -389,13 +403,19 @@
       "protocol_prefixes": [
         "server.worker."
       ],
-      "status": "planned",
-      "mcp_tools": [],
-      "omitted_operations": [],
-      "tracking_issues": [
-        "#5884"
+      "status": "partial",
+      "mcp_tools": [
+        "nession_server_worker_list",
+        "nession_server_worker_get",
+        "nession_server_worker_create",
+        "nession_server_worker_update",
+        "nession_server_worker_run"
       ],
-      "rationale": "Server-owned Worker V1 template CRUD and run MCP tools aligned with Skills are tracked in #5884."
+      "omitted_operations": [
+        "server.worker.delete"
+      ],
+      "tracking_issues": [],
+      "rationale": "Phase-1 non-destructive Server-owned Worker template CRUD and run MCP tools are exposed; destructive server.worker.delete is intentionally excluded from MCP per #5884."
     },
     {
       "domain": "workspace",

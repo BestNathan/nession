@@ -73,6 +73,22 @@ pub(crate) fn named_contract_version(payload: &serde_json::Value) -> u32 {
         .unwrap_or(1)
 }
 
+/// Contract version used to route an incoming Server wire frame.
+///
+/// `server.agent.command-response` is a v1 transport envelope carrying an
+/// inner Agent command reply whose own payload may legitimately declare a
+/// higher `contract_version` (for example coding-agent v2
+/// `EnterResponseV2` / `SubmitResponseV2`). Routing the envelope by the
+/// inner reply's version would refuse valid v2+ replies with
+/// `contract_not_supported` and leave `command_broker` waiters stalled.
+pub(crate) fn routed_contract_version(wire: &str, payload: &serde_json::Value) -> u32 {
+    if wire == "server.agent.command-response" {
+        1
+    } else {
+        named_contract_version(payload)
+    }
+}
+
 /// Declare the units this server serves, once.
 ///
 /// Invoked in `server::handler`, where `ConnectionHandler`'s private methods are
@@ -145,7 +161,7 @@ macro_rules! server_routes {
             wire: &str,
             $payload: &serde_json::Value,
         ) -> Option<$crate::server::execution::ExecutionPolicy> {
-            match (wire, $crate::protocol::named_contract_version($payload)) {
+            match (wire, $crate::protocol::routed_contract_version(wire, $payload)) {
                 $( ($wire, $version) => Some($policy), )*
                 _ => None,
             }
@@ -173,7 +189,7 @@ macro_rules! server_routes {
             // The version is read from the payload before the match moves it,
             // for the same reason `msg_type` is cloned: the arms take the
             // message by value.
-            let version = $crate::protocol::named_contract_version(&$msg.payload);
+            let version = $crate::protocol::routed_contract_version(msg_type.as_str(), &$msg.payload);
             match (msg_type.as_str(), version) {
                 $( ($wire, $version) => Box::pin(async { $body }).await, )*
                 // Reachable for a message naming a `contract_version` no arm

@@ -627,6 +627,228 @@ impl ClusterBackend for ServerClusterBackend {
         )
         .await
     }
+
+    async fn worker_list(
+        &self,
+        payload: nession_protocol::contracts::worker::v1::WorkerListPayload,
+    ) -> Result<nession_protocol::contracts::worker::v1::WorkerListResponsePayload, ToolError> {
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        dispatch_typed(self.handler.clone(), "server.worker.list", payload).await
+    }
+
+    async fn worker_get(
+        &self,
+        payload: nession_protocol::contracts::worker::v1::WorkerGetPayload,
+    ) -> Result<nession_protocol::contracts::worker::v1::WorkerGetResponsePayload, ToolError> {
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        dispatch_typed(self.handler.clone(), "server.worker.get", payload).await
+    }
+
+    async fn worker_create(
+        &self,
+        payload: nession_protocol::contracts::worker::v1::WorkerCreatePayload,
+    ) -> Result<nession_protocol::contracts::worker::v1::WorkerMutationResponsePayload, ToolError>
+    {
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        dispatch_typed(self.handler.clone(), "server.worker.create", payload).await
+    }
+
+    async fn worker_update(
+        &self,
+        payload: nession_protocol::contracts::worker::v1::WorkerUpdatePayload,
+    ) -> Result<nession_protocol::contracts::worker::v1::WorkerMutationResponsePayload, ToolError>
+    {
+        let key = ResourceKey::Worker(payload.worker_id.clone());
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        run_keyed(
+            &self.mutations,
+            key,
+            dispatch_typed(self.handler.clone(), "server.worker.update", payload),
+        )
+        .await
+    }
+
+    async fn worker_run(
+        &self,
+        payload: nession_protocol::contracts::worker::v1::WorkerRunPayload,
+    ) -> Result<nession_protocol::contracts::worker::v1::WorkerRunResponsePayload, ToolError> {
+        let key = ResourceKey::Worker(payload.worker_id.clone());
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        run_keyed(
+            &self.mutations,
+            key,
+            dispatch_typed(self.handler.clone(), "server.worker.run", payload),
+        )
+        .await
+    }
+
+    async fn timer_list(
+        &self,
+        payload: nession_protocol::contracts::timer::v1::TimerListPayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerListResponsePayload, ToolError> {
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        dispatch_typed(self.handler.clone(), "server.timer.list", payload).await
+    }
+
+    async fn timer_get(
+        &self,
+        payload: nession_protocol::contracts::timer::v1::TimerGetPayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerGetResponsePayload, ToolError> {
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        dispatch_typed(self.handler.clone(), "server.timer.get", payload).await
+    }
+
+    async fn timer_create(
+        &self,
+        payload: nession_protocol::contracts::timer::v1::TimerCreatePayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerMutationResponsePayload, ToolError>
+    {
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        dispatch_typed(self.handler.clone(), "server.timer.create", payload).await
+    }
+
+    async fn timer_update(
+        &self,
+        payload: nession_protocol::contracts::timer::v1::TimerUpdatePayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerMutationResponsePayload, ToolError>
+    {
+        let key = ResourceKey::Timer(payload.timer_id.clone());
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        run_keyed(
+            &self.mutations,
+            key,
+            dispatch_typed(self.handler.clone(), "server.timer.update", payload),
+        )
+        .await
+    }
+
+    async fn timer_pause(
+        &self,
+        payload: nession_protocol::contracts::timer::v1::TimerPausePayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerMutationResponsePayload, ToolError>
+    {
+        let key = ResourceKey::Timer(payload.timer_id.clone());
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        run_keyed(
+            &self.mutations,
+            key,
+            dispatch_typed(self.handler.clone(), "server.timer.pause", payload),
+        )
+        .await
+    }
+
+    async fn timer_resume(
+        &self,
+        payload: nession_protocol::contracts::timer::v1::TimerResumePayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerMutationResponsePayload, ToolError>
+    {
+        let key = ResourceKey::Timer(payload.timer_id.clone());
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        run_keyed(
+            &self.mutations,
+            key,
+            dispatch_typed(self.handler.clone(), "server.timer.resume", payload),
+        )
+        .await
+    }
+
+    async fn timer_trigger(
+        &self,
+        payload: nession_protocol::contracts::timer::v1::TimerTriggerNowPayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerTriggerNowResponsePayload, ToolError>
+    {
+        let key = ResourceKey::Timer(payload.timer_id.clone());
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        run_keyed(
+            &self.mutations,
+            key,
+            dispatch_typed(self.handler.clone(), "server.timer.trigger", payload),
+        )
+        .await
+    }
+
+    async fn timer_assignments(
+        &self,
+        payload: nession_protocol::contracts::timer::v1::TimerAssignmentsPayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerAssignmentsResponsePayload, ToolError>
+    {
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        dispatch_typed(self.handler.clone(), "server.timer.assignments", payload).await
+    }
+
+    async fn timer_runs(
+        &self,
+        payload: nession_protocol::contracts::timer::v1::TimerRunsListPayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerRunsListResponsePayload, ToolError>
+    {
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        dispatch_typed(self.handler.clone(), "server.timer.runs", payload).await
+    }
+
+    async fn timer_run_timeline(
+        &self,
+        payload: nession_protocol::contracts::timer::v1::TimerRunTimelinePayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerRunTimelineResponsePayload, ToolError>
+    {
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        dispatch_typed(self.handler.clone(), "server.timer.run-timeline", payload).await
+    }
+
+    async fn timer_run_log(
+        &self,
+        payload: nession_protocol::contracts::timer::v1::TimerRunLogPayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerRunLogResponsePayload, ToolError> {
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        dispatch_typed(self.handler.clone(), "server.timer.run-log", payload).await
+    }
+
+    async fn timer_keep_session(
+        &self,
+        payload: nession_protocol::contracts::timer::v1::TimerKeepSessionPayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerKeepSessionResponsePayload, ToolError>
+    {
+        let key = ResourceKey::Timer(payload.timer_id.clone());
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        run_keyed(
+            &self.mutations,
+            key,
+            dispatch_typed(self.handler.clone(), "server.timer.keep-session", payload),
+        )
+        .await
+    }
+
+    async fn timer_cancel_run(
+        &self,
+        payload: nession_protocol::contracts::timer::v1::TimerCancelRunPayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerCancelRunResponsePayload, ToolError>
+    {
+        let key = ResourceKey::Timer(payload.timer_id.clone());
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        run_keyed(
+            &self.mutations,
+            key,
+            dispatch_typed(self.handler.clone(), "server.timer.cancel-run", payload),
+        )
+        .await
+    }
 }
 
 struct ServerNodeBackend {

@@ -165,6 +165,114 @@
       "since": "1.10.0"
     },
     {
+      "name": "nession_server_worker_list",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.10.0"
+    },
+    {
+      "name": "nession_server_worker_get",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.10.0"
+    },
+    {
+      "name": "nession_server_worker_create",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.10.0"
+    },
+    {
+      "name": "nession_server_worker_update",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.10.0"
+    },
+    {
+      "name": "nession_server_worker_run",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.10.0"
+    },
+    {
+      "name": "nession_server_timer_list",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.10.0"
+    },
+    {
+      "name": "nession_server_timer_get",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.10.0"
+    },
+    {
+      "name": "nession_server_timer_create",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.10.0"
+    },
+    {
+      "name": "nession_server_timer_update",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.10.0"
+    },
+    {
+      "name": "nession_server_timer_pause",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.10.0"
+    },
+    {
+      "name": "nession_server_timer_resume",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.10.0"
+    },
+    {
+      "name": "nession_server_timer_trigger",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.10.0"
+    },
+    {
+      "name": "nession_server_timer_assignments",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.10.0"
+    },
+    {
+      "name": "nession_server_timer_runs",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.10.0"
+    },
+    {
+      "name": "nession_server_timer_run_timeline",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.10.0"
+    },
+    {
+      "name": "nession_server_timer_run_log",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.10.0"
+    },
+    {
+      "name": "nession_server_timer_keep_session",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.10.0"
+    },
+    {
+      "name": "nession_server_timer_cancel_run",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.10.0"
+    },
+    {
       "name": "nession_agent_list_sessions",
       "owner": "baseline",
       "status": "active",
