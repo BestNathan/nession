@@ -75,6 +75,14 @@ pub const CORE_SKILL_FILES: &[(&str, &[u8])] = &[
         include_bytes!("../../../skills/nession/references/work.md"),
     ),
     (
+        "references/worker.md",
+        include_bytes!("../../../skills/nession/references/worker.md"),
+    ),
+    (
+        "references/timer.md",
+        include_bytes!("../../../skills/nession/references/timer.md"),
+    ),
+    (
         "references/environment.md",
         include_bytes!("../../../skills/nession/references/environment.md"),
     ),

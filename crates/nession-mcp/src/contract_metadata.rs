@@ -23,6 +23,10 @@ pub const WORK_ID_PATTERN: &str =
 /// Standard `wb-<uuid>` regex pattern enforced across Work binding MCP contracts.
 pub const WORK_BINDING_ID_PATTERN: &str =
     "^wb-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
+/// Canonical Worker ID pattern (`#5770`, `#5884`).
+pub const WORKER_ID_PATTERN: &str = "^worker-[A-Za-z0-9_-]+$";
+/// Canonical Timer ID slug pattern (`#3807`, `#5884`).
+pub const TIMER_ID_PATTERN: &str = "^[a-z0-9][a-z0-9._-]{0,63}$";
 /// Standard RFC 4122 UUID regex pattern enforced on `attempt_id`.
 pub const UUID_PATTERN: &str =
     "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$";
@@ -34,6 +38,9 @@ pub const SHA256_DIGEST_PATTERN: &str = "^sha256:[0-9a-f]{64}$";
 const EXAMPLE_AGENT_ID: &str = "agent-1";
 const EXAMPLE_PROJECT_ID: &str = "project-123e4567-e89b-42d3-a456-426614174000";
 const EXAMPLE_LOCATION_ID: &str = "loc-00000000-0000-4000-8000-000000000001";
+const EXAMPLE_WORKER_ID: &str = "worker-123e4567-e89b-42d3-a456-426614174000";
+const EXAMPLE_TIMER_ID: &str = "timer-daily-review";
+const EXAMPLE_RUN_ID: &str = "run-12345678";
 const EXAMPLE_UUID: &str = "11111111-1111-4111-8111-111111111111";
 const EXAMPLE_DIGEST: &str =
     "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -66,6 +73,23 @@ const NON_EMPTY_STRING_FIELDS: &[&str] = &[
     "display_name",
     "url",
     "key",
+];
+
+const WORKER_TIMER_NON_EMPTY_STRING_FIELDS: &[&str] = &[
+    "worker_id",
+    "timer_id",
+    "run_id",
+    "owner_id",
+    "idempotency_key",
+    "ref_key",
+    "target_session",
+    "target_instance_id",
+    "session_name",
+    "instance_id",
+    "base_prompt",
+    "prompt",
+    "expression",
+    "timezone",
 ];
 
 /// One concrete valid call example exported with a Tool's canonical contract.
@@ -132,7 +156,11 @@ fn enrich_node(tool_name: &str, path: &str, map: &mut Map<String, Value>) {
 fn apply_field_constraints(tool_name: &str, path: &str, prop_name: &str, schema: &mut Value) {
     // Non-empty string rules (handles both direct `"type": "string"` and
     // nullable `anyOf: [{"type":"string"}, {"type":"null"}]`).
-    if NON_EMPTY_STRING_FIELDS.contains(&prop_name) {
+    let is_worker_or_timer = tool_name.starts_with("nession_server_worker_")
+        || tool_name.starts_with("nession_server_timer_");
+    if NON_EMPTY_STRING_FIELDS.contains(&prop_name)
+        || (is_worker_or_timer && WORKER_TIMER_NON_EMPTY_STRING_FIELDS.contains(&prop_name))
+    {
         insert_string_constraint(schema, "minLength", json!(1));
     }
 
@@ -156,6 +184,12 @@ fn apply_field_constraints(tool_name: &str, path: &str, prop_name: &str, schema:
         }
         "work_ref_key" | "instance_id" => {
             insert_string_constraint(schema, "minLength", json!(1));
+        }
+        "worker_id" => {
+            insert_string_constraint(schema, "pattern", json!(WORKER_ID_PATTERN));
+        }
+        "timer_id" => {
+            insert_string_constraint(schema, "pattern", json!(TIMER_ID_PATTERN));
         }
         "attempt_id" => {
             insert_string_constraint(schema, "format", json!("uuid"));
@@ -221,6 +255,60 @@ fn apply_field_constraints(tool_name: &str, path: &str, prop_name: &str, schema:
         ("nession_chrome_lease_acquire", "ttl_ms") => {
             insert_number_constraint(schema, "minimum", json!(1000));
             insert_number_constraint(schema, "maximum", json!(600000));
+        }
+        (
+            "nession_server_worker_create" | "nession_server_worker_update",
+            "default_timeout_seconds",
+        ) => {
+            insert_number_constraint(schema, "minimum", json!(30));
+            insert_number_constraint(schema, "maximum", json!(86400));
+        }
+        (
+            "nession_server_worker_update"
+            | "nession_server_timer_update"
+            | "nession_server_timer_pause"
+            | "nession_server_timer_resume",
+            "expected_revision",
+        ) => {
+            insert_number_constraint(schema, "minimum", json!(1));
+        }
+        ("nession_server_timer_create" | "nession_server_timer_update", "timeout_seconds") => {
+            insert_number_constraint(schema, "minimum", json!(5));
+            insert_number_constraint(schema, "maximum", json!(86400));
+        }
+        ("nession_server_timer_create" | "nession_server_timer_update", "max_retries") => {
+            insert_number_constraint(schema, "minimum", json!(0));
+            insert_number_constraint(schema, "maximum", json!(10));
+        }
+        ("nession_server_timer_create" | "nession_server_timer_update", "every_seconds") => {
+            insert_number_constraint(schema, "minimum", json!(10));
+            insert_number_constraint(schema, "maximum", json!(31_536_000));
+        }
+        ("nession_server_timer_create" | "nession_server_timer_update", "pinned_revision") => {
+            insert_number_constraint(schema, "minimum", json!(1));
+        }
+        (
+            "nession_server_timer_create" | "nession_server_timer_update",
+            "max_depth" | "max_catch_up",
+        ) => {
+            insert_number_constraint(schema, "minimum", json!(1));
+            insert_number_constraint(schema, "maximum", json!(64));
+        }
+        ("nession_server_timer_create" | "nession_server_timer_update", "lease_ttl_seconds") => {
+            insert_number_constraint(schema, "minimum", json!(1));
+            insert_number_constraint(schema, "maximum", json!(604_800));
+        }
+        ("nession_server_timer_runs", "limit") => {
+            insert_number_constraint(schema, "minimum", json!(1));
+            insert_number_constraint(schema, "maximum", json!(200));
+        }
+        ("nession_server_timer_run_log", "limit_bytes") => {
+            insert_number_constraint(schema, "minimum", json!(1));
+            insert_number_constraint(schema, "maximum", json!(131_072));
+        }
+        ("nession_server_timer_run_log", "tail_lines") => {
+            insert_number_constraint(schema, "minimum", json!(1));
+            insert_number_constraint(schema, "maximum", json!(1000));
         }
         _ => {}
     }
@@ -753,6 +841,308 @@ pub fn metadata_for_tool(name: &str) -> Option<ToolContractMetadata> {
                 "unbind_session",
                 "Remove a Work-Session binding without killing the Session.",
                 json!({ "binding_id": "wb-11111111-1111-4111-8111-111111111111" }),
+            )],
+        ),
+
+        // ── Baseline: Server Worker Templates (5, #5884) ────────────────────
+        "nession_server_worker_list" => meta(
+            name,
+            &[],
+            vec![
+                ex("list_all", "List all reusable Worker templates.", json!({})),
+                ex(
+                    "filter_project",
+                    "List Project-targeted Workers for one Project.",
+                    json!({ "project_id": EXAMPLE_PROJECT_ID, "target_kind": "project" }),
+                ),
+            ],
+        ),
+        "nession_server_worker_get" => meta(
+            name,
+            &["nession_server_worker_list"],
+            vec![ex(
+                "get_worker",
+                "Read one Worker definition and its current revision.",
+                json!({ "worker_id": EXAMPLE_WORKER_ID }),
+            )],
+        ),
+        "nession_server_worker_create" => meta(
+            name,
+            &[
+                "nession_server_project_list",
+                "nession_server_project_get",
+                "nession_server_list_agents",
+                "nession_server_env_list",
+            ],
+            vec![
+                ex(
+                    "create_project_worker",
+                    "Create a Project-targeted Worker inheriting Project ENV filenames.",
+                    json!({
+                        "name": "PR Reviewer",
+                        "description": "Reviews pull requests in the project workspace",
+                        "target": {
+                            "kind": "project",
+                            "project_id": EXAMPLE_PROJECT_ID,
+                            "location_id": EXAMPLE_LOCATION_ID,
+                            "checkout_mode": "worktree"
+                        },
+                        "env_selection": { "kind": "inherit_project" },
+                        "provider_id": "claude-code",
+                        "launch_mode": "managed_acp",
+                        "permission_scope": "read_only",
+                        "cleanup_policy": "reclaim_on_success",
+                        "default_timeout_seconds": 900,
+                        "base_prompt": "Inspect the change and report findings.\n{{work}}"
+                    }),
+                ),
+                ex(
+                    "create_direct_worker",
+                    "Create a Direct Agent+directory Worker with explicit ENV filenames.",
+                    json!({
+                        "name": "Direct Helper",
+                        "target": {
+                            "kind": "direct",
+                            "agent_id": EXAMPLE_AGENT_ID,
+                            "working_dir": "/srv/app"
+                        },
+                        "env_selection": {
+                            "kind": "replace",
+                            "env_files": ["base.env"]
+                        },
+                        "provider_id": "codex",
+                        "base_prompt": "Check repository status."
+                    }),
+                ),
+            ],
+        ),
+        "nession_server_worker_update" => meta(
+            name,
+            &["nession_server_worker_get"],
+            vec![ex(
+                "update_worker",
+                "Update a Worker definition guarded by expected_revision CAS.",
+                json!({
+                    "worker_id": EXAMPLE_WORKER_ID,
+                    "expected_revision": 1,
+                    "name": "PR Reviewer v2",
+                    "description": "Updated review instructions",
+                    "target": {
+                        "kind": "project",
+                        "project_id": EXAMPLE_PROJECT_ID,
+                        "location_id": EXAMPLE_LOCATION_ID
+                    },
+                    "env_selection": { "kind": "inherit_project" },
+                    "provider_id": "claude-code",
+                    "launch_mode": "managed_acp",
+                    "permission_scope": "read_only",
+                    "cleanup_policy": "reclaim_on_success",
+                    "default_timeout_seconds": 900,
+                    "base_prompt": "Perform a thorough review.\n{{work}}"
+                }),
+            )],
+        ),
+        "nession_server_worker_run" => meta(
+            name,
+            &["nession_server_worker_get"],
+            vec![ex(
+                "run_worker_with_work_ref",
+                "Launch a Session from a Worker with a pure GitHub Issue reference.",
+                json!({
+                    "worker_id": EXAMPLE_WORKER_ID,
+                    "work_ref": {
+                        "kind": "github_issue",
+                        "ref_key": "BestNathan/nession#5884"
+                    },
+                    "extra_prompt": "Focus on schema closure and CAS checks.",
+                    "cleanup_policy_override": "retain_always",
+                    "idempotency_key": "worker-run-example-1"
+                }),
+            )],
+        ),
+
+        // ── Baseline: Server Timers & Observability (13, #5884) ─────────────
+        "nession_server_timer_list" => meta(
+            name,
+            &[],
+            vec![
+                ex("list_all", "List all active Server-owned Timers.", json!({})),
+                ex(
+                    "filter_project_ready",
+                    "Filter ready Timers owned by a Project.",
+                    json!({
+                        "owner_kind": "project",
+                        "owner_id": EXAMPLE_PROJECT_ID,
+                        "status": "ready"
+                    }),
+                ),
+            ],
+        ),
+        "nession_server_timer_get" => meta(
+            name,
+            &["nession_server_timer_list"],
+            vec![ex(
+                "get_timer",
+                "Read one Timer definition, revision, and placement status.",
+                json!({ "timer_id": EXAMPLE_TIMER_ID }),
+            )],
+        ),
+        "nession_server_timer_create" => meta(
+            name,
+            &[
+                "nession_server_project_list",
+                "nession_server_worker_list",
+                "nession_server_list_agents",
+                "nession_agent_list_sessions",
+            ],
+            vec![
+                ex(
+                    "create_worker_timer",
+                    "Create a cron Timer executing a Worker template.",
+                    json!({
+                        "owner": { "kind": "project", "project_id": EXAMPLE_PROJECT_ID },
+                        "name": "Daily Triage",
+                        "schedule": { "kind": "cron", "expression": "0 9 * * 1-5", "timezone": "UTC" },
+                        "execution": {
+                            "kind": "worker_execution",
+                            "worker_id": EXAMPLE_WORKER_ID,
+                            "version_mode": "follow_latest"
+                        },
+                        "placement_policy": { "kind": "agent", "agent_id": EXAMPLE_AGENT_ID },
+                        "overlap_policy": { "kind": "skip" },
+                        "missed_slot": "skip"
+                    }),
+                ),
+                ex(
+                    "create_session_submit_timer",
+                    "Create an interval Timer submitting prompts to an existing borrowed Session.",
+                    json!({
+                        "owner": { "kind": "user", "owner_id": "owner-1" },
+                        "name": "Ping Active Session",
+                        "schedule": { "kind": "interval", "every_seconds": 3600 },
+                        "execution": {
+                            "kind": "session_submit_execution",
+                            "target_session": "dev",
+                            "target_instance_id": "inst-1",
+                            "prompt": "Summarize current progress."
+                        },
+                        "placement_policy": {
+                            "kind": "session_affinity",
+                            "agent_id": EXAMPLE_AGENT_ID,
+                            "session_name": "dev",
+                            "instance_id": "inst-1"
+                        }
+                    }),
+                ),
+            ],
+        ),
+        "nession_server_timer_update" => meta(
+            name,
+            &["nession_server_timer_get"],
+            vec![ex(
+                "update_timer",
+                "Update a Timer definition guarded by expected_revision CAS.",
+                json!({
+                    "timer_id": EXAMPLE_TIMER_ID,
+                    "expected_revision": 1,
+                    "name": "Daily Triage v2",
+                    "schedule": { "kind": "cron", "expression": "30 9 * * 1-5", "timezone": "UTC" },
+                    "execution": {
+                        "kind": "worker_execution",
+                        "worker_id": EXAMPLE_WORKER_ID,
+                        "version_mode": "follow_latest"
+                    },
+                    "placement_policy": { "kind": "agent", "agent_id": EXAMPLE_AGENT_ID },
+                    "enabled": true
+                }),
+            )],
+        ),
+        "nession_server_timer_pause" => meta(
+            name,
+            &["nession_server_timer_get"],
+            vec![ex(
+                "pause_timer",
+                "Safely pause a Timer with expected_revision CAS.",
+                json!({ "timer_id": EXAMPLE_TIMER_ID, "expected_revision": 1 }),
+            )],
+        ),
+        "nession_server_timer_resume" => meta(
+            name,
+            &["nession_server_timer_get"],
+            vec![ex(
+                "resume_timer",
+                "Resume a paused Timer with expected_revision CAS.",
+                json!({ "timer_id": EXAMPLE_TIMER_ID, "expected_revision": 2 }),
+            )],
+        ),
+        "nession_server_timer_trigger" => meta(
+            name,
+            &["nession_server_timer_get"],
+            vec![ex(
+                "trigger_timer",
+                "Manually trigger one Timer run with an explicit idempotency key.",
+                json!({ "timer_id": EXAMPLE_TIMER_ID, "idempotency_key": "manual-trigger-1" }),
+            )],
+        ),
+        "nession_server_timer_assignments" => meta(
+            name,
+            &["nession_server_timer_list"],
+            vec![ex(
+                "list_assignments",
+                "Inspect Agent realization status for a Timer.",
+                json!({ "timer_id": EXAMPLE_TIMER_ID, "agent_id": EXAMPLE_AGENT_ID }),
+            )],
+        ),
+        "nession_server_timer_runs" => meta(
+            name,
+            &["nession_server_timer_list"],
+            vec![ex(
+                "list_runs",
+                "Read bounded sanitized run history for a Timer.",
+                json!({ "timer_id": EXAMPLE_TIMER_ID, "limit": 20 }),
+            )],
+        ),
+        "nession_server_timer_run_timeline" => meta(
+            name,
+            &["nession_server_timer_runs"],
+            vec![ex(
+                "get_timeline",
+                "Fetch the redacted on-demand lifecycle timeline for one Timer run.",
+                json!({ "timer_id": EXAMPLE_TIMER_ID, "run_id": EXAMPLE_RUN_ID }),
+            )],
+        ),
+        "nession_server_timer_run_log" => meta(
+            name,
+            &["nession_server_timer_runs"],
+            vec![
+                ex(
+                    "tail_log",
+                    "Read the last 100 redacted log lines for one Timer run.",
+                    json!({ "timer_id": EXAMPLE_TIMER_ID, "run_id": EXAMPLE_RUN_ID, "tail_lines": 100 }),
+                ),
+                ex(
+                    "page_log",
+                    "Read a bounded page of redacted run log chunks by byte offset.",
+                    json!({ "timer_id": EXAMPLE_TIMER_ID, "run_id": EXAMPLE_RUN_ID, "cursor_offset": 0, "limit_bytes": 32768 }),
+                ),
+            ],
+        ),
+        "nession_server_timer_keep_session" => meta(
+            name,
+            &["nession_server_timer_runs"],
+            vec![ex(
+                "keep_session",
+                "Pin an active Timer-launched Session to prevent auto-reclaim.",
+                json!({ "timer_id": EXAMPLE_TIMER_ID, "run_id": EXAMPLE_RUN_ID }),
+            )],
+        ),
+        "nession_server_timer_cancel_run" => meta(
+            name,
+            &["nession_server_timer_runs"],
+            vec![ex(
+                "cancel_run",
+                "Cancel an active Timer run fenced by timer_id and run_id.",
+                json!({ "timer_id": EXAMPLE_TIMER_ID, "run_id": EXAMPLE_RUN_ID }),
             )],
         ),
 

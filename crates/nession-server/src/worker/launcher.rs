@@ -18,7 +18,7 @@ use nession_protocol::contracts::env::v1::{EnvFileRef, EnvSource};
 use nession_protocol::contracts::sandbox::v1::SandboxPolicy;
 use nession_protocol::contracts::session::v1::{
     ClientSessionCreatePayload, ClientSessionCreateResponsePayload, EnvSelectionMode,
-    SessionInitialMetadata,
+    SessionCreateScope, SessionInitialMetadata,
 };
 use nession_protocol::contracts::worker::v1::{
     validate_worker_definition, validate_worker_run, SessionWorkerProvenance, WorkerDefinition,
@@ -456,9 +456,23 @@ impl WorkerLauncher {
             })
             .unwrap_or_else(|| format!("Worker {}@r{}", worker.worker_id, worker.revision));
 
+        let (scope, attempt_id) = if handler.is_embedded_mcp() {
+            let scope = match &target.project_id {
+                Some(project_id) => SessionCreateScope::Project {
+                    project_id: project_id.clone(),
+                },
+                None => SessionCreateScope::Standalone {
+                    reason: format!("Direct Worker `{}` launch", worker.worker_id),
+                },
+            };
+            (Some(scope), Some(uuid::Uuid::new_v4().to_string()))
+        } else {
+            (None, None)
+        };
+
         let create_payload = ClientSessionCreatePayload {
-            attempt_id: None,
-            scope: None,
+            attempt_id,
+            scope,
             agent_id: target.agent_id.clone(),
             name: session_name.clone(),
             working_dir: target.working_dir.clone(),

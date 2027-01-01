@@ -664,6 +664,58 @@ impl TimerService {
         validate_execution_policy(&payload.execution_policy)
             .map_err(|e| TimerServiceError::new(e.kind, e.message))?;
 
+        // Validate existence, revision, executor (Worker lookup), and placement
+        // BEFORE opening the write transaction so SQLite pool reads do not
+        // deadlock against an open transaction. The write transaction below
+        // re-checks tombstone/revision for strict CAS atomicity.
+        let Some(existing_def) = load_definition_conn(self.conn(), &payload.timer_id).await? else {
+            return Err(TimerServiceError::new(
+                TimerErrorKind::NotFound,
+                format!("timer `{}` not found", payload.timer_id),
+            ));
+        };
+        if existing_def.deleted_at_ms.is_some() {
+            return Err(TimerServiceError::new(
+                TimerErrorKind::Tombstoned,
+                format!("timer `{}` has been deleted", payload.timer_id),
+            ));
+        }
+        if existing_def.revision != payload.expected_revision {
+            return Err(TimerServiceError::new(
+                TimerErrorKind::RevisionConflict,
+                format!(
+                    "revision_conflict: expected revision {}, current revision is {}",
+                    payload.expected_revision, existing_def.revision
+                ),
+            ));
+        }
+
+        let mat_summary = self
+            .validate_execution_and_derive_summary(
+                &existing_def.owner,
+                &payload.executor,
+                &payload.placement_policy,
+            )
+            .await?;
+        let new_agent_id = self
+            .resolve_placement(&existing_def.owner, &payload.placement_policy)
+            .await?;
+        if let Some(worker_agent) = mat_summary.resolved_worker_agent_id.as_deref() {
+            if worker_agent != new_agent_id {
+                return Err(TimerServiceError::new(
+                    TimerErrorKind::Invalid,
+                    format!(
+                        "placement resolved to Agent `{new_agent_id}`, but referenced Worker targets Agent `{worker_agent}`"
+                    ),
+                ));
+            }
+        }
+        let env_files_json = if mat_summary.env_files.is_empty() {
+            None
+        } else {
+            serde_json::to_string(&mat_summary.env_files).ok()
+        };
+
         let tx = self.conn().begin().await.map_err(|e| {
             TimerServiceError::new(TimerErrorKind::Unavailable, format!("db begin failed: {e}"))
         })?;
@@ -689,32 +741,6 @@ impl TimerService {
                 ),
             ));
         }
-
-        let mat_summary = self
-            .validate_execution_and_derive_summary(
-                &current_def.owner,
-                &payload.executor,
-                &payload.placement_policy,
-            )
-            .await?;
-        let new_agent_id = self
-            .resolve_placement(&current_def.owner, &payload.placement_policy)
-            .await?;
-        if let Some(worker_agent) = mat_summary.resolved_worker_agent_id.as_deref() {
-            if worker_agent != new_agent_id {
-                return Err(TimerServiceError::new(
-                    TimerErrorKind::Invalid,
-                    format!(
-                        "placement resolved to Agent `{new_agent_id}`, but referenced Worker targets Agent `{worker_agent}`"
-                    ),
-                ));
-            }
-        }
-        let env_files_json = if mat_summary.env_files.is_empty() {
-            None
-        } else {
-            serde_json::to_string(&mat_summary.env_files).ok()
-        };
 
         let Some(current_assignment) = load_assignment_tx(&tx, &payload.timer_id).await? else {
             return Err(TimerServiceError::new(

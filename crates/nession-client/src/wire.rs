@@ -324,6 +324,14 @@ pub const SERVER_TIMER_KEEP_SESSION: &str = "server.timer.keep-session";
 pub const SERVER_TIMER_RUN_TIMELINE: &str = "server.timer.run-timeline";
 pub const SERVER_TIMER_RUN_LOG: &str = "server.timer.run-log";
 
+/// Server-owned reusable Worker V1 units (#5770, #5884).
+/// Phase 1 intentionally omits Worker deletion over MCP.
+pub const SERVER_WORKER_CREATE: &str = "server.worker.create";
+pub const SERVER_WORKER_GET: &str = "server.worker.get";
+pub const SERVER_WORKER_LIST: &str = "server.worker.list";
+pub const SERVER_WORKER_UPDATE: &str = "server.worker.update";
+pub const SERVER_WORKER_RUN: &str = "server.worker.run";
+
 /// Unified Coding Agent Protocol P0 units (#5710).
 pub const AGENT_CODING_AGENT_PROVIDERS: &str = "agent.coding-agent.providers";
 pub const AGENT_CODING_AGENT_STATUS: &str = "agent.coding-agent.status";

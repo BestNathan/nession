@@ -582,6 +582,252 @@ impl ClusterBackend for RemoteClusterBackend {
         Self::close(connection).await;
         Ok(reply)
     }
+
+    async fn worker_list(
+        &self,
+        payload: nession_protocol::contracts::worker::v1::WorkerListPayload,
+    ) -> Result<nession_protocol::contracts::worker::v1::WorkerListResponsePayload, ToolError> {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .worker_list(payload)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
+    async fn worker_get(
+        &self,
+        payload: nession_protocol::contracts::worker::v1::WorkerGetPayload,
+    ) -> Result<nession_protocol::contracts::worker::v1::WorkerGetResponsePayload, ToolError> {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .worker_get(payload)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
+    async fn worker_create(
+        &self,
+        payload: nession_protocol::contracts::worker::v1::WorkerCreatePayload,
+    ) -> Result<nession_protocol::contracts::worker::v1::WorkerMutationResponsePayload, ToolError>
+    {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .worker_create(payload)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
+    async fn worker_update(
+        &self,
+        payload: nession_protocol::contracts::worker::v1::WorkerUpdatePayload,
+    ) -> Result<nession_protocol::contracts::worker::v1::WorkerMutationResponsePayload, ToolError>
+    {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .worker_update(payload)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
+    async fn worker_run(
+        &self,
+        payload: nession_protocol::contracts::worker::v1::WorkerRunPayload,
+    ) -> Result<nession_protocol::contracts::worker::v1::WorkerRunResponsePayload, ToolError> {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .worker_run(payload)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
+    async fn timer_list(
+        &self,
+        payload: nession_protocol::contracts::timer::v1::TimerListPayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerListResponsePayload, ToolError> {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .timer_list(payload)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
+    async fn timer_get(
+        &self,
+        payload: nession_protocol::contracts::timer::v1::TimerGetPayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerGetResponsePayload, ToolError> {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .timer_get(payload)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
+    async fn timer_create(
+        &self,
+        payload: nession_protocol::contracts::timer::v1::TimerCreatePayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerMutationResponsePayload, ToolError>
+    {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .timer_create(payload)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
+    async fn timer_update(
+        &self,
+        payload: nession_protocol::contracts::timer::v1::TimerUpdatePayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerMutationResponsePayload, ToolError>
+    {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .timer_update(payload)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
+    async fn timer_pause(
+        &self,
+        payload: nession_protocol::contracts::timer::v1::TimerPausePayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerMutationResponsePayload, ToolError>
+    {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .timer_pause(payload)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
+    async fn timer_resume(
+        &self,
+        payload: nession_protocol::contracts::timer::v1::TimerResumePayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerMutationResponsePayload, ToolError>
+    {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .timer_resume(payload)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
+    async fn timer_trigger(
+        &self,
+        payload: nession_protocol::contracts::timer::v1::TimerTriggerNowPayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerTriggerNowResponsePayload, ToolError>
+    {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .timer_trigger(payload)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
+    async fn timer_assignments(
+        &self,
+        payload: nession_protocol::contracts::timer::v1::TimerAssignmentsPayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerAssignmentsResponsePayload, ToolError>
+    {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .timer_assignments(payload)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
+    async fn timer_runs(
+        &self,
+        payload: nession_protocol::contracts::timer::v1::TimerRunsListPayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerRunsListResponsePayload, ToolError>
+    {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .timer_runs(payload)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
+    async fn timer_run_timeline(
+        &self,
+        payload: nession_protocol::contracts::timer::v1::TimerRunTimelinePayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerRunTimelineResponsePayload, ToolError>
+    {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .timer_run_timeline(payload)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
+    async fn timer_run_log(
+        &self,
+        payload: nession_protocol::contracts::timer::v1::TimerRunLogPayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerRunLogResponsePayload, ToolError> {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .timer_run_log(payload)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
+    async fn timer_keep_session(
+        &self,
+        payload: nession_protocol::contracts::timer::v1::TimerKeepSessionPayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerKeepSessionResponsePayload, ToolError>
+    {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .timer_keep_session(payload)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
+    async fn timer_cancel_run(
+        &self,
+        payload: nession_protocol::contracts::timer::v1::TimerCancelRunPayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerCancelRunResponsePayload, ToolError>
+    {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .timer_cancel_run(payload)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
 }
 
 async fn connect_server(

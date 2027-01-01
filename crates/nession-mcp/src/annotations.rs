@@ -33,6 +33,14 @@ fn audited(name: &str) -> Option<(bool, bool, bool)> {
         | "nession_server_work_list"
         | "nession_server_work_get"
         | "nession_server_work_binding_list"
+        | "nession_server_worker_list"
+        | "nession_server_worker_get"
+        | "nession_server_timer_list"
+        | "nession_server_timer_get"
+        | "nession_server_timer_assignments"
+        | "nession_server_timer_runs"
+        | "nession_server_timer_run_timeline"
+        | "nession_server_timer_run_log"
         | "nession_coding_agent_list_providers"
         | "nession_coding_agent_get_conversation"
         | "nession_coding_agent_permissions"
@@ -42,14 +50,21 @@ fn audited(name: &str) -> Option<(bool, bool, bool)> {
         | "nession_chrome_snapshot"
         | "nession_chrome_screenshot"
         | "nession_chrome_auth_status" => (true, false, false),
-        // Non-destructive closed-world Project, Location, and Work maintenance (#5820, #5879).
+        // Non-destructive closed-world Project, Location, Work (#5820, #5879), and Worker/Timer (#5884) maintenance.
         "nession_server_project_create"
         | "nession_server_project_update"
         | "nession_server_project_location_upsert"
         | "nession_server_work_create"
         | "nession_server_work_update"
         | "nession_server_work_binding_create"
-        | "nession_server_work_binding_update" => (false, false, false),
+        | "nession_server_work_binding_update"
+        | "nession_server_worker_create"
+        | "nession_server_worker_update"
+        | "nession_server_timer_create"
+        | "nession_server_timer_update"
+        | "nession_server_timer_pause"
+        | "nession_server_timer_resume"
+        | "nession_server_timer_keep_session" => (false, false, false),
         // Force refresh, legacy identity initialization and durable updates.
         "nession_server_project_session_list"
         | "nession_agent_get_session_metadata"
@@ -62,6 +77,7 @@ fn audited(name: &str) -> Option<(bool, bool, bool)> {
         | "nession_server_session_env_binding_set"
         | "nession_server_session_env_binding_reapply"
         | "nession_server_work_binding_delete"
+        | "nession_server_timer_cancel_run"
         | "nession_agent_unmount"
         | "nession_chrome_create"
         | "nession_chrome_start"
@@ -76,6 +92,8 @@ fn audited(name: &str) -> Option<(bool, bool, bool)> {
         // can also acquire data from an open registry.
         "nession_session_create"
         | "nession_server_project_session_create"
+        | "nession_server_worker_run"
+        | "nession_server_timer_trigger"
         | "nession_agent_mount"
         | "nession_server_image_pull"
         | "nession_agent_session_input"

@@ -36,6 +36,19 @@ pub mod nession_server_project_update;
 pub mod nession_server_session_env_binding_get;
 pub mod nession_server_session_env_binding_reapply;
 pub mod nession_server_session_env_binding_set;
+pub mod nession_server_timer_assignments;
+pub mod nession_server_timer_cancel_run;
+pub mod nession_server_timer_create;
+pub mod nession_server_timer_get;
+pub mod nession_server_timer_keep_session;
+pub mod nession_server_timer_list;
+pub mod nession_server_timer_pause;
+pub mod nession_server_timer_resume;
+pub mod nession_server_timer_run_log;
+pub mod nession_server_timer_run_timeline;
+pub mod nession_server_timer_runs;
+pub mod nession_server_timer_trigger;
+pub mod nession_server_timer_update;
 pub mod nession_server_work_binding_create;
 pub mod nession_server_work_binding_delete;
 pub mod nession_server_work_binding_list;
@@ -44,9 +57,15 @@ pub mod nession_server_work_create;
 pub mod nession_server_work_get;
 pub mod nession_server_work_list;
 pub mod nession_server_work_update;
+pub mod nession_server_worker_create;
+pub mod nession_server_worker_get;
+pub mod nession_server_worker_list;
+pub mod nession_server_worker_run;
+pub mod nession_server_worker_update;
 pub mod nession_session_create;
 mod project_schema;
 mod work_schema;
+mod worker_timer_schema;
 
 use std::sync::Arc;
 
@@ -89,6 +108,24 @@ pub fn baseline_handlers() -> Vec<Arc<dyn ToolHandler>> {
         Arc::new(nession_server_work_binding_create::NessionServerWorkBindingCreate),
         Arc::new(nession_server_work_binding_update::NessionServerWorkBindingUpdate),
         Arc::new(nession_server_work_binding_delete::NessionServerWorkBindingDelete),
+        Arc::new(nession_server_worker_list::NessionServerWorkerList),
+        Arc::new(nession_server_worker_get::NessionServerWorkerGet),
+        Arc::new(nession_server_worker_create::NessionServerWorkerCreate),
+        Arc::new(nession_server_worker_update::NessionServerWorkerUpdate),
+        Arc::new(nession_server_worker_run::NessionServerWorkerRun),
+        Arc::new(nession_server_timer_list::NessionServerTimerList),
+        Arc::new(nession_server_timer_get::NessionServerTimerGet),
+        Arc::new(nession_server_timer_create::NessionServerTimerCreate),
+        Arc::new(nession_server_timer_update::NessionServerTimerUpdate),
+        Arc::new(nession_server_timer_pause::NessionServerTimerPause),
+        Arc::new(nession_server_timer_resume::NessionServerTimerResume),
+        Arc::new(nession_server_timer_trigger::NessionServerTimerTrigger),
+        Arc::new(nession_server_timer_assignments::NessionServerTimerAssignments),
+        Arc::new(nession_server_timer_runs::NessionServerTimerRuns),
+        Arc::new(nession_server_timer_run_timeline::NessionServerTimerRunTimeline),
+        Arc::new(nession_server_timer_run_log::NessionServerTimerRunLog),
+        Arc::new(nession_server_timer_keep_session::NessionServerTimerKeepSession),
+        Arc::new(nession_server_timer_cancel_run::NessionServerTimerCancelRun),
         Arc::new(nession_agent_list_sessions::NessionAgentListSessions),
         Arc::new(nession_agent_kill_session::NessionAgentKillSession),
         Arc::new(nession_agent_session_capture::NessionAgentSessionCapture),
@@ -140,6 +177,24 @@ pub const TOOL_NAMES: &[&str] = &[
     "nession_server_work_binding_create",
     "nession_server_work_binding_update",
     "nession_server_work_binding_delete",
+    "nession_server_worker_list",
+    "nession_server_worker_get",
+    "nession_server_worker_create",
+    "nession_server_worker_update",
+    "nession_server_worker_run",
+    "nession_server_timer_list",
+    "nession_server_timer_get",
+    "nession_server_timer_create",
+    "nession_server_timer_update",
+    "nession_server_timer_pause",
+    "nession_server_timer_resume",
+    "nession_server_timer_trigger",
+    "nession_server_timer_assignments",
+    "nession_server_timer_runs",
+    "nession_server_timer_run_timeline",
+    "nession_server_timer_run_log",
+    "nession_server_timer_keep_session",
+    "nession_server_timer_cancel_run",
     "nession_agent_list_sessions",
     "nession_agent_kill_session",
     "nession_agent_session_capture",
@@ -897,6 +952,327 @@ pub(crate) mod test_support {
             serde_json::from_value(json!({ "success": true }))
                 .map_err(|error| ToolError::backend(error.to_string()))
         }
+        async fn worker_list(
+            &self,
+            _payload: nession_protocol::contracts::worker::v1::WorkerListPayload,
+        ) -> Result<nession_protocol::contracts::worker::v1::WorkerListResponsePayload, ToolError>
+        {
+            serde_json::from_value(json!({ "workers": [worker_fixture()] }))
+                .map_err(|error| ToolError::backend(error.to_string()))
+        }
+
+        async fn worker_get(
+            &self,
+            _payload: nession_protocol::contracts::worker::v1::WorkerGetPayload,
+        ) -> Result<nession_protocol::contracts::worker::v1::WorkerGetResponsePayload, ToolError>
+        {
+            serde_json::from_value(json!({ "success": true, "worker": worker_fixture() }))
+                .map_err(|error| ToolError::backend(error.to_string()))
+        }
+
+        async fn worker_create(
+            &self,
+            _payload: nession_protocol::contracts::worker::v1::WorkerCreatePayload,
+        ) -> Result<nession_protocol::contracts::worker::v1::WorkerMutationResponsePayload, ToolError>
+        {
+            serde_json::from_value(json!({ "success": true, "worker": worker_fixture() }))
+                .map_err(|error| ToolError::backend(error.to_string()))
+        }
+
+        async fn worker_update(
+            &self,
+            payload: nession_protocol::contracts::worker::v1::WorkerUpdatePayload,
+        ) -> Result<nession_protocol::contracts::worker::v1::WorkerMutationResponsePayload, ToolError>
+        {
+            let mut w = worker_fixture();
+            w["revision"] = json!(payload.expected_revision + 1);
+            serde_json::from_value(json!({ "success": true, "worker": w }))
+                .map_err(|error| ToolError::backend(error.to_string()))
+        }
+
+        async fn worker_run(
+            &self,
+            _payload: nession_protocol::contracts::worker::v1::WorkerRunPayload,
+        ) -> Result<nession_protocol::contracts::worker::v1::WorkerRunResponsePayload, ToolError>
+        {
+            serde_json::from_value(json!({
+                "success": true,
+                "session_id": "agent-a:wrk-demo-123456",
+                "agent_id": "agent-a",
+                "session_name": "wrk-demo-123456",
+                "instance_id": "inst-worker-1",
+                "provider_entered": true,
+                "prompt_submitted": true,
+                "submission_receipt": "rcpt-1"
+            }))
+            .map_err(|error| ToolError::backend(error.to_string()))
+        }
+
+        async fn timer_list(
+            &self,
+            _payload: nession_protocol::contracts::timer::v1::TimerListPayload,
+        ) -> Result<nession_protocol::contracts::timer::v1::TimerListResponsePayload, ToolError>
+        {
+            serde_json::from_value(json!({
+                "timers": [{
+                    "timer": timer_fixture(true, 1),
+                    "assignment": timer_assignment_fixture(1)
+                }]
+            }))
+            .map_err(|error| ToolError::backend(error.to_string()))
+        }
+
+        async fn timer_get(
+            &self,
+            _payload: nession_protocol::contracts::timer::v1::TimerGetPayload,
+        ) -> Result<nession_protocol::contracts::timer::v1::TimerGetResponsePayload, ToolError>
+        {
+            serde_json::from_value(json!({
+                "success": true,
+                "timer": timer_fixture(true, 1),
+                "assignment": timer_assignment_fixture(1)
+            }))
+            .map_err(|error| ToolError::backend(error.to_string()))
+        }
+
+        async fn timer_create(
+            &self,
+            _payload: nession_protocol::contracts::timer::v1::TimerCreatePayload,
+        ) -> Result<nession_protocol::contracts::timer::v1::TimerMutationResponsePayload, ToolError>
+        {
+            serde_json::from_value(json!({
+                "success": true,
+                "timer": timer_fixture(true, 1),
+                "assignment": timer_assignment_fixture(1)
+            }))
+            .map_err(|error| ToolError::backend(error.to_string()))
+        }
+
+        async fn timer_update(
+            &self,
+            payload: nession_protocol::contracts::timer::v1::TimerUpdatePayload,
+        ) -> Result<nession_protocol::contracts::timer::v1::TimerMutationResponsePayload, ToolError>
+        {
+            serde_json::from_value(json!({
+                "success": true,
+                "timer": timer_fixture(payload.enabled, payload.expected_revision + 1),
+                "assignment": timer_assignment_fixture(payload.expected_revision + 1)
+            }))
+            .map_err(|error| ToolError::backend(error.to_string()))
+        }
+
+        async fn timer_pause(
+            &self,
+            payload: nession_protocol::contracts::timer::v1::TimerPausePayload,
+        ) -> Result<nession_protocol::contracts::timer::v1::TimerMutationResponsePayload, ToolError>
+        {
+            serde_json::from_value(json!({
+                "success": true,
+                "timer": timer_fixture(false, payload.expected_revision + 1),
+                "assignment": timer_assignment_fixture(payload.expected_revision + 1)
+            }))
+            .map_err(|error| ToolError::backend(error.to_string()))
+        }
+
+        async fn timer_resume(
+            &self,
+            payload: nession_protocol::contracts::timer::v1::TimerResumePayload,
+        ) -> Result<nession_protocol::contracts::timer::v1::TimerMutationResponsePayload, ToolError>
+        {
+            serde_json::from_value(json!({
+                "success": true,
+                "timer": timer_fixture(true, payload.expected_revision + 1),
+                "assignment": timer_assignment_fixture(payload.expected_revision + 1)
+            }))
+            .map_err(|error| ToolError::backend(error.to_string()))
+        }
+
+        async fn timer_trigger(
+            &self,
+            _payload: nession_protocol::contracts::timer::v1::TimerTriggerNowPayload,
+        ) -> Result<nession_protocol::contracts::timer::v1::TimerTriggerNowResponsePayload, ToolError>
+        {
+            serde_json::from_value(json!({
+                "success": true,
+                "run": timer_run_fixture("running")
+            }))
+            .map_err(|error| ToolError::backend(error.to_string()))
+        }
+
+        async fn timer_assignments(
+            &self,
+            _payload: nession_protocol::contracts::timer::v1::TimerAssignmentsPayload,
+        ) -> Result<
+            nession_protocol::contracts::timer::v1::TimerAssignmentsResponsePayload,
+            ToolError,
+        > {
+            serde_json::from_value(json!({
+                "assignments": [timer_assignment_fixture(1)]
+            }))
+            .map_err(|error| ToolError::backend(error.to_string()))
+        }
+
+        async fn timer_runs(
+            &self,
+            _payload: nession_protocol::contracts::timer::v1::TimerRunsListPayload,
+        ) -> Result<nession_protocol::contracts::timer::v1::TimerRunsListResponsePayload, ToolError>
+        {
+            serde_json::from_value(json!({
+                "success": true,
+                "runs": [timer_run_fixture("completed")],
+                "last_outcome": "completed"
+            }))
+            .map_err(|error| ToolError::backend(error.to_string()))
+        }
+
+        async fn timer_run_timeline(
+            &self,
+            _payload: nession_protocol::contracts::timer::v1::TimerRunTimelinePayload,
+        ) -> Result<
+            nession_protocol::contracts::timer::v1::TimerRunTimelineResponsePayload,
+            ToolError,
+        > {
+            serde_json::from_value(json!({
+                "success": true,
+                "available": true,
+                "events": [],
+                "truncated": false
+            }))
+            .map_err(|error| ToolError::backend(error.to_string()))
+        }
+
+        async fn timer_run_log(
+            &self,
+            _payload: nession_protocol::contracts::timer::v1::TimerRunLogPayload,
+        ) -> Result<nession_protocol::contracts::timer::v1::TimerRunLogResponsePayload, ToolError>
+        {
+            serde_json::from_value(json!({
+                "success": true,
+                "available": true,
+                "chunks": [],
+                "next_offset": 0,
+                "has_more": false,
+                "truncated": false
+            }))
+            .map_err(|error| ToolError::backend(error.to_string()))
+        }
+
+        async fn timer_keep_session(
+            &self,
+            _payload: nession_protocol::contracts::timer::v1::TimerKeepSessionPayload,
+        ) -> Result<
+            nession_protocol::contracts::timer::v1::TimerKeepSessionResponsePayload,
+            ToolError,
+        > {
+            let mut run = timer_run_fixture("running");
+            run["keep_session"] = json!(true);
+            serde_json::from_value(json!({ "success": true, "run": run }))
+                .map_err(|error| ToolError::backend(error.to_string()))
+        }
+
+        async fn timer_cancel_run(
+            &self,
+            _payload: nession_protocol::contracts::timer::v1::TimerCancelRunPayload,
+        ) -> Result<nession_protocol::contracts::timer::v1::TimerCancelRunResponsePayload, ToolError>
+        {
+            serde_json::from_value(json!({
+                "success": true,
+                "run": timer_run_fixture("cancelled")
+            }))
+            .map_err(|error| ToolError::backend(error.to_string()))
+        }
+    }
+
+    fn worker_fixture() -> Value {
+        json!({
+            "worker_id": "worker-123e4567-e89b-42d3-a456-426614174000",
+            "name": "Fixture Worker",
+            "description": "Reusable worker fixture",
+            "revision": 1,
+            "target": {
+                "kind": "direct",
+                "agent_id": "agent-a",
+                "working_dir": "/srv/app"
+            },
+            "env_selection": {
+                "kind": "replace",
+                "env_files": ["base.env"]
+            },
+            "permission_scope": "read_only",
+            "provider_id": "claude-code",
+            "launch_mode": "managed_acp",
+            "base_prompt": "Run checks.",
+            "cleanup_policy": "reclaim_on_success",
+            "default_timeout_seconds": 900,
+            "created_at_ms": 1,
+            "updated_at_ms": 1
+        })
+    }
+
+    fn timer_fixture(enabled: bool, revision: u64) -> Value {
+        json!({
+            "timer_id": "timer-daily-review",
+            "owner": { "kind": "user", "owner_id": "owner-1" },
+            "name": "Daily Review",
+            "schedule": { "kind": "interval", "every_seconds": 3600 },
+            "executor": {
+                "executor_type": "worker_execution",
+                "executor_version": 1,
+                "config_revision": 1,
+                "config": {
+                    "worker_id": "worker-123e4567-e89b-42d3-a456-426614174000",
+                    "version_mode": "follow_latest"
+                }
+            },
+            "placement_policy": { "kind": "agent", "agent_id": "agent-a" },
+            "execution_policy": {
+                "connectivity_mode": { "kind": "online_required" },
+                "overlap": { "kind": "skip" },
+                "timeout_seconds": 300,
+                "max_retries": 0,
+                "missed_slot": "skip",
+                "missing_target": "block"
+            },
+            "enabled": enabled,
+            "revision": revision,
+            "created_at_ms": 1,
+            "updated_at_ms": 1
+        })
+    }
+
+    fn timer_assignment_fixture(revision: u64) -> Value {
+        json!({
+            "timer_id": "timer-daily-review",
+            "agent_id": "agent-a",
+            "epoch": 1,
+            "desired_revision": revision,
+            "applied_revision": revision,
+            "deployment_status": "ready",
+            "updated_at_ms": 1
+        })
+    }
+
+    fn timer_run_fixture(status: &str) -> Value {
+        json!({
+            "run_id": "run-12345678",
+            "timer_id": "timer-daily-review",
+            "agent_id": "agent-a",
+            "epoch": 1,
+            "desired_revision": 1,
+            "config_revision": 1,
+            "planned_slot_ms": 1000,
+            "idempotency_key": "idem-1",
+            "trigger_source": "manual",
+            "executor_type": "worker_execution",
+            "executor_version": 1,
+            "status": status,
+            "attempt": 1,
+            "created_at_ms": 1000,
+            "possible_external_side_effect": false,
+            "exactly_once_guaranteed": false,
+            "local_log_retained": true,
+            "updated_at_ms": 1000
+        })
     }
 
     #[async_trait]
@@ -1061,8 +1437,8 @@ mod tests {
         let tools = catalog.list();
         assert_eq!(
             tools.len(),
-            37,
-            "the catalog is exactly 37 baseline Tools (22 session/project/env + 1 deprecated alias + 6 image/mount + 8 work)"
+            55,
+            "the catalog is exactly 55 baseline Tools (22 session/project/env + 1 deprecated alias + 6 image/mount + 8 work + 5 worker + 13 timer)"
         );
         for tool in tools {
             let input_schema = serde_json::Value::Object((*tool.input_schema).clone());
@@ -1264,6 +1640,104 @@ mod tests {
                 "nession_server_image_pull_policy_get",
                 serde_json::json!({}),
             ),
+            ("nession_server_worker_list", serde_json::json!({})),
+            (
+                "nession_server_worker_get",
+                serde_json::json!({ "worker_id": "worker-123e4567-e89b-42d3-a456-426614174000" }),
+            ),
+            (
+                "nession_server_worker_create",
+                serde_json::json!({
+                    "name": "Fixture Worker",
+                    "target": { "kind": "direct", "agent_id": "agent-a", "working_dir": "/srv/app" },
+                    "env_selection": { "kind": "replace", "env_files": ["base.env"] },
+                    "provider_id": "claude-code",
+                    "base_prompt": "Run checks."
+                }),
+            ),
+            (
+                "nession_server_worker_update",
+                serde_json::json!({
+                    "worker_id": "worker-123e4567-e89b-42d3-a456-426614174000",
+                    "expected_revision": 1,
+                    "name": "Fixture Worker v2",
+                    "target": { "kind": "direct", "agent_id": "agent-a", "working_dir": "/srv/app" },
+                    "env_selection": { "kind": "replace", "env_files": ["base.env"] },
+                    "provider_id": "claude-code",
+                    "base_prompt": "Run checks."
+                }),
+            ),
+            (
+                "nession_server_worker_run",
+                serde_json::json!({
+                    "worker_id": "worker-123e4567-e89b-42d3-a456-426614174000"
+                }),
+            ),
+            ("nession_server_timer_list", serde_json::json!({})),
+            (
+                "nession_server_timer_get",
+                serde_json::json!({ "timer_id": "timer-daily-review" }),
+            ),
+            (
+                "nession_server_timer_create",
+                serde_json::json!({
+                    "owner": { "kind": "user", "owner_id": "owner-1" },
+                    "name": "Daily Review",
+                    "schedule": { "kind": "interval", "every_seconds": 3600 },
+                    "execution": {
+                        "kind": "worker_execution",
+                        "worker_id": "worker-123e4567-e89b-42d3-a456-426614174000"
+                    },
+                    "placement_policy": { "kind": "agent", "agent_id": "agent-a" }
+                }),
+            ),
+            (
+                "nession_server_timer_update",
+                serde_json::json!({
+                    "timer_id": "timer-daily-review",
+                    "expected_revision": 1,
+                    "name": "Daily Review v2",
+                    "schedule": { "kind": "interval", "every_seconds": 3600 },
+                    "execution": {
+                        "kind": "worker_execution",
+                        "worker_id": "worker-123e4567-e89b-42d3-a456-426614174000"
+                    },
+                    "placement_policy": { "kind": "agent", "agent_id": "agent-a" }
+                }),
+            ),
+            (
+                "nession_server_timer_pause",
+                serde_json::json!({ "timer_id": "timer-daily-review", "expected_revision": 1 }),
+            ),
+            (
+                "nession_server_timer_resume",
+                serde_json::json!({ "timer_id": "timer-daily-review", "expected_revision": 2 }),
+            ),
+            (
+                "nession_server_timer_trigger",
+                serde_json::json!({ "timer_id": "timer-daily-review", "idempotency_key": "idem-1" }),
+            ),
+            ("nession_server_timer_assignments", serde_json::json!({})),
+            (
+                "nession_server_timer_runs",
+                serde_json::json!({ "timer_id": "timer-daily-review" }),
+            ),
+            (
+                "nession_server_timer_run_timeline",
+                serde_json::json!({ "timer_id": "timer-daily-review", "run_id": "run-12345678" }),
+            ),
+            (
+                "nession_server_timer_run_log",
+                serde_json::json!({ "timer_id": "timer-daily-review", "run_id": "run-12345678" }),
+            ),
+            (
+                "nession_server_timer_keep_session",
+                serde_json::json!({ "timer_id": "timer-daily-review", "run_id": "run-12345678" }),
+            ),
+            (
+                "nession_server_timer_cancel_run",
+                serde_json::json!({ "timer_id": "timer-daily-review", "run_id": "run-12345678" }),
+            ),
             (
                 "nession_agent_list_sessions",
                 serde_json::json!({ "agent_id": "agent-a" }),
@@ -1308,7 +1782,7 @@ mod tests {
                 }),
             ),
         ];
-        assert_eq!(calls.len(), 24);
+        assert_eq!(calls.len(), 42);
         for (name, input) in calls {
             let reply = catalog
                 .call(&context(&recorder), name, Some(arguments(input)))

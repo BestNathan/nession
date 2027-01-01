@@ -366,6 +366,198 @@ pub trait ClusterBackend: Send + Sync {
             "this MCP host cannot delete Work bindings on the Server",
         ))
     }
+
+    /// `nession_server_worker_list` — list Server-owned Workers (#5884).
+    async fn worker_list(
+        &self,
+        _payload: nession_protocol::contracts::worker::v1::WorkerListPayload,
+    ) -> Result<nession_protocol::contracts::worker::v1::WorkerListResponsePayload, ToolError> {
+        Err(ToolError::unavailable(
+            "this MCP host cannot list Workers on the Server",
+        ))
+    }
+
+    /// `nession_server_worker_get` — read one Worker definition (#5884).
+    async fn worker_get(
+        &self,
+        _payload: nession_protocol::contracts::worker::v1::WorkerGetPayload,
+    ) -> Result<nession_protocol::contracts::worker::v1::WorkerGetResponsePayload, ToolError> {
+        Err(ToolError::unavailable(
+            "this MCP host cannot read Workers on the Server",
+        ))
+    }
+
+    /// `nession_server_worker_create` — create a Worker definition (#5884).
+    async fn worker_create(
+        &self,
+        _payload: nession_protocol::contracts::worker::v1::WorkerCreatePayload,
+    ) -> Result<nession_protocol::contracts::worker::v1::WorkerMutationResponsePayload, ToolError>
+    {
+        Err(ToolError::unavailable(
+            "this MCP host cannot create Workers on the Server",
+        ))
+    }
+
+    /// `nession_server_worker_update` — CAS-guarded Worker update (#5884).
+    async fn worker_update(
+        &self,
+        _payload: nession_protocol::contracts::worker::v1::WorkerUpdatePayload,
+    ) -> Result<nession_protocol::contracts::worker::v1::WorkerMutationResponsePayload, ToolError>
+    {
+        Err(ToolError::unavailable(
+            "this MCP host cannot update Workers on the Server",
+        ))
+    }
+
+    /// `nession_server_worker_run` — launch a Session from a Worker (#5884).
+    async fn worker_run(
+        &self,
+        _payload: nession_protocol::contracts::worker::v1::WorkerRunPayload,
+    ) -> Result<nession_protocol::contracts::worker::v1::WorkerRunResponsePayload, ToolError> {
+        Err(ToolError::unavailable(
+            "this MCP host cannot run Workers on the Server",
+        ))
+    }
+
+    /// `nession_server_timer_list` — list Server-owned Timers (#5884).
+    async fn timer_list(
+        &self,
+        _payload: nession_protocol::contracts::timer::v1::TimerListPayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerListResponsePayload, ToolError> {
+        Err(ToolError::unavailable(
+            "this MCP host cannot list Timers on the Server",
+        ))
+    }
+
+    /// `nession_server_timer_get` — read one Timer definition and assignment (#5884).
+    async fn timer_get(
+        &self,
+        _payload: nession_protocol::contracts::timer::v1::TimerGetPayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerGetResponsePayload, ToolError> {
+        Err(ToolError::unavailable(
+            "this MCP host cannot read Timers on the Server",
+        ))
+    }
+
+    /// `nession_server_timer_create` — create a Timer definition (#5884).
+    async fn timer_create(
+        &self,
+        _payload: nession_protocol::contracts::timer::v1::TimerCreatePayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerMutationResponsePayload, ToolError>
+    {
+        Err(ToolError::unavailable(
+            "this MCP host cannot create Timers on the Server",
+        ))
+    }
+
+    /// `nession_server_timer_update` — CAS-guarded Timer update (#5884).
+    async fn timer_update(
+        &self,
+        _payload: nession_protocol::contracts::timer::v1::TimerUpdatePayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerMutationResponsePayload, ToolError>
+    {
+        Err(ToolError::unavailable(
+            "this MCP host cannot update Timers on the Server",
+        ))
+    }
+
+    /// `nession_server_timer_pause` — CAS-guarded Timer pause (#5884).
+    async fn timer_pause(
+        &self,
+        _payload: nession_protocol::contracts::timer::v1::TimerPausePayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerMutationResponsePayload, ToolError>
+    {
+        Err(ToolError::unavailable(
+            "this MCP host cannot pause Timers on the Server",
+        ))
+    }
+
+    /// `nession_server_timer_resume` — CAS-guarded Timer resume (#5884).
+    async fn timer_resume(
+        &self,
+        _payload: nession_protocol::contracts::timer::v1::TimerResumePayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerMutationResponsePayload, ToolError>
+    {
+        Err(ToolError::unavailable(
+            "this MCP host cannot resume Timers on the Server",
+        ))
+    }
+
+    /// `nession_server_timer_trigger` — manually trigger a Timer run (#5884).
+    async fn timer_trigger(
+        &self,
+        _payload: nession_protocol::contracts::timer::v1::TimerTriggerNowPayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerTriggerNowResponsePayload, ToolError>
+    {
+        Err(ToolError::unavailable(
+            "this MCP host cannot trigger Timers on the Server",
+        ))
+    }
+
+    /// `nession_server_timer_assignments` — list Timer realization assignments (#5884).
+    async fn timer_assignments(
+        &self,
+        _payload: nession_protocol::contracts::timer::v1::TimerAssignmentsPayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerAssignmentsResponsePayload, ToolError>
+    {
+        Err(ToolError::unavailable(
+            "this MCP host cannot list Timer assignments on the Server",
+        ))
+    }
+
+    /// `nession_server_timer_runs` — list sanitized Timer run history (#5884).
+    async fn timer_runs(
+        &self,
+        _payload: nession_protocol::contracts::timer::v1::TimerRunsListPayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerRunsListResponsePayload, ToolError>
+    {
+        Err(ToolError::unavailable(
+            "this MCP host cannot list Timer runs on the Server",
+        ))
+    }
+
+    /// `nession_server_timer_run_timeline` — fetch Agent-local run timeline (#5884).
+    async fn timer_run_timeline(
+        &self,
+        _payload: nession_protocol::contracts::timer::v1::TimerRunTimelinePayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerRunTimelineResponsePayload, ToolError>
+    {
+        Err(ToolError::unavailable(
+            "this MCP host cannot fetch Timer run timelines on the Server",
+        ))
+    }
+
+    /// `nession_server_timer_run_log` — fetch bounded Agent-local run log (#5884).
+    async fn timer_run_log(
+        &self,
+        _payload: nession_protocol::contracts::timer::v1::TimerRunLogPayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerRunLogResponsePayload, ToolError> {
+        Err(ToolError::unavailable(
+            "this MCP host cannot fetch Timer run logs on the Server",
+        ))
+    }
+
+    /// `nession_server_timer_keep_session` — pin a Timer-launched Session (#5884).
+    async fn timer_keep_session(
+        &self,
+        _payload: nession_protocol::contracts::timer::v1::TimerKeepSessionPayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerKeepSessionResponsePayload, ToolError>
+    {
+        Err(ToolError::unavailable(
+            "this MCP host cannot pin Timer Sessions on the Server",
+        ))
+    }
+
+    /// `nession_server_timer_cancel_run` — cancel an active Timer run (#5884).
+    async fn timer_cancel_run(
+        &self,
+        _payload: nession_protocol::contracts::timer::v1::TimerCancelRunPayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerCancelRunResponsePayload, ToolError>
+    {
+        Err(ToolError::unavailable(
+            "this MCP host cannot cancel Timer runs on the Server",
+        ))
+    }
 }
 
 /// One explicitly named Agent node's real Session state.
