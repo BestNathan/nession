@@ -600,11 +600,47 @@ jobs:
           NESSION_CASE_SOURCE_SNAPSHOT: ${{ runner.temp }}/3072-github-source.json
         run: node trusted/scripts/acceptance-case-3072-prestage.mjs
 
+      - name: Check if #5861 SC-06 canary pre-stage is selected
+        id: check-5861
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.select.outputs.count != '0' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if jq -e 'any(.[]; .issue == 5861 and .criterion == "SC-06")' \
+            "$RUNNER_TEMP/selected-cases.json" >/dev/null; then
+            echo "selected=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "selected=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Mint scoped canary read token for #5861 SC-06 (trusted main only)
+        id: canary_5861_app
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.check-5861.outputs.selected == 'true' }}
+        continue-on-error: true
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ vars.RUN_STORE_WRITER_APP_ID }}
+          private-key: ${{ secrets.RUN_STORE_WRITER_APP_PRIVATE_KEY }}
+          repositories: nession-memory-canary
+          permission-contents: read
+          permission-metadata: read
+
+      - name: Pre-stage trusted GitHub Code Search snapshot for #5861 SC-06 without Case credentials
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.check-5861.outputs.selected == 'true' }}
+        env:
+          NESSION_5861_CANARY_TOKEN: ${{ steps.canary_5861_app.outputs.token }}
+          NESSION_5861_APP_TOKEN_OUTCOME: ${{ steps.canary_5861_app.outcome }}
+          NESSION_CASE_SELECTION: ${{ runner.temp }}/selected-cases.json
+          NESSION_CASE_TARGET_SHA: ${{ steps.target.outputs.target_sha }}
+          NESSION_CASE_SOURCE_SNAPSHOT: ${{ runner.temp }}/5861-canary-code-search.json
+        run: node trusted/scripts/acceptance-case-5861-prestage.mjs
+
       - name: Execute selected Cases in one job-scoped batch
         id: cases
         if: steps.select.outputs.count != '0'
         env:
           NESSION_CASE3072_GITHUB_SNAPSHOT: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('{0}/3072-github-source.json', runner.temp) || '' }}
+          NESSION_CASE5861_CANARY_SNAPSHOT: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('{0}/5861-canary-code-search.json', runner.temp) || '' }}
           TARGET_SHA: ${{ steps.target.outputs.target_sha }}
           ACCEPTANCE_STAGE: ${{ steps.target.outputs.stage }}
           DEPLOYMENT_BINDING: ${{ steps.deployment.outputs.binding }}

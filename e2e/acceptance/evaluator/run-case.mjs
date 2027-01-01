@@ -22,6 +22,7 @@ import {
   validateCaseAgainstAcceptanceContext,
 } from '../contract/cases.mjs';
 import { nativeManagerEnvironment } from './native-manager-environment.mjs';
+import { preStagedSnapshotEnvironment } from './prestage-snapshot-environment.mjs';
 import { executeVerifier } from '../../runner/drivers/index.mjs';
 import { buildAcceptanceContext } from '../../../scripts/acceptance-executor.mjs';
 
@@ -314,10 +315,17 @@ export async function runCase({
         contractSha256: acceptanceContext.contract_sha256,
         issueNumber,
         criterion,
-        env: { ...caseEnv, ...nativeManagerEnvironment({
-          issueNumber, criterion, stage, targetSha, verifierLane,
-          verifierType: verifier.type,
-        }) },
+        env: {
+          ...caseEnv,
+          ...nativeManagerEnvironment({
+            issueNumber, criterion, stage, targetSha, verifierLane,
+            verifierType: verifier.type,
+          }),
+          ...preStagedSnapshotEnvironment({
+            issueNumber, criterion, stage, targetSha, verifierLane,
+            verifierType: verifier.type,
+          }),
+        },
       }));
     }
     result = aggregateVerifierResults(verifierResults, selected.manifest.result_policy);
