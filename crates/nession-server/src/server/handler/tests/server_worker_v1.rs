@@ -459,7 +459,9 @@ async fn worker_run_project_mode_resolves_live_github_issue_without_caching_body
                         }
                     })
                 }
-                "agent.coding-agent.enter" => serde_json::to_value(
+                "agent.coding-agent.enter" => nession_protocol::encode_extension_command_response(
+                    &req_id,
+                    "agent.coding-agent.enter",
                     nession_protocol::contracts::coding_agent::commands::EnterResponseV2 {
                         contract_version: 2,
                         receipt: CommandReceipt {
@@ -502,7 +504,9 @@ async fn worker_run_project_mode_resolves_live_github_issue_without_caching_body
                 )
                 .unwrap(),
                 "agent.coding-agent.submit" => {
-                    let submit_resp = serde_json::to_value(
+                    let submit_resp = nession_protocol::encode_extension_command_response(
+                        &req_id,
+                        "agent.coding-agent.submit",
                         nession_protocol::contracts::coding_agent::commands::SubmitResponseV2 {
                             contract_version: 2,
                             receipt: CommandReceipt {
@@ -801,7 +805,9 @@ async fn worker_run_direct_mode_with_native_work_and_interactive_tui() {
                         }
                     })
                 }
-                "agent.coding-agent.enter" => serde_json::to_value(
+                "agent.coding-agent.enter" => nession_protocol::encode_extension_command_response(
+                    &req_id,
+                    "agent.coding-agent.enter",
                     nession_protocol::contracts::coding_agent::commands::EnterResponseV2 {
                         contract_version: 2,
                         receipt: CommandReceipt {
@@ -844,7 +850,9 @@ async fn worker_run_direct_mode_with_native_work_and_interactive_tui() {
                 )
                 .unwrap(),
                 "agent.coding-agent.submit" => {
-                    let submit_resp = serde_json::to_value(
+                    let submit_resp = nession_protocol::encode_extension_command_response(
+                        &req_id,
+                        "agent.coding-agent.submit",
                         nession_protocol::contracts::coding_agent::commands::SubmitResponseV2 {
                             contract_version: 2,
                             receipt: CommandReceipt {

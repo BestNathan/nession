@@ -18,6 +18,8 @@ websocket-route-inventory
 server-handler-locality
 server-handler-locality-selftest
 server-handler-concurrency-selftest
+server-typed-agent-rpc
+server-typed-agent-rpc-selftest
 test-isolation-selftest
 tmux-socket-isolation-selftest
 dev-workspace-selftest

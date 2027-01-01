@@ -265,7 +265,7 @@ impl ConnectionHandler {
         };
         match tokio::time::timeout(Duration::from_secs(10), response).await {
             Ok(Ok(response)) => {
-                let result = response.get("result").cloned().unwrap_or(response);
+                let result = nession_protocol::unwrap_relayed_command_response(response);
                 Ok(HandlerAction::Reply(Some(WsFrame::Text(
                     json!({
                         "msg_type": reply_wire,

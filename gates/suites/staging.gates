@@ -8,6 +8,7 @@ build-cache-verifier
 tmux-socket-isolation
 protocol-integrity
 server-handler-locality
+server-typed-agent-rpc
 protocol-codegen-drift
 rust-coverage
 web-eslint

@@ -5,6 +5,7 @@ test-isolation
 tmux-socket-isolation
 protocol-integrity
 server-handler-locality
+server-typed-agent-rpc
 design-system-fast
 web-eslint
 instruction-contract

@@ -69,27 +69,23 @@ impl ConnectionHandler {
             payload.cache_digests.len()
         );
         match self
-            .agent_command_with_timeout(
+            .call_agent_typed::<crate::server::agent_rpc::AgentSandboxContextSpec>(
                 &agent_id,
-                "agent.session.sandbox.context",
-                json!({
-                    "session_name": session_name,
-                    "cache_digests": payload.cache_digests,
-                }),
+                &crate::server::agent_rpc::AgentSandboxContextRequest {
+                    session_name,
+                    cache_digests: payload.cache_digests,
+                },
                 SANDBOX_CONTEXT_TIMEOUT,
             )
             .await
         {
-            Ok(response)
-                if response.get("success").and_then(serde_json::Value::as_bool) == Some(true) =>
-            {
+            Ok(response) if response.success => {
                 let context = response
-                    .get("context")
-                    .cloned()
+                    .context
                     .and_then(|value| serde_json::from_value::<SandboxCurrentContext>(value).ok());
-                let cache_observations = match response.get("cache_observations") {
+                let cache_observations = match response.cache_observations {
                     Some(value) => {
-                        match serde_json::from_value::<Vec<ImageCacheObservation>>(value.clone()) {
+                        match serde_json::from_value::<Vec<ImageCacheObservation>>(value) {
                             Ok(observations) => observations,
                             Err(error) => {
                                 warn!("Agent returned an unreadable cache observation: {error}");
@@ -116,8 +112,7 @@ impl ConnectionHandler {
                             error: None,
                             context: Some(context),
                             cache_statuses: response
-                                .get("cache_statuses")
-                                .cloned()
+                                .cache_statuses
                                 .and_then(|value| serde_json::from_value(value).ok())
                                 .unwrap_or_default(),
                             cache_observations,
@@ -132,12 +127,12 @@ impl ConnectionHandler {
             }
             Ok(response) => {
                 let message = response
-                    .get("error")
-                    .and_then(serde_json::Value::as_str)
+                    .error
+                    .as_deref()
                     .unwrap_or("Agent could not read the Sandbox context");
                 Ok(refusal(message))
             }
-            Err(error) => Ok(refusal(&error)),
+            Err(error) => Ok(refusal(&error.to_string())),
         }
     }
 }

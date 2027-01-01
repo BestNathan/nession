@@ -10,8 +10,8 @@
 
 use nession_protocol::contracts::coding_agent::capabilities::CodingAgentOperation;
 use nession_protocol::contracts::coding_agent::commands::{
-    CommandEnvelope, EnterModeV2, EnterRequestV2, EnterResponseV2, NativeSubmitStatus,
-    SubmitContentBlock, SubmitRequestV2, SubmitResponseV2, TransportAckStatus,
+    CommandEnvelope, EnterModeV2, EnterRequestV2, NativeSubmitStatus, SubmitContentBlock,
+    SubmitRequestV2, TransportAckStatus,
 };
 use nession_protocol::contracts::coding_agent::common::{CodingAgentSessionRef, ControlTransport};
 use nession_protocol::contracts::env::v1::{EnvFileRef, EnvSource};
@@ -675,39 +675,19 @@ async fn dispatch_provider_and_prompt(
             worker.launch_mode,
         )),
     };
-    let enter_json = match serde_json::to_value(&enter_req) {
-        Ok(v) => v,
-        Err(e) => {
-            return (
-                false,
-                false,
-                None,
-                Some(format!("Failed to serialize enter request: {e}")),
-            )
-        }
-    };
-    let enter_reply = match handler
-        .agent_command_with_timeout(agent_id, "agent.coding-agent.enter", enter_json, timeout)
+    let enter_resp = match handler
+        .call_agent_typed::<crate::server::agent_rpc::CodingAgentEnterV2Spec>(
+            agent_id, &enter_req, timeout,
+        )
         .await
     {
-        Ok(v) => v,
-        Err(e) => {
-            return (
-                false,
-                false,
-                None,
-                Some(format!("Provider enter failed: {e}")),
-            )
-        }
-    };
-    let enter_resp: EnterResponseV2 = match serde_json::from_value(enter_reply) {
         Ok(r) => r,
         Err(e) => {
             return (
                 false,
                 false,
                 None,
-                Some(format!("Malformed provider enter reply: {e}")),
+                Some(format!("Provider enter failed: {e}")),
             )
         }
     };
@@ -744,39 +724,21 @@ async fn dispatch_provider_and_prompt(
             text: composed_prompt.to_string(),
         }],
     };
-    let submit_json = match serde_json::to_value(&submit_req) {
-        Ok(v) => v,
-        Err(e) => {
-            return (
-                true,
-                false,
-                None,
-                Some(format!("Failed to serialize submit request: {e}")),
-            )
-        }
-    };
-    let submit_reply = match handler
-        .agent_command_with_timeout(agent_id, "agent.coding-agent.submit", submit_json, timeout)
+    let submit_resp = match handler
+        .call_agent_typed::<crate::server::agent_rpc::CodingAgentSubmitV2Spec>(
+            agent_id,
+            &submit_req,
+            timeout,
+        )
         .await
     {
-        Ok(v) => v,
-        Err(e) => {
-            return (
-                true,
-                false,
-                None,
-                Some(format!("Prompt submit failed: {e}")),
-            )
-        }
-    };
-    let submit_resp: SubmitResponseV2 = match serde_json::from_value(submit_reply) {
         Ok(r) => r,
         Err(e) => {
             return (
                 true,
                 false,
                 None,
-                Some(format!("Malformed prompt submit reply: {e}")),
+                Some(format!("Prompt submit failed: {e}")),
             )
         }
     };

@@ -13,6 +13,7 @@ mcp-tool-compatibility
 domain-mcp-exposure-contract
 cross-boundary-handshake-contract
 server-handler-locality
+server-typed-agent-rpc
 protocol-codegen-drift
 rust-coverage
 repo-health-selftest

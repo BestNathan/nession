@@ -1913,27 +1913,24 @@ impl ServerClient {
                     Ok(value) => value,
                     Err(e) => {
                         warn!("Extension handler error: {:#}", e);
-                        serde_json::json!({
-                            "error": e.to_string(),
-                            "available": false,
-                        })
+                        serde_json::to_value(nession_protocol::encode_extension_error_result(
+                            e.to_string(),
+                        ))?
                     }
                 };
 
-                let response = serde_json::json!({
-                    "msg_type": "server.agent.command-response",
-                    "id": uuid::Uuid::new_v4().to_string(),
-                    "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
-                    "payload": {
-                        "request_id": msg.payload.get("request_id")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or(""),
-                        "command": msg.msg_type,
-                        "result": payload_value,
-                    }
-                });
+                let response = nession_protocol::extension_command_response_message(
+                    uuid::Uuid::new_v4().to_string(),
+                    chrono::Utc::now().timestamp().unsigned_abs(),
+                    msg.payload
+                        .get("request_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(""),
+                    msg.msg_type,
+                    payload_value,
+                );
                 responses
-                    .send(WsMessage::Text(response.to_string()))
+                    .send(WsMessage::Text(serde_json::to_string(&response)?))
                     .await?;
                 return Ok(());
             }

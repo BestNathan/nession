@@ -1,3 +1,4 @@
+pub mod agent_rpc;
 mod agent_view;
 pub mod client_registry;
 pub mod command_broker;
@@ -17,6 +18,7 @@ pub(crate) use handler::server_descriptors;
 pub mod web_client_registry;
 mod websocket;
 
+pub use agent_rpc::{AgentCommandSpec, AgentRpcError};
 pub use client_registry::ClientRegistry;
 pub use handler::{
     ConnectionHandler, ConnectionHandlerConfig, ConnectionHandlerDeps, HandlerAction,

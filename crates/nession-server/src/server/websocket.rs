@@ -966,6 +966,39 @@ impl WebSocketServer {
     pub fn image_manager(&self) -> Arc<crate::image::ImageManager> {
         Arc::clone(&self.image_manager)
     }
+
+    /// Return a handle to the Server's live [`AgentRegistry`].
+    pub fn agent_registry(&self) -> Arc<AgentRegistry> {
+        Arc::clone(&self.agent_registry)
+    }
+
+    /// Construct a [`ConnectionHandler`] bound to this Server's live registries,
+    /// database, and command broker (useful for non-mocked in-process integration tests).
+    pub fn new_connection_handler(&self) -> ConnectionHandler {
+        ConnectionHandler::new(
+            ConnectionHandlerDeps {
+                agent_registry: Arc::clone(&self.agent_registry),
+                session_registry: Arc::clone(&self.session_registry),
+                command_broker: Arc::clone(&self.command_broker),
+                client_registry: Arc::clone(&self.client_registry),
+                web_client_registry: Arc::clone(&self.web_client_registry),
+                env_service: Arc::clone(&self.env_service),
+                image_manager: Arc::clone(&self.image_manager),
+                db: Arc::clone(&self.db),
+                extension_tools: Some(Arc::clone(&self.extension_tools)),
+                sandbox_policies: Arc::clone(&self.sandbox_policies),
+                agy_accounts: Arc::clone(&self.agy_accounts),
+            },
+            crate::server::handler::ConnectionHandlerConfig {
+                server_auth: nession_protocol::TokenVerifier::new(&self.config.auth_token),
+                heartbeat_interval_secs: self.config.heartbeat_interval_secs,
+                terminal_cols: self.config.terminal_cols,
+                terminal_web_font_size: self.config.terminal_web_font_size,
+                mcp_enabled: self.config.mcp.enabled,
+                mcp_path: self.config.mcp.path.clone(),
+            },
+        )
+    }
 }
 
 fn build_tls_acceptor(cert_path: &str, key_path: &str) -> anyhow::Result<TlsAcceptor> {

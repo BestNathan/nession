@@ -27,6 +27,7 @@
 //! - [`resolver`] — consumer requirements against a manifest, per unit.
 //! - [`error`] — what resolution can refuse.
 
+pub mod command_response;
 pub mod descriptor;
 pub mod envelope;
 pub mod error;
@@ -35,6 +36,14 @@ pub mod identity;
 pub mod manifest;
 pub mod resolver;
 
+pub use command_response::{
+    core_command_response_message, decode_command_response, decode_core_command_response,
+    decode_extension_command_response, encode_core_command_response,
+    encode_extension_command_response, encode_extension_error_result,
+    extension_command_response_message, unwrap_extension_command_response_value,
+    unwrap_relayed_command_response, CommandResponseError, CommandResponseFraming,
+    ExtensionCommandResponse, ExtensionHandlerErrorPayload, SERVER_AGENT_COMMAND_RESPONSE_WIRE,
+};
 pub use descriptor::{ContractDescriptor, DescriptorError, Lifecycle, ProtocolDescriptor};
 pub use envelope::{Message, ProtocolMessage};
 pub use error::ProtocolError;
