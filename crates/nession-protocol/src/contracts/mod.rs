@@ -46,6 +46,7 @@ mod fixtures;
 pub mod image;
 pub mod mcp;
 pub mod mcp_config;
+pub mod memory;
 pub mod project;
 pub mod sandbox;
 pub mod server;

@@ -108,10 +108,16 @@ pub struct FtsSearchHit {
 
 /// Local derived SQLite FTS5 index backed by `unicode61` + `trigram`.
 pub struct LocalMemoryFtsIndex {
-    conn: Connection,
+    conn: std::sync::Mutex<Connection>,
 }
 
 impl LocalMemoryFtsIndex {
+    fn lock_conn(&self) -> Result<std::sync::MutexGuard<'_, Connection>, MemoryError> {
+        self.conn
+            .lock()
+            .map_err(|_| MemoryError::Index("sqlite fts5 mutex poisoned".into()))
+    }
+
     pub fn open(path: &Path) -> Result<Self, MemoryError> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)
@@ -119,7 +125,9 @@ impl LocalMemoryFtsIndex {
         }
         let conn = Connection::open(path)
             .map_err(|e| MemoryError::Index(format!("open sqlite fts5 db: {e}")))?;
-        let index = Self { conn };
+        let index = Self {
+            conn: std::sync::Mutex::new(conn),
+        };
         index.init_schema(true)?;
         Ok(index)
     }
@@ -127,20 +135,21 @@ impl LocalMemoryFtsIndex {
     pub fn open_in_memory() -> Result<Self, MemoryError> {
         let conn = Connection::open_in_memory()
             .map_err(|e| MemoryError::Index(format!("open in-memory sqlite fts5 db: {e}")))?;
-        let index = Self { conn };
+        let index = Self {
+            conn: std::sync::Mutex::new(conn),
+        };
         index.init_schema(false)?;
         Ok(index)
     }
 
     fn init_schema(&self, enable_wal: bool) -> Result<(), MemoryError> {
+        let conn = self.lock_conn()?;
         if enable_wal {
-            self.conn
-                .execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
+            conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
                 .map_err(|e| MemoryError::Index(format!("configure sqlite WAL: {e}")))?;
         }
-        self.conn
-            .execute_batch(
-                "
+        conn.execute_batch(
+            "
                 CREATE TABLE IF NOT EXISTS memory_docs (
                     doc_id INTEGER PRIMARY KEY AUTOINCREMENT,
                     memory_id TEXT NOT NULL UNIQUE,
@@ -196,8 +205,8 @@ impl LocalMemoryFtsIndex {
                     tokenize='trigram'
                 );
                 ",
-            )
-            .map_err(|e| MemoryError::Index(format!("initialize fts5 schema: {e}")))?;
+        )
+        .map_err(|e| MemoryError::Index(format!("initialize fts5 schema: {e}")))?;
         Ok(())
     }
 
@@ -212,8 +221,8 @@ impl LocalMemoryFtsIndex {
         content_sha256: &str,
     ) -> Result<(), MemoryError> {
         record.validate_schema()?;
-        let tx = self
-            .conn
+        let mut conn = self.lock_conn()?;
+        let tx = conn
             .transaction()
             .map_err(|e| MemoryError::Index(format!("begin upsert tx: {e}")))?;
         upsert_record_in_tx(&tx, record, file_path, file_bytes, content_sha256)?;
@@ -315,8 +324,8 @@ impl LocalMemoryFtsIndex {
         // Sort deterministically by memory_id so SQLite doc_id assignment is reproducible.
         prepared.sort_by(|a, b| a.record.memory_id.cmp(&b.record.memory_id));
 
-        let tx = self
-            .conn
+        let mut conn = self.lock_conn()?;
+        let tx = conn
             .transaction()
             .map_err(|e| MemoryError::Index(format!("begin rebuild tx: {e}")))?;
         tx.execute_batch(
@@ -385,13 +394,14 @@ impl LocalMemoryFtsIndex {
             return Ok(Vec::new());
         }
 
+        let conn = self.lock_conn()?;
         let tokens = tokenize_mixed_query(&query.text);
         let candidate_scores: Option<BTreeMap<i64, f64>> = if tokens.is_empty() {
             None
         } else {
             let mut acc: Option<BTreeMap<i64, f64>> = None;
             for token in &tokens {
-                let matches = self.match_single_token(token)?;
+                let matches = match_single_token_with_conn(&conn, token)?;
                 if matches.is_empty() {
                     return Ok(Vec::new());
                 }
@@ -457,8 +467,7 @@ impl LocalMemoryFtsIndex {
             sql_params.push(SqlValue::Text(before.to_rfc3339()));
         }
 
-        let mut stmt = self
-            .conn
+        let mut stmt = conn
             .prepare(&sql)
             .map_err(|e| MemoryError::Index(format!("prepare search query: {e}")))?;
         let rows = stmt
@@ -536,8 +545,8 @@ impl LocalMemoryFtsIndex {
 
     /// List all preserved audit tombstones sorted deterministically by `memory_id`.
     pub fn list_tombstones(&self) -> Result<Vec<IndexedTombstone>, MemoryError> {
-        let mut stmt = self
-            .conn
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
             .prepare(
                 "SELECT memory_id, claim_key, version, kind, scope, project_id,
                         retracted_at, reason, retracted_by, purge_scheduled_at, physical_purge_required
@@ -558,8 +567,8 @@ impl LocalMemoryFtsIndex {
 
     /// Fetch one audit tombstone by `memory_id`.
     pub fn get_tombstone(&self, memory_id: &str) -> Result<Option<IndexedTombstone>, MemoryError> {
-        let raw = self
-            .conn
+        let conn = self.lock_conn()?;
+        let raw = conn
             .query_row(
                 "SELECT memory_id, claim_key, version, kind, scope, project_id,
                         retracted_at, reason, retracted_by, purge_scheduled_at, physical_purge_required
@@ -578,12 +587,11 @@ impl LocalMemoryFtsIndex {
 
     /// Count active rows currently indexed in FTS5 tables (diagnostic/audit helper).
     pub fn count_fts_rows(&self) -> Result<(usize, usize), MemoryError> {
-        let uni: i64 = self
-            .conn
+        let conn = self.lock_conn()?;
+        let uni: i64 = conn
             .query_row("SELECT COUNT(*) FROM memory_fts_unicode", [], |r| r.get(0))
             .map_err(|e| MemoryError::Index(format!("count unicode fts rows: {e}")))?;
-        let tri: i64 = self
-            .conn
+        let tri: i64 = conn
             .query_row("SELECT COUNT(*) FROM memory_fts_trigram", [], |r| r.get(0))
             .map_err(|e| MemoryError::Index(format!("count trigram fts rows: {e}")))?;
         Ok((
@@ -591,69 +599,69 @@ impl LocalMemoryFtsIndex {
             usize::try_from(tri).unwrap_or(0),
         ))
     }
+}
 
-    fn match_single_token(&self, token: &QueryToken) -> Result<BTreeMap<i64, f64>, MemoryError> {
-        let mut results = BTreeMap::new();
-        match token {
-            QueryToken::Ascii(term) => {
-                let expr = format!("\"{}\"*", escape_fts_phrase(term));
-                let mut stmt = self
-                    .conn
-                    .prepare(
-                        "SELECT rowid, bm25(memory_fts_unicode) FROM memory_fts_unicode WHERE memory_fts_unicode MATCH ?1",
-                    )
-                    .map_err(|e| MemoryError::Index(format!("prepare unicode61 match: {e}")))?;
-                let rows = stmt
-                    .query_map(params![expr], |row| {
-                        Ok((row.get::<_, i64>(0)?, row.get::<_, f64>(1)?))
-                    })
-                    .map_err(|e| MemoryError::Index(format!("execute unicode61 match: {e}")))?;
-                for r in rows {
-                    let (doc_id, bm25) =
-                        r.map_err(|e| MemoryError::Index(format!("read unicode61 row: {e}")))?;
-                    results.insert(doc_id, (-bm25).max(0.01));
-                }
-            }
-            QueryToken::CjkTrigram(term) => {
-                let expr = format!("\"{}\"", escape_fts_phrase(term));
-                let mut stmt = self
-                    .conn
-                    .prepare(
-                        "SELECT rowid, bm25(memory_fts_trigram) FROM memory_fts_trigram WHERE memory_fts_trigram MATCH ?1",
-                    )
-                    .map_err(|e| MemoryError::Index(format!("prepare trigram match: {e}")))?;
-                let rows = stmt
-                    .query_map(params![expr], |row| {
-                        Ok((row.get::<_, i64>(0)?, row.get::<_, f64>(1)?))
-                    })
-                    .map_err(|e| MemoryError::Index(format!("execute trigram match: {e}")))?;
-                for r in rows {
-                    let (doc_id, bm25) =
-                        r.map_err(|e| MemoryError::Index(format!("read trigram row: {e}")))?;
-                    results.insert(doc_id, (-bm25).max(0.01));
-                }
-            }
-            QueryToken::CjkShort(term) => {
-                let mut stmt = self
-                    .conn
-                    .prepare(
-                        "SELECT doc_id FROM memory_docs
-                         WHERE in_fts = 1 AND status != 'retracted'
-                           AND instr(title || ' ' || claim_key || ' ' || tags_text || ' ' || body_md, ?1) > 0",
-                    )
-                    .map_err(|e| MemoryError::Index(format!("prepare cjk short match: {e}")))?;
-                let rows = stmt
-                    .query_map(params![term], |row| row.get::<_, i64>(0))
-                    .map_err(|e| MemoryError::Index(format!("execute cjk short match: {e}")))?;
-                for r in rows {
-                    let doc_id =
-                        r.map_err(|e| MemoryError::Index(format!("read cjk short row: {e}")))?;
-                    results.insert(doc_id, 1.0);
-                }
+fn match_single_token_with_conn(
+    conn: &Connection,
+    token: &QueryToken,
+) -> Result<BTreeMap<i64, f64>, MemoryError> {
+    let mut results = BTreeMap::new();
+    match token {
+        QueryToken::Ascii(term) => {
+            let expr = format!("\"{}\"*", escape_fts_phrase(term));
+            let mut stmt = conn
+                .prepare(
+                    "SELECT rowid, bm25(memory_fts_unicode) FROM memory_fts_unicode WHERE memory_fts_unicode MATCH ?1",
+                )
+                .map_err(|e| MemoryError::Index(format!("prepare unicode61 match: {e}")))?;
+            let rows = stmt
+                .query_map(params![expr], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, f64>(1)?))
+                })
+                .map_err(|e| MemoryError::Index(format!("execute unicode61 match: {e}")))?;
+            for r in rows {
+                let (doc_id, bm25) =
+                    r.map_err(|e| MemoryError::Index(format!("read unicode61 row: {e}")))?;
+                results.insert(doc_id, (-bm25).max(0.01));
             }
         }
-        Ok(results)
+        QueryToken::CjkTrigram(term) => {
+            let expr = format!("\"{}\"", escape_fts_phrase(term));
+            let mut stmt = conn
+                .prepare(
+                    "SELECT rowid, bm25(memory_fts_trigram) FROM memory_fts_trigram WHERE memory_fts_trigram MATCH ?1",
+                )
+                .map_err(|e| MemoryError::Index(format!("prepare trigram match: {e}")))?;
+            let rows = stmt
+                .query_map(params![expr], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, f64>(1)?))
+                })
+                .map_err(|e| MemoryError::Index(format!("execute trigram match: {e}")))?;
+            for r in rows {
+                let (doc_id, bm25) =
+                    r.map_err(|e| MemoryError::Index(format!("read trigram row: {e}")))?;
+                results.insert(doc_id, (-bm25).max(0.01));
+            }
+        }
+        QueryToken::CjkShort(term) => {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT doc_id FROM memory_docs
+                     WHERE in_fts = 1 AND status != 'retracted'
+                       AND instr(title || ' ' || claim_key || ' ' || tags_text || ' ' || body_md, ?1) > 0",
+                )
+                .map_err(|e| MemoryError::Index(format!("prepare cjk short match: {e}")))?;
+            let rows = stmt
+                .query_map(params![term], |row| row.get::<_, i64>(0))
+                .map_err(|e| MemoryError::Index(format!("execute cjk short match: {e}")))?;
+            for r in rows {
+                let doc_id =
+                    r.map_err(|e| MemoryError::Index(format!("read cjk short row: {e}")))?;
+                results.insert(doc_id, 1.0);
+            }
+        }
     }
+    Ok(results)
 }
 
 fn upsert_record_in_tx(

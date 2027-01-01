@@ -405,6 +405,8 @@ pub struct ServerClient {
     timer_run_manager: Arc<crate::timer::run_manager::TimerRunManager>,
     /// Agent-owned Telemetry Capability controller (#4851).
     telemetry_controller: Arc<crate::telemetry_controller::AgentTelemetryController>,
+    /// Agent-owned Memory Runtime P2a host (#5893). Default-quiet when disabled.
+    memory_runtime: Arc<crate::memory_runtime::MemoryRuntime>,
     /// Independent non-project, user-level Skills Management domain (#3251).
     skills_manager: Arc<crate::skills::SkillManager>,
     /// Independent non-project, user-level MCP Configuration domain (#3251).
@@ -875,6 +877,10 @@ impl ServerClient {
                 agent_id_str.clone(),
             ),
         );
+        let memory_runtime = Arc::new(crate::memory_runtime::MemoryRuntime::disabled(
+            agent_id_str.clone(),
+            crate::memory_runtime::MemoryRuntimePaths::from_nession_home_or_fallback(),
+        ));
         Self {
             server_url: server_url.into(),
             connect_attempt_timeout: DEFAULT_CONNECT_ATTEMPT_TIMEOUT,
@@ -909,6 +915,7 @@ impl ServerClient {
             timer_store,
             timer_run_manager,
             telemetry_controller,
+            memory_runtime,
             skills_manager: Arc::new(crate::skills::SkillManager::new()),
             mcp_config_manager: Arc::new(crate::mcp_config::McpManager::new()),
             agy_extension: None,
@@ -1004,6 +1011,40 @@ impl ServerClient {
     ) -> Self {
         self.telemetry_controller = telemetry_controller;
         self
+    }
+
+    pub fn with_memory_runtime(
+        mut self,
+        memory_runtime: Arc<crate::memory_runtime::MemoryRuntime>,
+    ) -> Self {
+        self.memory_runtime = memory_runtime;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn test_dispatch_core(
+        &self,
+        msg_type: &str,
+        payload: serde_json::Value,
+    ) -> Result<Vec<serde_json::Value>> {
+        let (responses, mut rx) = ResponseSender::test_channel();
+        let msg = ProtocolMessage::new(
+            msg_type,
+            uuid::Uuid::new_v4().to_string(),
+            chrono::Utc::now().timestamp().unsigned_abs(),
+            payload,
+        );
+        dispatch_core(self, &msg, &responses).await?;
+        responses.queue.close();
+        drop(responses);
+        let mut out = Vec::new();
+        while let Ok(frame) = rx.try_recv() {
+            let (ws_frame, _charge) = frame.into_write_parts();
+            if let WsMessage::Text(text) = ws_frame.into_tungstenite() {
+                out.push(serde_json::from_str(&text)?);
+            }
+        }
+        Ok(out)
     }
 
     pub fn with_agy_extension(
@@ -4728,6 +4769,25 @@ esac"#,
     }
 }
 
+/// Send a typed `ExtensionCommandResponse<T>` reply on `server.agent.command-response`.
+async fn send_extension_command_reply<T: Serialize>(
+    responses: &ResponseSender,
+    request_id: String,
+    command: &str,
+    result: T,
+) -> Result<()> {
+    let response = nession_protocol::extension_command_response_message(
+        uuid::Uuid::new_v4().to_string(),
+        chrono::Utc::now().timestamp().unsigned_abs(),
+        request_id,
+        command,
+        result,
+    );
+    responses
+        .send(WsMessage::Text(serde_json::to_string(&response)?))
+        .await
+}
+
 // ── The Protocol Units this agent serves ──
 //
 // The third `=>` of each arm is the **execution policy** (`#961-E`): how the
@@ -5903,6 +5963,104 @@ core_routes!(agent, msg, responses;
                         "payload": body,
                     });
                     responses.send(WsMessage::Text(response.to_string())).await?;
+    }
+    "agent.memory.status" => "agent.memory.status" => 1 => Query => {
+                    let request_id = str_field(&msg.payload, "request_id");
+                    let reply = agent.memory_runtime.status();
+                    send_extension_command_reply(
+                        responses,
+                        request_id,
+                        nession_protocol::contracts::memory::v1::AGENT_MEMORY_STATUS_WIRE,
+                        reply,
+                    )
+                    .await?;
+    }
+    "agent.memory.sync" => "agent.memory.sync" => 1 => Key(ResourceKey::Memory) => {
+                    let request_id = str_field(&msg.payload, "request_id");
+                    match serde_json::from_value::<
+                        nession_protocol::contracts::memory::v1::AgentMemorySyncPayload,
+                    >(msg.payload.clone())
+                    {
+                        Ok(payload) => {
+                            let reply = agent.memory_runtime.sync(payload).await;
+                            send_extension_command_reply(
+                                responses,
+                                request_id,
+                                nession_protocol::contracts::memory::v1::AGENT_MEMORY_SYNC_WIRE,
+                                reply,
+                            )
+                            .await?;
+                        }
+                        Err(e) => {
+                            send_extension_command_reply(
+                                responses,
+                                request_id,
+                                nession_protocol::contracts::memory::v1::AGENT_MEMORY_SYNC_WIRE,
+                                nession_protocol::encode_extension_error_result(format!(
+                                    "malformed agent.memory.sync payload: {e}"
+                                )),
+                            )
+                            .await?;
+                        }
+                    }
+    }
+    "agent.memory.search" => "agent.memory.search" => 1 => Query => {
+                    let request_id = str_field(&msg.payload, "request_id");
+                    match serde_json::from_value::<
+                        nession_protocol::contracts::memory::v1::AgentMemorySearchPayload,
+                    >(msg.payload.clone())
+                    {
+                        Ok(payload) => {
+                            let reply = agent.memory_runtime.search(payload).await;
+                            send_extension_command_reply(
+                                responses,
+                                request_id,
+                                nession_protocol::contracts::memory::v1::AGENT_MEMORY_SEARCH_WIRE,
+                                reply,
+                            )
+                            .await?;
+                        }
+                        Err(e) => {
+                            send_extension_command_reply(
+                                responses,
+                                request_id,
+                                nession_protocol::contracts::memory::v1::AGENT_MEMORY_SEARCH_WIRE,
+                                nession_protocol::encode_extension_error_result(format!(
+                                    "malformed agent.memory.search payload: {e}"
+                                )),
+                            )
+                            .await?;
+                        }
+                    }
+    }
+    "agent.memory.retrieve" => "agent.memory.retrieve" => 1 => Query => {
+                    let request_id = str_field(&msg.payload, "request_id");
+                    match serde_json::from_value::<
+                        nession_protocol::contracts::memory::v1::AgentMemoryRetrievePayload,
+                    >(msg.payload.clone())
+                    {
+                        Ok(payload) => {
+                            let reply = agent.memory_runtime.retrieve(payload).await;
+                            send_extension_command_reply(
+                                responses,
+                                request_id,
+                                nession_protocol::contracts::memory::v1::AGENT_MEMORY_RETRIEVE_WIRE,
+                                reply,
+                            )
+                            .await?;
+                        }
+                        Err(e) => {
+                            send_extension_command_reply(
+                                responses,
+                                request_id,
+                                nession_protocol::contracts::memory::v1::AGENT_MEMORY_RETRIEVE_WIRE,
+                                nession_protocol::encode_extension_error_result(format!(
+                                    "malformed agent.memory.retrieve payload: {e}"
+                                )),
+                            )
+                            .await?;
+                        }
+                    }
     }
     "agent.session.env.binding.set" => "agent.session.env.binding.set" => 1 => Key(session_by_name(&msg.payload)) => {
                     let payload: ServerSessionEnvBindingSetPayload =

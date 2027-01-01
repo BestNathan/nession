@@ -56,6 +56,8 @@ pub enum ResourceKey {
     Workspace(String),
     /// A Timer local realization, by `timer_id` (#3807/#3808).
     Timer(String),
+    /// The Agent-owned Memory Runtime sync state (#5893).
+    Memory,
     /// The file sandbox as **one** resource, rather than a path within it.
     ///
     /// A deliberately coarse key. A path is not the whole of what a file
@@ -89,6 +91,7 @@ impl std::fmt::Display for ResourceKey {
             Self::Env(name) => write!(f, "env:{name}"),
             Self::Workspace(id) => write!(f, "workspace:{id}"),
             Self::Timer(id) => write!(f, "timer:{id}"),
+            Self::Memory => write!(f, "memory"),
             Self::Filesystem => write!(f, "filesystem"),
             Self::Authority => write!(f, "authority"),
         }

@@ -11,6 +11,11 @@ use nession_protocol::contracts::coding_agent::commands::{
     CancelRequestV2, CancelResponseV2, EnterRequestV2, EnterResponseV2, ExitRequestV2,
     ExitResponseV2, SubmitRequestV2, SubmitResponseV2,
 };
+use nession_protocol::contracts::memory::v1::{
+    AgentMemoryRetrievePayload, AgentMemoryRetrieveResponse, AgentMemorySearchPayload,
+    AgentMemorySearchResponse, AgentMemoryStatusPayload, AgentMemoryStatusResponse,
+    AgentMemorySyncPayload, AgentMemorySyncResponse,
+};
 use nession_protocol::contracts::sandbox::v1::{SandboxActionResult, SandboxExecutionReport};
 use nession_protocol::contracts::session::v1::{
     SessionCaptureMode, SessionCaptureResponse, SessionInputAction, SessionInputResponse,
@@ -327,6 +332,48 @@ impl AgentCommandSpec for AgentSessionInputSpec {
     const FRAMING: CommandResponseFraming = CommandResponseFraming::CoreFlat;
     type Request = AgentSessionInputRequest;
     type Response = AgentSessionInputReply;
+}
+
+// ── Memory Runtime P2a (`ExtensionWrapped`, #5893) ──────────────────────────
+
+/// `agent.memory.status` v1 specification.
+pub struct AgentMemoryStatusSpec;
+
+impl AgentCommandSpec for AgentMemoryStatusSpec {
+    const WIRE: &'static str = "agent.memory.status";
+    const FRAMING: CommandResponseFraming = CommandResponseFraming::ExtensionWrapped;
+    type Request = AgentMemoryStatusPayload;
+    type Response = AgentMemoryStatusResponse;
+}
+
+/// `agent.memory.sync` v1 specification.
+pub struct AgentMemorySyncSpec;
+
+impl AgentCommandSpec for AgentMemorySyncSpec {
+    const WIRE: &'static str = "agent.memory.sync";
+    const FRAMING: CommandResponseFraming = CommandResponseFraming::ExtensionWrapped;
+    type Request = AgentMemorySyncPayload;
+    type Response = AgentMemorySyncResponse;
+}
+
+/// `agent.memory.search` v1 specification.
+pub struct AgentMemorySearchSpec;
+
+impl AgentCommandSpec for AgentMemorySearchSpec {
+    const WIRE: &'static str = "agent.memory.search";
+    const FRAMING: CommandResponseFraming = CommandResponseFraming::ExtensionWrapped;
+    type Request = AgentMemorySearchPayload;
+    type Response = AgentMemorySearchResponse;
+}
+
+/// `agent.memory.retrieve` v1 specification.
+pub struct AgentMemoryRetrieveSpec;
+
+impl AgentCommandSpec for AgentMemoryRetrieveSpec {
+    const WIRE: &'static str = "agent.memory.retrieve";
+    const FRAMING: CommandResponseFraming = CommandResponseFraming::ExtensionWrapped;
+    type Request = AgentMemoryRetrievePayload;
+    type Response = AgentMemoryRetrieveResponse;
 }
 
 #[cfg(test)]
@@ -740,5 +787,100 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.is_timeout());
+    }
+
+    #[test]
+    fn memory_specs_round_trip_canonical_extension_envelope() {
+        use nession_protocol::contracts::memory::v1::{
+            AgentMemoryError, MemoryBatchOutcomeKind, MemoryRetrievalCoverageDto,
+            MemorySyncStatsSummary,
+        };
+
+        let status = AgentMemoryStatusResponse {
+            enabled: false,
+            agent_id: "agent-1".into(),
+            target_ref: "refs/memory/nodes/agent-1".into(),
+            background_task_running: false,
+            sqlite_opened: false,
+            batch_interval_secs: 3600,
+            storage_root: "/tmp/memory".into(),
+            checkpoints_db_path: "/tmp/memory/checkpoints.sqlite".into(),
+            fts_db_path: "/tmp/memory/fts.sqlite".into(),
+            total_sync_runs: 0,
+            last_sync_at: None,
+            last_batch_outcome: None,
+            last_commit_oid: None,
+            last_fts_rebuild: None,
+            last_error: None,
+        };
+        let wire =
+            encode_extension_command_response("req-m1", AgentMemoryStatusSpec::WIRE, &status)
+                .unwrap();
+        let decoded: AgentMemoryStatusResponse = decode_command_response(
+            AgentMemoryStatusSpec::WIRE,
+            AgentMemoryStatusSpec::FRAMING,
+            wire,
+        )
+        .unwrap();
+        assert_eq!(decoded, status);
+
+        let sync = AgentMemorySyncResponse {
+            ok: false,
+            enabled: true,
+            batch_outcome: MemoryBatchOutcomeKind::SkippedNoOp,
+            target_ref: "refs/memory/nodes/agent-1".into(),
+            commit_oid: None,
+            entries_written: 0,
+            stats: MemorySyncStatsSummary::default(),
+            fts_rebuild: None,
+            error: Some(AgentMemoryError::new("credential_denied", "offline")),
+        };
+        let wire =
+            encode_extension_command_response("req-m2", AgentMemorySyncSpec::WIRE, &sync).unwrap();
+        let decoded: AgentMemorySyncResponse = decode_command_response(
+            AgentMemorySyncSpec::WIRE,
+            AgentMemorySyncSpec::FRAMING,
+            wire,
+        )
+        .unwrap();
+        assert_eq!(decoded, sync);
+
+        let search = AgentMemorySearchResponse {
+            ok: true,
+            enabled: true,
+            hits: Vec::new(),
+            rebuild: None,
+            error: None,
+        };
+        let wire =
+            encode_extension_command_response("req-m3", AgentMemorySearchSpec::WIRE, &search)
+                .unwrap();
+        let decoded: AgentMemorySearchResponse = decode_command_response(
+            AgentMemorySearchSpec::WIRE,
+            AgentMemorySearchSpec::FRAMING,
+            wire,
+        )
+        .unwrap();
+        assert_eq!(decoded, search);
+
+        let retrieve = AgentMemoryRetrieveResponse {
+            ok: true,
+            enabled: true,
+            curated_records: Vec::new(),
+            hot_conversations: Vec::new(),
+            cold_archive_omitted: Vec::new(),
+            coverage: MemoryRetrievalCoverageDto::default(),
+            error: None,
+        };
+        let wire =
+            encode_extension_command_response("req-m4", AgentMemoryRetrieveSpec::WIRE, &retrieve)
+                .unwrap();
+        let decoded: AgentMemoryRetrieveResponse = decode_command_response(
+            AgentMemoryRetrieveSpec::WIRE,
+            AgentMemoryRetrieveSpec::FRAMING,
+            wire,
+        )
+        .unwrap();
+        assert_eq!(decoded, retrieve);
     }
 }

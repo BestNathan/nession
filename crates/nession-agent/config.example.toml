@@ -30,3 +30,33 @@ session_poll_interval_secs = 5
 # or wildcards.
 [session_env]
 value_allowlist = ["CAPSULE_PUBLIC"]
+
+# Opt-in Memory Runtime P2a host (#5860, #5893).
+#
+# Disabled by default (`enabled = false`): the Agent opens zero SQLite files,
+# scans zero provider transcript directories, spawns zero background sync tasks,
+# and emits zero Git/network egress.
+#
+# When explicitly opted in, durable state lives strictly under:
+#   $NESSION_HOME/agent/memory/
+#     checkpoints.sqlite  (SQLite WAL incremental checkpoint & segment ledger)
+#     fts.sqlite          (offline derived SQLite FTS5 index over <350 KiB main docs)
+#     staging.git         (bare local Git staging repository when configured)
+#     curated/{main,staging,archive}/
+#
+# Remote pushes target strictly `refs/memory/nodes/<agent_id>` through a
+# fail-closed `MemoryCredentialProvider` (`NoopLocalCredentialProvider` rejects
+# http/https/ssh/git@ URLs until a real credential provider is explicitly wired).
+[memory]
+enabled = false
+# Optional override; defaults to this Agent's resolved identity.
+# agent_id = "my-agent-01"
+# allowlisted_repos = ["owner/repo"]
+# allowlisted_scopes = ["local"]
+include_unattributed_home = false
+include_ephemeral_tmp = false
+strip_telemetry = false
+strip_encrypted_content = false
+segment_max_bytes = 16777216
+batch_interval_secs = 3600
+s3_enabled = false
