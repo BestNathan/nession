@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 24,
-    "entries": 2493,
-    "references": 1578,
+    "entries": 2494,
+    "references": 1580,
     "unresolved": 0
   },
   "crates": [
@@ -9707,6 +9707,11 @@
     },
     {
       "file": "e2e/acceptance/cases/5860/SC-06/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/5861/SC-06/verify.cjs",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
     },
@@ -23889,6 +23894,24 @@
       "disposition": "case-owned-root",
       "reference": "fs.rmSync(runDir, { recursive: true, force: true });",
       "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/5861/SC-06/verify.cjs",
+      "line": 75,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "read-only-tooling",
+      "reference": "execFileSync('git', ['rev-parse', 'HEAD'], { cwd: REPO_ROOT, encoding: 'utf8', timeout: 15_000 }),",
+      "replacement": "read-only repository/tooling command"
+    },
+    {
+      "file": "e2e/acceptance/cases/5861/SC-06/verify.cjs",
+      "line": 159,
+      "kind": "env-mutation",
+      "effect": "resolve/read",
+      "disposition": "case-explicit-child",
+      "reference": "if (process.env.GITHUB_ACTIONS === 'true') {",
+      "replacement": "Case child of an explicitly declared lane; verifier env is sanitized by the evaluator"
     },
     {
       "file": "e2e/acceptance/cases/845/SC-16/verify.js",
