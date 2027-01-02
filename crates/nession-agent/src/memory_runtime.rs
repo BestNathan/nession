@@ -22,6 +22,7 @@
 //! - **Offline SQLite FTS5 & tiered retrieval**: deterministic rebuild and
 //!   mixed Chinese/English filtered search with zero GitHub API calls.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -36,19 +37,27 @@ use nession_memory::adapter::{
     SegmentCompression, SegmentHead, SegmentLocator,
 };
 use nession_memory::{
-    discover_agy, discover_claude, discover_codex, AttributionPolicy, BatchOutcome,
-    CheckpointStore, CuratedMemoryStore, DefaultRetrievalRequest, DiscoveredSource,
-    DiscoveryOptions, FtsRebuildReport, FtsSearchQuery, LocalMemoryFtsIndex, MemoryBranchLayout,
-    MemoryCredentialProvider, MemoryError, MemoryKind, MemoryScope, MemoryStatus, MemorySyncConfig,
-    MemorySyncCoordinator, NoopLocalCredentialProvider, RedactionGate, ShardAdapterRegistry,
-    ShardCatalog, SyncCycleRequest, SyncCycleStats, TieredRetrievalPolicy, TieredRetriever,
+    discover_agy, discover_claude, discover_codex, verify_provenance_anchors, AttributionPolicy,
+    BatchOutcome, CanonicalConversationIdentity, CheckpointStore, ColdFetchRequest,
+    ColdFetchTrigger, ConversationCoverageState, CuratedMemoryStore, DefaultRetrievalRequest,
+    DiscoveredSource, DiscoveryOptions, FtsRebuildReport, FtsSearchQuery, LocalMemoryFtsIndex,
+    MemoryBranchLayout, MemoryCredentialProvider, MemoryError, MemoryKind, MemoryProvenance,
+    MemoryRecord, MemoryScope, MemoryStatus, MemorySyncConfig, MemorySyncCoordinator,
+    NoopLocalCredentialProvider, PromoteOutcome, RecordRange, RedactionGate,
+    ResolveConflictRequest, RetractRecordRequest, ShardAdapterRegistry, ShardCatalog,
+    SyncCycleRequest, SyncCycleStats, TieredRetrievalPolicy, TieredRetriever,
+    DEFAULT_HOT_WINDOW_DAYS, DEFAULT_MAX_HOT_BYTES, MEMORY_RECORD_SCHEMA_VERSION,
 };
 use nession_protocol::contracts::memory::v1::{
-    AgentMemoryError, AgentMemoryRetrievePayload, AgentMemoryRetrieveResponse,
-    AgentMemorySearchPayload, AgentMemorySearchResponse, AgentMemoryStatusResponse,
-    AgentMemorySyncPayload, AgentMemorySyncResponse, MemoryBatchOutcomeKind,
-    MemoryColdArchivePointerDto, MemoryCuratedRecordDto, MemoryFtsRebuildSummary,
-    MemoryHotConversationDto, MemoryRecordKind, MemoryRecordScope, MemoryRecordStatus,
+    AgentMemoryError, AgentMemoryRecordMutationResponse, AgentMemoryRecordPromotePayload,
+    AgentMemoryRecordResolvePayload, AgentMemoryRecordRetractPayload,
+    AgentMemoryRecordRetractResponse, AgentMemoryRecordStagePayload, AgentMemoryRetrievePayload,
+    AgentMemoryRetrieveResponse, AgentMemorySearchPayload, AgentMemorySearchResponse,
+    AgentMemoryStatusResponse, AgentMemorySyncPayload, AgentMemorySyncResponse,
+    MemoryBatchOutcomeKind, MemoryColdArchivePointerDto, MemoryColdFetchRequestDto,
+    MemoryColdFetchResultDto, MemoryColdFetchTriggerKind, MemoryCuratedRecordDto,
+    MemoryFtsRebuildSummary, MemoryHotConversationDto, MemoryProvenanceDto, MemoryRecordInputDto,
+    MemoryRecordKind, MemoryRecordMutationOutcome, MemoryRecordScope, MemoryRecordStatus,
     MemoryRetrievalCoverageDto, MemorySearchHitDto, MemorySyncStatsSummary,
 };
 use tokio::sync::{watch, Mutex as AsyncMutex};
@@ -154,6 +163,7 @@ pub struct MemoryRuntimeOptions {
     pub remote_url: Option<String>,
     pub credential_provider: Arc<dyn MemoryCredentialProvider>,
     pub adapter_override: Option<Arc<dyn MemoryStorageAdapter>>,
+    pub shard_adapters_override: BTreeMap<String, Arc<dyn MemoryStorageAdapter>>,
 }
 
 impl MemoryRuntimeOptions {
@@ -166,6 +176,7 @@ impl MemoryRuntimeOptions {
             remote_url: None,
             credential_provider: Arc::new(NoopLocalCredentialProvider),
             adapter_override: None,
+            shard_adapters_override: BTreeMap::new(),
         }
     }
 }
@@ -279,6 +290,7 @@ pub struct MemoryRuntime {
     remote_url: Option<String>,
     credential_provider: Arc<dyn MemoryCredentialProvider>,
     adapter_override: Option<Arc<dyn MemoryStorageAdapter>>,
+    shard_adapters_override: BTreeMap<String, Arc<dyn MemoryStorageAdapter>>,
     sync_gate: AsyncMutex<()>,
     fts_gate: AsyncMutex<()>,
     sqlite_opened: AtomicBool,
@@ -307,6 +319,7 @@ impl MemoryRuntime {
             remote_url: options.remote_url,
             credential_provider: options.credential_provider,
             adapter_override: options.adapter_override,
+            shard_adapters_override: options.shard_adapters_override,
             sync_gate: AsyncMutex::new(()),
             fts_gate: AsyncMutex::new(()),
             sqlite_opened: AtomicBool::new(false),
@@ -346,6 +359,7 @@ impl MemoryRuntime {
             remote_url: None,
             credential_provider: Arc::new(NoopLocalCredentialProvider),
             adapter_override: None,
+            shard_adapters_override: BTreeMap::new(),
         })
     }
 
@@ -813,7 +827,8 @@ impl MemoryRuntime {
 
     /// Execute default tiered retrieval (`agent.memory.retrieve`).
     /// Returns only active curated Memory records plus bounded hot-window slices;
-    /// cold `>7d` archive segments are never fetched automatically.
+    /// cold `>7d` archive segments are never fetched automatically unless an
+    /// explicit `cold_fetch` trigger is provided.
     pub async fn retrieve(&self, req: AgentMemoryRetrievePayload) -> AgentMemoryRetrieveResponse {
         if !self.config.enabled {
             return AgentMemoryRetrieveResponse {
@@ -823,12 +838,34 @@ impl MemoryRuntime {
                 hot_conversations: Vec::new(),
                 cold_archive_omitted: Vec::new(),
                 coverage: MemoryRetrievalCoverageDto::default(),
+                cold_fetch_result: None,
                 error: Some(AgentMemoryError::new(
                     "memory_disabled",
                     "memory runtime is disabled",
                 )),
             };
         }
+
+        let defaults = TieredRetrievalPolicy::default();
+        let hot_window_days = req.hot_window_days.unwrap_or(defaults.hot_window_days);
+        if !(0..=DEFAULT_HOT_WINDOW_DAYS).contains(&hot_window_days) {
+            return retrieve_error_response(AgentMemoryError::new(
+                "invalid_request",
+                format!(
+                    "hot_window_days must be 0..={DEFAULT_HOT_WINDOW_DAYS}; use explicit cold_fetch trigger for >7d archive"
+                ),
+            ));
+        }
+        let max_hot_bytes = match req.max_hot_bytes {
+            Some(v) if v > to_u64(DEFAULT_MAX_HOT_BYTES) => {
+                return retrieve_error_response(AgentMemoryError::new(
+                    "invalid_request",
+                    format!("max_hot_bytes exceeds Server relay bound ({DEFAULT_MAX_HOT_BYTES})"),
+                ));
+            }
+            Some(v) => usize::try_from(v).unwrap_or(defaults.max_hot_bytes),
+            None => defaults.max_hot_bytes,
+        };
 
         let _fts_guard = self.fts_gate.lock().await;
         let store = match CuratedMemoryStore::new(
@@ -857,16 +894,23 @@ impl MemoryRuntime {
             Ok(adapter) => adapter,
             Err(err) => return retrieve_error_response(err),
         };
-        let registry = ShardAdapterRegistry::new(hot_adapter, catalog);
+        let mut registry = ShardAdapterRegistry::new(Arc::clone(&hot_adapter), catalog.clone());
+        for shard in &catalog.shards {
+            if let Some(override_adapter) = self.shard_adapters_override.get(&shard.name) {
+                registry.register_shard_adapter(&shard.name, Arc::clone(override_adapter));
+            } else if self.adapter_override.is_some() || self.remote_url.is_some() {
+                registry.register_shard_adapter(&shard.name, Arc::clone(&hot_adapter));
+            }
+        }
+        for (name, adapter) in &self.shard_adapters_override {
+            registry.register_shard_adapter(name, Arc::clone(adapter));
+        }
+
         let retriever = TieredRetriever::new(&store, Some(&fts), &registry);
 
-        let defaults = TieredRetrievalPolicy::default();
         let policy = TieredRetrievalPolicy {
-            hot_window_days: req.hot_window_days.unwrap_or(defaults.hot_window_days),
-            max_hot_bytes: req
-                .max_hot_bytes
-                .and_then(|v| usize::try_from(v).ok())
-                .unwrap_or(defaults.max_hot_bytes),
+            hot_window_days,
+            max_hot_bytes,
             max_hot_tokens: req
                 .max_hot_tokens
                 .and_then(|v| usize::try_from(v).ok())
@@ -908,67 +952,515 @@ impl MemoryRuntime {
             requested_identities: Vec::new(),
         };
 
-        match retriever.retrieve_default(&default_req).await {
-            Ok(resp) => AgentMemoryRetrieveResponse {
+        let resp = match retriever.retrieve_default(&default_req).await {
+            Ok(resp) => resp,
+            Err(err) => return retrieve_error_response(map_memory_error(&err)),
+        };
+
+        let mut cold_segments_fetched = to_u64(resp.cold_segments_fetched);
+        let cold_fetch_result = if let Some(cold_req) = req.cold_fetch {
+            match self
+                .execute_cold_fetch(&store, &retriever, cold_req, max_hot_bytes)
+                .await
+            {
+                Ok(result) => {
+                    cold_segments_fetched = cold_segments_fetched.saturating_add(1);
+                    Some(result)
+                }
+                Err(err) => return retrieve_error_response(err),
+            }
+        } else {
+            None
+        };
+
+        AgentMemoryRetrieveResponse {
+            ok: true,
+            enabled: true,
+            curated_records: resp
+                .curated_records
+                .into_iter()
+                .map(curated_record_to_dto)
+                .collect(),
+            hot_conversations: resp
+                .hot_conversations
+                .into_iter()
+                .map(|item| MemoryHotConversationDto {
+                    provider_id: item.identity.provider_id,
+                    storage_scope_id: item.identity.storage_scope_id,
+                    conversation_id: item.identity.conversation_id,
+                    last_activity_at: item.last_activity_at.to_rfc3339(),
+                    bytes_returned: to_u64(item.bytes_returned),
+                    estimated_tokens: to_u64(item.estimated_tokens),
+                    lines: item.lines,
+                })
+                .collect(),
+            cold_archive_omitted: resp
+                .cold_archive_omitted
+                .into_iter()
+                .map(|ptr| MemoryColdArchivePointerDto {
+                    provider_id: ptr.identity.provider_id,
+                    storage_scope_id: ptr.identity.storage_scope_id,
+                    conversation_id: ptr.identity.conversation_id,
+                    last_activity_at: ptr.last_activity_at.to_rfc3339(),
+                    source_generation: ptr.source_generation,
+                    year: ptr.year,
+                    month: ptr.month,
+                    resolved_shard: ptr.resolved_shard,
+                })
+                .collect(),
+            coverage: MemoryRetrievalCoverageDto {
+                hot_included: to_u64(resp.coverage_summary.hot_included),
+                hot_budget_truncated: to_u64(resp.coverage_summary.hot_budget_truncated),
+                cold_filtered: to_u64(resp.coverage_summary.cold_filtered),
+                pruned_or_unavailable: to_u64(resp.coverage_summary.pruned_or_unavailable),
+                absent_or_empty: to_u64(resp.coverage_summary.absent_or_empty),
+                cold_segments_fetched,
+            },
+            cold_fetch_result,
+            error: None,
+        }
+    }
+
+    async fn execute_cold_fetch(
+        &self,
+        store: &CuratedMemoryStore,
+        retriever: &TieredRetriever<'_>,
+        req: MemoryColdFetchRequestDto,
+        max_bytes: usize,
+    ) -> Result<MemoryColdFetchResultDto, AgentMemoryError> {
+        let fetched = match req.trigger.kind {
+            MemoryColdFetchTriggerKind::ExplicitRequest => {
+                let reason = req
+                    .trigger
+                    .reason
+                    .clone()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
+                if reason.is_empty() {
+                    return Err(AgentMemoryError::new(
+                        "invalid_request",
+                        "explicit_request cold fetch requires non-empty reason",
+                    ));
+                }
+                let provider_id = req.provider_id.ok_or_else(|| {
+                    AgentMemoryError::new(
+                        "invalid_request",
+                        "explicit_request requires provider_id",
+                    )
+                })?;
+                let storage_scope_id = req.storage_scope_id.ok_or_else(|| {
+                    AgentMemoryError::new(
+                        "invalid_request",
+                        "explicit_request requires storage_scope_id",
+                    )
+                })?;
+                let conversation_id = req.conversation_id.ok_or_else(|| {
+                    AgentMemoryError::new(
+                        "invalid_request",
+                        "explicit_request requires conversation_id",
+                    )
+                })?;
+                let source_generation = req.source_generation.ok_or_else(|| {
+                    AgentMemoryError::new(
+                        "invalid_request",
+                        "explicit_request requires source_generation",
+                    )
+                })?;
+                let segment_seq = req.segment_seq.ok_or_else(|| {
+                    AgentMemoryError::new(
+                        "invalid_request",
+                        "explicit_request requires segment_seq",
+                    )
+                })?;
+                let year = req.year.ok_or_else(|| {
+                    AgentMemoryError::new("invalid_request", "explicit_request requires year")
+                })?;
+                let month = req.month.ok_or_else(|| {
+                    AgentMemoryError::new("invalid_request", "explicit_request requires month")
+                })?;
+                let record_range = match (req.start_line, req.end_line) {
+                    (Some(start_line), Some(end_line)) => Some(RecordRange {
+                        start_line,
+                        end_line,
+                    }),
+                    (None, None) => None,
+                    _ => {
+                        return Err(AgentMemoryError::new(
+                            "invalid_request",
+                            "both start_line and end_line must be provided together",
+                        ));
+                    }
+                };
+                let identity = CanonicalConversationIdentity::new(
+                    provider_id,
+                    storage_scope_id,
+                    conversation_id,
+                )
+                .map_err(|e| map_memory_error(&e))?;
+                retriever
+                    .fetch_cold_segment(
+                        &self.config.agent_id,
+                        &ColdFetchRequest {
+                            trigger: ColdFetchTrigger::ExplicitRequest { reason },
+                            identity,
+                            source_generation,
+                            segment_seq,
+                            year,
+                            month,
+                            preferred_shard: req.preferred_shard,
+                            expected_sha256: req.expected_sha256,
+                            record_range,
+                        },
+                    )
+                    .await
+                    .map_err(|e| map_memory_error(&e))?
+            }
+            MemoryColdFetchTriggerKind::ProvenanceDrillDown => {
+                let memory_id = req
+                    .trigger
+                    .memory_id
+                    .clone()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
+                if memory_id.is_empty() {
+                    return Err(AgentMemoryError::new(
+                        "invalid_request",
+                        "provenance_drill_down requires memory_id",
+                    ));
+                }
+                let provenance_index = req.trigger.provenance_index.unwrap_or(0) as usize;
+                let record = store
+                    .get_record(&memory_id)
+                    .map_err(|e| map_memory_error(&e))?
+                    .ok_or_else(|| {
+                        AgentMemoryError::new(
+                            "not_found",
+                            format!("memory_id '{memory_id}' not found for provenance drill-down"),
+                        )
+                    })?;
+                retriever
+                    .drill_down_provenance(&self.config.agent_id, &record, provenance_index)
+                    .await
+                    .map_err(|e| map_memory_error(&e))?
+            }
+        };
+
+        // Bound relayed cold-fetch lines so Server never relays bulk P0 transcripts.
+        let mut bounded_lines = Vec::new();
+        let mut bytes_returned = 0usize;
+        let mut truncated = false;
+        for line in fetched.lines {
+            let add = line.len().saturating_add(1);
+            if bytes_returned.saturating_add(add) > max_bytes {
+                truncated = true;
+                break;
+            }
+            bytes_returned = bytes_returned.saturating_add(add);
+            bounded_lines.push(line);
+        }
+
+        let coverage_state = match fetched.coverage_state {
+            ConversationCoverageState::Available => "available",
+            ConversationCoverageState::Absent { .. } => "absent",
+            ConversationCoverageState::PrunedOrUnavailable { .. } => "pruned_or_unavailable",
+            ConversationCoverageState::Filtered { .. } => "filtered",
+        }
+        .to_string();
+
+        Ok(MemoryColdFetchResultDto {
+            trigger: req.trigger,
+            provider_id: fetched.identity.provider_id,
+            storage_scope_id: fetched.identity.storage_scope_id,
+            conversation_id: fetched.identity.conversation_id,
+            resolved_shard: fetched.resolved_shard,
+            source_generation: fetched.source_generation,
+            segment_seq: fetched.segment_seq,
+            verified_sha256: fetched.verified_sha256,
+            coverage_state,
+            bytes_returned: to_u64(bytes_returned),
+            truncated,
+            lines: bounded_lines,
+        })
+    }
+
+    /// Stage a candidate curated Memory record on `staging` (`agent.memory.record.stage`).
+    pub async fn stage_record(
+        &self,
+        req: AgentMemoryRecordStagePayload,
+    ) -> AgentMemoryRecordMutationResponse {
+        if !self.config.enabled {
+            return record_mutation_disabled();
+        }
+        let now = Utc::now();
+        let record = match build_memory_record(req.record, now) {
+            Ok(rec) => rec,
+            Err(err) => return record_mutation_error(err),
+        };
+        let _fts_guard = self.fts_gate.lock().await;
+        let store = match CuratedMemoryStore::new(
+            MemoryBranchLayout::from_root(&self.paths.curated_root),
+            RedactionGate::new(),
+        ) {
+            Ok(store) => store,
+            Err(err) => return record_mutation_error(map_memory_error(&err)),
+        };
+        match store.stage_candidate(&record) {
+            Ok(_) => AgentMemoryRecordMutationResponse {
                 ok: true,
                 enabled: true,
-                curated_records: resp
-                    .curated_records
-                    .into_iter()
-                    .map(|rec| MemoryCuratedRecordDto {
-                        memory_id: rec.memory_id,
-                        kind: from_memory_kind(rec.kind),
-                        scope: from_memory_scope(rec.scope),
-                        project_id: rec.project_id,
-                        claim_key: rec.claim_key,
-                        version: rec.version,
-                        status: from_memory_status(rec.status),
-                        title: rec.title,
-                        tags: rec.tags,
-                        body_md: rec.body_md,
-                        updated_at: rec.updated_at.to_rfc3339(),
-                        provenance_count: to_u64(rec.provenance.len()),
-                    })
-                    .collect(),
-                hot_conversations: resp
-                    .hot_conversations
-                    .into_iter()
-                    .map(|item| MemoryHotConversationDto {
-                        provider_id: item.identity.provider_id,
-                        storage_scope_id: item.identity.storage_scope_id,
-                        conversation_id: item.identity.conversation_id,
-                        last_activity_at: item.last_activity_at.to_rfc3339(),
-                        bytes_returned: to_u64(item.bytes_returned),
-                        estimated_tokens: to_u64(item.estimated_tokens),
-                        lines: item.lines,
-                    })
-                    .collect(),
-                cold_archive_omitted: resp
-                    .cold_archive_omitted
-                    .into_iter()
-                    .map(|ptr| MemoryColdArchivePointerDto {
-                        provider_id: ptr.identity.provider_id,
-                        storage_scope_id: ptr.identity.storage_scope_id,
-                        conversation_id: ptr.identity.conversation_id,
-                        last_activity_at: ptr.last_activity_at.to_rfc3339(),
-                        source_generation: ptr.source_generation,
-                        year: ptr.year,
-                        month: ptr.month,
-                        resolved_shard: ptr.resolved_shard,
-                    })
-                    .collect(),
-                coverage: MemoryRetrievalCoverageDto {
-                    hot_included: to_u64(resp.coverage_summary.hot_included),
-                    hot_budget_truncated: to_u64(resp.coverage_summary.hot_budget_truncated),
-                    cold_filtered: to_u64(resp.coverage_summary.cold_filtered),
-                    pruned_or_unavailable: to_u64(resp.coverage_summary.pruned_or_unavailable),
-                    absent_or_empty: to_u64(resp.coverage_summary.absent_or_empty),
-                    cold_segments_fetched: to_u64(resp.cold_segments_fetched),
-                },
+                outcome: Some(MemoryRecordMutationOutcome::Staged),
+                record: Some(curated_record_to_dto(record)),
+                conflicted_ids: Vec::new(),
+                superseded_ids: Vec::new(),
+                conflict_proposal_path: None,
+                fts_rebuilt: false,
                 error: None,
             },
-            Err(err) => retrieve_error_response(map_memory_error(&err)),
+            Err(err) => record_mutation_error(map_memory_error(&err)),
         }
+    }
+
+    /// Promote a curated Memory record onto `main` (`agent.memory.record.promote`).
+    /// Enforces fail-closed `RedactionGate`, `<350 KiB` cap, mandatory non-empty
+    /// P0 `provenance[]`, and non-destructive `contested` transition on competing claims.
+    pub async fn promote_record(
+        &self,
+        req: AgentMemoryRecordPromotePayload,
+    ) -> AgentMemoryRecordMutationResponse {
+        if !self.config.enabled {
+            return record_mutation_disabled();
+        }
+        if req.record.provenance.is_empty() {
+            return record_mutation_error(AgentMemoryError::new(
+                "missing_provenance",
+                "curated record promoted to main requires at least one P0 provenance anchor",
+            ));
+        }
+        let now = Utc::now();
+        let record = match build_memory_record(req.record, now) {
+            Ok(rec) => rec,
+            Err(err) => return record_mutation_error(err),
+        };
+        if req.verify_provenance {
+            let adapter = match self.resolve_read_adapter().await {
+                Ok(adapter) => adapter,
+                Err(err) => return record_mutation_error(err),
+            };
+            if let Err(err) =
+                verify_provenance_anchors(&record, adapter.as_ref(), now.year(), now.month()).await
+            {
+                return record_mutation_error(map_memory_error(&err));
+            }
+        }
+        let _fts_guard = self.fts_gate.lock().await;
+        let store = match CuratedMemoryStore::new(
+            MemoryBranchLayout::from_root(&self.paths.curated_root),
+            RedactionGate::new(),
+        ) {
+            Ok(store) => store,
+            Err(err) => return record_mutation_error(map_memory_error(&err)),
+        };
+        match store.promote_to_main(record, now) {
+            Ok(PromoteOutcome::Activated { record, .. }) => {
+                let fts_rebuilt = self.rebuild_fts_locked().is_ok();
+                AgentMemoryRecordMutationResponse {
+                    ok: true,
+                    enabled: true,
+                    outcome: Some(MemoryRecordMutationOutcome::Activated),
+                    record: Some(curated_record_to_dto(record)),
+                    conflicted_ids: Vec::new(),
+                    superseded_ids: Vec::new(),
+                    conflict_proposal_path: None,
+                    fts_rebuilt,
+                    error: None,
+                }
+            }
+            Ok(PromoteOutcome::Unchanged { record, .. }) => AgentMemoryRecordMutationResponse {
+                ok: true,
+                enabled: true,
+                outcome: Some(MemoryRecordMutationOutcome::Unchanged),
+                record: Some(curated_record_to_dto(record)),
+                conflicted_ids: Vec::new(),
+                superseded_ids: Vec::new(),
+                conflict_proposal_path: None,
+                fts_rebuilt: false,
+                error: None,
+            },
+            Ok(PromoteOutcome::Contested {
+                incoming,
+                conflicted_ids,
+                conflict_proposal_path,
+                ..
+            }) => {
+                let fts_rebuilt = self.rebuild_fts_locked().is_ok();
+                let msg = format!(
+                    "claim '{}' is contested with {:?}; silent overwrite refused — use resolve action",
+                    incoming.claim_key, conflicted_ids
+                );
+                AgentMemoryRecordMutationResponse {
+                    ok: false,
+                    enabled: true,
+                    outcome: Some(MemoryRecordMutationOutcome::Contested),
+                    record: Some(curated_record_to_dto(incoming)),
+                    conflicted_ids,
+                    superseded_ids: Vec::new(),
+                    conflict_proposal_path: Some(conflict_proposal_path.display().to_string()),
+                    fts_rebuilt,
+                    error: Some(AgentMemoryError::new("contested_claim", msg)),
+                }
+            }
+            Err(err) => record_mutation_error(map_memory_error(&err)),
+        }
+    }
+
+    /// Explicitly resolve a contested/active claim into `version = max + 1` (`agent.memory.record.resolve`).
+    pub async fn resolve_record(
+        &self,
+        req: AgentMemoryRecordResolvePayload,
+    ) -> AgentMemoryRecordMutationResponse {
+        if !self.config.enabled {
+            return record_mutation_disabled();
+        }
+        if req.provenance.is_empty() {
+            return record_mutation_error(AgentMemoryError::new(
+                "missing_provenance",
+                "resolved record on main requires at least one P0 provenance anchor",
+            ));
+        }
+        let provenance = match convert_provenance_list(req.provenance) {
+            Ok(list) => list,
+            Err(err) => return record_mutation_error(err),
+        };
+        let now = Utc::now();
+        let _fts_guard = self.fts_gate.lock().await;
+        let store = match CuratedMemoryStore::new(
+            MemoryBranchLayout::from_root(&self.paths.curated_root),
+            RedactionGate::new(),
+        ) {
+            Ok(store) => store,
+            Err(err) => return record_mutation_error(map_memory_error(&err)),
+        };
+        match store.resolve_conflict(ResolveConflictRequest {
+            claim_key: req.claim_key,
+            scope: to_memory_scope(req.scope),
+            project_id: req.project_id,
+            new_memory_id: req.new_memory_id,
+            kind: to_memory_kind(req.kind),
+            provenance,
+            tags: req.tags,
+            title: req.title,
+            body_md: req.body_md,
+            resolved_at: now,
+        }) {
+            Ok(outcome) => {
+                let fts_rebuilt = self.rebuild_fts_locked().is_ok();
+                let superseded_ids = outcome
+                    .superseded_records
+                    .into_iter()
+                    .map(|r| r.memory_id)
+                    .collect();
+                AgentMemoryRecordMutationResponse {
+                    ok: true,
+                    enabled: true,
+                    outcome: Some(MemoryRecordMutationOutcome::Resolved),
+                    record: Some(curated_record_to_dto(outcome.resolved_record)),
+                    conflicted_ids: Vec::new(),
+                    superseded_ids,
+                    conflict_proposal_path: None,
+                    fts_rebuilt,
+                    error: None,
+                }
+            }
+            Err(err) => record_mutation_error(map_memory_error(&err)),
+        }
+    }
+
+    /// Logically retract a curated record and immediately remove it from FTS5 (`agent.memory.record.retract`).
+    pub async fn retract_record(
+        &self,
+        req: AgentMemoryRecordRetractPayload,
+    ) -> AgentMemoryRecordRetractResponse {
+        if !self.config.enabled {
+            return AgentMemoryRecordRetractResponse {
+                ok: false,
+                enabled: false,
+                memory_id: None,
+                status: None,
+                retracted_at: None,
+                retracted_by: None,
+                reason: None,
+                fts_removed: false,
+                error: Some(AgentMemoryError::new(
+                    "memory_disabled",
+                    "memory runtime is disabled",
+                )),
+            };
+        }
+        let purge_scheduled_at =
+            match parse_optional_rfc3339(req.purge_scheduled_at.as_deref(), "purge_scheduled_at") {
+                Ok(dt) => dt,
+                Err(err) => return record_retract_error(err),
+            };
+        let now = Utc::now();
+        let _fts_guard = self.fts_gate.lock().await;
+        let store = match CuratedMemoryStore::new(
+            MemoryBranchLayout::from_root(&self.paths.curated_root),
+            RedactionGate::new(),
+        ) {
+            Ok(store) => store,
+            Err(err) => return record_retract_error(map_memory_error(&err)),
+        };
+        let outcome = match store.retract_record(RetractRecordRequest {
+            memory_id: req.memory_id,
+            reason: req.reason.clone(),
+            retracted_by: req.retracted_by.clone(),
+            retracted_at: now,
+            purge_scheduled_at,
+            scrub_body: req.scrub_body,
+        }) {
+            Ok(outcome) => outcome,
+            Err(err) => return record_retract_error(map_memory_error(&err)),
+        };
+
+        let mut fts_removed = false;
+        match LocalMemoryFtsIndex::open(&self.paths.fts_db) {
+            Ok(mut index) => {
+                self.sqlite_opened.store(true, Ordering::Release);
+                if index.apply_retraction(&outcome.tombstone_record).is_ok() {
+                    fts_removed = true;
+                }
+            }
+            Err(err) => {
+                warn!(error = %err, "failed to open FTS index during retraction");
+            }
+        }
+
+        AgentMemoryRecordRetractResponse {
+            ok: true,
+            enabled: true,
+            memory_id: Some(outcome.tombstone_record.memory_id),
+            status: Some(from_memory_status(outcome.tombstone_record.status)),
+            retracted_at: Some(now.to_rfc3339()),
+            retracted_by: Some(req.retracted_by),
+            reason: Some(req.reason),
+            fts_removed,
+            error: None,
+        }
+    }
+
+    fn rebuild_fts_locked(&self) -> Result<FtsRebuildReport, MemoryError> {
+        let mut index = LocalMemoryFtsIndex::open(&self.paths.fts_db)?;
+        self.sqlite_opened.store(true, Ordering::Release);
+        let report = index
+            .rebuild_from_main_dir(&self.paths.curated_root.join("main"), &RedactionGate::new())?;
+        let summary = map_fts_rebuild(&report);
+        self.status_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .last_fts_rebuild = Some(summary);
+        Ok(report)
     }
 
     fn discover_sources(&self) -> Result<Vec<DiscoveredSource>, MemoryError> {
@@ -1166,8 +1658,134 @@ fn retrieve_error_response(error: AgentMemoryError) -> AgentMemoryRetrieveRespon
         hot_conversations: Vec::new(),
         cold_archive_omitted: Vec::new(),
         coverage: MemoryRetrievalCoverageDto::default(),
+        cold_fetch_result: None,
         error: Some(error),
     }
+}
+
+fn record_mutation_disabled() -> AgentMemoryRecordMutationResponse {
+    AgentMemoryRecordMutationResponse {
+        ok: false,
+        enabled: false,
+        outcome: None,
+        record: None,
+        conflicted_ids: Vec::new(),
+        superseded_ids: Vec::new(),
+        conflict_proposal_path: None,
+        fts_rebuilt: false,
+        error: Some(AgentMemoryError::new(
+            "memory_disabled",
+            "memory runtime is disabled",
+        )),
+    }
+}
+
+fn record_mutation_error(error: AgentMemoryError) -> AgentMemoryRecordMutationResponse {
+    AgentMemoryRecordMutationResponse {
+        ok: false,
+        enabled: true,
+        outcome: None,
+        record: None,
+        conflicted_ids: Vec::new(),
+        superseded_ids: Vec::new(),
+        conflict_proposal_path: None,
+        fts_rebuilt: false,
+        error: Some(error),
+    }
+}
+
+fn record_retract_error(error: AgentMemoryError) -> AgentMemoryRecordRetractResponse {
+    AgentMemoryRecordRetractResponse {
+        ok: false,
+        enabled: true,
+        memory_id: None,
+        status: None,
+        retracted_at: None,
+        retracted_by: None,
+        reason: None,
+        fts_removed: false,
+        error: Some(error),
+    }
+}
+
+fn curated_record_to_dto(rec: MemoryRecord) -> MemoryCuratedRecordDto {
+    MemoryCuratedRecordDto {
+        memory_id: rec.memory_id,
+        kind: from_memory_kind(rec.kind),
+        scope: from_memory_scope(rec.scope),
+        project_id: rec.project_id,
+        claim_key: rec.claim_key,
+        version: rec.version,
+        status: from_memory_status(rec.status),
+        title: rec.title,
+        tags: rec.tags,
+        body_md: rec.body_md,
+        updated_at: rec.updated_at.to_rfc3339(),
+        provenance_count: to_u64(rec.provenance.len()),
+    }
+}
+
+fn convert_provenance_list(
+    raw: Vec<MemoryProvenanceDto>,
+) -> Result<Vec<MemoryProvenance>, AgentMemoryError> {
+    let mut out = Vec::with_capacity(raw.len());
+    for item in raw {
+        let identity = CanonicalConversationIdentity::new(
+            item.provider_id,
+            item.storage_scope_id,
+            item.conversation_id,
+        )
+        .map_err(|e| map_memory_error(&e))?;
+        let extracted_at = DateTime::parse_from_rfc3339(item.extracted_at.trim())
+            .map(|dt| dt.with_timezone(&Utc))
+            .map_err(|e| {
+                AgentMemoryError::new("invalid_request", format!("invalid extracted_at: {e}"))
+            })?;
+        out.push(MemoryProvenance {
+            conversation_identity: identity,
+            source_generation: item.source_generation,
+            segment_seq: item.segment_seq,
+            record_range: RecordRange {
+                start_line: item.start_line,
+                end_line: item.end_line,
+            },
+            source_sha256: item.source_sha256,
+            extracted_at,
+            extractor_version: item.extractor_version,
+            confidence: item.confidence,
+            year: item.year,
+            month: item.month,
+            shard_name: item.shard_name,
+        });
+    }
+    Ok(out)
+}
+
+fn build_memory_record(
+    input: MemoryRecordInputDto,
+    now: DateTime<Utc>,
+) -> Result<MemoryRecord, AgentMemoryError> {
+    let provenance = convert_provenance_list(input.provenance)?;
+    Ok(MemoryRecord {
+        schema_version: MEMORY_RECORD_SCHEMA_VERSION,
+        memory_id: input.memory_id,
+        kind: to_memory_kind(input.kind),
+        scope: to_memory_scope(input.scope),
+        project_id: input.project_id,
+        claim_key: input.claim_key,
+        version: input.version.max(1),
+        supersedes: None,
+        superseded_ids: Vec::new(),
+        status: MemoryStatus::Active,
+        provenance,
+        conflicts_with: Vec::new(),
+        tags: input.tags,
+        title: input.title,
+        created_at: now,
+        updated_at: now,
+        retraction: None,
+        body_md: input.body_md,
+    })
 }
 
 fn parse_optional_rfc3339(
@@ -1523,6 +2141,7 @@ mod tests {
             remote_url: Some("https://github.com/example/private-memory.git".into()),
             credential_provider: Arc::new(NoopLocalCredentialProvider),
             adapter_override: None,
+            shard_adapters_override: BTreeMap::new(),
         }));
 
         assert!(runtime.start_background_scheduler().is_none());
@@ -1615,6 +2234,7 @@ mod tests {
             remote_url: Some("https://github.com/example/private-memory.git".into()),
             credential_provider: Arc::new(NoopLocalCredentialProvider),
             adapter_override: None,
+            shard_adapters_override: BTreeMap::new(),
         });
         let denied = remote_rt
             .sync(AgentMemorySyncPayload {
@@ -1639,6 +2259,7 @@ mod tests {
             remote_url: Some("https://github.com/BestNathan/nession.git".into()),
             credential_provider: Arc::new(NoopLocalCredentialProvider),
             adapter_override: None,
+            shard_adapters_override: BTreeMap::new(),
         });
         let forbidden = forbidden_rt
             .sync(AgentMemorySyncPayload {
@@ -1671,6 +2292,7 @@ mod tests {
             remote_url: Some(remote_bare.display().to_string()),
             credential_provider: Arc::new(NoopLocalCredentialProvider),
             adapter_override: None,
+            shard_adapters_override: BTreeMap::new(),
         }));
 
         let first = rt
@@ -1783,6 +2405,7 @@ mod tests {
             remote_url: None,
             credential_provider: Arc::new(NoopLocalCredentialProvider),
             adapter_override: Some(failing_adapter.clone()),
+            shard_adapters_override: BTreeMap::new(),
         });
         let crashed = rt_before_crash
             .sync_at(
@@ -1829,6 +2452,7 @@ mod tests {
             remote_url: None,
             credential_provider: Arc::new(NoopLocalCredentialProvider),
             adapter_override: Some(retry_adapter.clone()),
+            shard_adapters_override: BTreeMap::new(),
         });
         let resumed = rt_after_restart
             .sync_at(
@@ -1921,6 +2545,7 @@ mod tests {
             remote_url: None,
             credential_provider: Arc::new(NoopLocalCredentialProvider),
             adapter_override: None,
+            shard_adapters_override: BTreeMap::new(),
         });
 
         let r1 = rt.rebuild_fts().await.unwrap();
@@ -1945,6 +2570,7 @@ mod tests {
             remote_url: None,
             credential_provider: Arc::new(NoopLocalCredentialProvider),
             adapter_override: None,
+            shard_adapters_override: BTreeMap::new(),
         });
         let r2 = rt2.rebuild_fts().await.unwrap();
         assert_eq!(r1.index_digest, r2.index_digest);
@@ -2020,6 +2646,7 @@ mod tests {
             remote_url: None,
             credential_provider: Arc::new(NoopLocalCredentialProvider),
             adapter_override: None,
+            shard_adapters_override: BTreeMap::new(),
         }));
 
         let client = ServerClient::new(
@@ -2128,5 +2755,353 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, CommandResponseError::ExtensionError { .. }));
+    }
+
+    #[tokio::test]
+    async fn p2b_curate_conflict_retract_and_cold_fetch_invariants() {
+        use nession_memory::{ShardCatalog, ShardRolloverPolicy};
+        use nession_protocol::contracts::memory::v1::{
+            AgentMemoryRecordPromotePayload, AgentMemoryRecordResolvePayload,
+            AgentMemoryRecordRetractPayload, AgentMemoryRecordStagePayload,
+            MemoryColdFetchRequestDto, MemoryColdFetchTriggerDto, MemoryColdFetchTriggerKind,
+            MemoryProvenanceDto, MemoryRecordInputDto, MemoryRecordMutationOutcome,
+            AGENT_MEMORY_RECORD_PROMOTE_WIRE, AGENT_MEMORY_RECORD_RETRACT_WIRE,
+            AGENT_MEMORY_RECORD_STAGE_WIRE,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = MemoryRuntimePaths::under_dir(dir.path().join("memory"));
+        let cold_adapter =
+            Arc::new(nession_memory::LocalCasAdapter::new(dir.path().join("cas"), 3).unwrap());
+        let id = CanonicalConversationIdentity::new("codex", "local", "conv-cold-1").unwrap();
+        let seg_bytes = b"{\"role\":\"user\",\"text\":\"cold provenance anchor line 1\"}\n{\"role\":\"assistant\",\"text\":\"line 2 answer\"}\n";
+        let seg_sha = sha256_hex(seg_bytes);
+        cold_adapter
+            .put_segment(PutSegmentRequest {
+                key: nession_memory::SegmentIdempotencyKey {
+                    identity: id.clone(),
+                    source_generation: 1,
+                    segment_seq: 0,
+                    segment_sha256: seg_sha.clone(),
+                },
+                year: 2026,
+                month: 10,
+                logical_bytes: seg_bytes.to_vec(),
+                line_count: 2,
+                created_at: test_ts(),
+            })
+            .await
+            .unwrap();
+
+        let catalog =
+            ShardCatalog::new(ShardRolloverPolicy::default(), 2026, 10, test_ts()).unwrap();
+        catalog.save_json(&paths.shard_catalog_path).unwrap();
+        let shard_name = catalog.active_shard.clone();
+        let mut shard_overrides: BTreeMap<String, Arc<dyn MemoryStorageAdapter>> = BTreeMap::new();
+        shard_overrides.insert(shard_name.clone(), cold_adapter.clone());
+
+        let rt = MemoryRuntime::new(MemoryRuntimeOptions {
+            config: MemorySyncConfig {
+                enabled: true,
+                agent_id: "agent-p2b".into(),
+                ..Default::default()
+            },
+            agent_id: "agent-p2b".into(),
+            paths,
+            discovery_roots: MemoryDiscoveryRoots::empty(),
+            remote_url: None,
+            credential_provider: Arc::new(NoopLocalCredentialProvider),
+            adapter_override: Some(cold_adapter),
+            shard_adapters_override: shard_overrides,
+        });
+
+        let prov = MemoryProvenanceDto {
+            provider_id: "codex".into(),
+            storage_scope_id: "local".into(),
+            conversation_id: "conv-cold-1".into(),
+            source_generation: 1,
+            segment_seq: 0,
+            start_line: 1,
+            end_line: 2,
+            source_sha256: seg_sha,
+            extracted_at: "2026-10-15T00:00:00Z".into(),
+            extractor_version: "p2b-test-v1".into(),
+            confidence: 0.95,
+            year: Some(2026),
+            month: Some(10),
+            shard_name: Some(shard_name.clone()),
+        };
+
+        // 1. Stage succeeds and stays out of default search.
+        let staged = rt
+            .stage_record(AgentMemoryRecordStagePayload {
+                record: MemoryRecordInputDto {
+                    memory_id: "mem-stage-1".into(),
+                    kind: MemoryRecordKind::Fact,
+                    scope: MemoryRecordScope::Global,
+                    project_id: None,
+                    claim_key: "memory.wal".into(),
+                    version: 1,
+                    title: Some("Staged fact".into()),
+                    tags: vec![],
+                    provenance: vec![],
+                    body_md: "Should stay staged only.".into(),
+                },
+            })
+            .await;
+        assert!(staged.ok);
+        assert_eq!(staged.outcome, Some(MemoryRecordMutationOutcome::Staged));
+        let _ = (
+            AGENT_MEMORY_RECORD_STAGE_WIRE,
+            AGENT_MEMORY_RECORD_PROMOTE_WIRE,
+            AGENT_MEMORY_RECORD_RETRACT_WIRE,
+        );
+
+        // 2. Promote rejects missing provenance, secret leakage, and >= 350 KiB bodies.
+        let no_prov = rt
+            .promote_record(AgentMemoryRecordPromotePayload {
+                record: MemoryRecordInputDto {
+                    memory_id: "mem-noprov".into(),
+                    kind: MemoryRecordKind::Fact,
+                    scope: MemoryRecordScope::Global,
+                    project_id: None,
+                    claim_key: "memory.wal".into(),
+                    version: 1,
+                    title: None,
+                    tags: vec![],
+                    provenance: vec![],
+                    body_md: "Missing provenance.".into(),
+                },
+                verify_provenance: false,
+            })
+            .await;
+        assert!(!no_prov.ok);
+        assert_eq!(
+            no_prov.error.as_ref().map(|e| e.code.as_str()),
+            Some("missing_provenance")
+        );
+
+        let oversized = rt
+            .promote_record(AgentMemoryRecordPromotePayload {
+                record: MemoryRecordInputDto {
+                    memory_id: "mem-huge".into(),
+                    kind: MemoryRecordKind::Fact,
+                    scope: MemoryRecordScope::Global,
+                    project_id: None,
+                    claim_key: "memory.wal".into(),
+                    version: 1,
+                    title: None,
+                    tags: vec![],
+                    provenance: vec![prov.clone()],
+                    body_md: "x".repeat(CURATED_FILE_MAX_BYTES),
+                },
+                verify_provenance: false,
+            })
+            .await;
+        assert!(!oversized.ok);
+        assert_eq!(
+            oversized.error.as_ref().map(|e| e.code.as_str()),
+            Some("curated_file_too_large")
+        );
+
+        // Secret material fails closed with redaction_blocked (zero bytes written).
+        let raw_secret = format!("{}{}", "sk-ant-", "testsecret0123456789abcdef");
+        let rejected = rt
+            .promote_record(AgentMemoryRecordPromotePayload {
+                record: MemoryRecordInputDto {
+                    memory_id: "mem-wal-secret".into(),
+                    kind: MemoryRecordKind::TechnicalDecision,
+                    scope: MemoryRecordScope::Global,
+                    project_id: None,
+                    claim_key: "memory.wal".into(),
+                    version: 1,
+                    title: Some("Secret decision".into()),
+                    tags: vec!["sqlite".into()],
+                    provenance: vec![prov.clone()],
+                    body_md: format!("Use SQLite WAL mode. Note: {raw_secret}"),
+                },
+                verify_provenance: false,
+            })
+            .await;
+        assert!(!rejected.ok, "RedactionGate must reject raw secret");
+        assert_eq!(
+            rejected.error.as_ref().map(|e| e.code.as_str()),
+            Some("redaction_blocked")
+        );
+
+        let promoted = rt
+            .promote_record(AgentMemoryRecordPromotePayload {
+                record: MemoryRecordInputDto {
+                    memory_id: "mem-wal-v1".into(),
+                    kind: MemoryRecordKind::TechnicalDecision,
+                    scope: MemoryRecordScope::Global,
+                    project_id: None,
+                    claim_key: "memory.wal".into(),
+                    version: 1,
+                    title: Some("WAL decision".into()),
+                    tags: vec!["sqlite".into()],
+                    provenance: vec![prov.clone()],
+                    body_md: "Use SQLite WAL mode.".into(),
+                },
+                verify_provenance: true,
+            })
+            .await;
+        assert!(promoted.ok, "{:?}", promoted.error);
+        assert_eq!(
+            promoted.outcome,
+            Some(MemoryRecordMutationOutcome::Activated)
+        );
+
+        // 3. Competing claim transitions to `contested` and refuses silent overwrite.
+        let contested = rt
+            .promote_record(AgentMemoryRecordPromotePayload {
+                record: MemoryRecordInputDto {
+                    memory_id: "mem-wal-conflict".into(),
+                    kind: MemoryRecordKind::TechnicalDecision,
+                    scope: MemoryRecordScope::Global,
+                    project_id: None,
+                    claim_key: "memory.wal".into(),
+                    version: 1,
+                    title: Some("Conflicting decision".into()),
+                    tags: vec!["sqlite".into()],
+                    provenance: vec![prov.clone()],
+                    body_md: "Disable WAL mode.".into(),
+                },
+                verify_provenance: false,
+            })
+            .await;
+        assert!(!contested.ok);
+        assert_eq!(
+            contested.outcome,
+            Some(MemoryRecordMutationOutcome::Contested)
+        );
+        assert_eq!(
+            contested.error.as_ref().map(|e| e.code.as_str()),
+            Some("contested_claim")
+        );
+        assert_eq!(contested.conflicted_ids, vec!["mem-wal-v1".to_string()]);
+        assert!(contested.conflict_proposal_path.is_some());
+
+        // 4. Explicit resolve creates version = 2 active and supersedes priors.
+        let resolved = rt
+            .resolve_record(AgentMemoryRecordResolvePayload {
+                claim_key: "memory.wal".into(),
+                scope: MemoryRecordScope::Global,
+                project_id: None,
+                new_memory_id: "mem-wal-v2".into(),
+                kind: MemoryRecordKind::TechnicalDecision,
+                title: Some("Resolved WAL decision".into()),
+                tags: vec!["sqlite".into()],
+                provenance: vec![prov.clone()],
+                body_md: "Resolved decision: keep SQLite WAL mode.".into(),
+            })
+            .await;
+        assert!(resolved.ok, "{:?}", resolved.error);
+        assert_eq!(
+            resolved.outcome,
+            Some(MemoryRecordMutationOutcome::Resolved)
+        );
+        assert_eq!(resolved.record.as_ref().unwrap().version, 2);
+        assert!(resolved.superseded_ids.contains(&"mem-wal-v1".to_string()));
+        assert!(resolved
+            .superseded_ids
+            .contains(&"mem-wal-conflict".to_string()));
+
+        // 5. Default retrieve rejects >7d and >256 KiB; provenance drill-down fetches cold slice.
+        let too_wide = rt
+            .retrieve(AgentMemoryRetrievePayload {
+                hot_window_days: Some(30),
+                ..Default::default()
+            })
+            .await;
+        assert!(!too_wide.ok);
+        assert_eq!(
+            too_wide.error.as_ref().map(|e| e.code.as_str()),
+            Some("invalid_request")
+        );
+
+        let too_bulk = rt
+            .retrieve(AgentMemoryRetrievePayload {
+                max_hot_bytes: Some(512 * 1024),
+                ..Default::default()
+            })
+            .await;
+        assert!(!too_bulk.ok);
+
+        let default_ret = rt
+            .retrieve(AgentMemoryRetrievePayload {
+                query_text: Some("WAL".into()),
+                ..Default::default()
+            })
+            .await;
+        assert!(default_ret.ok);
+        assert_eq!(default_ret.coverage.cold_segments_fetched, 0);
+        assert!(default_ret.cold_fetch_result.is_none());
+
+        let drill = rt
+            .retrieve(AgentMemoryRetrievePayload {
+                query_text: Some("WAL".into()),
+                cold_fetch: Some(MemoryColdFetchRequestDto {
+                    trigger: MemoryColdFetchTriggerDto {
+                        kind: MemoryColdFetchTriggerKind::ProvenanceDrillDown,
+                        reason: None,
+                        memory_id: Some("mem-wal-v2".into()),
+                        provenance_index: Some(0),
+                    },
+                    provider_id: None,
+                    storage_scope_id: None,
+                    conversation_id: None,
+                    source_generation: None,
+                    segment_seq: None,
+                    year: None,
+                    month: None,
+                    preferred_shard: None,
+                    expected_sha256: None,
+                    start_line: None,
+                    end_line: None,
+                }),
+                ..Default::default()
+            })
+            .await;
+        assert!(drill.ok, "{:?}", drill.error);
+        assert_eq!(drill.coverage.cold_segments_fetched, 1);
+        let cf = drill.cold_fetch_result.expect("cold fetch result");
+        assert_eq!(cf.resolved_shard.as_deref(), Some(shard_name.as_str()));
+        assert_eq!(cf.lines.len(), 2);
+
+        // 6. Retract immediately hides record from default search while preserving tombstone.
+        let before = rt
+            .search(AgentMemorySearchPayload {
+                text: "WAL".into(),
+                ..Default::default()
+            })
+            .await;
+        assert_eq!(before.hits.len(), 1);
+        assert_eq!(before.hits[0].memory_id, "mem-wal-v2");
+
+        let retracted = rt
+            .retract_record(AgentMemoryRecordRetractPayload {
+                memory_id: "mem-wal-v2".into(),
+                reason: "policy change".into(),
+                retracted_by: "operator".into(),
+                purge_scheduled_at: None,
+                scrub_body: true,
+            })
+            .await;
+        assert!(retracted.ok);
+        assert!(retracted.fts_removed);
+        assert_eq!(retracted.status, Some(MemoryRecordStatus::Retracted));
+
+        let after = rt
+            .search(AgentMemorySearchPayload {
+                text: "WAL".into(),
+                ..Default::default()
+            })
+            .await;
+        assert!(after.ok);
+        assert!(
+            after.hits.is_empty(),
+            "retracted record must be immediately excluded from default search"
+        );
     }
 }

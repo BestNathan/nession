@@ -570,6 +570,11 @@ async fn embedded_mcp_authenticates_and_lists_the_shared_catalog() {
             "nession_server_timer_run_log",
             "nession_server_timer_keep_session",
             "nession_server_timer_cancel_run",
+            "nession_memory_status",
+            "nession_memory_search",
+            "nession_memory_retrieve",
+            "nession_memory_curate",
+            "nession_memory_retract",
             "nession_agent_list_sessions",
             "nession_agent_kill_session",
             "nession_agent_session_capture",
@@ -3209,6 +3214,555 @@ async fn embedded_mcp_timer_lifecycle_observability_and_security_guards() {
     .await;
     assert_eq!(cancelled["isError"], false, "{cancelled}");
     assert_eq!(text_of(&cancelled)["run"]["status"], "cancelled");
+
+    agent_task.abort();
+    server.abort();
+}
+
+/// `#5894` SC-01..SC-04: end-to-end embedded Server MCP HTTP test covering all
+/// 5 first-party Memory tools (`nession_memory_{status,search,retrieve,curate,retract}`)
+/// over real Server + Agent `ExtensionCommandResponse<T>` envelopes.
+#[tokio::test]
+async fn embedded_mcp_memory_tools_policy_redaction_conflict_and_retract() {
+    use nession_protocol::contracts::memory::v1::{
+        AgentMemoryError, AgentMemoryRecordMutationResponse, AgentMemoryRecordRetractResponse,
+        AgentMemoryRetrieveResponse, AgentMemorySearchResponse, AgentMemoryStatusResponse,
+        MemoryColdFetchResultDto, MemoryColdFetchTriggerDto, MemoryColdFetchTriggerKind,
+        MemoryCuratedRecordDto, MemoryRecordKind, MemoryRecordMutationOutcome, MemoryRecordScope,
+        MemoryRecordStatus, MemoryRetrievalCoverageDto, MemorySearchHitDto,
+        ServerMemoryProjectPolicy,
+    };
+    use nession_protocol::encode_extension_command_response;
+
+    let (addr, server, db) = start_server(enabled_mcp()).await;
+    let project_id = "project-123e4567-e89b-42d3-a456-426614174000";
+
+    // Enable Memory opt-in policy directly via DB (config.update stays operator-only).
+    let mut policy = ServerMemoryProjectPolicy::default_for_project(project_id);
+    policy.enabled = true;
+    policy.target_repo_url = Some("https://github.com/BestNathan/nession-memory.git".to_string());
+    policy.updated_at_ms = 1_000;
+    db.upsert_project_memory_policy(Some(0), &policy, None)
+        .await
+        .expect("seed memory policy");
+
+    // Register a mock Agent answering all `agent.memory.*` RPC units with canonical ExtensionCommandResponse<T>.
+    let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}"))
+        .await
+        .expect("agent socket");
+    let (mut agent_sink, mut agent_stream) = ws.split();
+    let register = json!({
+        "msg_type": "server.agent.register",
+        "id": "register-memory-agent",
+        "timestamp": 0,
+        "payload": {
+            "agent_id": "agent-1",
+            "hostname": "memory-host",
+            "ip_address": "127.0.0.1",
+            "port": 19993,
+            "auth_token": TOKEN,
+            "protocol_manifest": {
+                "provider": "test-agent",
+                "protocols": {
+                    "agent.memory.status": { "versions": [1], "wire": ["agent.memory.status"] },
+                    "agent.memory.search": { "versions": [1], "wire": ["agent.memory.search"] },
+                    "agent.memory.retrieve": { "versions": [1], "wire": ["agent.memory.retrieve"] },
+                    "agent.memory.record.stage": { "versions": [1], "wire": ["agent.memory.record.stage"] },
+                    "agent.memory.record.promote": { "versions": [1], "wire": ["agent.memory.record.promote"] },
+                    "agent.memory.record.resolve": { "versions": [1], "wire": ["agent.memory.record.resolve"] },
+                    "agent.memory.record.retract": { "versions": [1], "wire": ["agent.memory.record.retract"] }
+                }
+            },
+            "metadata": {
+                "tmux_version": "3.3",
+                "os_version": "Linux",
+                "nession_version": "1.10.0"
+            }
+        }
+    });
+    agent_sink
+        .send(WsMessage::Text(register.to_string()))
+        .await
+        .expect("register agent");
+    let _ = tokio::time::timeout(Duration::from_secs(5), agent_stream.next())
+        .await
+        .expect("register ack timeout")
+        .expect("register ack");
+
+    let agent_task = tokio::spawn(async move {
+        let retracted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        while let Some(Ok(WsMessage::Text(raw))) = agent_stream.next().await {
+            let Ok(parsed) = serde_json::from_str::<Value>(&raw) else {
+                continue;
+            };
+            let msg_type = parsed["msg_type"].as_str().unwrap_or("");
+            let request_id = parsed["payload"]["request_id"]
+                .as_str()
+                .unwrap_or("")
+                .to_string();
+            let wrapped = match msg_type {
+                "agent.memory.status" => encode_extension_command_response(
+                    &request_id,
+                    msg_type,
+                    AgentMemoryStatusResponse {
+                        enabled: true,
+                        agent_id: "agent-1".into(),
+                        target_ref: "refs/memory/nodes/agent-1".into(),
+                        background_task_running: false,
+                        sqlite_opened: true,
+                        batch_interval_secs: 3600,
+                        storage_root: "/var/nession/agent/memory".into(),
+                        checkpoints_db_path: "/var/nession/agent/memory/checkpoints.sqlite".into(),
+                        fts_db_path: "/var/nession/agent/memory/fts.sqlite".into(),
+                        total_sync_runs: 1,
+                        last_sync_at: None,
+                        last_batch_outcome: None,
+                        last_commit_oid: None,
+                        last_fts_rebuild: None,
+                        last_error: None,
+                    },
+                )
+                .expect("encode status"),
+                "agent.memory.search" => {
+                    let hits = if retracted.load(std::sync::atomic::Ordering::Acquire) {
+                        Vec::new()
+                    } else {
+                        vec![MemorySearchHitDto {
+                            memory_id: "mem-wal-1".into(),
+                            kind: MemoryRecordKind::TechnicalDecision,
+                            scope: MemoryRecordScope::Project,
+                            project_id: Some(project_id.into()),
+                            claim_key: "memory.wal".into(),
+                            version: 1,
+                            status: MemoryRecordStatus::Active,
+                            title: "Use SQLite WAL".into(),
+                            updated_at: "2027-01-01T00:00:00Z".into(),
+                            score: 1.25,
+                            snippet: "WAL mode enabled".into(),
+                        }]
+                    };
+                    encode_extension_command_response(
+                        &request_id,
+                        msg_type,
+                        AgentMemorySearchResponse {
+                            ok: true,
+                            enabled: true,
+                            hits,
+                            rebuild: None,
+                            error: None,
+                        },
+                    )
+                    .expect("encode search")
+                }
+                "agent.memory.retrieve" => {
+                    let has_cold = parsed["payload"]
+                        .get("cold_fetch")
+                        .is_some_and(|v| !v.is_null());
+                    let cold_fetch_result = has_cold.then(|| MemoryColdFetchResultDto {
+                        trigger: MemoryColdFetchTriggerDto {
+                            kind: MemoryColdFetchTriggerKind::ProvenanceDrillDown,
+                            reason: None,
+                            memory_id: Some("mem-wal-1".into()),
+                            provenance_index: Some(0),
+                        },
+                        provider_id: "codex".into(),
+                        storage_scope_id: "local".into(),
+                        conversation_id: "conv-1".into(),
+                        resolved_shard: Some("nession-memory-raw-2026H2".into()),
+                        source_generation: 1,
+                        segment_seq: 0,
+                        verified_sha256: Some("abc".into()),
+                        coverage_state: "available".into(),
+                        bytes_returned: 12,
+                        truncated: false,
+                        lines: vec!["anchor line".into()],
+                    });
+                    encode_extension_command_response(
+                        &request_id,
+                        msg_type,
+                        AgentMemoryRetrieveResponse {
+                            ok: true,
+                            enabled: true,
+                            curated_records: Vec::new(),
+                            hot_conversations: Vec::new(),
+                            cold_archive_omitted: Vec::new(),
+                            coverage: MemoryRetrievalCoverageDto {
+                                cold_segments_fetched: u64::from(has_cold),
+                                ..Default::default()
+                            },
+                            cold_fetch_result,
+                            error: None,
+                        },
+                    )
+                    .expect("encode retrieve")
+                }
+                "agent.memory.record.stage" => encode_extension_command_response(
+                    &request_id,
+                    msg_type,
+                    AgentMemoryRecordMutationResponse {
+                        ok: true,
+                        enabled: true,
+                        outcome: Some(MemoryRecordMutationOutcome::Staged),
+                        record: None,
+                        conflicted_ids: Vec::new(),
+                        superseded_ids: Vec::new(),
+                        conflict_proposal_path: None,
+                        fts_rebuilt: false,
+                        error: None,
+                    },
+                )
+                .expect("encode stage"),
+                "agent.memory.record.promote" => {
+                    let body = parsed["payload"]["record"]["body_md"]
+                        .as_str()
+                        .unwrap_or("");
+                    let mem_id = parsed["payload"]["record"]["memory_id"]
+                        .as_str()
+                        .unwrap_or("");
+                    let resp = if body.contains("sk-ant-") {
+                        AgentMemoryRecordMutationResponse {
+                            ok: false,
+                            enabled: true,
+                            outcome: None,
+                            record: None,
+                            conflicted_ids: Vec::new(),
+                            superseded_ids: Vec::new(),
+                            conflict_proposal_path: None,
+                            fts_rebuilt: false,
+                            error: Some(AgentMemoryError::new(
+                                "redaction_blocked",
+                                "unredacted secret material rejected",
+                            )),
+                        }
+                    } else if mem_id == "mem-wal-conflict" {
+                        AgentMemoryRecordMutationResponse {
+                            ok: false,
+                            enabled: true,
+                            outcome: Some(MemoryRecordMutationOutcome::Contested),
+                            record: None,
+                            conflicted_ids: vec!["mem-wal-1".into()],
+                            superseded_ids: Vec::new(),
+                            conflict_proposal_path: Some(
+                                "staging/conflicts/mem-wal-conflict.md".into(),
+                            ),
+                            fts_rebuilt: true,
+                            error: Some(AgentMemoryError::new(
+                                "contested_claim",
+                                "claim is contested; use resolve action",
+                            )),
+                        }
+                    } else {
+                        AgentMemoryRecordMutationResponse {
+                            ok: true,
+                            enabled: true,
+                            outcome: Some(MemoryRecordMutationOutcome::Activated),
+                            record: Some(MemoryCuratedRecordDto {
+                                memory_id: mem_id.into(),
+                                kind: MemoryRecordKind::TechnicalDecision,
+                                scope: MemoryRecordScope::Project,
+                                project_id: Some(project_id.into()),
+                                claim_key: "memory.wal".into(),
+                                version: 1,
+                                status: MemoryRecordStatus::Active,
+                                title: Some("Use SQLite WAL".into()),
+                                tags: vec![],
+                                body_md: body.into(),
+                                updated_at: "2027-01-01T00:00:00Z".into(),
+                                provenance_count: 1,
+                            }),
+                            conflicted_ids: Vec::new(),
+                            superseded_ids: Vec::new(),
+                            conflict_proposal_path: None,
+                            fts_rebuilt: true,
+                            error: None,
+                        }
+                    };
+                    encode_extension_command_response(&request_id, msg_type, resp)
+                        .expect("encode promote")
+                }
+                "agent.memory.record.resolve" => encode_extension_command_response(
+                    &request_id,
+                    msg_type,
+                    AgentMemoryRecordMutationResponse {
+                        ok: true,
+                        enabled: true,
+                        outcome: Some(MemoryRecordMutationOutcome::Resolved),
+                        record: None,
+                        conflicted_ids: Vec::new(),
+                        superseded_ids: vec!["mem-wal-1".into(), "mem-wal-conflict".into()],
+                        conflict_proposal_path: None,
+                        fts_rebuilt: true,
+                        error: None,
+                    },
+                )
+                .expect("encode resolve"),
+                "agent.memory.record.retract" => {
+                    retracted.store(true, std::sync::atomic::Ordering::Release);
+                    encode_extension_command_response(
+                        &request_id,
+                        msg_type,
+                        AgentMemoryRecordRetractResponse {
+                            ok: true,
+                            enabled: true,
+                            memory_id: Some("mem-wal-1".into()),
+                            status: Some(MemoryRecordStatus::Retracted),
+                            retracted_at: Some("2027-01-01T00:00:00Z".into()),
+                            retracted_by: Some("operator".into()),
+                            reason: Some("obsolete".into()),
+                            fts_removed: true,
+                            error: None,
+                        },
+                    )
+                    .expect("encode retract")
+                }
+                _ => continue,
+            };
+            let envelope = json!({
+                "msg_type": "server.agent.command-response",
+                "id": format!("resp-{request_id}"),
+                "timestamp": 0,
+                "payload": wrapped
+            });
+            let _ = agent_sink.send(WsMessage::Text(envelope.to_string())).await;
+        }
+    });
+
+    let session = initialize(addr).await;
+    let prov = json!([{
+        "provider_id": "codex",
+        "storage_scope_id": "local",
+        "conversation_id": "conv-1",
+        "source_generation": 1,
+        "segment_seq": 0,
+        "start_line": 1,
+        "end_line": 2,
+        "source_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "extracted_at": "2027-01-01T00:00:00Z",
+        "extractor_version": "test-v1",
+        "confidence": 0.95
+    }]);
+
+    // 1. nession_memory_status returns enabled Project policy + reachable Agent.
+    let status = call_tool(
+        addr,
+        &session,
+        "nession_memory_status",
+        json!({ "project_id": project_id, "agent_id": "agent-1" }),
+    )
+    .await;
+    assert_eq!(status["isError"], false, "{status}");
+    assert_eq!(text_of(&status)["policy"]["enabled"], true);
+    assert_eq!(text_of(&status)["agents"][0]["reachable"], true);
+
+    // 2. Disabled unconfigured Project fails closed.
+    let disabled = call_tool(
+        addr,
+        &session,
+        "nession_memory_search",
+        json!({
+            "project_id": "project-00000000-0000-4000-8000-000000000000",
+            "text": "WAL"
+        }),
+    )
+    .await;
+    assert_eq!(disabled["isError"], true);
+    assert_eq!(
+        text_of(&disabled)["error"]["reason"],
+        "memory_policy_disabled"
+    );
+
+    // 3. nession_memory_curate enforces missing_provenance, redaction_blocked, and contested conflict.
+    let no_prov = call_tool(
+        addr,
+        &session,
+        "nession_memory_curate",
+        json!({
+            "action": "promote",
+            "agent_id": "agent-1",
+            "memory_id": "mem-no-prov",
+            "kind": "fact",
+            "scope": "project",
+            "project_id": project_id,
+            "claim_key": "memory.wal",
+            "body_md": "missing provenance"
+        }),
+    )
+    .await;
+    assert_eq!(no_prov["isError"], true);
+    assert_eq!(text_of(&no_prov)["error"]["reason"], "missing_provenance");
+
+    let secret_body = format!("secret {}{}", "sk-ant-", "testsecret0123456789");
+    let redacted = call_tool(
+        addr,
+        &session,
+        "nession_memory_curate",
+        json!({
+            "action": "promote",
+            "agent_id": "agent-1",
+            "memory_id": "mem-secret",
+            "kind": "technical_decision",
+            "scope": "project",
+            "project_id": project_id,
+            "claim_key": "memory.wal",
+            "provenance": prov,
+            "body_md": secret_body
+        }),
+    )
+    .await;
+    assert_eq!(redacted["isError"], true);
+    assert_eq!(text_of(&redacted)["error"]["reason"], "redaction_blocked");
+
+    let staged = call_tool(
+        addr,
+        &session,
+        "nession_memory_curate",
+        json!({
+            "action": "stage",
+            "agent_id": "agent-1",
+            "memory_id": "mem-wal-1",
+            "kind": "technical_decision",
+            "scope": "project",
+            "project_id": project_id,
+            "claim_key": "memory.wal",
+            "body_md": "Use SQLite WAL."
+        }),
+    )
+    .await;
+    assert_eq!(staged["isError"], false, "{staged}");
+    assert_eq!(text_of(&staged)["outcome"], "staged");
+
+    let promoted = call_tool(
+        addr,
+        &session,
+        "nession_memory_curate",
+        json!({
+            "action": "promote",
+            "agent_id": "agent-1",
+            "memory_id": "mem-wal-1",
+            "kind": "technical_decision",
+            "scope": "project",
+            "project_id": project_id,
+            "claim_key": "memory.wal",
+            "provenance": prov,
+            "body_md": "Use SQLite WAL."
+        }),
+    )
+    .await;
+    assert_eq!(promoted["isError"], false, "{promoted}");
+    assert_eq!(text_of(&promoted)["outcome"], "activated");
+
+    let conflict = call_tool(
+        addr,
+        &session,
+        "nession_memory_curate",
+        json!({
+            "action": "promote",
+            "agent_id": "agent-1",
+            "memory_id": "mem-wal-conflict",
+            "kind": "technical_decision",
+            "scope": "project",
+            "project_id": project_id,
+            "claim_key": "memory.wal",
+            "provenance": prov,
+            "body_md": "Disable WAL."
+        }),
+    )
+    .await;
+    assert_eq!(conflict["isError"], true);
+    assert_eq!(text_of(&conflict)["error"]["kind"], "conflict");
+
+    let resolved = call_tool(
+        addr,
+        &session,
+        "nession_memory_curate",
+        json!({
+            "action": "resolve",
+            "agent_id": "agent-1",
+            "memory_id": "mem-wal-v2",
+            "kind": "technical_decision",
+            "scope": "project",
+            "project_id": project_id,
+            "claim_key": "memory.wal",
+            "provenance": prov,
+            "body_md": "Resolved WAL."
+        }),
+    )
+    .await;
+    assert_eq!(resolved["isError"], false, "{resolved}");
+    assert_eq!(text_of(&resolved)["outcome"], "resolved");
+
+    // 4. nession_memory_retrieve default has cold_segments_fetched=0; explicit cold_fetch returns 1.
+    let default_ret = call_tool(
+        addr,
+        &session,
+        "nession_memory_retrieve",
+        json!({ "agent_id": "agent-1", "project_id": project_id, "query_text": "WAL" }),
+    )
+    .await;
+    assert_eq!(default_ret["isError"], false, "{default_ret}");
+    assert_eq!(
+        text_of(&default_ret)["coverage"]["cold_segments_fetched"],
+        0
+    );
+
+    let cold_ret = call_tool(
+        addr,
+        &session,
+        "nession_memory_retrieve",
+        json!({
+            "agent_id": "agent-1",
+            "project_id": project_id,
+            "cold_fetch": {
+                "trigger_kind": "provenance_drill_down",
+                "memory_id": "mem-wal-1",
+                "provenance_index": 0
+            }
+        }),
+    )
+    .await;
+    assert_eq!(cold_ret["isError"], false, "{cold_ret}");
+    assert_eq!(text_of(&cold_ret)["coverage"]["cold_segments_fetched"], 1);
+    assert_eq!(
+        text_of(&cold_ret)["cold_fetch_results"][0]["lines"][0],
+        "anchor line"
+    );
+
+    // 5. nession_memory_search sees hit before retract, zero hits after retract.
+    let before = call_tool(
+        addr,
+        &session,
+        "nession_memory_search",
+        json!({ "agent_id": "agent-1", "project_id": project_id, "text": "WAL" }),
+    )
+    .await;
+    assert_eq!(before["isError"], false, "{before}");
+    assert_eq!(text_of(&before)["hits"][0]["memory_id"], "mem-wal-1");
+
+    let retract = call_tool(
+        addr,
+        &session,
+        "nession_memory_retract",
+        json!({
+            "agent_id": "agent-1",
+            "project_id": project_id,
+            "memory_id": "mem-wal-1",
+            "reason": "obsolete",
+            "retracted_by": "operator"
+        }),
+    )
+    .await;
+    assert_eq!(retract["isError"], false, "{retract}");
+    assert_eq!(text_of(&retract)["fts_removed"], true);
+
+    let after = call_tool(
+        addr,
+        &session,
+        "nession_memory_search",
+        json!({ "agent_id": "agent-1", "project_id": project_id, "text": "WAL" }),
+    )
+    .await;
+    assert_eq!(after["isError"], false, "{after}");
+    assert_eq!(text_of(&after)["hits"].as_array().unwrap().len(), 0);
 
     agent_task.abort();
     server.abort();

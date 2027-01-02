@@ -41,6 +41,9 @@ fn audited(name: &str) -> Option<(bool, bool, bool)> {
         | "nession_server_timer_runs"
         | "nession_server_timer_run_timeline"
         | "nession_server_timer_run_log"
+        | "nession_memory_status"
+        | "nession_memory_search"
+        | "nession_memory_retrieve"
         | "nession_coding_agent_list_providers"
         | "nession_coding_agent_get_conversation"
         | "nession_coding_agent_permissions"
@@ -64,7 +67,8 @@ fn audited(name: &str) -> Option<(bool, bool, bool)> {
         | "nession_server_timer_update"
         | "nession_server_timer_pause"
         | "nession_server_timer_resume"
-        | "nession_server_timer_keep_session" => (false, false, false),
+        | "nession_server_timer_keep_session"
+        | "nession_memory_curate" => (false, false, false),
         // Force refresh, legacy identity initialization and durable updates.
         "nession_server_project_session_list"
         | "nession_agent_get_session_metadata"
@@ -78,6 +82,7 @@ fn audited(name: &str) -> Option<(bool, bool, bool)> {
         | "nession_server_session_env_binding_reapply"
         | "nession_server_work_binding_delete"
         | "nession_server_timer_cancel_run"
+        | "nession_memory_retract"
         | "nession_agent_unmount"
         | "nession_chrome_create"
         | "nession_chrome_start"
@@ -169,6 +174,9 @@ mod tests {
             "nession_server_work_list",
             "nession_server_work_get",
             "nession_server_work_binding_list",
+            "nession_memory_status",
+            "nession_memory_search",
+            "nession_memory_retrieve",
         ] {
             assert_eq!(
                 serde_json::to_value(for_tool(name)).unwrap(),
@@ -182,6 +190,7 @@ mod tests {
             "nession_server_work_update",
             "nession_server_work_binding_create",
             "nession_server_work_binding_update",
+            "nession_memory_curate",
         ] {
             let flags = for_tool(name);
             assert_eq!(flags.read_only_hint, Some(false));
@@ -194,6 +203,7 @@ mod tests {
             "nession_claude_submit",
             "nession_server_env_delete",
             "nession_server_work_binding_delete",
+            "nession_memory_retract",
             "unknown",
         ] {
             let flags = for_tool(name);

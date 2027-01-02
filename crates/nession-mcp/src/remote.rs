@@ -828,6 +828,114 @@ impl ClusterBackend for RemoteClusterBackend {
         Self::close(connection).await;
         Ok(reply)
     }
+
+    async fn memory_status(
+        &self,
+        payload: nession_protocol::contracts::memory::v1::ServerMemoryStatusPayload,
+    ) -> Result<nession_protocol::contracts::memory::v1::ServerMemoryStatusResponsePayload, ToolError>
+    {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .memory_status(payload)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
+    async fn memory_search(
+        &self,
+        payload: nession_protocol::contracts::memory::v1::ServerMemorySearchPayload,
+    ) -> Result<nession_protocol::contracts::memory::v1::ServerMemorySearchResponsePayload, ToolError>
+    {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .memory_search(payload)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
+    async fn memory_retrieve(
+        &self,
+        payload: nession_protocol::contracts::memory::v1::ServerMemoryRetrievePayload,
+    ) -> Result<
+        nession_protocol::contracts::memory::v1::ServerMemoryRetrieveResponsePayload,
+        ToolError,
+    > {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .memory_retrieve(payload)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
+    async fn memory_record_stage(
+        &self,
+        payload: nession_protocol::contracts::memory::v1::ServerMemoryRecordStagePayload,
+    ) -> Result<
+        nession_protocol::contracts::memory::v1::ServerMemoryRecordMutationResponsePayload,
+        ToolError,
+    > {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .memory_record_stage(payload)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
+    async fn memory_record_promote(
+        &self,
+        payload: nession_protocol::contracts::memory::v1::ServerMemoryRecordPromotePayload,
+    ) -> Result<
+        nession_protocol::contracts::memory::v1::ServerMemoryRecordMutationResponsePayload,
+        ToolError,
+    > {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .memory_record_promote(payload)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
+    async fn memory_record_resolve(
+        &self,
+        payload: nession_protocol::contracts::memory::v1::ServerMemoryRecordResolvePayload,
+    ) -> Result<
+        nession_protocol::contracts::memory::v1::ServerMemoryRecordMutationResponsePayload,
+        ToolError,
+    > {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .memory_record_resolve(payload)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
+    async fn memory_record_retract(
+        &self,
+        payload: nession_protocol::contracts::memory::v1::ServerMemoryRecordRetractPayload,
+    ) -> Result<
+        nession_protocol::contracts::memory::v1::ServerMemoryRecordRetractResponsePayload,
+        ToolError,
+    > {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .memory_record_retract(payload)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
 }
 
 async fn connect_server(

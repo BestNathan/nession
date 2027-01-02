@@ -239,6 +239,27 @@
       "rationale": "Host-level external MCP server registration and cross-agent config sharing carry privilege-escalation risk and remain Web/CLI operator-only (#3251)."
     },
     {
+      "domain": "memory",
+      "source": "server_route",
+      "protocol_prefixes": [
+        "server.memory."
+      ],
+      "status": "partial",
+      "mcp_tools": [
+        "nession_memory_status",
+        "nession_memory_search",
+        "nession_memory_retrieve",
+        "nession_memory_curate",
+        "nession_memory_retract"
+      ],
+      "omitted_operations": [
+        "server.memory.config.get",
+        "server.memory.config.update"
+      ],
+      "tracking_issues": [],
+      "rationale": "Five first-party Memory Runtime P2b MCP tools expose status, tiered retrieval, search, curated record maintenance, and retraction tombstones; per-Project policy mutation (`server.memory.config.{get,update}`) remains operator-only on Web/CLI (#5894)."
+    },
+    {
       "domain": "project",
       "source": "server_route",
       "protocol_prefixes": [

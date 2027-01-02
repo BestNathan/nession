@@ -152,6 +152,28 @@ pub(super) fn agy_agent_by_id(payload: &Value) -> ResourceKey {
     )
 }
 
+/// The Project whose opt-in Memory policy is updated (#5894).
+pub(super) fn memory_project_by_id(payload: &Value) -> ResourceKey {
+    ResourceKey::MemoryProject(
+        payload
+            .get("project_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+    )
+}
+
+/// The Agent targeted by a curated Memory record mutation (#5894).
+pub(super) fn memory_agent_by_id(payload: &Value) -> ResourceKey {
+    ResourceKey::MemoryAgent(
+        payload
+            .get("agent_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+    )
+}
+
 /// The Work–Session binding a payload names by `binding_id` (#2541).
 pub(super) fn work_binding_by_id(payload: &Value) -> ResourceKey {
     ResourceKey::WorkBinding(
@@ -434,4 +456,14 @@ server_routes!(handler, msg, payload;
     "server.agy-account.activate" => "server.agy-account.activate" => 1 => Key(agy_agent_by_id(payload)) => handler.handle_client_agy_account_activate(msg).await,
     "server.agy-account.update-alias" => "server.agy-account.update-alias" => 1 => Key(agy_account_by_id(payload)) => handler.handle_client_agy_account_update_alias(msg).await,
     "server.agy-account.delete" => "server.agy-account.delete" => 1 => Key(agy_account_by_id(payload)) => handler.handle_client_agy_account_delete(msg).await,
+    // Memory Runtime P2b policy/catalog & cross-node orchestration (#5894).
+    "server.memory.config.get" => "server.memory.config.get" => 1 => Query => handler.handle_client_memory_config_get(msg).await,
+    "server.memory.config.update" => "server.memory.config.update" => 1 => Key(memory_project_by_id(payload)) => handler.handle_client_memory_config_update(msg).await,
+    "server.memory.status" => "server.memory.status" => 1 => Query => handler.handle_client_memory_status(msg).await,
+    "server.memory.search" => "server.memory.search" => 1 => Query => handler.handle_client_memory_search(msg).await,
+    "server.memory.retrieve" => "server.memory.retrieve" => 1 => Query => handler.handle_client_memory_retrieve(msg).await,
+    "server.memory.record.stage" => "server.memory.record.stage" => 1 => Key(memory_agent_by_id(payload)) => handler.handle_client_memory_record_stage(msg).await,
+    "server.memory.record.promote" => "server.memory.record.promote" => 1 => Key(memory_agent_by_id(payload)) => handler.handle_client_memory_record_promote(msg).await,
+    "server.memory.record.resolve" => "server.memory.record.resolve" => 1 => Key(memory_agent_by_id(payload)) => handler.handle_client_memory_record_resolve(msg).await,
+    "server.memory.record.retract" => "server.memory.record.retract" => 1 => Key(memory_agent_by_id(payload)) => handler.handle_client_memory_record_retract(msg).await,
 );

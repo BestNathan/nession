@@ -1669,6 +1669,116 @@ impl ClientConnection {
         .await
     }
 
+    // ── Memory Runtime P2b (`#5894`) ────────────────────────────────────
+
+    /// `server.memory.config.get` — read per-Project opt-in Memory policy & shard catalog.
+    pub async fn memory_config_get(
+        &mut self,
+        payload: nession_protocol::contracts::memory::v1::ServerMemoryConfigGetPayload,
+    ) -> Result<
+        nession_protocol::contracts::memory::v1::ServerMemoryConfigGetResponsePayload,
+        ClientError,
+    > {
+        self.request(proto_msg(wire::SERVER_MEMORY_CONFIG_GET, payload))
+            .await
+    }
+
+    /// `server.memory.config.update` — CAS-guarded update of per-Project Memory policy & shard catalog.
+    pub async fn memory_config_update(
+        &mut self,
+        payload: nession_protocol::contracts::memory::v1::ServerMemoryConfigUpdatePayload,
+    ) -> Result<
+        nession_protocol::contracts::memory::v1::ServerMemoryConfigUpdateResponsePayload,
+        ClientError,
+    > {
+        self.request(proto_msg(wire::SERVER_MEMORY_CONFIG_UPDATE, payload))
+            .await
+    }
+
+    /// `server.memory.status` — aggregate Memory policies, shard catalog, and node statuses.
+    pub async fn memory_status(
+        &mut self,
+        payload: nession_protocol::contracts::memory::v1::ServerMemoryStatusPayload,
+    ) -> Result<
+        nession_protocol::contracts::memory::v1::ServerMemoryStatusResponsePayload,
+        ClientError,
+    > {
+        self.request(proto_msg(wire::SERVER_MEMORY_STATUS, payload))
+            .await
+    }
+
+    /// `server.memory.search` — cross-node offline SQLite FTS5 search over active curated records.
+    pub async fn memory_search(
+        &mut self,
+        payload: nession_protocol::contracts::memory::v1::ServerMemorySearchPayload,
+    ) -> Result<
+        nession_protocol::contracts::memory::v1::ServerMemorySearchResponsePayload,
+        ClientError,
+    > {
+        self.request(proto_msg(wire::SERVER_MEMORY_SEARCH, payload))
+            .await
+    }
+
+    /// `server.memory.retrieve` — tiered retrieval (`<=7d` hot + active curated) and explicit cold fetch.
+    pub async fn memory_retrieve(
+        &mut self,
+        payload: nession_protocol::contracts::memory::v1::ServerMemoryRetrievePayload,
+    ) -> Result<
+        nession_protocol::contracts::memory::v1::ServerMemoryRetrieveResponsePayload,
+        ClientError,
+    > {
+        self.request(proto_msg(wire::SERVER_MEMORY_RETRIEVE, payload))
+            .await
+    }
+
+    /// `server.memory.record.stage` — stage a candidate curated record on an Agent.
+    pub async fn memory_record_stage(
+        &mut self,
+        payload: nession_protocol::contracts::memory::v1::ServerMemoryRecordStagePayload,
+    ) -> Result<
+        nession_protocol::contracts::memory::v1::ServerMemoryRecordMutationResponsePayload,
+        ClientError,
+    > {
+        self.request(proto_msg(wire::SERVER_MEMORY_RECORD_STAGE, payload))
+            .await
+    }
+
+    /// `server.memory.record.promote` — promote a curated record to `main` on an Agent.
+    pub async fn memory_record_promote(
+        &mut self,
+        payload: nession_protocol::contracts::memory::v1::ServerMemoryRecordPromotePayload,
+    ) -> Result<
+        nession_protocol::contracts::memory::v1::ServerMemoryRecordMutationResponsePayload,
+        ClientError,
+    > {
+        self.request(proto_msg(wire::SERVER_MEMORY_RECORD_PROMOTE, payload))
+            .await
+    }
+
+    /// `server.memory.record.resolve` — explicitly resolve a contested claim into `version + 1`.
+    pub async fn memory_record_resolve(
+        &mut self,
+        payload: nession_protocol::contracts::memory::v1::ServerMemoryRecordResolvePayload,
+    ) -> Result<
+        nession_protocol::contracts::memory::v1::ServerMemoryRecordMutationResponsePayload,
+        ClientError,
+    > {
+        self.request(proto_msg(wire::SERVER_MEMORY_RECORD_RESOLVE, payload))
+            .await
+    }
+
+    /// `server.memory.record.retract` — logically retract a record and hide it from default search.
+    pub async fn memory_record_retract(
+        &mut self,
+        payload: nession_protocol::contracts::memory::v1::ServerMemoryRecordRetractPayload,
+    ) -> Result<
+        nession_protocol::contracts::memory::v1::ServerMemoryRecordRetractResponsePayload,
+        ClientError,
+    > {
+        self.request(proto_msg(wire::SERVER_MEMORY_RECORD_RETRACT, payload))
+            .await
+    }
+
     // ── Unified Coding Agent Protocol P0 consumers (#5710) ───────────────
 
     pub async fn coding_agent_providers_v3(
@@ -1843,6 +1953,34 @@ impl UnitRequest for nession_protocol::contracts::worker::v1::WorkerUpdatePayloa
 }
 impl UnitRequest for nession_protocol::contracts::worker::v1::WorkerRunPayload {
     type Reply = nession_protocol::contracts::worker::v1::WorkerRunResponsePayload;
+}
+
+impl UnitRequest for nession_protocol::contracts::memory::v1::ServerMemoryConfigGetPayload {
+    type Reply = nession_protocol::contracts::memory::v1::ServerMemoryConfigGetResponsePayload;
+}
+impl UnitRequest for nession_protocol::contracts::memory::v1::ServerMemoryConfigUpdatePayload {
+    type Reply = nession_protocol::contracts::memory::v1::ServerMemoryConfigUpdateResponsePayload;
+}
+impl UnitRequest for nession_protocol::contracts::memory::v1::ServerMemoryStatusPayload {
+    type Reply = nession_protocol::contracts::memory::v1::ServerMemoryStatusResponsePayload;
+}
+impl UnitRequest for nession_protocol::contracts::memory::v1::ServerMemorySearchPayload {
+    type Reply = nession_protocol::contracts::memory::v1::ServerMemorySearchResponsePayload;
+}
+impl UnitRequest for nession_protocol::contracts::memory::v1::ServerMemoryRetrievePayload {
+    type Reply = nession_protocol::contracts::memory::v1::ServerMemoryRetrieveResponsePayload;
+}
+impl UnitRequest for nession_protocol::contracts::memory::v1::ServerMemoryRecordStagePayload {
+    type Reply = nession_protocol::contracts::memory::v1::ServerMemoryRecordMutationResponsePayload;
+}
+impl UnitRequest for nession_protocol::contracts::memory::v1::ServerMemoryRecordPromotePayload {
+    type Reply = nession_protocol::contracts::memory::v1::ServerMemoryRecordMutationResponsePayload;
+}
+impl UnitRequest for nession_protocol::contracts::memory::v1::ServerMemoryRecordResolvePayload {
+    type Reply = nession_protocol::contracts::memory::v1::ServerMemoryRecordMutationResponsePayload;
+}
+impl UnitRequest for nession_protocol::contracts::memory::v1::ServerMemoryRecordRetractPayload {
+    type Reply = nession_protocol::contracts::memory::v1::ServerMemoryRecordRetractResponsePayload;
 }
 
 impl UnitRequest for nession_protocol::contracts::coding_agent::ProvidersRequestV3 {

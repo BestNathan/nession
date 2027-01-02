@@ -273,6 +273,36 @@
       "since": "1.10.0"
     },
     {
+      "name": "nession_memory_status",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.10.0"
+    },
+    {
+      "name": "nession_memory_search",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.10.0"
+    },
+    {
+      "name": "nession_memory_retrieve",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.10.0"
+    },
+    {
+      "name": "nession_memory_curate",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.10.0"
+    },
+    {
+      "name": "nession_memory_retract",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.10.0"
+    },
+    {
       "name": "nession_agent_list_sessions",
       "owner": "baseline",
       "status": "active",

@@ -226,6 +226,10 @@ pub enum ResourceKey {
     AgyAccount(String),
     /// An Agent host targeted by AGY login/sync/activate operations (#5835).
     AgyAgent(String),
+    /// A Project whose opt-in Memory policy is being updated (#5894).
+    MemoryProject(String),
+    /// An Agent whose curated Memory records are being mutated (#5894).
+    MemoryAgent(String),
 }
 
 impl std::fmt::Display for ResourceKey {
@@ -240,6 +244,8 @@ impl std::fmt::Display for ResourceKey {
             Self::Worker(id) => write!(f, "worker:{id}"),
             Self::AgyAccount(id) => write!(f, "agy-account:{id}"),
             Self::AgyAgent(id) => write!(f, "agy-agent:{id}"),
+            Self::MemoryProject(id) => write!(f, "memory-project:{id}"),
+            Self::MemoryAgent(id) => write!(f, "memory-agent:{id}"),
         }
     }
 }

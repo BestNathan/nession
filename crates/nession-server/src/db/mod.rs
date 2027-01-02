@@ -15,6 +15,7 @@ pub mod agy_accounts;
 pub(crate) mod create_attempts;
 pub mod entities;
 mod images;
+pub mod memory;
 pub mod migration;
 pub mod schema;
 mod work;

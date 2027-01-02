@@ -28,14 +28,14 @@ MCP client ── Streamable HTTP /mcp ──▶ nession-mcp
 
 ## Tools
 
-The canonical live catalog contains **95 Tools**: **55 baseline** Tools plus
+The canonical live catalog contains **100 Tools**: **60 baseline** Tools plus
 **40 Extension-contributed** Tools (5 `claude-code`, 10 `nession-coding-agent`,
 25 `nession-chrome`), tracked with 11 retired tombstones in
 `crates/nession-mcp/catalog/mcp-tool-lifecycle.v1.json` and exported as a single
 source of truth in `crates/nession-mcp/catalog/mcp-canonical-catalog.v1.json`
-(`#5819`, `#5820`, `#5879`, `#5883`, `#5884`).
+(`#5819`, `#5820`, `#5879`, `#5883`, `#5884`, `#5894`).
 
-The baseline catalog has fifty-five Tools (54 active + 1 deprecated alias):
+The baseline catalog has sixty Tools (59 active + 1 deprecated alias):
 
 | Semantic owner | Tool | Operation |
 |---|---|---|
@@ -85,6 +85,11 @@ The baseline catalog has fifty-five Tools (54 active + 1 deprecated alias):
 | Server | `nession_server_timer_run_log` | `server.timer.run-log` (bounded on-demand redacted execution log from executing Agent, #5884) |
 | Server | `nession_server_timer_keep_session` | `server.timer.keep-session` (pin active Timer-launched Session against auto-reclaim, #5884) |
 | Server | `nession_server_timer_cancel_run` | `server.timer.cancel-run` (cancel active run fenced by `timer_id`/`run_id`, #5884) |
+| Server | `nession_memory_status` | `server.memory.status` (read-only per-Project opt-in policy, shard catalog, and node sync/FTS5 status, #5894) |
+| Server | `nession_memory_search` | `server.memory.search` (read-only cross-node offline SQLite FTS5 search over active curated records, #5894) |
+| Server | `nession_memory_retrieve` | `server.memory.retrieve` (read-only `<= 7d` hot + active curated default; explicit `cold_fetch` trigger for bounded drill-down, #5894) |
+| Server | `nession_memory_curate` | `server.memory.record.{stage,promote,resolve}` (non-destructive curated write enforcing `RedactionGate`, `< 350 KiB`, P0 `provenance[]` on `main`, and contested conflict handling, #5894) |
+| Server | `nession_memory_retract` | `server.memory.record.retract` (destructive logical retraction tombstone immediately hiding records from FTS5/default search, #5894) |
 | Agent | `nession_agent_list_sessions` | the named Agent's live Session state |
 | Agent | `nession_agent_kill_session` | `agent.session.kill` on the named Agent, bound to the caller-observed instance |
 | Agent | `nession_agent_session_capture` | read the named Agent's active Session pane as normalized text, a deterministic PNG, or both from one snapshot |
@@ -352,6 +357,7 @@ its semantic backend use:
 | Server Work & bindings | `WorkListOutput` / `WorkGetOutput` / `WorkCreateOutput` / `WorkUpdateOutput` / `WorkBindingListOutput` / `WorkBindingCreateOutput` / `WorkBindingUpdateOutput` / `WorkBindingDeleteOutput` | Tool modules + Protocol contract (`server.work.*`, #5879; `server.work.delete` intentionally excluded) |
 | Server Worker lifecycle & run | `WorkerListOutput` / `WorkerGetOutput` / `WorkerCreateOutput` / `WorkerUpdateOutput` / `WorkerRunOutput` + `WorkerView` | Tool module (`#5884`, closed `#5819` schema, zero ENV secrets) |
 | Server Timer lifecycle & observability | `TimerListOutput` / `TimerGetOutput` / `TimerCreateOutput` / `TimerUpdateOutput` / `TimerPauseOutput` / `TimerResumeOutput` / `TimerTriggerOutput` / `TimerAssignmentsOutput` / `TimerRunsOutput` / `TimerRunTimelineOutput` / `TimerRunLogOutput` / `TimerKeepSessionOutput` / `TimerCancelRunOutput` | Tool module (`#5884`, closed `TimerExecutionView` without raw `config` JSON or ENV secrets) |
+| Server Memory policy, tiered retrieval & curation | `MemoryStatusOutput` / `MemorySearchOutput` / `MemoryRetrieveOutput` / `MemoryCurateOutput` / `MemoryRetractOutput` | Tool modules + Protocol contract (`server.memory.*`, `#5894`; `server.memory.config.{get,update}` operator-only) |
 | Agent Session kill | `SessionKillResponse` | Protocol contract |
 | Agent Session list | `SessionListOutput` + `SessionSummary` | Tool module |
 | Agent Session create | `SessionCreatedOutput` | Tool module |
@@ -620,6 +626,37 @@ Timer scheduling/observability (13) over the existing `server.worker.*` and
   `crates/nession-mcp/src/contract_metadata.rs`, and exported into
   `crates/nession-mcp/catalog/mcp-canonical-catalog.v1.json` (while
   `mcp-owner-contracts.v1.json` remains Extension-only).
+
+### Memory System Access (`#5894`)
+
+Five baseline Server-owned Tools expose Nession Memory Runtime P2b over
+`server.memory.*`, delegating node operations through typed
+`AgentProtocolClient` / `AgentCommandSpec` (`#5885`) and `agent.memory.*` RPC
+(`#5893`):
+
+- **Read-only (`readOnlyHint: true, destructiveHint: false, openWorldHint: false`):**
+  `nession_memory_status`, `nession_memory_search`, and `nession_memory_retrieve`.
+  Default retrieval stays bounded to `active` curated records plus `<= 7d` hot
+  slices (`<= 256 KiB` Server relay cap, `cold_segments_fetched: 0`); cold
+  `> 7d` archive reads require an explicit `cold_fetch` trigger
+  (`explicit_request` or `provenance_drill_down`).
+- **Non-destructive curation (`readOnlyHint: false, destructiveHint: false, openWorldHint: false`):**
+  `nession_memory_curate` (`action: "stage" | "promote" | "resolve"`). Enforces
+  fail-closed `RedactionGate` scanning, strict `< 350 KiB` Markdown body cap,
+  mandatory P0 `provenance[]` on `main`, and refuses silent overwrite of
+  competing `(claim_key, scope, project_id)` claims (transitioning them to
+  `contested` with a `staging/conflicts/` proposal until explicit `resolve`).
+- **Destructive retraction (`readOnlyHint: false, destructiveHint: true, openWorldHint: false`):**
+  `nession_memory_retract` writes a logical tombstone on `main` and `archive`
+  (scrubbing `body_md` by default) and immediately removes the record from the
+  Agent's local SQLite FTS5 index while preserving audit metadata.
+- **Operator boundary:** Per-Project opt-in policies default to
+  `enabled = false`. `server.memory.config.get` and
+  `server.memory.config.update` are intentionally omitted from MCP (tracked in
+  `crates/nession-mcp/catalog/domain-mcp-exposure.v1.json`) and reject
+  `BestNathan/nession`, the public `knowledge` branch, and embedded URL
+  credentials fail-closed. Server never stores raw provider credentials or
+  relays bulk P0 transcript payloads.
 
 ## Session Metadata access (#4007)
 

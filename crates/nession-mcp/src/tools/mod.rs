@@ -7,6 +7,7 @@
 //! own `<mcp_tool_name>.rs` file.
 
 mod env_target;
+mod memory_schema;
 pub mod nession_agent_create_session;
 pub mod nession_agent_get_session_metadata;
 pub mod nession_agent_kill_session;
@@ -17,6 +18,11 @@ pub mod nession_agent_session_capture;
 pub mod nession_agent_session_input;
 pub mod nession_agent_unmount;
 pub mod nession_agent_update_session_metadata;
+pub mod nession_memory_curate;
+pub mod nession_memory_retract;
+pub mod nession_memory_retrieve;
+pub mod nession_memory_search;
+pub mod nession_memory_status;
 pub mod nession_server_env_delete;
 pub mod nession_server_env_get;
 pub mod nession_server_env_list;
@@ -126,6 +132,11 @@ pub fn baseline_handlers() -> Vec<Arc<dyn ToolHandler>> {
         Arc::new(nession_server_timer_run_log::NessionServerTimerRunLog),
         Arc::new(nession_server_timer_keep_session::NessionServerTimerKeepSession),
         Arc::new(nession_server_timer_cancel_run::NessionServerTimerCancelRun),
+        Arc::new(nession_memory_status::NessionMemoryStatus),
+        Arc::new(nession_memory_search::NessionMemorySearch),
+        Arc::new(nession_memory_retrieve::NessionMemoryRetrieve),
+        Arc::new(nession_memory_curate::NessionMemoryCurate),
+        Arc::new(nession_memory_retract::NessionMemoryRetract),
         Arc::new(nession_agent_list_sessions::NessionAgentListSessions),
         Arc::new(nession_agent_kill_session::NessionAgentKillSession),
         Arc::new(nession_agent_session_capture::NessionAgentSessionCapture),
@@ -195,6 +206,11 @@ pub const TOOL_NAMES: &[&str] = &[
     "nession_server_timer_run_log",
     "nession_server_timer_keep_session",
     "nession_server_timer_cancel_run",
+    "nession_memory_status",
+    "nession_memory_search",
+    "nession_memory_retrieve",
+    "nession_memory_curate",
+    "nession_memory_retract",
     "nession_agent_list_sessions",
     "nession_agent_kill_session",
     "nession_agent_session_capture",
@@ -268,6 +284,13 @@ pub(crate) mod test_support {
         WorkBindingCreate(Value),
         WorkBindingUpdate(Value),
         WorkBindingDelete(String),
+        MemoryStatus(Option<String>, Option<String>),
+        MemorySearch(Option<String>, String),
+        MemoryRetrieve(Option<String>, bool),
+        MemoryStage(String, String),
+        MemoryPromote(String, String),
+        MemoryResolve(String, String),
+        MemoryRetract(String, String),
         ListSessions(String),
         KillSession(String, String, String),
         CaptureSession(String, String, String, SessionCaptureMode, u32),
@@ -952,6 +975,186 @@ pub(crate) mod test_support {
             serde_json::from_value(json!({ "success": true }))
                 .map_err(|error| ToolError::backend(error.to_string()))
         }
+
+        async fn memory_status(
+            &self,
+            payload: nession_protocol::contracts::memory::v1::ServerMemoryStatusPayload,
+        ) -> Result<
+            nession_protocol::contracts::memory::v1::ServerMemoryStatusResponsePayload,
+            ToolError,
+        > {
+            self.calls
+                .lock()
+                .expect("recording lock")
+                .push(Recorded::MemoryStatus(payload.project_id, payload.agent_id));
+            serde_json::from_value(json!({
+                "success": true,
+                "policy": null,
+                "shard_catalog": null,
+                "policies": [],
+                "agents": []
+            }))
+            .map_err(|error| ToolError::backend(error.to_string()))
+        }
+
+        async fn memory_search(
+            &self,
+            payload: nession_protocol::contracts::memory::v1::ServerMemorySearchPayload,
+        ) -> Result<
+            nession_protocol::contracts::memory::v1::ServerMemorySearchResponsePayload,
+            ToolError,
+        > {
+            self.calls
+                .lock()
+                .expect("recording lock")
+                .push(Recorded::MemorySearch(payload.agent_id, payload.text));
+            serde_json::from_value(json!({
+                "success": true,
+                "hits": [],
+                "coverage": [],
+                "complete": true
+            }))
+            .map_err(|error| ToolError::backend(error.to_string()))
+        }
+
+        async fn memory_retrieve(
+            &self,
+            payload: nession_protocol::contracts::memory::v1::ServerMemoryRetrievePayload,
+        ) -> Result<
+            nession_protocol::contracts::memory::v1::ServerMemoryRetrieveResponsePayload,
+            ToolError,
+        > {
+            self.calls
+                .lock()
+                .expect("recording lock")
+                .push(Recorded::MemoryRetrieve(
+                    payload.agent_id,
+                    payload.cold_fetch.is_some(),
+                ));
+            serde_json::from_value(json!({
+                "success": true,
+                "curated_records": [],
+                "hot_conversations": [],
+                "cold_archive_omitted": [],
+                "cold_fetch_results": [],
+                "coverage": {
+                    "hot_included": 0,
+                    "hot_budget_truncated": 0,
+                    "cold_filtered": 0,
+                    "pruned_or_unavailable": 0,
+                    "absent_or_empty": 0,
+                    "cold_segments_fetched": 0
+                },
+                "agents": [],
+                "complete": true
+            }))
+            .map_err(|error| ToolError::backend(error.to_string()))
+        }
+
+        async fn memory_record_stage(
+            &self,
+            payload: nession_protocol::contracts::memory::v1::ServerMemoryRecordStagePayload,
+        ) -> Result<
+            nession_protocol::contracts::memory::v1::ServerMemoryRecordMutationResponsePayload,
+            ToolError,
+        > {
+            self.calls
+                .lock()
+                .expect("recording lock")
+                .push(Recorded::MemoryStage(
+                    payload.agent_id.clone(),
+                    payload.record.memory_id.clone(),
+                ));
+            serde_json::from_value(json!({
+                "success": true,
+                "agent_id": payload.agent_id,
+                "outcome": "staged",
+                "record": null,
+                "conflicted_ids": [],
+                "superseded_ids": [],
+                "fts_rebuilt": false
+            }))
+            .map_err(|error| ToolError::backend(error.to_string()))
+        }
+
+        async fn memory_record_promote(
+            &self,
+            payload: nession_protocol::contracts::memory::v1::ServerMemoryRecordPromotePayload,
+        ) -> Result<
+            nession_protocol::contracts::memory::v1::ServerMemoryRecordMutationResponsePayload,
+            ToolError,
+        > {
+            self.calls
+                .lock()
+                .expect("recording lock")
+                .push(Recorded::MemoryPromote(
+                    payload.agent_id.clone(),
+                    payload.record.memory_id.clone(),
+                ));
+            serde_json::from_value(json!({
+                "success": true,
+                "agent_id": payload.agent_id,
+                "outcome": "activated",
+                "record": null,
+                "conflicted_ids": [],
+                "superseded_ids": [],
+                "fts_rebuilt": true
+            }))
+            .map_err(|error| ToolError::backend(error.to_string()))
+        }
+
+        async fn memory_record_resolve(
+            &self,
+            payload: nession_protocol::contracts::memory::v1::ServerMemoryRecordResolvePayload,
+        ) -> Result<
+            nession_protocol::contracts::memory::v1::ServerMemoryRecordMutationResponsePayload,
+            ToolError,
+        > {
+            self.calls
+                .lock()
+                .expect("recording lock")
+                .push(Recorded::MemoryResolve(
+                    payload.agent_id.clone(),
+                    payload.new_memory_id.clone(),
+                ));
+            serde_json::from_value(json!({
+                "success": true,
+                "agent_id": payload.agent_id,
+                "outcome": "resolved",
+                "record": null,
+                "conflicted_ids": [],
+                "superseded_ids": ["old-1"],
+                "fts_rebuilt": true
+            }))
+            .map_err(|error| ToolError::backend(error.to_string()))
+        }
+
+        async fn memory_record_retract(
+            &self,
+            payload: nession_protocol::contracts::memory::v1::ServerMemoryRecordRetractPayload,
+        ) -> Result<
+            nession_protocol::contracts::memory::v1::ServerMemoryRecordRetractResponsePayload,
+            ToolError,
+        > {
+            self.calls
+                .lock()
+                .expect("recording lock")
+                .push(Recorded::MemoryRetract(
+                    payload.agent_id.clone(),
+                    payload.memory_id.clone(),
+                ));
+            serde_json::from_value(json!({
+                "success": true,
+                "agent_id": payload.agent_id,
+                "memory_id": payload.memory_id,
+                "status": "retracted",
+                "retracted_at": "2027-01-01T00:00:00Z",
+                "retracted_by": payload.retracted_by,
+                "reason": payload.reason,
+                "fts_removed": true
+            }))
+            .map_err(|error| ToolError::backend(error.to_string()))
+        }
         async fn worker_list(
             &self,
             _payload: nession_protocol::contracts::worker::v1::WorkerListPayload,
@@ -1437,8 +1640,8 @@ mod tests {
         let tools = catalog.list();
         assert_eq!(
             tools.len(),
-            55,
-            "the catalog is exactly 55 baseline Tools (22 session/project/env + 1 deprecated alias + 6 image/mount + 8 work + 5 worker + 13 timer)"
+            60,
+            "the catalog is exactly 60 baseline Tools (22 session/project/env + 1 deprecated alias + 6 image/mount + 8 work + 5 worker + 13 timer + 5 memory)"
         );
         for tool in tools {
             let input_schema = serde_json::Value::Object((*tool.input_schema).clone());
@@ -1738,6 +1941,36 @@ mod tests {
                 "nession_server_timer_cancel_run",
                 serde_json::json!({ "timer_id": "timer-daily-review", "run_id": "run-12345678" }),
             ),
+            ("nession_memory_status", serde_json::json!({})),
+            (
+                "nession_memory_search",
+                serde_json::json!({ "text": "SQLite" }),
+            ),
+            (
+                "nession_memory_retrieve",
+                serde_json::json!({ "query_text": "WAL" }),
+            ),
+            (
+                "nession_memory_curate",
+                serde_json::json!({
+                    "action": "stage",
+                    "agent_id": "agent-a",
+                    "memory_id": "mem-1",
+                    "kind": "fact",
+                    "scope": "global",
+                    "claim_key": "k",
+                    "body_md": "fact"
+                }),
+            ),
+            (
+                "nession_memory_retract",
+                serde_json::json!({
+                    "agent_id": "agent-a",
+                    "memory_id": "mem-1",
+                    "reason": "obsolete",
+                    "retracted_by": "operator"
+                }),
+            ),
             (
                 "nession_agent_list_sessions",
                 serde_json::json!({ "agent_id": "agent-a" }),
@@ -1782,7 +2015,7 @@ mod tests {
                 }),
             ),
         ];
-        assert_eq!(calls.len(), 42);
+        assert_eq!(calls.len(), 47);
         for (name, input) in calls {
             let reply = catalog
                 .call(&context(&recorder), name, Some(arguments(input)))
