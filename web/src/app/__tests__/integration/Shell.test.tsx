@@ -10,7 +10,7 @@ import type { Agent, Session } from '@/types';
 
 async function openSessionAction(
   id: string,
-  action: 'settings' | 'kill',
+  action: 'settings' | 'kill' | 'details' | 'edit',
 ): Promise<void> {
   await userEvent.click(screen.getByTestId(`session-actions-${id}`));
   const item = await screen.findByTestId(`session-actions-${action}-${id}`);
@@ -40,6 +40,8 @@ const dashboard = vi.hoisted(() => ({
     sessionsLoaded: true,
     error: null as string | null,
     fetchSessions: vi.fn(),
+    refreshSessions: vi.fn(),
+    refreshAgents: vi.fn(),
     clearError: vi.fn(),
     searchQuery: '',
     setSearchQuery: vi.fn(),
@@ -286,6 +288,10 @@ describe('Shell', () => {
     mobileNav.isWide = true;
     mobileNav.openDetail.mockClear();
     mobileNav.openList.mockClear();
+    dashboard.current.setShowCreateModal.mockClear();
+    dashboard.current.clearError.mockClear();
+    dashboard.current.refreshSessions.mockClear();
+    dashboard.current.refreshAgents.mockClear();
     dashboard.current = {
       ...dashboard.current,
       agents: [agent],
@@ -747,5 +753,56 @@ describe('Shell', () => {
     renderShell();
     await userEvent.click(screen.getByTestId('session-item-a1:fix'));
     expect(screen.queryByTestId('app-layer-root')).not.toBeInTheDocument();
+  });
+
+  it('wires create, session refresh, agent refresh, and disconnected retry callbacks', async () => {
+    const user = userEvent.setup();
+    const onRetry = vi.fn();
+    dashboard.current = {
+      ...dashboard.current,
+      agents: [{ ...agent, status: 'online' }],
+      sessions: [sess],
+      filteredSessions: [sess],
+    };
+    const store = createStore();
+    render(
+      <Provider store={store}>
+        <MemoryRouter initialEntries={['/']}>
+          <Shell connectionStatus="disconnected" onRetry={onRetry} />
+        </MemoryRouter>
+      </Provider>,
+    );
+
+    await user.click(screen.getByTestId('create-session'));
+    expect(dashboard.current.setShowCreateModal).toHaveBeenCalledWith(true);
+
+    await user.click(screen.getByRole('button', { name: 'Filters' }));
+    await user.click(await screen.findByRole('button', { name: 'Refresh sessions' }));
+    expect(dashboard.current.refreshSessions).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByTestId('sidebar-agents-actions'));
+    const refreshAgents = await screen.findByRole('menuitem', { name: 'Refresh agents' });
+    await waitFor(() => expect(refreshAgents).not.toHaveStyle({ pointerEvents: 'none' }));
+    await user.click(refreshAgents);
+    expect(dashboard.current.refreshAgents).toHaveBeenCalledTimes(1);
+
+    expect(screen.getByText('Connection unavailable')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens Session details dialog in view and edit modes from the row menu', async () => {
+    deepLink.sessionIdFromUrl = sess.session_id;
+    renderShell();
+
+    await openSessionAction(sess.session_id, 'details');
+    expect(await screen.findByTestId('session-details-dialog')).toBeInTheDocument();
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => {
+      expect(screen.queryByTestId('session-details-dialog')).not.toBeInTheDocument();
+    });
+
+    await openSessionAction(sess.session_id, 'edit');
+    expect(await screen.findByTestId('session-details-dialog')).toBeInTheDocument();
   });
 });

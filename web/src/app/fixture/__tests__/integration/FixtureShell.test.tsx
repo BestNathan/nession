@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { FixtureShell } from '@/app/fixture/FixtureShell';
@@ -75,6 +75,75 @@ describe('FixtureShell', () => {
       expect(await screen.findAllByTestId('project-item-row')).toHaveLength(2);
       expect(screen.getByTestId('projects-section')).toBeInTheDocument();
       expect(screen.queryAllByTestId('session-item-row')).toHaveLength(0);
+    } finally {
+      window.location.hash = '';
+    }
+  });
+
+  it('opens and closes CreateSessionDialog and operation attach dialog', async () => {
+    const user = userEvent.setup();
+    const { unmount } = render(<FixtureShell />);
+    await user.click(screen.getByTestId('create-session'));
+    expect(await screen.findByTestId('create-session-dialog')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('create-session-dialog')).not.toBeInTheDocument();
+    });
+    unmount();
+
+    window.location.hash = '#/fixture?operation=attach';
+    try {
+      render(<FixtureShell />);
+      const attachDialog = await screen.findByRole('dialog');
+      await user.click(within(attachDialog).getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      });
+    } finally {
+      window.location.hash = '';
+    }
+  });
+
+  it('supports sidebar agent refresh, project handoff, session details, and refresh/sort controls', async () => {
+    const user = userEvent.setup();
+    window.location.hash = '#/fixture?agents=sidebar&agentLifecycle=canonical';
+    try {
+      render(<FixtureShell />);
+
+      await user.click(screen.getByTestId('sidebar-agents-actions'));
+      const refreshAgents = await screen.findByRole('menuitem', { name: 'Refresh agents' });
+      await user.click(refreshAgents);
+
+      const projects = await screen.findAllByTestId('project-item-row');
+      await user.click(projects[0]);
+      expect(await screen.findByTestId('project-detail')).toBeInTheDocument();
+
+      await user.click(screen.getByRole('button', { name: 'Filters' }));
+      await user.click(await screen.findByRole('button', { name: 'Refresh sessions' }));
+      await user.click(screen.getByTestId('session-filters-close'));
+
+      const firstRow = screen.getAllByTestId('session-item-row')[0];
+      const actionTrigger = within(firstRow).getByRole('button', { name: /actions/i });
+      await user.click(actionTrigger);
+      await user.click(await screen.findByRole('menuitem', { name: 'Session details' }));
+      expect(await screen.findByTestId('session-details-dialog')).toBeInTheDocument();
+      await user.keyboard('{Escape}');
+
+      await user.click(actionTrigger);
+      await user.click(await screen.findByRole('menuitem', { name: 'Edit details' }));
+      expect(await screen.findByTestId('session-details-dialog')).toBeInTheDocument();
+      await user.keyboard('{Escape}');
+    } finally {
+      window.location.hash = '';
+    }
+  });
+
+  it('mounts and cleans up the native coding-agent fixture surface', () => {
+    window.location.hash = '#/fixture?codingAgent=native';
+    try {
+      const { unmount } = render(<FixtureShell />);
+      expect(screen.getByTestId('shell')).toBeInTheDocument();
+      unmount();
     } finally {
       window.location.hash = '';
     }
