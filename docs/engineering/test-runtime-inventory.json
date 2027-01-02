@@ -21819,7 +21819,7 @@
     },
     {
       "file": "crates/nession-workspace-tests/tests/integration/standalone.rs",
-      "line": 6006,
+      "line": 6017,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -21828,7 +21828,7 @@
     },
     {
       "file": "crates/nession-workspace-tests/tests/integration/standalone.rs",
-      "line": 6957,
+      "line": 6968,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
