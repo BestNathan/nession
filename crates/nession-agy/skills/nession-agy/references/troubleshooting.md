@@ -8,6 +8,55 @@ description: SOP for diagnosing AGY availability, binding, ACP/TUI control confl
 For general MCP connection, auth, and error-kind diagnostics, see the core
 `nession` troubleshooting reference (`skill://nession/references/troubleshooting.md`).
 
+## Readiness probe (`readiness`) and `probe_scope`
+
+`nession_coding_agent_list_providers` (with optional `session`) and
+`nession_coding_agent_status` (when `discovery.state` is `absent` or `unknown`)
+surface an additive, bounded, non-mutating `readiness` object:
+
+- **`probe_scope = "session_required"`**: `session` was omitted from
+  `nession_coding_agent_list_providers`. Nession refuses to probe Agent daemon
+  `PATH`/`HOME`, so `state = "unobservable"` and
+  `reason = "session_required_for_probe"`.
+- **`probe_scope = "session_tmux_inherited_env"`**: probed strictly inside the
+  target Session's tmux inherited `PATH`, `HOME`, `USER`, and `cwd`.
+- **`state` values**:
+  - `ready` — no live AGY process is running if `discovery.state = "absent"`,
+    but the binary is present and passed bounded `--version` / `--help` probes
+    (for example `version = "1.6.3"`). Inspect `capabilities.native_acp` to
+    confirm whether explicit `native_acp` is supported.
+  - `absent` — `agy` was not found in the Session's tmux inherited `PATH`
+    (note: tmux inherited `PATH` differs from interactive shell `PATH`).
+  - `unobservable` — the Agent could not observe the Session's tmux inherited
+    `PATH`/`HOME`. Never falls back to Agent daemon `PATH`/`HOME`.
+  - `unsupported` — binary version (requires `1.x`+) or sandbox context is
+    unsupported.
+  - `blocked` — auth, permission, or workspace trust blocks readiness.
+  - `error` — bounded `--version` probe failed or timed out (`probe_timeout`).
+
+## Structured `enter` refusal reason codes
+
+Both `managed_pty` (default) and explicit `native_acp`
+`nession_coding_agent_enter` refusals return
+`error.{kind, reason, retryable, remediation, message}` with zero secret,
+token, OAuth URL, credential path, or `storage_scope_id` leakage:
+
+| `reason` | `retryable` | Meaning & remediation |
+|---|---|---|
+| `executable_not_found_in_session_path` | `false` | `agy` is missing from the Session's **tmux inherited `PATH`** (distinct from interactive shell `PATH`; never falls back to Agent daemon `PATH`/`HOME`). Install `agy` in a directory on the Session's tmux `PATH` or recreate the Session with that `PATH`. |
+| `session_env_unobservable` | `true` | Session tmux inherited `PATH`/`HOME`, sandbox context, pane cwd, or signing key could not be observed. Confirm the Session is alive and retry. |
+| `version_probe_failed` | `true` | Bounded `agy --version` probe failed or returned an unparseable output. Verify the installed `agy` binary works cleanly in the Session environment and retry. |
+| `version_unsupported` | `false` | Detected `agy` version (`< 1.x`) or ACP protocol version (`!= 1`) is unsupported. Upgrade `agy` in the Session's tmux inherited `PATH`. |
+| `acp_subcommand_unsupported` | `false` | This `agy` build does not support `agy acp --stdio --process-per-session`. Omit `control_transport` to use default `managed_pty` or upgrade `agy`. |
+| `acp_handshake_timeout` | `true` | `agy acp --stdio` timed out during `initialize` or `session/new`/`session/load`. Verify host load and auth state, then retry (or use `managed_pty`). |
+| `acp_handshake_failed` | `true` | `agy acp --stdio` exited or failed before completing the handshake. Check `nession_coding_agent_status` readiness diagnostics and retry (or use `managed_pty`). |
+| `auth_required` | `false` | AGY is not signed in (or selected account is missing/logged out). Run `agy login` natively or activate an account before calling `enter`. |
+| `auth_failed` | `false` | Authentication failed, expired, or was revoked (`invalid_grant`, `token revoked`, etc.). Refresh native sign-in via `agy login`. |
+| `permission_denied` | `false` | Execute permission, OS user ownership, or directory safety check failed. Fix permissions/ownership for the Session user. |
+| `workspace_trust_refused` | `false` | Workspace trust verification refused launch for the Session working directory. Review and explicitly trust the workspace before retrying `enter`. |
+| `pty_spawn_failed` | `true` | tmux `new-window` failed to spawn the managed AGY PTY window or observe its start identity. Verify Session health and retry (or try `native_acp`). |
+| `boot_timeout` | `true` | Managed AGY PTY exited or failed to settle within the startup deadline. Check `nession_coding_agent_status` readiness diagnostics and retry. |
+
 ## `availability`: `absent` vs `unobservable` vs `unsupported`
 
 - **`absent`**: `agy` was not found in the Session's observed `PATH` (normal

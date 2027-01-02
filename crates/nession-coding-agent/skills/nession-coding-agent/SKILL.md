@@ -32,12 +32,23 @@ Read provider-specific Skills only when operating genuine provider differences:
 ## Standard operating procedure
 
 1. **Discover providers**: call `nession_coding_agent_list_providers` for the
-   owning `agent_id` to obtain registered provider IDs and display names.
+   owning `agent_id` to obtain registered provider IDs and display names. Pass
+   optional `session` (`<session_name>` or matching `<agent_id>:<session_name>`)
+   to include bounded, non-mutating Session-scoped `readiness` probe
+   diagnostics (`state`, `probe_scope`, `version`, `capabilities`, `reason`,
+   `retryable`, `remediation`) strictly inside that Session's tmux inherited
+   environment (never falling back to Agent daemon `PATH`/`HOME`).
 2. **Observe runtime status**: call `nession_coding_agent_status` with the
    owning `agent_id` and `session` (`<session_name>` or matching
    `<agent_id>:<session_name>`; foreign agent prefixes are refused) to verify
    the live runtime instance, activity, `binding_reason` diagnostic, any
-   `last_verified_conversation_ref`, and bound `conversation_ref`. A verified
+   `last_verified_conversation_ref`, and bound `conversation_ref`. When
+   `discovery.state` is `absent` or `unknown`, additive `readiness` reports
+   whether the binary is ready (`ready`, `version`) or why launch would fail
+   (`executable_not_found_in_session_path`, `session_env_unobservable`,
+   `version_probe_failed`, `version_unsupported`, `acp_subcommand_unsupported`,
+   `auth_required`, `auth_failed`, `permission_denied`,
+   `workspace_trust_refused`, `probe_timeout`). A verified
    `conversation_ref` can be passed directly to
    `nession_coding_agent_get_conversation`. Nession's Agent maintains
    observation automatically via `CodingAgentObserver` without client polling.
@@ -48,7 +59,9 @@ Read provider-specific Skills only when operating genuine provider differences:
    `binding_reason = "pre_first_turn"` until the first turn binds via
    hook/transcript readback); pass `control_transport = "native_acp"` for
    explicit headless ACP. Assign a unique `operation_request_id` and retain it
-   for reconciliation if a call times out.
+   for reconciliation if a call times out. Refusals return structured
+   `error.{kind, reason, retryable, remediation, message}` diagnostics without
+   leaking secrets or falling back to Agent daemon `PATH`/`HOME`.
 4. **Submit, cancel, or exit**: address `nession_coding_agent_submit`,
    `nession_coding_agent_cancel`, and `nession_coding_agent_exit` with the
    verified Session incarnation, runtime instance, provider, and conversation:

@@ -1,5 +1,5 @@
 {
-  "catalog_fingerprint": "sha256:b7c4f8aaea7cf97cb34f6a9d5ae8aa728a04aad1b168a56a34da2f7ab06fb11f",
+  "catalog_fingerprint": "sha256:e2220da913bdc915aa2754969990041a32531cc20184bb7d6fe3917849b2f679",
   "protocol_versions": [
     "2026-07-28",
     "2025-03-26"
@@ -36328,7 +36328,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Enter a new or explicitly named Coding Agent conversation in a Session (<session_name> or <agent_id>:<session_name> matching agent_id). For `provider_id = \"agy\"`, omitting `control_transport` defaults to `managed_pty` (fresh `mode=\"new\"` starts `unbound` with `binding_reason: \"pre_first_turn\"` until the first turn binds via hook/transcript readback); pass `control_transport = \"native_acp\"` for explicit headless ACP. See skill://nession-coding-agent/SKILL.md and skill://nession-agy/SKILL.md.",
+      "description": "Enter a new or explicitly named Coding Agent conversation in a Session (<session_name> or <agent_id>:<session_name> matching agent_id). For `provider_id = \"agy\"`, omitting `control_transport` defaults to `managed_pty` (fresh `mode=\"new\"` starts `unbound` with `binding_reason: \"pre_first_turn\"` until the first turn binds via hook/transcript readback); pass `control_transport = \"native_acp\"` for explicit headless ACP. On refusal, returns structured error diagnostics (reason, retryable, remediation) without leaking secrets or falling back to Agent daemon PATH/HOME. See skill://nession-coding-agent/SKILL.md and skill://nession-agy/SKILL.md.",
       "examples": [
         {
           "arguments": {
@@ -37538,7 +37538,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "List registered Coding Agent providers by ID and display name. See skill://nession-coding-agent/SKILL.md.",
+      "description": "List registered Coding Agent providers by ID and display name, with optional additive readiness probe diagnostics. Pass optional `session` (<session_name> or matching <agent_id>:<session_name>) to run bounded, non-mutating probes strictly inside that Session's tmux inherited environment without falling back to Agent daemon PATH/HOME. See skill://nession-coding-agent/SKILL.md.",
       "examples": [
         {
           "arguments": {
@@ -37546,6 +37546,14 @@
           },
           "description": "Discover registered Coding Agent providers on an Agent.",
           "label": "list_providers"
+        },
+        {
+          "arguments": {
+            "agent_id": "agent-1",
+            "session": "dev-task"
+          },
+          "description": "List registered providers and probe AGY readiness strictly inside a Session's tmux inherited environment.",
+          "label": "probe_session_readiness"
         }
       ],
       "inputSchema": {
@@ -37555,6 +37563,18 @@
             "description": "Target Agent identifier (from `nession_server_list_agents`).",
             "minLength": 1,
             "type": "string"
+          },
+          "session": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional target Session (`<session_name>` or matching `<agent_id>:<session_name>`) to run bounded, non-mutating Session-scoped readiness probes strictly inside that Session's tmux inherited environment."
           }
         },
         "required": [
@@ -37575,6 +37595,7 @@
             "description": "Typed operation result returned by the Coding Agent owner.",
             "items": {
               "additionalProperties": false,
+              "description": "Provider discovery entry with optional bounded, non-mutating readiness probe diagnostics (`#5899`).",
               "properties": {
                 "display_name": {
                   "description": "Human-readable display name for this provider.",
@@ -37583,6 +37604,141 @@
                 "provider_id": {
                   "description": "Stable provider identifier passed as `provider_id`.",
                   "type": "string"
+                },
+                "readiness": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "description": "Additive, bounded, non-mutating provider readiness diagnostic (`#5899`).\n\nAlways reports the exact `probe_scope` (`session_tmux_inherited_env` or\n`session_required`) so callers never confuse Session tmux inherited `PATH`\nwith interactive shell `PATH` or Agent daemon `PATH`/`HOME`.",
+                      "properties": {
+                        "capabilities": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "description": "Bounded capability availability reported by a non-mutating provider readiness probe (`#5899`).",
+                              "properties": {
+                                "conversations_list": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "description": "Observed readiness of native conversation listing (`available`, `unsupported`, `unobservable`, `absent`)."
+                                },
+                                "managed_pty": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "description": "Observed readiness of the default interactive Managed PTY transport (`available`, `unsupported`, `unobservable`, `absent`)."
+                                },
+                                "native_acp": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "description": "Observed readiness of explicit headless `native_acp` transport (`available`, `unsupported`, `unobservable`, `absent`)."
+                                }
+                              },
+                              "required": [],
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Probed per-transport and history capability summary."
+                        },
+                        "limitations": {
+                          "description": "Observed non-fatal capability limitations (bounded, credential-free).",
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "probe_scope": {
+                          "description": "Exact environment boundary probed (`session_tmux_inherited_env` or `session_required`).",
+                          "type": "string"
+                        },
+                        "reason": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Machine-readable diagnostic reason code when not cleanly ready."
+                        },
+                        "remediation": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Actionable, credential-free remediation guidance."
+                        },
+                        "retryable": {
+                          "anyOf": [
+                            {
+                              "type": "boolean"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Whether retrying the probe or enter may succeed once preconditions settle."
+                        },
+                        "state": {
+                          "description": "High-level readiness state from the bounded non-mutating probe.",
+                          "enum": [
+                            "ready",
+                            "absent",
+                            "unsupported",
+                            "unobservable",
+                            "blocked",
+                            "error"
+                          ],
+                          "type": "string"
+                        },
+                        "version": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Probed provider CLI version string when available (e.g. `1.6.3`)."
+                        }
+                      },
+                      "required": [
+                        "state",
+                        "probe_scope"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Optional bounded, non-mutating readiness probe diagnostic for this provider."
                 }
               },
               "required": [
@@ -38983,7 +39139,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Observe Coding Agent runtime candidates in a named Session. Accepts either <session_name> or <agent_id>:<session_name> matching agent_id. When bound, returns the exact ConversationRef usable directly with nession_coding_agent_get_conversation; otherwise returns binding_reason diagnostics and any last_verified_conversation_ref.",
+      "description": "Observe Coding Agent runtime candidates in a named Session. Accepts either <session_name> or <agent_id>:<session_name> matching agent_id. When bound, returns the exact ConversationRef usable directly with nession_coding_agent_get_conversation; otherwise returns binding_reason diagnostics and any last_verified_conversation_ref. When discovery.state is absent or unknown, additive readiness probe diagnostics report binary availability, version, capabilities, reason, retryable, and remediation strictly in the Session's tmux inherited environment.",
       "examples": [
         {
           "arguments": {
@@ -39882,6 +40038,141 @@
                 "provider_id": {
                   "description": "Registered Coding Agent provider identifier.",
                   "type": "string"
+                },
+                "readiness": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "description": "Additive, bounded, non-mutating provider readiness diagnostic (`#5899`).\n\nAlways reports the exact `probe_scope` (`session_tmux_inherited_env` or\n`session_required`) so callers never confuse Session tmux inherited `PATH`\nwith interactive shell `PATH` or Agent daemon `PATH`/`HOME`.",
+                      "properties": {
+                        "capabilities": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "description": "Bounded capability availability reported by a non-mutating provider readiness probe (`#5899`).",
+                              "properties": {
+                                "conversations_list": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "description": "Observed readiness of native conversation listing (`available`, `unsupported`, `unobservable`, `absent`)."
+                                },
+                                "managed_pty": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "description": "Observed readiness of the default interactive Managed PTY transport (`available`, `unsupported`, `unobservable`, `absent`)."
+                                },
+                                "native_acp": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "description": "Observed readiness of explicit headless `native_acp` transport (`available`, `unsupported`, `unobservable`, `absent`)."
+                                }
+                              },
+                              "required": [],
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Probed per-transport and history capability summary."
+                        },
+                        "limitations": {
+                          "description": "Observed non-fatal capability limitations (bounded, credential-free).",
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "probe_scope": {
+                          "description": "Exact environment boundary probed (`session_tmux_inherited_env` or `session_required`).",
+                          "type": "string"
+                        },
+                        "reason": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Machine-readable diagnostic reason code when not cleanly ready."
+                        },
+                        "remediation": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Actionable, credential-free remediation guidance."
+                        },
+                        "retryable": {
+                          "anyOf": [
+                            {
+                              "type": "boolean"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Whether retrying the probe or enter may succeed once preconditions settle."
+                        },
+                        "state": {
+                          "description": "High-level readiness state from the bounded non-mutating probe.",
+                          "enum": [
+                            "ready",
+                            "absent",
+                            "unsupported",
+                            "unobservable",
+                            "blocked",
+                            "error"
+                          ],
+                          "type": "string"
+                        },
+                        "version": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Probed provider CLI version string when available (e.g. `1.6.3`)."
+                        }
+                      },
+                      "required": [
+                        "state",
+                        "probe_scope"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Optional bounded, non-mutating readiness probe diagnostic for this Session (populated when `discovery.state` is `absent` or `unknown`)."
                 }
               },
               "required": [

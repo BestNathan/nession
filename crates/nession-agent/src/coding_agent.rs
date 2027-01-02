@@ -9,14 +9,14 @@ use nession_coding_agent::{
         enter::v1::{EnterAction, EnterArguments},
         exit::v1::ExitArguments,
         messages::v2::MessagesArguments,
-        providers::v2::ProvidersArguments,
+        providers::v2::{ProviderEntry, ProvidersArguments},
         status::v1::{ProviderStatus, StatusArguments},
         submit::v1::SubmitArguments,
     },
     CancelOutcome, CancelTarget, CodingAgentService, Endpoint, EnterMode, EnterOutcome,
     EnterTarget, ExitOutcome, GuardedRuntime, HistoryPage, HistoryQuery, HistoryScopeResolver,
-    HistorySelector, MessagePage, MessageQuery, MutationAuthority, Provider, ProviderDescriptor,
-    ReceiptStore, Refusal, RefusalDiagnostic, RuntimeRef, SessionRef, SubmitOutcome,
+    HistorySelector, MessagePage, MessageQuery, MutationAuthority, Provider, ReceiptStore, Refusal,
+    RefusalDetail, RefusalDiagnostic, RuntimeRef, SessionRef, SubmitOutcome,
 };
 use nession_common::extension::AgentExtension;
 use nession_protocol::{
@@ -203,6 +203,45 @@ impl CodingAgentEndpoint {
         F: FnOnce(AdmittedMutation) -> Fut + Send + 'static,
         Fut: Future<Output = Result<T, RefusalDiagnostic>> + Send + 'static,
     {
+        self.mutate_detailed(target, move |admitted| async move {
+            execute(admitted).await.map_err(|diag| {
+                RefusalDetail::new(
+                    diag.refusal,
+                    diag.effective_reason().to_owned(),
+                    diag.retryable,
+                    diag.remediation,
+                )
+                .with_message(diag.message)
+                .with_field_condition(diag.field, diag.condition)
+            })
+        })
+        .await
+        .map_err(|detail| {
+            let mut diag = RefusalDiagnostic::new(
+                detail.refusal,
+                detail.condition.unwrap_or_else(|| detail.reason.clone()),
+                detail.retryable,
+                detail.message.unwrap_or_else(|| detail.refusal.to_string()),
+                detail.remediation,
+            )
+            .with_reason(detail.reason);
+            if let Some(field) = detail.field {
+                diag = diag.with_field(field);
+            }
+            diag
+        })
+    }
+
+    async fn mutate_detailed<T, F, Fut>(
+        &self,
+        target: SessionRef,
+        execute: F,
+    ) -> Result<T, RefusalDetail>
+    where
+        T: Send + 'static,
+        F: FnOnce(AdmittedMutation) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<T, RefusalDetail>> + Send + 'static,
+    {
         let (reply, wait) = oneshot::channel();
         let tmux = Arc::clone(&self.tmux);
         let service = Arc::clone(&self.service);
@@ -226,50 +265,54 @@ impl CodingAgentEndpoint {
                             })
                             .await
                         }
-                        Ok(None) => Err(RefusalDiagnostic::for_field(
+                        Ok(None) => Err(RefusalDetail::new(
                             Refusal::Conflict,
-                            "expected_session_instance_id",
-                            "session_instance_unavailable",
+                            "expected_session_instance_id_session_instance_unavailable",
                             true,
-                            "The addressed Session does not currently expose a durable `instance_id`.",
                             "Re-read `nession_agent_list_sessions` before retrying.",
+                        )
+                        .with_message("The addressed Session does not currently expose a durable `instance_id`.")
+                        .with_field_condition(
+                            Some("expected_session_instance_id".to_string()),
+                            Some("session_instance_unavailable".to_string()),
                         )),
-                        Err(Refusal::NotFound) => Err(RefusalDiagnostic::for_field(
+                        Err(Refusal::NotFound) => Err(RefusalDetail::new(
                             Refusal::NotFound,
-                            "session",
-                            "session_not_found",
+                            "session_session_not_found",
                             false,
-                            "Field `session` does not match any live Session on this Agent.",
                             "List live Sessions via `nession_agent_list_sessions` and verify `session` matches an existing Session.",
+                        )
+                        .with_message("Field `session` does not match any live Session on this Agent.")
+                        .with_field_condition(
+                            Some("session".to_string()),
+                            Some("session_not_found".to_string()),
                         )),
-                        Err(Refusal::Unavailable) => Err(RefusalDiagnostic::new(
+                        Err(Refusal::Unavailable) => Err(RefusalDetail::new(
                             Refusal::Unavailable,
                             "tmux_unavailable",
                             true,
-                            "The Agent's private tmux runtime is temporarily unavailable.",
                             "Wait for the Agent runtime to recover and retry after checking `nession_agent_list_sessions`.",
-                        )),
-                        Err(refusal) => Err(RefusalDiagnostic::from_refusal(
-                            "nession_coding_agent_submit",
-                            refusal,
-                        )),
+                        )
+                        .with_message("The Agent's private tmux runtime is temporarily unavailable.")
+                        .with_field_condition(None, Some("tmux_unavailable".to_string()))),
+                        Err(refusal) => Err(RefusalDetail::from(refusal)),
                     };
                     let _ = reply.send(result);
                 }),
             )
             .await
             .map_err(|_| {
-                RefusalDiagnostic::new(
+                RefusalDetail::new(
                     Refusal::Unavailable,
                     "mutation_lane_unavailable",
                     true,
-                    "The Agent Session mutation lane is temporarily saturated or unavailable.",
                     "Wait briefly and retry with the same `operation_request_id` after checking `nession_coding_agent_status`.",
                 )
+                .with_message("The Agent Session mutation lane is temporarily saturated or unavailable.")
+                .with_field_condition(None, Some("mutation_lane_unavailable".to_string()))
             })?;
-        wait.await.map_err(|_| {
-            RefusalDiagnostic::from_refusal("nession_coding_agent_submit", Refusal::BackendError)
-        })?
+        wait.await
+            .map_err(|_| RefusalDetail::from(Refusal::BackendError))?
     }
 }
 
@@ -335,11 +378,14 @@ impl AgentExtension for CodingAgentExtension {
 
 #[async_trait::async_trait]
 impl Endpoint for CodingAgentEndpoint {
-    async fn providers(
-        &self,
-        args: ProvidersArguments,
-    ) -> Result<Vec<ProviderDescriptor>, Refusal> {
-        self.service.providers(&args.agent_id)
+    async fn providers(&self, args: ProvidersArguments) -> Result<Vec<ProviderEntry>, Refusal> {
+        let session = args
+            .session
+            .map(|session| self.session_target(args.agent_id.clone(), session))
+            .transpose()?;
+        self.service
+            .providers_with_readiness(&args.agent_id, session.as_ref())
+            .await
     }
 
     async fn status(&self, args: StatusArguments) -> Result<Vec<ProviderStatus>, Refusal> {
@@ -347,44 +393,52 @@ impl Endpoint for CodingAgentEndpoint {
         let instance_id = observed_instance(&self.tmux, &target).await?;
         let now_ms = chrono::Utc::now().timestamp_millis();
         let observer = self.observer.get().map(CodingAgentObserverHandle::observer);
-        let statuses: Vec<ProviderStatus> = self
+        let raw_statuses = self
             .service
             .status(&target, args.provider_id.as_deref())
-            .await?
-            .into_iter()
-            .map(|(provider_id, mut discovery)| {
-                if let Some(obs) = observer {
-                    if let Some(ref inst) = instance_id {
-                        obs.apply_discovery(
-                            &target.session,
-                            inst,
-                            &provider_id,
-                            &discovery,
-                            now_ms,
-                        );
-                    }
-                    if let nession_coding_agent::Discovery::Present {
-                        ref mut observation,
-                    } = discovery
-                    {
-                        obs.enrich_observation(&provider_id, observation);
-                    }
+            .await?;
+        let mut statuses = Vec::with_capacity(raw_statuses.len());
+        for (provider_id, mut discovery) in raw_statuses {
+            if let Some(obs) = observer {
+                if let Some(ref inst) = instance_id {
+                    obs.apply_discovery(&target.session, inst, &provider_id, &discovery, now_ms);
                 }
-                ProviderStatus {
-                    provider_id,
-                    discovery,
+                if let nession_coding_agent::Discovery::Present {
+                    ref mut observation,
+                } = discovery
+                {
+                    obs.enrich_observation(&provider_id, observation);
                 }
-            })
-            .collect();
+            }
+            let readiness = if matches!(
+                discovery,
+                nession_coding_agent::Discovery::Absent | nession_coding_agent::Discovery::Unknown
+            ) {
+                self.service
+                    .probe_provider_readiness(&provider_id, Some(&target))
+                    .await
+            } else {
+                None
+            };
+            statuses.push(ProviderStatus {
+                provider_id,
+                discovery,
+                readiness,
+            });
+        }
         Ok(statuses)
     }
 
     async fn enter(&self, args: EnterArguments) -> Result<EnterOutcome, Refusal> {
+        self.enter_detailed(args).await.map_err(|d| d.refusal)
+    }
+
+    async fn enter_detailed(&self, args: EnterArguments) -> Result<EnterOutcome, RefusalDetail> {
         let session = self.session_target(args.agent_id, args.session)?;
         let mode = match (args.mode, args.conversation_ref) {
             (EnterAction::New, None) => EnterMode::New,
             (EnterAction::Resume, Some(conversation_ref)) => EnterMode::Resume { conversation_ref },
-            _ => return Err(Refusal::InvalidArgument),
+            _ => return Err(Refusal::InvalidArgument.into()),
         };
         let request = EnterTarget {
             session: session.clone(),
@@ -397,7 +451,7 @@ impl Endpoint for CodingAgentEndpoint {
         let trust_registry = self.trust_registry.clone();
         let tmux_for_trust = Arc::clone(&self.tmux);
         let outcome = self
-            .mutate(session, move |admitted| async move {
+            .mutate_detailed(session, move |admitted| async move {
                 if let Some(registry) = trust_registry.as_ref() {
                     let ctx =
                         crate::workspace_trust::WorkspaceTrustRegistry::resolve_session_context(
@@ -408,20 +462,37 @@ impl Endpoint for CodingAgentEndpoint {
                             0,
                         )
                         .await
-                        .map_err(|_| Refusal::Unavailable)?;
+                        .map_err(|_| {
+                            RefusalDetail::new(
+                                Refusal::Unavailable,
+                                "session_env_unobservable",
+                                true,
+                                "Unable to observe the Session's tmux environment for workspace trust verification (never falls back to Agent daemon PATH/HOME). Confirm the Session is alive and retry.",
+                            )
+                            .with_message("Session context unobservable during workspace trust verification")
+                        })?;
                     if let Err(err) = registry.trust_provider(&request.provider_id, &ctx).await {
                         tracing::warn!(
                             provider_id = %request.provider_id,
                             session = %admitted.target.session,
                             "coding_agent.enter refused fail-closed by WorkspaceTrustAdapter: {err}"
                         );
-                        return Err(Refusal::Forbidden);
+                        return Err(RefusalDetail::new(
+                            Refusal::Forbidden,
+                            "workspace_trust_refused",
+                            false,
+                            "Workspace trust verification refused launch for this Session working directory; review the directory and explicitly trust it in the provider settings before retrying enter.",
+                        )
+                        .with_message(format!(
+                            "workspace trust refused for provider `{}` in this Session",
+                            request.provider_id
+                        )));
                     }
                 }
                 let is_resume = matches!(request.mode, EnterMode::Resume { .. });
                 let outcome = admitted
                     .service
-                    .enter(&admitted.authority(), &request, &args.operation_request_id)
+                    .enter_detailed(&admitted.authority(), &request, &args.operation_request_id)
                     .await?;
                 if let Some(producer) = admitted.event_producer.as_ref() {
                     if let EnterOutcome::Entered {
@@ -1426,7 +1497,7 @@ mod tests {
         use nession_coding_agent::{
             Activity, CancelOutcome, CancelTarget, Completeness, ConversationRef,
             ConversationSummary, Discovery, EnterOutcome, ExitOutcome, HistorySnapshot,
-            MessageSnapshot, SubmitOutcome,
+            MessageSnapshot, ProviderDescriptor, SubmitOutcome,
         };
         use nession_protocol::contracts::coding_agent::{
             WIRE_CANCEL, WIRE_CHANGES, WIRE_CONVERSATIONS, WIRE_ENTER, WIRE_EVENTS_SUBSCRIBE,

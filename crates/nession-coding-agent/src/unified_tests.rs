@@ -384,8 +384,10 @@ impl Endpoint for ServiceEndpoint {
     async fn providers(
         &self,
         args: crate::protocol::providers::v2::ProvidersArguments,
-    ) -> Result<Vec<ProviderDescriptor>, Refusal> {
-        self.0.providers(&args.agent_id)
+    ) -> Result<Vec<crate::protocol::providers::v2::ProviderEntry>, Refusal> {
+        self.0
+            .providers(&args.agent_id)
+            .map(|rows| rows.into_iter().map(Into::into).collect())
     }
 
     async fn status(
@@ -408,6 +410,7 @@ impl Endpoint for ServiceEndpoint {
                 |(provider_id, discovery)| crate::protocol::status::v1::ProviderStatus {
                     provider_id,
                     discovery,
+                    readiness: None,
                 },
             )
             .collect())

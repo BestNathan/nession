@@ -578,6 +578,7 @@ async fn native_codex_tui_rpc_roundtrip_refuses_busy_and_resumes() {
     let providers = endpoint
         .providers(ProvidersArguments {
             agent_id: target.agent_id.clone(),
+            session: None,
         })
         .await
         .unwrap();

@@ -22,8 +22,9 @@ use crate::{
     Binding, CancelOutcome, CancelTarget, Discovery, EnterMode, EnterOutcome, EnterTarget,
     ExitOutcome, Freshness, GuardedRuntime, HistoryPage, HistoryQuery, HistoryScope,
     HistoryScopeResolver, HistorySelector, MessagePage, MessageQuery, ProcessPresence, Provider,
-    ProviderDescriptor, Refusal, RefusalDiagnostic, RuntimeActivity, RuntimeControlOperation,
-    RuntimeControlTransport, RuntimeObservation, SessionRef, SubmitOutcome,
+    ProviderDescriptor, ProviderReadiness, Refusal, RefusalDetail, RefusalDiagnostic,
+    RuntimeActivity, RuntimeControlOperation, RuntimeControlTransport, RuntimeObservation,
+    SessionRef, SubmitOutcome,
 };
 
 /// Issued by the owning Agent after authentication and acquiring Session
@@ -140,6 +141,52 @@ impl CodingAgentService {
         } else {
             CodingAgentProviderId::normalize_or_passthrough(id)
         }
+    }
+
+    /// Return registered providers enriched with bounded, non-mutating
+    /// readiness diagnostics (`#5899`).
+    ///
+    /// When `session` is `None`, providers that require a Session boundary
+    /// return `unobservable` (`probe_scope = "session_required"`) rather than
+    /// falling back to the Agent daemon's `PATH` or `HOME`.
+    pub async fn providers_with_readiness(
+        &self,
+        agent_id: &str,
+        session: Option<&SessionRef>,
+    ) -> Result<Vec<crate::protocol::providers::v2::ProviderEntry>, Refusal> {
+        self.authorize_owner(agent_id)?;
+        if let Some(target) = session {
+            self.authorize_session(target)?;
+        }
+        let entries: Vec<(ProviderDescriptor, Arc<dyn Provider>)> = self
+            .providers
+            .values()
+            .map(|(d, p)| (d.clone(), Arc::clone(p)))
+            .collect();
+        let mut out = Vec::with_capacity(entries.len());
+        for (descriptor, provider) in entries {
+            let readiness = provider.probe_readiness(session).await;
+            out.push(crate::protocol::providers::v2::ProviderEntry {
+                provider_id: descriptor.provider_id,
+                display_name: descriptor.display_name,
+                readiness,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Run a bounded, non-mutating readiness probe for a single registered provider (`#5899`).
+    pub async fn probe_provider_readiness(
+        &self,
+        provider_id: &str,
+        session: Option<&SessionRef>,
+    ) -> Option<ProviderReadiness> {
+        let canonical = self.canonical_provider_key(provider_id);
+        let provider = self
+            .providers
+            .get(canonical)
+            .map(|(_, provider)| Arc::clone(provider))?;
+        provider.probe_readiness(session).await
     }
 
     pub(crate) fn provider(&self, id: &str) -> Result<&dyn Provider, Refusal> {
@@ -376,6 +423,20 @@ impl CodingAgentService {
         target: &EnterTarget,
         request_id: &str,
     ) -> Result<EnterOutcome, Refusal> {
+        self.enter_detailed(authority, target, request_id)
+            .await
+            .map_err(|detail| detail.refusal)
+    }
+
+    /// Variant of [`Self::enter`] preserving structured [`RefusalDetail`]
+    /// diagnostics (`reason`, `retryable`, `remediation`) across direct refusals
+    /// and terminal idempotency receipt replays (`#5899`).
+    pub async fn enter_detailed(
+        &self,
+        authority: &MutationAuthority<'_>,
+        target: &EnterTarget,
+        request_id: &str,
+    ) -> Result<EnterOutcome, RefusalDetail> {
         self.authorize_mutation(
             authority,
             &target.session,
@@ -384,10 +445,10 @@ impl CodingAgentService {
         if let EnterMode::Resume { conversation_ref } = &target.mode {
             self.authorize_owner(&conversation_ref.scope.agent_id)?;
             if conversation_ref.scope.provider_id != target.provider_id {
-                return Err(Refusal::Conflict);
+                return Err(Refusal::Conflict.into());
             }
         }
-        mutation(
+        mutation_detailed(
             &self.receipts,
             ReceiptOperation::Enter,
             authority,
@@ -402,10 +463,10 @@ impl CodingAgentService {
                 if let EnterMode::Resume { conversation_ref } = &target.mode {
                     self.authorize_scope(&conversation_ref.scope).await?;
                     if conversation_ref.provider_conversation_id.is_empty() {
-                        return Err(Refusal::InvalidArgument);
+                        return Err(Refusal::InvalidArgument.into());
                     }
                 }
-                let result = provider.enter(target).await?;
+                let result = provider.enter_detailed(target).await?;
                 if let EnterOutcome::Entered {
                     runtime_ref,
                     conversation_ref,
@@ -623,7 +684,7 @@ impl CodingAgentService {
             provider_id: canonical_provider.to_owned(),
             indeterminate: ReceiptOutcome::submit(Ok(SubmitOutcome::Indeterminate)),
         }) {
-            Ok(Admission::Replay(outcome)) => {
+            Ok(Admission::Replay(outcome, _)) => {
                 let replayed = outcome.into_submit().map_err(|r| {
                     RefusalDiagnostic::from_refusal("nession_coding_agent_submit", r)
                 })?;
@@ -802,13 +863,64 @@ async fn mutation<T>(
         provider_id: provider_id.to_owned(),
         indeterminate,
     })? {
-        Admission::Replay(outcome) => return unwrap(outcome)?,
+        Admission::Replay(outcome, _) => return unwrap(outcome)?,
         Admission::Started(attempt) => attempt,
     };
     let outcome = dispatch.await;
     let wrapped = wrap(outcome);
     attempt.record(&wrapped)?;
     unwrap(wrapped)?
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn mutation_detailed<T>(
+    receipts: &ReceiptStore,
+    operation: ReceiptOperation,
+    authority: &MutationAuthority<'_>,
+    provider_id: &str,
+    request_id: &str,
+    payload: &impl Serialize,
+    indeterminate: ReceiptOutcome,
+    wrap: impl FnOnce(Result<T, Refusal>) -> ReceiptOutcome,
+    unwrap: impl FnOnce(ReceiptOutcome) -> Result<Result<T, Refusal>, Refusal>,
+    dispatch: impl std::future::Future<Output = Result<T, RefusalDetail>>,
+) -> Result<T, RefusalDetail> {
+    if request_id.is_empty() || request_id.len() > 128 {
+        return Err(Refusal::InvalidArgument.into());
+    }
+    let encoded =
+        serde_json::to_vec(payload).map_err(|_| RefusalDetail::from(Refusal::BackendError))?;
+    let digest = payload_sha256_hex(&encoded);
+    let attempt = match receipts.admit(AttemptContext {
+        caller: authority.caller.to_owned(),
+        operation,
+        operation_request_id: request_id.to_owned(),
+        payload_sha256: digest,
+        session: authority.session.clone(),
+        session_instance_id: authority.instance.to_owned(),
+        provider_id: provider_id.to_owned(),
+        indeterminate,
+    })? {
+        Admission::Replay(outcome, detail) => {
+            return match unwrap(outcome)? {
+                Ok(value) => Ok(value),
+                Err(refusal) => Err(detail.unwrap_or_else(|| RefusalDetail::from(refusal))),
+            };
+        }
+        Admission::Started(attempt) => attempt,
+    };
+    match dispatch.await {
+        Ok(value) => {
+            let wrapped = wrap(Ok(value));
+            attempt.record(&wrapped)?;
+            unwrap(wrapped)?.map_err(RefusalDetail::from)
+        }
+        Err(detail) => {
+            let wrapped = wrap(Err(detail.refusal));
+            attempt.record_with_detail(&wrapped, Some(detail.clone()))?;
+            Err(detail)
+        }
+    }
 }
 
 async fn verified_observation(

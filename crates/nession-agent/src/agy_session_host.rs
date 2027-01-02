@@ -54,7 +54,7 @@ use nession_agy::{
 };
 use nession_coding_agent::{
     EnterTarget, GuardedRuntime, HistoryScope, HistoryScopeResolver, HistorySelector, Provider,
-    Refusal, SessionRef,
+    ProviderReadiness, ProviderReadinessState, Refusal, RefusalDetail, SessionRef,
 };
 use nession_protocol::contracts::{
     sandbox::v1::SandboxContextStatus,
@@ -211,12 +211,49 @@ pub fn load_or_create_scope_key(path: &Path) -> std::io::Result<Aes256SivAead> {
 }
 
 fn resolve_agy_binary(path: &OsStr, cwd: &Path) -> Option<PathBuf> {
-    std::env::split_paths(path).find_map(|dir| {
+    resolve_agy_binary_detailed(path, cwd).ok()
+}
+
+fn resolve_agy_binary_detailed(path: &OsStr, cwd: &Path) -> Result<PathBuf, RefusalDetail> {
+    let mut saw_non_exec = false;
+    for dir in std::env::split_paths(path) {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
         let candidate = cwd.join(dir).join("agy");
-        let candidate = candidate.canonicalize().ok()?;
-        let metadata = candidate.metadata().ok()?;
-        (metadata.is_file() && metadata.permissions().mode() & 0o111 != 0).then_some(candidate)
-    })
+        let Ok(candidate) = candidate.canonicalize() else {
+            continue;
+        };
+        let Ok(metadata) = candidate.metadata() else {
+            continue;
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+        if metadata.permissions().mode() & 0o111 != 0 {
+            return Ok(candidate);
+        }
+        saw_non_exec = true;
+    }
+    if saw_non_exec {
+        Err(RefusalDetail::new(
+            Refusal::Forbidden,
+            "permission_denied",
+            false,
+            "An `agy` file exists in the Session's tmux inherited PATH but lacks execute permission; fix permissions (`chmod +x`) or install an executable `agy` binary.",
+        )
+        .with_message("agy file in Session tmux inherited PATH is not executable"))
+    } else {
+        Err(RefusalDetail::new(
+            Refusal::Unavailable,
+            "executable_not_found_in_session_path",
+            false,
+            "The `agy` executable was not found in the Session's tmux inherited PATH (note: tmux inherited PATH differs from interactive shell PATH; Nession never falls back to Agent daemon PATH/HOME). Install `agy` into a directory in the Session's tmux PATH or recreate the Session with that PATH configured.",
+        )
+        .with_message(
+            "agy executable not found in Session tmux inherited PATH (interactive shell PATH is not used; zero Agent daemon PATH fallback)",
+        ))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -278,6 +315,14 @@ fn resolve_effective_root_from_env(
     app_data_dir: Option<PathBuf>,
     gemini_dir: Option<PathBuf>,
 ) -> Result<PathBuf, Refusal> {
+    resolve_effective_root_from_env_detailed(home, app_data_dir, gemini_dir).map_err(|d| d.refusal)
+}
+
+fn resolve_effective_root_from_env_detailed(
+    home: Option<PathBuf>,
+    app_data_dir: Option<PathBuf>,
+    gemini_dir: Option<PathBuf>,
+) -> Result<PathBuf, RefusalDetail> {
     let raw = if let Some(dir) = app_data_dir {
         dir
     } else if let Some(gem) = gemini_dir {
@@ -285,9 +330,23 @@ fn resolve_effective_root_from_env(
     } else if let Some(h) = home {
         agy_app_data_root(&h)
     } else {
-        return Err(Refusal::Unavailable);
+        return Err(RefusalDetail::new(
+            Refusal::Unavailable,
+            "session_env_unobservable",
+            true,
+            "The Session's tmux inherited HOME is unobservable (never falls back to Agent daemon HOME). Confirm the Session is alive with HOME set and retry.",
+        )
+        .with_message("Session tmux inherited HOME is unobservable"));
     };
-    validate_app_data_root(&raw).map_err(|_| Refusal::Forbidden)
+    validate_app_data_root(&raw).map_err(|_| {
+        RefusalDetail::new(
+            Refusal::Forbidden,
+            "permission_denied",
+            false,
+            "The resolved AGY data root failed safety validation (must be an absolute non-symlink directory outside credential filenames).",
+        )
+        .with_message("resolved AGY data root failed validation")
+    })
 }
 
 impl AgySessionHost {
@@ -461,77 +520,148 @@ impl AgySessionHost {
         session_name: &str,
         instance_id: &str,
     ) -> Result<(PathBuf, Option<String>, Option<String>), Refusal> {
+        self.resolve_session_storage_detailed(native_session_id, session_name, instance_id)
+            .await
+            .map_err(|d| d.refusal)
+    }
+
+    async fn resolve_session_storage_detailed(
+        &self,
+        native_session_id: &str,
+        session_name: &str,
+        instance_id: &str,
+    ) -> Result<(PathBuf, Option<String>, Option<String>), RefusalDetail> {
         let sandbox = self
             .tmux
             .observed_sandbox_context(session_name)
             .await
-            .map_err(|_| Refusal::Unavailable)?;
+            .map_err(|_| {
+                RefusalDetail::new(
+                    Refusal::Unavailable,
+                    "session_env_unobservable",
+                    true,
+                    "Unable to observe the Session's sandbox context; confirm the Session is alive and retry.",
+                )
+            })?;
         if sandbox.status != SandboxContextStatus::Outside || !sandbox.sandbox_panes.is_empty() {
-            return Err(Refusal::Unsupported);
+            return Err(RefusalDetail::new(
+                Refusal::Unsupported,
+                "sandbox_unsupported",
+                false,
+                "AGY managed launch is unsupported inside this Sandbox context.",
+            ));
         }
         if sandbox.scope.session_instance_id.as_deref() != Some(instance_id) {
-            return Err(Refusal::Conflict);
+            return Err(Refusal::Conflict.into());
         }
 
         let ops = self.tmux.tmux_dep().ops();
+        let env_err = || {
+            RefusalDetail::new(
+                Refusal::Unavailable,
+                "session_env_unobservable",
+                true,
+                "Unable to observe the Session's tmux inherited environment (never falls back to Agent daemon PATH/HOME).",
+            )
+        };
         let home = ops
             .inherited_environment(native_session_id, "HOME")
             .await
-            .map_err(|_| Refusal::Unavailable)?
+            .map_err(|_| env_err())?
             .map(PathBuf::from);
         let app_data_dir = ops
             .inherited_environment(native_session_id, NATIVE_APP_DATA_DIR_ENV_KEY)
             .await
-            .map_err(|_| Refusal::Unavailable)?
+            .map_err(|_| env_err())?
             .filter(|v| !v.trim().is_empty())
             .map(PathBuf::from);
         let gemini_dir = ops
             .inherited_environment(native_session_id, NATIVE_GEMINI_DIR_ENV_KEY)
             .await
-            .map_err(|_| Refusal::Unavailable)?
+            .map_err(|_| env_err())?
             .filter(|v| !v.trim().is_empty())
             .map(PathBuf::from);
         let selected_account = ops
             .inherited_environment(native_session_id, AGY_ACCOUNT_ENV_KEY)
             .await
-            .map_err(|_| Refusal::Unavailable)?
+            .map_err(|_| env_err())?
             .filter(|v| !v.trim().is_empty());
 
         if let Some(alias) = selected_account {
             // Account-scoped storage: must exist, not be revoked, and have an
             // explicit isolated native root distinct from default HOME root.
-            let store = self
-                .agy_extension
-                .account_store()
-                .map_err(|_| Refusal::Forbidden)?;
+            let store = self.agy_extension.account_store().map_err(|_| {
+                RefusalDetail::new(
+                    Refusal::Forbidden,
+                    "permission_denied",
+                    false,
+                    "Managed AGY account store is inaccessible for this OS user.",
+                )
+            })?;
             let active = std::collections::BTreeSet::new();
             let meta = store
                 .get_account(&alias, &active)
-                .map_err(|_| Refusal::Forbidden)?
-                .ok_or(Refusal::Forbidden)?;
-            if matches!(meta.state, AccountState::Revoked | AccountState::LoggedOut) {
-                return Err(Refusal::Forbidden);
+                .map_err(|_| {
+                    RefusalDetail::new(
+                        Refusal::Forbidden,
+                        "permission_denied",
+                        false,
+                        "Selected AGY account could not be verified.",
+                    )
+                })?
+                .ok_or_else(|| {
+                    RefusalDetail::new(
+                        Refusal::Forbidden,
+                        "auth_required",
+                        false,
+                        "Selected AGY account is not enrolled; enroll or sign in natively with `agy login` before calling enter.",
+                    )
+                })?;
+            if matches!(meta.state, AccountState::LoggedOut) {
+                return Err(RefusalDetail::new(
+                    Refusal::Forbidden,
+                    "auth_required",
+                    false,
+                    "Selected AGY account is signed out; run `agy login` or reactivate the account before calling enter.",
+                ));
             }
+            if matches!(meta.state, AccountState::Revoked) {
+                return Err(RefusalDetail::new(
+                    Refusal::Forbidden,
+                    "auth_failed",
+                    false,
+                    "Selected AGY account credentials were revoked; re-authenticate via `agy login` before retrying enter.",
+                ));
+            }
+            let root_err = || {
+                RefusalDetail::new(
+                    Refusal::Forbidden,
+                    "permission_denied",
+                    false,
+                    "Account-selected AGY Session requires an isolated native directory distinct from default HOME.",
+                )
+            };
             let explicit_root = match (app_data_dir, gemini_dir) {
-                (Some(d), _) => validate_app_data_root(&d).map_err(|_| Refusal::Forbidden)?,
-                (None, Some(g)) => validate_app_data_root(&g.join("antigravity-cli"))
-                    .map_err(|_| Refusal::Forbidden)?,
+                (Some(d), _) => validate_app_data_root(&d).map_err(|_| root_err())?,
+                (None, Some(g)) => {
+                    validate_app_data_root(&g.join("antigravity-cli")).map_err(|_| root_err())?
+                }
                 (None, None) => {
                     // Fail closed: never silently fall back to shared default
                     // HOME/.gemini/antigravity-cli when an account is selected!
-                    return Err(Refusal::Forbidden);
+                    return Err(root_err());
                 }
             };
             if let Some(h) = home.as_ref() {
                 let default_root = agy_app_data_root(h);
                 if explicit_root == default_root {
-                    return Err(Refusal::Forbidden);
+                    return Err(root_err());
                 }
             }
             return Ok((explicit_root, Some(alias), Some(meta.updated_at)));
         }
 
-        let root = resolve_effective_root_from_env(home, app_data_dir, gemini_dir)?;
+        let root = resolve_effective_root_from_env_detailed(home, app_data_dir, gemini_dir)?;
         Ok((root, None, None))
     }
 
@@ -742,24 +872,47 @@ impl AgyHost for AgySessionHost {
     }
 
     async fn launch_context(&self, target: &EnterTarget) -> Result<AgyLaunchContext, Refusal> {
+        self.launch_context_detailed(target)
+            .await
+            .map_err(|d| d.refusal)
+    }
+
+    async fn launch_context_detailed(
+        &self,
+        target: &EnterTarget,
+    ) -> Result<AgyLaunchContext, RefusalDetail> {
+        let env_unobservable = |msg: &str| {
+            RefusalDetail::new(
+                Refusal::Unavailable,
+                "session_env_unobservable",
+                true,
+                "The Agent could not observe the Session's tmux inherited environment (never falls back to Agent daemon PATH/HOME). Confirm the Session is alive and retry.",
+            )
+            .with_message(msg.to_string())
+        };
         let sandbox = self
             .tmux
             .observed_sandbox_context(&target.session.session)
             .await
-            .map_err(|_| Refusal::Unavailable)?;
+            .map_err(|_| env_unobservable("Session sandbox context is unobservable"))?;
         if sandbox.status != SandboxContextStatus::Outside || !sandbox.sandbox_panes.is_empty() {
-            return Err(Refusal::Unsupported);
+            return Err(RefusalDetail::new(
+                Refusal::Unsupported,
+                "sandbox_unsupported",
+                false,
+                "AGY managed launch is unsupported inside this Sandbox context.",
+            ));
         }
         if sandbox.scope.session_instance_id.as_deref()
             != Some(&target.expected_session_instance_id)
         {
-            return Err(Refusal::Conflict);
+            return Err(Refusal::Conflict.into());
         }
         let panes = self
             .tmux
             .list_panes()
             .await
-            .map_err(|_| Refusal::Unavailable)?;
+            .map_err(|_| env_unobservable("Session panes could not be listed"))?;
         let pane = panes
             .iter()
             .find(|pane| {
@@ -778,12 +931,21 @@ impl AgyHost for AgySessionHost {
             .tmux
             .get_pane_cwd(&anchor.pane)
             .await
-            .map_err(|_| Refusal::Unavailable)?;
+            .map_err(|_| env_unobservable("Session pane working directory is unobservable"))?;
         let cwd = PathBuf::from(&cwd_str);
         if !cwd.is_absolute() {
-            return Err(Refusal::Unavailable);
+            return Err(env_unobservable(
+                "Session pane working directory is not absolute",
+            ));
         }
-        self.verify_user()?;
+        self.verify_user().map_err(|_| {
+            RefusalDetail::new(
+                Refusal::Forbidden,
+                "permission_denied",
+                false,
+                "tmux socket ownership verification failed for the current OS user.",
+            )
+        })?;
 
         let ops = self.tmux.tmux_dep().ops();
         if let Ok(Some(legacy_mode)) = ops
@@ -801,18 +963,33 @@ impl AgyHost for AgySessionHost {
         let path = ops
             .inherited_environment(&pane.session_id, "PATH")
             .await
-            .map_err(|_| Refusal::Unavailable)?
-            .ok_or(Refusal::Unavailable)?;
-        let binary = resolve_agy_binary(OsStr::new(&path), &cwd).ok_or(Refusal::Unavailable)?;
+            .map_err(|_| env_unobservable("Session tmux inherited PATH could not be read"))?
+            .filter(|v| !v.trim().is_empty())
+            .ok_or_else(|| {
+                env_unobservable(
+                    "Session tmux inherited PATH is absent (interactive shell PATH is not used; zero Agent daemon PATH fallback)",
+                )
+            })?;
+        let binary = resolve_agy_binary_detailed(OsStr::new(&path), &cwd)?;
 
         let (app_data_root, alias, fp) = self
-            .resolve_session_storage(
+            .resolve_session_storage_detailed(
                 &pane.session_id,
                 &target.session.session,
                 &target.expected_session_instance_id,
             )
             .await?;
-        let scope = self.seal_scope(&target.session.agent_id, &app_data_root, alias, fp)?;
+        let scope = self
+            .seal_scope(&target.session.agent_id, &app_data_root, alias, fp)
+            .map_err(|r| match r {
+                Refusal::Unavailable => RefusalDetail::new(
+                    Refusal::Unavailable,
+                    "session_env_unobservable",
+                    true,
+                    "AGY storage scope signing key is unavailable on this Agent; verify Agent local state permissions and retry.",
+                ),
+                other => RefusalDetail::from(other),
+            })?;
 
         // Collect bounded, explicit environment for managed ACP launch.
         let mut env = Vec::new();
@@ -868,9 +1045,111 @@ impl AgyHost for AgySessionHost {
             acp_extra_args,
         };
         if !self.same_session(&context, &panes).await? {
-            return Err(Refusal::Conflict);
+            return Err(Refusal::Conflict.into());
         }
         Ok(context)
+    }
+
+    async fn probe_session_readiness(&self, session: &SessionRef) -> Option<ProviderReadiness> {
+        let Ok((native, _instance, panes)) = self.native_session(session).await else {
+            return Some(ProviderReadiness {
+                state: ProviderReadinessState::Unobservable,
+                probe_scope: nession_agy::compat::PROBE_SCOPE_SESSION_TMUX.to_string(),
+                version: None,
+                reason: Some("session_env_unobservable".to_string()),
+                retryable: Some(true),
+                remediation: Some(
+                    "Unable to observe the target Session in tmux (never falls back to Agent daemon PATH/HOME). Confirm the Session exists and retry."
+                        .to_string(),
+                ),
+                capabilities: None,
+                limitations: Vec::new(),
+            });
+        };
+        if self.verify_user().is_err() {
+            return Some(ProviderReadiness {
+                state: ProviderReadinessState::Blocked,
+                probe_scope: nession_agy::compat::PROBE_SCOPE_SESSION_TMUX.to_string(),
+                version: None,
+                reason: Some("permission_denied".to_string()),
+                retryable: Some(false),
+                remediation: Some(
+                    "tmux socket ownership verification failed for the current OS user."
+                        .to_string(),
+                ),
+                capabilities: None,
+                limitations: Vec::new(),
+            });
+        }
+        let sandbox = self
+            .tmux
+            .observed_sandbox_context(&session.session)
+            .await
+            .ok();
+        if let Some(ref sb) = sandbox {
+            if sb.status != SandboxContextStatus::Outside || !sb.sandbox_panes.is_empty() {
+                return Some(ProviderReadiness {
+                    state: ProviderReadinessState::Unsupported,
+                    probe_scope: nession_agy::compat::PROBE_SCOPE_SESSION_TMUX.to_string(),
+                    version: None,
+                    reason: Some("sandbox_unsupported".to_string()),
+                    retryable: Some(false),
+                    remediation: Some(
+                        "AGY managed launch is unsupported inside this Sandbox context."
+                            .to_string(),
+                    ),
+                    capabilities: None,
+                    limitations: Vec::new(),
+                });
+            }
+        }
+        let ops = self.tmux.tmux_dep().ops();
+        let effective_path = ops
+            .inherited_environment(&native, "PATH")
+            .await
+            .ok()
+            .flatten()
+            .filter(|v| !v.trim().is_empty());
+        let effective_home = ops
+            .inherited_environment(&native, "HOME")
+            .await
+            .ok()
+            .flatten()
+            .filter(|v| !v.trim().is_empty())
+            .map(PathBuf::from);
+        let effective_os_user = ops
+            .inherited_environment(&native, "USER")
+            .await
+            .ok()
+            .flatten()
+            .filter(|v| !v.trim().is_empty());
+        let effective_cwd = if let Some(pane) = panes.first() {
+            self.tmux
+                .get_pane_cwd(&pane.pane_id)
+                .await
+                .ok()
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+        } else {
+            None
+        };
+        let env_provenance = if effective_path.is_some() {
+            nession_agy::compat::EnvProvenance::SessionObserved
+        } else {
+            nession_agy::compat::EnvProvenance::Unobservable
+        };
+        let ctx = nession_agy::compat::SessionExecutionContext {
+            effective_home,
+            effective_path,
+            effective_cwd,
+            effective_os_user,
+            sandbox_contained: sandbox.map(|s| s.status != SandboxContextStatus::Outside),
+            env_provenance: Some(env_provenance),
+        };
+        let report = nession_agy::compat::probe_session_runtime(&ctx).await;
+        Some(nession_agy::compat::readiness_from_compatibility_report(
+            &report,
+        ))
     }
 
     async fn history_root(&self, scope: &HistoryScope) -> Result<PathBuf, Refusal> {
@@ -1155,26 +1434,58 @@ impl AgyHost for AgySessionHost {
         ctx: &AgyLaunchContext,
         args: Vec<String>,
     ) -> Result<AgySpawnedPty, Refusal> {
-        self.verify_user()?;
+        self.spawn_pty_window_detailed(ctx, args)
+            .await
+            .map_err(|d| d.refusal)
+    }
+
+    async fn spawn_pty_window_detailed(
+        &self,
+        ctx: &AgyLaunchContext,
+        args: Vec<String>,
+    ) -> Result<AgySpawnedPty, RefusalDetail> {
+        let pty_err = |msg: &str| {
+            RefusalDetail::new(
+                Refusal::Unavailable,
+                "pty_spawn_failed",
+                true,
+                "Failed to spawn the managed AGY PTY window in the Session tmux server; verify Session health and retry (or pass `control_transport = \"native_acp\"`).",
+            )
+            .with_message(msg.to_string())
+        };
+        self.verify_user().map_err(|_| {
+            RefusalDetail::new(
+                Refusal::Forbidden,
+                "permission_denied",
+                false,
+                "tmux socket ownership verification failed for the current OS user.",
+            )
+        })?;
         let (native, instance, panes) = self.native_session(&ctx.session).await?;
         if native != ctx.native_session_id || instance != ctx.instance_id {
-            return Err(Refusal::Conflict);
+            return Err(Refusal::Conflict.into());
         }
         let ops = self.tmux.tmux_dep().ops();
         if let Ok(Some(marker)) = ops.show_option(&native, AGY_PTY_RUNTIME_OPTION).await {
             if marker != "released" && !marker.is_empty() {
                 let prev_win = marker.split(':').next().unwrap_or("");
                 if prev_win.starts_with('@') && panes.iter().any(|p| p.window_id == prev_win) {
-                    return Err(Refusal::Conflict);
+                    return Err(Refusal::Conflict.into());
                 }
             }
         }
         ops.set_option(&native, AGY_PTY_RUNTIME_OPTION, "reserved")
             .await
-            .map_err(|_| Refusal::Unavailable)?;
+            .map_err(|_| pty_err("failed to reserve managed AGY PTY window option"))?;
 
-        let binary = ctx.binary.to_str().ok_or(Refusal::Unavailable)?;
-        let cwd = ctx.cwd.to_str().ok_or(Refusal::Unavailable)?;
+        let binary = ctx
+            .binary
+            .to_str()
+            .ok_or_else(|| pty_err("resolved agy binary path is not valid UTF-8"))?;
+        let cwd = ctx
+            .cwd
+            .to_str()
+            .ok_or_else(|| pty_err("Session working directory is not valid UTF-8"))?;
         let command: Vec<String> = std::iter::once(binary.to_string()).chain(args).collect();
         let launched = match ops
             .new_window(&NewWindow {
@@ -1191,7 +1502,7 @@ impl AgyHost for AgySessionHost {
                 let _ = ops
                     .set_option(&native, AGY_PTY_RUNTIME_OPTION, "released")
                     .await;
-                return Err(Refusal::Unavailable);
+                return Err(pty_err("tmux new-window failed to spawn managed AGY PTY"));
             }
         };
 
@@ -1200,14 +1511,18 @@ impl AgyHost for AgySessionHost {
             let _ = ops
                 .set_option(&native, AGY_PTY_RUNTIME_OPTION, "released")
                 .await;
-            return Err(Refusal::Unavailable);
+            return Err(pty_err(
+                "spawned managed AGY PTY window reported no pane PID",
+            ));
         };
         let Some(start) = process_start(pid) else {
             let _ = ops.kill_window(&launched.window_id).await;
             let _ = ops
                 .set_option(&native, AGY_PTY_RUNTIME_OPTION, "released")
                 .await;
-            return Err(Refusal::Unavailable);
+            return Err(pty_err(
+                "spawned managed AGY PTY exited before OS start identity was observed",
+            ));
         };
         let owned = AgyOwnedPtyIdentity {
             window_id: launched.window_id.clone(),
@@ -1225,7 +1540,7 @@ impl AgyHost for AgySessionHost {
             let _ = ops
                 .set_option(&native, AGY_PTY_RUNTIME_OPTION, "released")
                 .await;
-            return Err(Refusal::Unavailable);
+            return Err(pty_err("failed to commit managed AGY PTY ownership marker"));
         }
         let _ = ops.select_window(&launched.window_id).await;
         let runtime_ref =

@@ -782,6 +782,169 @@ impl RefusalDiagnostic {
     }
 }
 
+/// Bounded, non-mutating provider readiness state observed strictly inside a
+/// Session's tmux inherited environment (`#5899`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[derive(schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderReadinessState {
+    /// Executable is present in Session tmux inherited `PATH` and passed non-mutating probes.
+    Ready,
+    /// Executable was not found in Session tmux inherited `PATH`.
+    Absent,
+    /// Executable is present, but the version or required transport subcommand is unsupported.
+    Unsupported,
+    /// Session execution context could not be observed (never falls back to Agent daemon `PATH`/`HOME`).
+    Unobservable,
+    /// Executable is present, but auth, permission, or workspace trust blocks readiness.
+    Blocked,
+    /// Non-mutating readiness probe failed or timed out.
+    Error,
+}
+
+/// Bounded capability availability reported by a non-mutating provider readiness probe (`#5899`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[derive(schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderProbeCapabilities {
+    /// Observed readiness of the default interactive Managed PTY transport (`available`, `unsupported`, `unobservable`, `absent`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed_pty: Option<String>,
+    /// Observed readiness of explicit headless `native_acp` transport (`available`, `unsupported`, `unobservable`, `absent`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_acp: Option<String>,
+    /// Observed readiness of native conversation listing (`available`, `unsupported`, `unobservable`, `absent`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversations_list: Option<String>,
+}
+
+/// Additive, bounded, non-mutating provider readiness diagnostic (`#5899`).
+///
+/// Always reports the exact `probe_scope` (`session_tmux_inherited_env` or
+/// `session_required`) so callers never confuse Session tmux inherited `PATH`
+/// with interactive shell `PATH` or Agent daemon `PATH`/`HOME`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[derive(schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderReadiness {
+    /// High-level readiness state from the bounded non-mutating probe.
+    pub state: ProviderReadinessState,
+    /// Exact environment boundary probed (`session_tmux_inherited_env` or `session_required`).
+    pub probe_scope: String,
+    /// Probed provider CLI version string when available (e.g. `1.6.3`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// Machine-readable diagnostic reason code when not cleanly ready.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Whether retrying the probe or enter may succeed once preconditions settle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retryable: Option<bool>,
+    /// Actionable, credential-free remediation guidance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remediation: Option<String>,
+    /// Probed per-transport and history capability summary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<ProviderProbeCapabilities>,
+    /// Observed non-fatal capability limitations (bounded, credential-free).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub limitations: Vec<String>,
+}
+
+/// Structured, credential-free refusal diagnostic returned by `enter_detailed`
+/// and preserved across terminal idempotency receipt replay (`#5899`).
+///
+/// Keeps [`Refusal`] `Copy` and backward-compatible across all existing callers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RefusalDetail {
+    /// Coarse typed refusal classification.
+    pub refusal: Refusal,
+    /// Distinct machine-readable diagnostic reason code.
+    pub reason: String,
+    /// Whether retrying may succeed once transient conditions settle.
+    pub retryable: bool,
+    /// Actionable, credential-free remediation guidance.
+    pub remediation: String,
+    /// Optional bounded, credential-free human-readable detail message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// Optional failing argument field name carried across `mutate_diagnosed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
+    /// Optional bounded refusal condition code carried across `mutate_diagnosed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition: Option<String>,
+}
+
+impl RefusalDetail {
+    /// Build a structured refusal diagnostic with explicit reason, retryability, and remediation.
+    pub fn new(
+        refusal: Refusal,
+        reason: impl Into<String>,
+        retryable: bool,
+        remediation: impl Into<String>,
+    ) -> Self {
+        Self {
+            refusal,
+            reason: reason.into(),
+            retryable,
+            remediation: remediation.into(),
+            message: None,
+            field: None,
+            condition: None,
+        }
+    }
+
+    /// Attach a bounded, credential-free detail message.
+    pub fn with_message(mut self, message: impl Into<String>) -> Self {
+        let msg = message.into();
+        if !msg.trim().is_empty() {
+            self.message = Some(msg);
+        }
+        self
+    }
+
+    /// Attach optional field-level context when bridging from [`RefusalDiagnostic`].
+    pub fn with_field_condition(
+        mut self,
+        field: Option<String>,
+        condition: Option<String>,
+    ) -> Self {
+        self.field = field;
+        self.condition = condition;
+        self
+    }
+}
+
+impl From<Refusal> for RefusalDetail {
+    fn from(refusal: Refusal) -> Self {
+        let retryable = matches!(refusal, Refusal::Unavailable | Refusal::BackendError);
+        let remediation = match refusal {
+            Refusal::InvalidArgument => "Verify the request parameters match the tool schema and retry.",
+            Refusal::NotFound => "Verify the target Agent, Session, provider, or conversation reference exists.",
+            Refusal::Forbidden => "Verify authorization, account state, and workspace trust boundaries for this target.",
+            Refusal::Unsupported => "Use a supported transport or operation for this provider runtime.",
+            Refusal::Unavailable => "Check provider availability and Session environment health, then retry.",
+            Refusal::Conflict => "Re-read live state with `nession_coding_agent_status` before retrying.",
+            Refusal::StaleCursor => "Restart pagination without `cursor` to read a fresh snapshot.",
+            Refusal::BackendError => "Inspect provider diagnostics and retry after resolving the underlying error.",
+        };
+        Self {
+            refusal,
+            reason: refusal.code().to_string(),
+            retryable,
+            remediation: remediation.to_string(),
+            message: None,
+            field: None,
+            condition: None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

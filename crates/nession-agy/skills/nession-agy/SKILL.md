@@ -55,9 +55,9 @@ Inspect `tools/list` for authoritative schemas:
 
 | Tool | Role |
 |---|---|
-| `nession_coding_agent_list_providers` | List registered Coding Agent providers (confirm `"agy"` availability) |
-| `nession_coding_agent_status` | Observe Session-scoped `agy` runtime availability, activity, `binding_reason`, and verified `conversation_ref` |
-| `nession_coding_agent_enter` | Start a new or resumed managed AGY runtime (`managed_pty` default; explicit `native_acp` for headless ACP) |
+| `nession_coding_agent_list_providers` | List registered Coding Agent providers (confirm `"agy"` availability); pass optional `session` to run bounded, non-mutating readiness probes (`readiness`) strictly inside that Session's tmux inherited environment |
+| `nession_coding_agent_status` | Observe Session-scoped `agy` runtime availability, activity, `binding_reason`, verified `conversation_ref`, and additive `readiness` probe diagnostics when `discovery.state = "absent"` or `"unknown"` |
+| `nession_coding_agent_enter` | Start a new or resumed managed AGY runtime (`managed_pty` default; explicit `native_acp` for headless ACP); returns structured `reason`, `retryable`, and `remediation` on refusal |
 | `nession_coding_agent_submit` | Submit a prompt to an idle, verified managed AGY runtime |
 | `nession_coding_agent_cancel` | Cancel the active turn on a managed AGY runtime |
 | `nession_coding_agent_exit` | Safely exit an owned managed AGY runtime while preserving the Session shell |
@@ -124,6 +124,20 @@ persistent history run through the shared `nession-coding-agent` Tools with
   `agy --no-server` for isolated manual hook binding or managed
   `nession_coding_agent_enter` (defaults to Managed PTY; pass
   `control_transport = "native_acp"` for headless ACP) for full native control.
+
+- **Structured readiness & `enter` refusal diagnostics**:
+  - `nession_coding_agent_list_providers` (with optional `session`) and
+    `nession_coding_agent_status` (when `discovery.state = "absent"` or
+    `"unknown"`) return additive `readiness` diagnostics
+    (`state`: `ready`/`absent`/`unsupported`/`unobservable`/`blocked`/`error`,
+    `probe_scope`: `session_tmux_inherited_env` or `session_required`,
+    `version`, `capabilities`, `reason`, `retryable`, `remediation`,
+    `limitations`) without ever falling back to Agent daemon `PATH` or `HOME`.
+  - Both `managed_pty` and `native_acp` `nession_coding_agent_enter` refusals
+    return structured `error.{kind, reason, retryable, remediation, message}`
+    with zero secret, token, OAuth URL, credential path, or `storage_scope_id`
+    leakage. See `references/troubleshooting.md` for all refusal reason codes
+    (including tmux inherited `PATH` vs interactive shell `PATH` remediation).
 
 For separately authorized manual terminal interaction on a manual TUI, follow
 **Capture → Input → Capture** in the core Nession Skill

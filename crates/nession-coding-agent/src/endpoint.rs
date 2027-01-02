@@ -24,8 +24,8 @@ use crate::protocol::{
 };
 
 use crate::{
-    CancelOutcome, EnterOutcome, ExitOutcome, HistoryPage, MessagePage, ProviderDescriptor,
-    Refusal, RefusalDiagnostic, SubmitOutcome,
+    CancelOutcome, EnterOutcome, ExitOutcome, HistoryPage, MessagePage, Refusal, RefusalDetail,
+    RefusalDiagnostic, SubmitOutcome,
 };
 use status::ProviderStatus;
 
@@ -35,12 +35,19 @@ pub trait Endpoint: Send + Sync {
     async fn providers(
         &self,
         arguments: providers::ProvidersArguments,
-    ) -> Result<Vec<ProviderDescriptor>, Refusal>;
+    ) -> Result<Vec<providers::ProviderEntry>, Refusal>;
     async fn status(
         &self,
         arguments: status::StatusArguments,
     ) -> Result<Vec<ProviderStatus>, Refusal>;
     async fn enter(&self, arguments: enter::EnterArguments) -> Result<EnterOutcome, Refusal>;
+    /// Variant of [`Self::enter`] returning structured [`RefusalDetail`] diagnostics (`#5899`).
+    async fn enter_detailed(
+        &self,
+        arguments: enter::EnterArguments,
+    ) -> Result<EnterOutcome, RefusalDetail> {
+        self.enter(arguments).await.map_err(RefusalDetail::from)
+    }
     async fn submit(&self, arguments: submit::SubmitArguments) -> Result<SubmitOutcome, Refusal>;
     async fn submit_diagnosed(
         &self,
@@ -155,8 +162,9 @@ pub async fn dispatch_websocket(
             1,
             |args: providers_v1::ProvidersArguments| Ok(providers::ProvidersArguments {
                 agent_id: args.agent_id,
+                session: None,
             }),
-            |rows: Vec<ProviderDescriptor>| rows.into_iter().map(Into::into).collect(),
+            |rows: Vec<providers::ProviderEntry>| rows.into_iter().map(Into::into).collect(),
         ),
         (conversations::WIRE, Some(1)) => dispatch!(
             conversations_v1,

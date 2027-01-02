@@ -41,6 +41,19 @@ Executable lookup belongs to launch. A failed launch has no effect on registry
 membership, history, or unrelated operations. CLI, App Server, native APIs and
 ACP are adapter implementation choices.
 
+For `#5899`, `providers` v2 (`nession_coding_agent_list_providers`) accepts an
+optional `session` argument and returns additive `readiness`
+(`ProviderReadiness`: `state`, `probe_scope`, `version`, `capabilities`,
+`reason`, `retryable`, `remediation`, `limitations`) via bounded, non-mutating
+probes strictly inside that Session's tmux inherited environment (`#4873`,
+never falling back to Agent daemon `PATH`/`HOME`; omitting `session` reports
+`probe_scope = "session_required"` and `state = "unobservable"`). `status` v1
+(`nession_coding_agent_status`) attaches the same additive `readiness` whenever
+`discovery.state` is `absent` or `unknown`. Programmatic `enter`
+(`enter_detailed`) propagates structured, credential-free `RefusalDetail`
+(`reason`, `retryable`, `remediation`) through `ReceiptRecord`, `McpToolCallError`,
+and MCP `ToolError` across both `managed_pty` and `native_acp` transports.
+
 Session targets accept either `<session_name>` or `<agent_id>:<session_name>`
 matching the owning `agent_id` (`normalize_session_target`); foreign agent
 prefixes fail closed with `Forbidden`. `conversations`'s optional `session`

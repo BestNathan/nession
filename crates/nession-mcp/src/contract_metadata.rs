@@ -1317,11 +1317,18 @@ pub fn metadata_for_tool(name: &str) -> Option<ToolContractMetadata> {
         "nession_coding_agent_list_providers" => meta(
             name,
             &["nession_server_list_agents"],
-            vec![ex(
-                "list_providers",
-                "Discover registered Coding Agent providers on an Agent.",
-                json!({ "agent_id": EXAMPLE_AGENT_ID }),
-            )],
+            vec![
+                ex(
+                    "list_providers",
+                    "Discover registered Coding Agent providers on an Agent.",
+                    json!({ "agent_id": EXAMPLE_AGENT_ID }),
+                ),
+                ex(
+                    "probe_session_readiness",
+                    "List registered providers and probe AGY readiness strictly inside a Session's tmux inherited environment.",
+                    json!({ "agent_id": EXAMPLE_AGENT_ID, "session": "dev-task" }),
+                ),
+            ],
         ),
         "nession_coding_agent_status" => meta(
             name,

@@ -1050,4 +1050,42 @@ mod tests {
         let decoded: McpToolCallReply = serde_json::from_value(wire).expect("deserialize");
         assert_eq!(decoded, full);
     }
+
+    #[test]
+    fn mcp_tool_call_error_round_trips_enter_refusal_diagnostics_without_field_or_condition() {
+        for (kind, reason, retryable, remediation) in [
+            (
+                "unavailable",
+                "executable_not_found_in_session_path",
+                false,
+                "Install `agy` into the Session tmux inherited PATH (note: interactive shell PATH is not inherited; Agent daemon PATH/HOME is never used).",
+            ),
+            (
+                "timeout",
+                "acp_handshake_timeout",
+                true,
+                "The `agy acp --stdio` handshake timed out; verify host load and retry.",
+            ),
+        ] {
+            let reply = McpToolCallReply::failure_with_error(McpToolCallError {
+                kind: kind.to_string(),
+                reason: Some(reason.to_string()),
+                message: format!("refused: {reason}"),
+                field: None,
+                condition: None,
+                retryable: Some(retryable),
+                remediation: Some(remediation.to_string()),
+            });
+            let wire = serde_json::to_value(&reply).expect("serialize");
+            let err_obj = wire["error"].as_object().expect("error object");
+            assert!(err_obj.get("field").is_none());
+            assert!(err_obj.get("condition").is_none());
+            assert_eq!(err_obj["kind"], kind);
+            assert_eq!(err_obj["reason"], reason);
+            assert_eq!(err_obj["retryable"], retryable);
+            assert_eq!(err_obj["remediation"], remediation);
+            let decoded: McpToolCallReply = serde_json::from_value(wire).expect("deserialize");
+            assert_eq!(decoded, reply);
+        }
+    }
 }

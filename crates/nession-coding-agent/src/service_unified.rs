@@ -1118,7 +1118,7 @@ impl CodingAgentService {
             indeterminate: ReceiptOutcome::enter(Ok(EnterOutcome::Indeterminate)),
         }) {
             Ok(Admission::Started(a)) => a,
-            Ok(Admission::Replay(_)) => return Err(Refusal::Conflict),
+            Ok(Admission::Replay(..)) => return Err(Refusal::Conflict),
             Err(r) => {
                 let err = refusal_to_coding_agent_error(r, &r.to_string());
                 let receipt = rejected_receipt(
@@ -1143,19 +1143,20 @@ impl CodingAgentService {
         };
 
         let provider_result = match self.provider(&target.provider_id) {
-            Ok(provider) => provider.enter(&target).await,
-            Err(r) => Err(r),
+            Ok(provider) => provider.enter_detailed(&target).await,
+            Err(r) => Err(crate::RefusalDetail::from(r)),
         };
-        let wrapped = ReceiptOutcome::enter(provider_result.clone());
-        attempt.record(&wrapped)?;
+        let detail = provider_result.as_ref().err().cloned();
+        let plain_result = provider_result.map_err(|d| d.refusal);
+        let wrapped = ReceiptOutcome::enter(plain_result.clone());
+        attempt.record_with_detail(&wrapped, detail.clone())?;
         let stored = self.receipts.lookup(
             authority.caller,
             authority.session,
             &req.envelope.request_id,
             Some(ReceiptOperation::Enter),
         )?;
-        let (runtime_ref, binding, rt_gen, control_mode, control_transport) = match &provider_result
-        {
+        let (runtime_ref, binding, rt_gen, control_mode, control_transport) = match &plain_result {
             Ok(EnterOutcome::Entered {
                 runtime_ref,
                 conversation_ref,
@@ -1210,10 +1211,22 @@ impl CodingAgentService {
                 authority.instance,
                 rt_gen,
                 fp,
-                refusal_to_coding_agent_error(
-                    provider_result.err().unwrap_or(Refusal::BackendError),
-                    "enter failed",
-                ),
+                if let Some(d) = detail {
+                    let msg = format!(
+                        "{}: {} (remediation: {})",
+                        d.reason,
+                        d.message.unwrap_or_else(|| d.refusal.to_string()),
+                        d.remediation
+                    );
+                    let mut err = refusal_to_coding_agent_error(d.refusal, &msg);
+                    err.retryable = d.retryable;
+                    err
+                } else {
+                    refusal_to_coding_agent_error(
+                        plain_result.err().unwrap_or(Refusal::BackendError),
+                        "enter failed",
+                    )
+                },
             ),
         };
         let err = receipt.error.clone();
@@ -1416,7 +1429,7 @@ impl CodingAgentService {
             indeterminate: ReceiptOutcome::submit(Ok(SubmitOutcome::Indeterminate)),
         }) {
             Ok(Admission::Started(a)) => a,
-            Ok(Admission::Replay(_)) => return Err(Refusal::Conflict),
+            Ok(Admission::Replay(..)) => return Err(Refusal::Conflict),
             Err(r) => {
                 let err = refusal_to_coding_agent_error(r, &r.to_string());
                 let receipt = rejected_receipt(
@@ -1628,7 +1641,7 @@ impl CodingAgentService {
             indeterminate: ReceiptOutcome::cancel(Ok(CancelOutcome::Indeterminate)),
         }) {
             Ok(Admission::Started(a)) => a,
-            Ok(Admission::Replay(_)) => return Err(Refusal::Conflict),
+            Ok(Admission::Replay(..)) => return Err(Refusal::Conflict),
             Err(r) => {
                 let err = refusal_to_coding_agent_error(r, &r.to_string());
                 let receipt = rejected_receipt(
@@ -1838,7 +1851,7 @@ impl CodingAgentService {
             indeterminate: ReceiptOutcome::exit(Ok(ExitOutcome::Indeterminate)),
         }) {
             Ok(Admission::Started(a)) => a,
-            Ok(Admission::Replay(_)) => return Err(Refusal::Conflict),
+            Ok(Admission::Replay(..)) => return Err(Refusal::Conflict),
             Err(r) => {
                 let err = refusal_to_coding_agent_error(r, &r.to_string());
                 let receipt = rejected_receipt(
@@ -2289,7 +2302,7 @@ impl CodingAgentService {
                     )),
                 }) {
                     Ok(Admission::Started(a)) => a,
-                    Ok(Admission::Replay(_)) => {
+                    Ok(Admission::Replay(..)) => {
                         if let Ok(mut state) = self.permissions.lock() {
                             state.in_flight.remove(&req.permission_ref);
                         }

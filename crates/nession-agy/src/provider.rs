@@ -34,9 +34,10 @@ use nession_coding_agent::{
     Binding, CancelOutcome, CancelTarget, ConversationRef, DeliveryGuarantee, Discovery, EnterMode,
     EnterOutcome, EnterTarget, ExitOutcome, Freshness, GuardedRuntime, HistoryScope,
     HistorySnapshot, MessageSnapshot, NativePermissionResponseOutcome, NativePermissionSnapshot,
-    ObservationSource, ProcessPresence, Provider, ProviderDescriptor, PtyScreenState, PtyTransport,
-    RecoveryHint, Refusal, RuntimeActivity, RuntimeControlMode, RuntimeControlOperation,
-    RuntimeControlTransport, RuntimeObservation, RuntimeRef, SessionRef, SubmitOutcome,
+    ObservationSource, ProcessPresence, Provider, ProviderDescriptor, ProviderReadiness,
+    ProviderReadinessState, PtyScreenState, PtyTransport, RecoveryHint, Refusal, RefusalDetail,
+    RuntimeActivity, RuntimeControlMode, RuntimeControlOperation, RuntimeControlTransport,
+    RuntimeObservation, RuntimeRef, SessionRef, SubmitOutcome,
 };
 use nession_protocol::contracts::coding_agent::{PermissionChoice, PermissionDecisionKind};
 use nession_protocol::contracts::session::v1::{SessionInputAction, SessionInputDelivery};
@@ -49,13 +50,17 @@ use crate::acp_client::{
     PendingPermissionRequest, PermissionDecision,
 };
 use crate::binding::{resolve_binding_and_activity_with_context, AgyBindingState, AgyHookEvidence};
-use crate::compat::CompatibilityReport;
+use crate::compat::{
+    looks_like_auth_failed, looks_like_auth_required, looks_like_permission_denied,
+    looks_like_workspace_trust_refused, probe_failure_diagnostics, CompatibilityReport,
+    PROBE_SCOPE_SESSION_REQUIRED,
+};
 use crate::conversations::ParsedConversationList;
 use crate::history;
 use crate::process::{AgyActivityState, ObservedAgyProcess};
 use crate::pty::{AgyPtyDriver, AgyPtyLaunchSpec, AgyTranscriptReadbackVerifier};
 use crate::restart_state::{AgyManagedRestartRecord, AgyManagedTransport};
-use crate::security::is_full_conversation_id;
+use crate::security::{is_full_conversation_id, sanitize_error_message};
 use crate::shared_control::{SharedControlAdvertisedCapabilities, SharedControlCapabilityGate};
 
 /// Structured lifecycle events forwarded to the Agent's `#5581` `SessionEventProducer`.
@@ -294,6 +299,19 @@ pub fn agy_runtime_reference(
 pub trait AgyHost: Send + Sync {
     async fn discover(&self, session: &SessionRef) -> Result<AgyObservedSession, Refusal>;
     async fn launch_context(&self, target: &EnterTarget) -> Result<AgyLaunchContext, Refusal>;
+    /// Variant of [`Self::launch_context`] returning structured [`RefusalDetail`] diagnostics (`#5899`).
+    async fn launch_context_detailed(
+        &self,
+        target: &EnterTarget,
+    ) -> Result<AgyLaunchContext, RefusalDetail> {
+        self.launch_context(target)
+            .await
+            .map_err(RefusalDetail::from)
+    }
+    /// Bounded, non-mutating readiness probe strictly inside `session`'s tmux inherited environment (`#5899`).
+    async fn probe_session_readiness(&self, _session: &SessionRef) -> Option<ProviderReadiness> {
+        None
+    }
     async fn history_root(&self, scope: &HistoryScope) -> Result<PathBuf, Refusal>;
 
     /// Returns `Ok(true)` if a live `agy` TUI conflicts with launching/mutating
@@ -341,6 +359,27 @@ pub trait AgyHost: Send + Sync {
         _args: Vec<String>,
     ) -> Result<AgySpawnedPty, Refusal> {
         Err(Refusal::Unsupported)
+    }
+
+    /// Variant of [`Self::spawn_pty_window`] returning structured [`RefusalDetail`] diagnostics (`#5899`).
+    async fn spawn_pty_window_detailed(
+        &self,
+        ctx: &AgyLaunchContext,
+        args: Vec<String>,
+    ) -> Result<AgySpawnedPty, RefusalDetail> {
+        self.spawn_pty_window(ctx, args).await.map_err(|r| {
+            if r == Refusal::Unavailable {
+                RefusalDetail::new(
+                    Refusal::Unavailable,
+                    "pty_spawn_failed",
+                    true,
+                    "Failed to spawn the managed AGY PTY window in the Session tmux server; verify Session health and retry (or try `control_transport = \"native_acp\"`).",
+                )
+                .with_message("failed to spawn managed AGY PTY window")
+            } else {
+                RefusalDetail::from(r)
+            }
+        })
     }
 
     /// Verify that `owned` still matches this Session's durable ownership marker
@@ -629,14 +668,29 @@ enum HandshakeFailure {
     InstanceChanged,
     TimedOut,
     Refusal(Refusal),
+    Detailed(RefusalDetail),
 }
 
 impl HandshakeFailure {
-    fn to_refusal(&self) -> Refusal {
+    fn to_refusal_detail(&self) -> RefusalDetail {
         match self {
-            Self::Cancelled | Self::InstanceChanged => Refusal::Conflict,
-            Self::TimedOut => Refusal::Unavailable,
-            Self::Refusal(r) => *r,
+            Self::Cancelled => RefusalDetail::new(
+                Refusal::Conflict,
+                "acp_handshake_failed",
+                true,
+                "The ACP handshake was cancelled before completion; re-read `nession_coding_agent_status` before retrying.",
+            )
+            .with_message("ACP handshake cancelled"),
+            Self::InstanceChanged => RefusalDetail::new(
+                Refusal::Conflict,
+                "acp_handshake_failed",
+                true,
+                "The target Session incarnation changed during ACP handshake; re-read Session list and status before retrying.",
+            )
+            .with_message("Session incarnation changed during ACP handshake"),
+            Self::TimedOut => AcpHandshakeError::TimedOut.into_refusal_detail(),
+            Self::Refusal(r) => RefusalDetail::from(*r),
+            Self::Detailed(d) => d.clone(),
         }
     }
 
@@ -648,6 +702,16 @@ impl HandshakeFailure {
             Self::Refusal(Refusal::NotFound) => "acp_conversation_not_found",
             Self::Refusal(Refusal::Conflict) => "acp_handshake_conflict",
             Self::Refusal(Refusal::Unsupported) => "acp_unsupported",
+            Self::Detailed(d) => match d.reason.as_str() {
+                "acp_handshake_timeout" => "acp_handshake_timeout",
+                "auth_required" | "auth_failed" => "acp_auth_failed",
+                "acp_subcommand_unsupported" | "version_unsupported" => "acp_unsupported",
+                "acp_conversation_not_found" => "acp_conversation_not_found",
+                "permission_denied" => "permission_denied",
+                "workspace_trust_refused" => "workspace_trust_refused",
+                "acp_handshake_failed" => "acp_provider_unavailable",
+                _ => "acp_handshake_failed",
+            },
             Self::Cancelled | Self::InstanceChanged | Self::Refusal(_) => "acp_handshake_failed",
         }
     }
@@ -911,7 +975,7 @@ async fn run_pending_handshake(
     pending: Arc<PendingAcpLaunch>,
     permit: OwnedSemaphorePermit,
     timeouts: AgyHandshakeTimeouts,
-    outcome_tx: oneshot::Sender<Result<EnterOutcome, Refusal>>,
+    outcome_tx: oneshot::Sender<Result<EnterOutcome, RefusalDetail>>,
 ) {
     let session_key = pending.context.session.session.clone();
 
@@ -930,6 +994,7 @@ async fn run_pending_handshake(
                 .map_err(|e| match e {
                     AcpHandshakeError::TimedOut => HandshakeFailure::TimedOut,
                     AcpHandshakeError::Refusal(r) => HandshakeFailure::Refusal(r),
+                    AcpHandshakeError::Detailed(d) => HandshakeFailure::Detailed(d),
                 })?;
 
             if pending.is_cancelled() {
@@ -949,6 +1014,7 @@ async fn run_pending_handshake(
                     .map_err(|e| match e {
                         AcpHandshakeError::TimedOut => HandshakeFailure::TimedOut,
                         AcpHandshakeError::Refusal(r) => HandshakeFailure::Refusal(r),
+                        AcpHandshakeError::Detailed(d) => HandshakeFailure::Detailed(d),
                     })?,
                 EnterMode::New => pending
                     .client
@@ -957,6 +1023,7 @@ async fn run_pending_handshake(
                     .map_err(|e| match e {
                         AcpHandshakeError::TimedOut => HandshakeFailure::TimedOut,
                         AcpHandshakeError::Refusal(r) => HandshakeFailure::Refusal(r),
+                        AcpHandshakeError::Detailed(d) => HandshakeFailure::Detailed(d),
                     })?,
             };
 
@@ -1097,15 +1164,35 @@ async fn run_pending_handshake(
                 Err(failure) => {
                     pending.client.abort_and_reap().await;
                     record_or_clear_failed_slot(&slots, &session_key, &pending, &failure).await;
-                    let _ = outcome_tx.send(Err(failure.to_refusal()));
+                    let _ = outcome_tx.send(Err(failure.to_refusal_detail()));
                 }
             }
         }
         Err(failure) => {
             pending.client.abort_and_reap().await;
             drop(permit);
-            record_or_clear_failed_slot(&slots, &session_key, &pending, &failure).await;
-            let _ = outcome_tx.send(Err(failure.to_refusal()));
+            // Refine generic handshake failures using a bounded failure-path probe
+            // strictly inside the Session's env (never called on the happy path).
+            let refined_failure = match &failure {
+                HandshakeFailure::Detailed(d) if d.reason == "acp_handshake_failed" => {
+                    if let Some(diag) = probe_failure_diagnostics(
+                        &pending.context.binary,
+                        &pending.context.env,
+                        &pending.context.cwd,
+                        true,
+                        Duration::from_secs(2),
+                    )
+                    .await
+                    {
+                        HandshakeFailure::Detailed(diag)
+                    } else {
+                        failure
+                    }
+                }
+                _ => failure,
+            };
+            record_or_clear_failed_slot(&slots, &session_key, &pending, &refined_failure).await;
+            let _ = outcome_tx.send(Err(refined_failure.to_refusal_detail()));
         }
     }
 }
@@ -1153,7 +1240,7 @@ impl AgyProvider {
         target: &EnterTarget,
         ctx: AgyLaunchContext,
         resume_conv: Option<ConversationRef>,
-    ) -> Result<EnterOutcome, Refusal> {
+    ) -> Result<EnterOutcome, RefusalDetail> {
         let session_key = target.session.session.clone();
 
         let rt = {
@@ -1167,7 +1254,7 @@ impl AgyProvider {
                         if existing.context.instance_id == ctx.instance_id
                             && !existing.is_cancelled()
                         {
-                            return Err(Refusal::Conflict);
+                            return Err(Refusal::Conflict.into());
                         }
                         if let Some(SessionRuntimeSlot::PendingAcp(stale)) =
                             guard.remove(&session_key)
@@ -1180,7 +1267,7 @@ impl AgyProvider {
                     }
                     Some(SessionRuntimeSlot::ReadyAcp(rt)) => {
                         if rt.context.instance_id == ctx.instance_id && rt.client.is_alive() {
-                            return Err(Refusal::Conflict);
+                            return Err(Refusal::Conflict.into());
                         }
                         if let Some(SessionRuntimeSlot::ReadyAcp(stale)) =
                             guard.remove(&session_key)
@@ -1192,7 +1279,7 @@ impl AgyProvider {
                     }
                     Some(SessionRuntimeSlot::ManagedPty(existing)) => {
                         if existing.instance_id == ctx.instance_id {
-                            return Err(Refusal::Conflict);
+                            return Err(Refusal::Conflict.into());
                         }
                         guard.remove(&session_key);
                         None
@@ -1223,14 +1310,14 @@ impl AgyProvider {
                 )
                 .await?
             {
-                return Err(Refusal::Conflict);
+                return Err(Refusal::Conflict.into());
             }
             if let Some(conv) = &resume_conv {
                 if self
                     .has_other_runtime_claiming_conversation(conv, None)
                     .await
                 {
-                    return Err(Refusal::Conflict);
+                    return Err(Refusal::Conflict.into());
                 }
             }
 
@@ -1241,7 +1328,7 @@ impl AgyProvider {
                     .as_ref()
                     .map(|c| c.provider_conversation_id.as_str()),
             )?;
-            let spawned = self.host.spawn_pty_window(&ctx, args).await?;
+            let spawned = self.host.spawn_pty_window_detailed(&ctx, args).await?;
 
             let rt = Arc::new(ManagedPtyRuntime {
                 session: ctx.session.clone(),
@@ -1296,6 +1383,11 @@ impl AgyProvider {
                     && p.start == rt.owned.start
             });
             if !alive && Instant::now() >= deadline {
+                let captured = self
+                    .host
+                    .capture_pty_pane(&rt.session, &rt.instance_id, &rt.owned, 40)
+                    .await
+                    .ok();
                 let mut guard = self.slots.lock().await;
                 if matches!(
                     guard.get(&session_key),
@@ -1312,7 +1404,64 @@ impl AgyProvider {
                 self.host
                     .clear_restart_record(&rt.session, &rt.instance_id)
                     .await;
-                return Err(Refusal::Unavailable);
+                if let Some(bytes) = captured {
+                    let sanitized = sanitize_error_message(&String::from_utf8_lossy(&bytes));
+                    let lower = sanitized.to_ascii_lowercase();
+                    if looks_like_auth_required(&lower) {
+                        return Err(RefusalDetail::new(
+                            Refusal::Forbidden,
+                            "auth_required",
+                            false,
+                            "AGY is not signed in for this Session environment; run `agy login` natively (or activate a managed account) before calling enter.",
+                        )
+                        .with_message(sanitized));
+                    }
+                    if looks_like_auth_failed(&lower) {
+                        return Err(RefusalDetail::new(
+                            Refusal::Forbidden,
+                            "auth_failed",
+                            false,
+                            "AGY authentication failed or expired; refresh native sign-in via `agy login` before retrying enter.",
+                        )
+                        .with_message(sanitized));
+                    }
+                    if looks_like_workspace_trust_refused(&lower) {
+                        return Err(RefusalDetail::new(
+                            Refusal::Forbidden,
+                            "workspace_trust_refused",
+                            false,
+                            "AGY refused the Session working directory due to workspace trust; review and explicitly trust the workspace before retrying enter.",
+                        )
+                        .with_message(sanitized));
+                    }
+                    if looks_like_permission_denied(&lower) {
+                        return Err(RefusalDetail::new(
+                            Refusal::Forbidden,
+                            "permission_denied",
+                            false,
+                            "Permission was denied launching AGY in this Session; verify executable mode, OS user ownership, and directory permissions.",
+                        )
+                        .with_message(sanitized));
+                    }
+                }
+                if let Some(diag) = probe_failure_diagnostics(
+                    &ctx.binary,
+                    &ctx.env,
+                    &ctx.cwd,
+                    false,
+                    Duration::from_secs(2),
+                )
+                .await
+                {
+                    return Err(diag);
+                }
+                return Err(RefusalDetail::new(
+                    Refusal::Unavailable,
+                    "boot_timeout",
+                    true,
+                    "Managed AGY PTY exited or failed to boot within the startup deadline; inspect `nession_coding_agent_status` readiness diagnostics and retry (or try `control_transport = \"native_acp\"`).",
+                )
+                .with_message("managed AGY PTY failed to boot within deadline"));
             }
 
             if alive {
@@ -2014,9 +2163,37 @@ impl Provider for AgyProvider {
         }
     }
 
+    async fn probe_readiness(&self, session: Option<&SessionRef>) -> Option<ProviderReadiness> {
+        match session {
+            None => Some(ProviderReadiness {
+                state: ProviderReadinessState::Unobservable,
+                probe_scope: PROBE_SCOPE_SESSION_REQUIRED.to_string(),
+                version: None,
+                reason: Some("session_required_for_probe".to_string()),
+                retryable: Some(false),
+                remediation: Some(
+                    "Pass `session` to `nession_coding_agent_list_providers` (or call `nession_coding_agent_status`) to probe AGY strictly inside that Session's tmux inherited environment. Nession never falls back to Agent daemon PATH/HOME."
+                        .to_string(),
+                ),
+                capabilities: None,
+                limitations: vec![
+                    "readiness cannot be probed without a target Session tmux environment (#4873)"
+                        .to_string(),
+                ],
+            }),
+            Some(target) => self.host.probe_session_readiness(target).await,
+        }
+    }
+
     async fn enter(&self, target: &EnterTarget) -> Result<EnterOutcome, Refusal> {
+        self.enter_detailed(target)
+            .await
+            .map_err(|detail| detail.refusal)
+    }
+
+    async fn enter_detailed(&self, target: &EnterTarget) -> Result<EnterOutcome, RefusalDetail> {
         if target.provider_id != AGY_PROVIDER_ID {
-            return Err(Refusal::InvalidArgument);
+            return Err(Refusal::InvalidArgument.into());
         }
 
         let requested_transport = target
@@ -2026,27 +2203,32 @@ impl Provider for AgyProvider {
             requested_transport,
             RuntimeControlTransport::ManagedPty | RuntimeControlTransport::NativeAcp
         ) {
-            return Err(Refusal::Unsupported);
+            return Err(RefusalDetail::new(
+                Refusal::Unsupported,
+                "unsupported_transport",
+                false,
+                "Supported AGY `control_transport` values are `managed_pty` (default) and `native_acp`.",
+            ));
         }
 
-        let ctx = self.host.launch_context(target).await?;
+        let ctx = self.host.launch_context_detailed(target).await?;
 
         // Validate Resume target strictly before launching anything.
         let resume_conv = match &target.mode {
             EnterMode::New => None,
             EnterMode::Resume { conversation_ref } => {
                 if conversation_ref.scope != ctx.scope {
-                    return Err(Refusal::Forbidden);
+                    return Err(Refusal::Forbidden.into());
                 }
                 if !is_full_conversation_id(&conversation_ref.provider_conversation_id) {
-                    return Err(Refusal::InvalidArgument);
+                    return Err(Refusal::InvalidArgument.into());
                 }
                 let exists = history::conversation_exists_in_root(
                     &ctx.app_data_root,
                     &conversation_ref.provider_conversation_id,
                 )?;
                 if !exists {
-                    return Err(Refusal::NotFound);
+                    return Err(Refusal::NotFound.into());
                 }
                 Some(conversation_ref.clone())
             }
@@ -2056,13 +2238,18 @@ impl Provider for AgyProvider {
         // an observed live AGY process or managed runtime.
         let observed = self.host.discover(&ctx.session).await?;
         if !observed.inventory_complete {
-            return Err(Refusal::Unavailable);
+            return Err(RefusalDetail::new(
+                Refusal::Unavailable,
+                "session_env_unobservable",
+                true,
+                "OS process inventory for this Session is incomplete; verify host health and retry enter.",
+            ));
         }
         if observed.session_instance_id != ctx.instance_id {
-            return Err(Refusal::Conflict);
+            return Err(Refusal::Conflict.into());
         }
         if !observed.processes.is_empty() {
-            return Err(Refusal::Conflict);
+            return Err(Refusal::Conflict.into());
         }
 
         if requested_transport == RuntimeControlTransport::ManagedPty {
@@ -2088,7 +2275,7 @@ impl Provider for AgyProvider {
                                 existing.handed_off_pending.store(true, Ordering::SeqCst);
                                 return Ok(EnterOutcome::Pending);
                             }
-                            return Err(Refusal::Conflict);
+                            return Err(Refusal::Conflict.into());
                         }
                         if let Some(SessionRuntimeSlot::PendingAcp(stale)) =
                             guard.remove(&session_key)
@@ -2101,7 +2288,7 @@ impl Provider for AgyProvider {
                     }
                     Some(SessionRuntimeSlot::ReadyAcp(rt)) => {
                         if rt.context.instance_id == ctx.instance_id && rt.client.is_alive() {
-                            return Err(Refusal::Conflict);
+                            return Err(Refusal::Conflict.into());
                         }
                         if let Some(SessionRuntimeSlot::ReadyAcp(stale)) =
                             guard.remove(&session_key)
@@ -2113,7 +2300,7 @@ impl Provider for AgyProvider {
                     }
                     Some(SessionRuntimeSlot::ManagedPty(existing)) => {
                         if existing.instance_id == ctx.instance_id {
-                            return Err(Refusal::Conflict);
+                            return Err(Refusal::Conflict.into());
                         }
                         guard.remove(&session_key);
                         None
@@ -2145,14 +2332,14 @@ impl Provider for AgyProvider {
                 )
                 .await?
             {
-                return Err(Refusal::Conflict);
+                return Err(Refusal::Conflict.into());
             }
             if let Some(conv) = &resume_conv {
                 if self
                     .has_other_runtime_claiming_conversation(conv, None)
                     .await
                 {
-                    return Err(Refusal::Conflict);
+                    return Err(Refusal::Conflict.into());
                 }
             }
 
@@ -2165,7 +2352,7 @@ impl Provider for AgyProvider {
                 extra_args: ctx.acp_extra_args.clone(),
                 process_per_session: true,
             };
-            let client = Arc::new(AcpClient::spawn(&spec)?);
+            let client = Arc::new(AcpClient::spawn_detailed(&spec)?);
 
             let now_ms = history::now_epoch_ms();
             let start = self
@@ -2217,7 +2404,12 @@ impl Provider for AgyProvider {
             biased;
             res = &mut outcome_rx => match res {
                 Ok(outcome) => outcome,
-                Err(_) => Err(Refusal::Unavailable),
+                Err(_) => Err(RefusalDetail::new(
+                    Refusal::Unavailable,
+                    "acp_handshake_failed",
+                    true,
+                    "The ACP handshake task terminated before returning an outcome; inspect `nession_coding_agent_status` and retry.",
+                )),
             },
             _ = tokio::time::sleep(self.timeouts.enter_inline_wait) => {
                 if let Ok(outcome) = outcome_rx.try_recv() {

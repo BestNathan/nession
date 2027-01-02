@@ -962,3 +962,336 @@ async fn agy_managed_pty_host_lifecycle_markers_capture_write_and_cleanup() {
 
     let _ = tmux.kill_session(&sess).await;
 }
+
+#[tokio::test]
+async fn agy_5899_mcp_boundary_readiness_enter_refusals_and_workspace_trust() {
+    use nession_agent::coding_agent::CodingAgentEndpoint;
+    use nession_agent::mcp_call::execute_contributed_tool;
+    use nession_agent::workspace_trust::WorkspaceTrustRegistry;
+    use nession_coding_agent::tools::CodingAgentTools;
+    use nession_coding_agent::{
+        TrustOutcome, UntrustOutcome, WorkspaceTrustAdapter, WorkspaceTrustContext,
+        WorkspaceTrustError,
+    };
+    use nession_mcp::backend::{ClusterBackend, UnavailableClusterBackend, UnavailableNodeBackend};
+    use nession_mcp::{McpCatalog, ToolContext};
+    use nession_protocol::contracts::mcp::v1::McpToolCallPayload;
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work_dir = dir.path().join("work");
+    let external_bin = dir.path().join("external-bin");
+    let empty_bin = dir.path().join("empty-bin");
+    let home_dir = dir.path().join("home");
+    std::fs::create_dir_all(&work_dir).expect("mkdir work");
+    std::fs::create_dir_all(&external_bin).expect("mkdir external_bin");
+    std::fs::create_dir_all(&empty_bin).expect("mkdir empty_bin");
+    std::fs::create_dir_all(&home_dir).expect("mkdir home");
+
+    let fake_agy = external_bin.join("agy");
+    std::fs::write(
+        &fake_agy,
+        r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo "1.6.3"; exit 0; fi
+if [ "$1" = "--help" ]; then
+  echo "Available subcommands:"
+  echo "  acp             Start ACP server"
+  echo "  conversations   Manage conversations"
+  exit 0
+fi
+if [ "$1" = "conversations" ] && [ "$2" = "list" ] && [ "$3" = "--help" ]; then
+  echo "Usage: agy conversations list [flags]"
+  echo "  --limit  Max conversations (0 for all)"
+  exit 0
+fi
+if [ "$1" = "acp" ] && [ "$2" = "--help" ]; then
+  echo "Usage: agy acp [flags]"
+  echo "  --stdio  Use stdio transport"
+  exit 0
+fi
+exit 1
+"#,
+    )
+    .expect("write fake agy");
+    let mut perms = std::fs::metadata(&fake_agy).expect("stat").permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&fake_agy, perms).expect("chmod");
+
+    let key_path = dir.path().join("agy-scope-key");
+    let key = load_or_create_scope_key(&key_path).expect("create scope key");
+    let data_dir = dir.path().join("agy-ext-data");
+    std::fs::create_dir_all(&data_dir).expect("mkdir ext data");
+    let ext_ctx = ExtensionContext::new("agy", data_dir);
+    let agy_ext = Arc::new(AgyAgentExtension::with_extension_context(
+        Arc::new(NullAgyContext),
+        ext_ctx,
+    ));
+    let tmux = Arc::new(SessionManager::new());
+    let host = Arc::new(AgySessionHost::new(Arc::clone(&tmux), agy_ext, Some(key)));
+    let provider = Arc::new(AgyProvider::new(Arc::clone(&host) as Arc<dyn AgyHost>));
+    let endpoint = Arc::new(
+        CodingAgentEndpoint::new(
+            "agent-1",
+            Arc::clone(&tmux),
+            nession_agent::execution::mutation_scheduler(),
+            vec![provider as Arc<dyn Provider>],
+            Arc::clone(&host) as Arc<dyn HistoryScopeResolver>,
+        )
+        .expect("endpoint"),
+    );
+    let catalog = McpCatalog::with_providers(&[Arc::new(CodingAgentTools(endpoint.clone()))])
+        .expect("mcp catalog");
+    let cluster: Arc<dyn ClusterBackend> = Arc::new(UnavailableClusterBackend::new("no server"));
+    let mcp_ctx = ToolContext::new(cluster, Arc::new(UnavailableNodeBackend::new("no agent")));
+
+    let sess_name = format!(
+        "agy-5899-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() % 1_000_000)
+    );
+    // Session tmux inherited PATH intentionally excludes `external_bin` (where agy 1.6.3 lives).
+    tmux.create_session(
+        &sess_name,
+        80,
+        24,
+        &work_dir.to_string_lossy(),
+        &[
+            ("HOME".to_string(), home_dir.to_string_lossy().to_string()),
+            ("PATH".to_string(), empty_bin.to_string_lossy().to_string()),
+        ],
+    )
+    .await
+    .expect("create tmux session");
+    let instance_id = tmux.session_instance_id(&sess_name).await.expect("inst id");
+
+    // 1. list_providers WITHOUT session -> unobservable / session_required_for_probe.
+    let prov_no_sess = execute_contributed_tool(
+        &catalog,
+        &mcp_ctx,
+        "agent-1",
+        &McpToolCallPayload {
+            agent_id: "agent-1".to_string(),
+            tool: "nession_coding_agent_list_providers".to_string(),
+            contract: None,
+            arguments: json!({ "agent_id": "agent-1" }),
+        },
+    )
+    .await;
+    assert!(prov_no_sess.success, "{prov_no_sess:?}");
+    let prov_no_sess_val = prov_no_sess.result.expect("result");
+    assert_eq!(prov_no_sess_val["result"][0]["provider_id"], "agy");
+    assert_eq!(
+        prov_no_sess_val["result"][0]["display_name"],
+        "Antigravity CLI"
+    );
+    assert_eq!(
+        prov_no_sess_val["result"][0]["readiness"]["state"],
+        "unobservable"
+    );
+    assert_eq!(
+        prov_no_sess_val["result"][0]["readiness"]["reason"],
+        "session_required_for_probe"
+    );
+
+    // 2. list_providers WITH session -> absent / executable_not_found_in_session_path.
+    let prov_with_sess = execute_contributed_tool(
+        &catalog,
+        &mcp_ctx,
+        "agent-1",
+        &McpToolCallPayload {
+            agent_id: "agent-1".to_string(),
+            tool: "nession_coding_agent_list_providers".to_string(),
+            contract: None,
+            arguments: json!({ "agent_id": "agent-1", "session": sess_name }),
+        },
+    )
+    .await;
+    assert!(prov_with_sess.success, "{prov_with_sess:?}");
+    let prov_with_sess_val = prov_with_sess.result.expect("result");
+    assert_eq!(
+        prov_with_sess_val["result"][0]["readiness"]["state"],
+        "absent"
+    );
+    assert_eq!(
+        prov_with_sess_val["result"][0]["readiness"]["reason"],
+        "executable_not_found_in_session_path"
+    );
+    assert_eq!(
+        prov_with_sess_val["result"][0]["readiness"]["retryable"],
+        false
+    );
+
+    // 3. status while agy absent from tmux PATH -> discovery=absent + readiness=absent.
+    let status_absent = execute_contributed_tool(
+        &catalog,
+        &mcp_ctx,
+        "agent-1",
+        &McpToolCallPayload {
+            agent_id: "agent-1".to_string(),
+            tool: "nession_coding_agent_status".to_string(),
+            contract: None,
+            arguments: json!({ "agent_id": "agent-1", "session": sess_name, "provider_id": "agy" }),
+        },
+    )
+    .await;
+    assert!(status_absent.success, "{status_absent:?}");
+    let status_absent_val = status_absent.result.expect("result");
+    assert_eq!(
+        status_absent_val["result"][0]["discovery"]["state"],
+        "absent"
+    );
+    assert_eq!(
+        status_absent_val["result"][0]["readiness"]["state"],
+        "absent"
+    );
+    assert_eq!(
+        status_absent_val["result"][0]["readiness"]["reason"],
+        "executable_not_found_in_session_path"
+    );
+
+    // 4. enter (both managed_pty and native_acp) -> structured executable_not_found_in_session_path.
+    for (req_id, transport) in [
+        ("req-enter-pty-5899", "managed_pty"),
+        ("req-enter-acp-5899", "native_acp"),
+    ] {
+        let enter_err = execute_contributed_tool(
+            &catalog,
+            &mcp_ctx,
+            "agent-1",
+            &McpToolCallPayload {
+                agent_id: "agent-1".to_string(),
+                tool: "nession_coding_agent_enter".to_string(),
+                contract: None,
+                arguments: json!({
+                    "agent_id": "agent-1",
+                    "session": sess_name,
+                    "expected_session_instance_id": instance_id,
+                    "provider_id": "agy",
+                    "operation_request_id": req_id,
+                    "mode": "new",
+                    "control_transport": transport,
+                }),
+            },
+        )
+        .await;
+        assert!(!enter_err.success, "{transport} must refuse");
+        let err = enter_err.error.expect("error");
+        assert_eq!(err.kind, "unavailable");
+        assert_eq!(
+            err.reason.as_deref(),
+            Some("executable_not_found_in_session_path")
+        );
+        assert_eq!(err.retryable, Some(false));
+        let rem = err.remediation.expect("remediation");
+        assert!(rem.contains("tmux inherited PATH"), "rem: {rem}");
+        assert!(rem.contains("interactive shell PATH"), "rem: {rem}");
+        assert!(!rem.contains("storage_scope_id"));
+    }
+
+    // 5. Update Session tmux inherited PATH to include fake agy 1.6.3 -> status shows discovery=absent, readiness=ready (1.6.3).
+    tmux.tmux_dep()
+        .ops()
+        .set_environment(&sess_name, "PATH", &external_bin.to_string_lossy())
+        .await
+        .expect("set tmux PATH");
+    let status_ready = execute_contributed_tool(
+        &catalog,
+        &mcp_ctx,
+        "agent-1",
+        &McpToolCallPayload {
+            agent_id: "agent-1".to_string(),
+            tool: "nession_coding_agent_status".to_string(),
+            contract: None,
+            arguments: json!({ "agent_id": "agent-1", "session": sess_name, "provider_id": "agy" }),
+        },
+    )
+    .await;
+    assert!(status_ready.success, "{status_ready:?}");
+    let status_ready_val = status_ready.result.expect("result");
+    assert_eq!(
+        status_ready_val["result"][0]["discovery"]["state"],
+        "absent"
+    );
+    assert_eq!(status_ready_val["result"][0]["readiness"]["state"], "ready");
+    assert_eq!(
+        status_ready_val["result"][0]["readiness"]["version"],
+        "1.6.3"
+    );
+    assert_eq!(
+        status_ready_val["result"][0]["readiness"]["capabilities"]["native_acp"],
+        "available"
+    );
+
+    // 6. Workspace trust refusal returns structured workspace_trust_refused.
+    struct DenyTrust;
+    #[async_trait]
+    impl WorkspaceTrustAdapter for DenyTrust {
+        fn provider_id(&self) -> &'static str {
+            "agy"
+        }
+        async fn trust_workspace(
+            &self,
+            _ctx: &WorkspaceTrustContext,
+        ) -> Result<TrustOutcome, WorkspaceTrustError> {
+            Err(WorkspaceTrustError::Unauthorized(
+                "workspace denied by policy".to_string(),
+            ))
+        }
+        async fn untrust_workspace(
+            &self,
+            _ctx: &WorkspaceTrustContext,
+        ) -> Result<UntrustOutcome, WorkspaceTrustError> {
+            Err(WorkspaceTrustError::Unauthorized(
+                "workspace denied by policy".to_string(),
+            ))
+        }
+    }
+    let mut registry = WorkspaceTrustRegistry::empty();
+    registry.register(Arc::new(DenyTrust));
+    let trust_provider = Arc::new(AgyProvider::new(Arc::clone(&host) as Arc<dyn AgyHost>));
+    let trust_endpoint = Arc::new(
+        CodingAgentEndpoint::new(
+            "agent-1",
+            Arc::clone(&tmux),
+            nession_agent::execution::mutation_scheduler(),
+            vec![trust_provider as Arc<dyn Provider>],
+            Arc::clone(&host) as Arc<dyn HistoryScopeResolver>,
+        )
+        .expect("trust endpoint")
+        .with_trust_registry(Arc::new(registry)),
+    );
+    let trust_catalog = McpCatalog::with_providers(&[Arc::new(CodingAgentTools(trust_endpoint))])
+        .expect("trust catalog");
+    let trust_err = execute_contributed_tool(
+        &trust_catalog,
+        &mcp_ctx,
+        "agent-1",
+        &McpToolCallPayload {
+            agent_id: "agent-1".to_string(),
+            tool: "nession_coding_agent_enter".to_string(),
+            contract: None,
+            arguments: json!({
+                "agent_id": "agent-1",
+                "session": sess_name,
+                "expected_session_instance_id": instance_id,
+                "provider_id": "agy",
+                "operation_request_id": "req-enter-trust-5899",
+                "mode": "new",
+                "control_transport": "managed_pty",
+            }),
+        },
+    )
+    .await;
+    assert!(!trust_err.success);
+    let terr = trust_err.error.expect("trust error");
+    assert_eq!(terr.reason.as_deref(), Some("workspace_trust_refused"));
+    assert_eq!(terr.retryable, Some(false));
+    assert!(terr
+        .remediation
+        .as_deref()
+        .unwrap_or_default()
+        .contains("trust"));
+
+    let _ = tmux.kill_session(&sess_name).await;
+}

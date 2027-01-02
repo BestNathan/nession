@@ -72,6 +72,18 @@ impl From<crate::ProviderDescriptor> for ProviderDescriptor {
     }
 }
 
+impl From<super::v2::ProviderEntry> for ProviderDescriptor {
+    fn from(provider: super::v2::ProviderEntry) -> Self {
+        Self {
+            provider_id: provider.provider_id,
+            display_name: provider.display_name,
+            detected_version: None,
+            availability: Availability::Unknown,
+            capabilities: Vec::new(),
+        }
+    }
+}
+
 pub const WIRE: &str = "agent.coding-agent.providers";
 
 request!(ProvidersRequestV1, ProvidersArguments, {
