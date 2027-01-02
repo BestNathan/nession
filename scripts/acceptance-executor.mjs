@@ -17,6 +17,7 @@ import { explicitlyImplementsIssue, isMainMergeAncestorOfStaging,
   independentReplacementContract, independentReplacementSourceEvidence,
   forcePushEventChainBinds,
 } from './issue-lifecycle-reconcile.mjs';
+import { forcePushChainTerminalAfter } from './evidence/quality-attempt.mjs';
 import { verifiedIssueAuditCriterion, verifiedIssueAudit3843Criterion, SIDEBAR_AUDIT_REPAIR_PROOF, ISSUE_AUDIT_3843_PROOF } from './acceptance-issue-audit-readback.mjs';
 import { verified4342AuditCriterion } from './acceptance-4342-metrics-evidence.mjs';
 import { verified4342DownstreamCriterion } from './acceptance-4342-downstream-evidence.mjs';
@@ -366,6 +367,19 @@ function acceptedPrSourceRef(criterion, row) {
     .exec(String(row?.evidence || ''))?.[1] ?? null;
 }
 
+function strictTrailingComparisonBinds(nodes, previous, next, trailing) {
+  const terminal = forcePushChainTerminalAfter(nodes, previous);
+  const cmp = trailing?.comparison;
+  return Boolean(
+    terminal && terminal !== next && trailing?.base === terminal &&
+    cmp?.status === 'ahead' &&
+    cmp?.base_commit?.sha === terminal &&
+    cmp?.merge_base_commit?.sha === terminal &&
+    cmp?.behind_by === 0 &&
+    Number.isSafeInteger(cmp?.ahead_by) && cmp.ahead_by > 0
+  );
+}
+
 // A same-PR rebase replaces the accepted source's Git ancestry and GitHub
 // does not associate the replaced commit with the PR, so the only binding is
 // the PR's authenticated HeadRefForcePushedEvent chain. This is lineage proof
@@ -407,7 +421,8 @@ export function verifiedForcePushPrSourceSupersession(issueNumber, previous, nex
         chain.head_ref_oid !== next ||
         (chain.merged !== true &&
           String(chain.state || '').toUpperCase() !== 'OPEN') ||
-        !forcePushEventChainBinds(chain.nodes, previous, next)) continue;
+        !(forcePushEventChainBinds(chain.nodes, previous, next) ||
+          strictTrailingComparisonBinds(chain.nodes, previous, next, chain.trailing_comparison))) continue;
     if (successors.some(p => p.number === chain.pr_number)) {
       return { pr_number: chain.pr_number };
     }
@@ -884,7 +899,7 @@ function collectForcePushTimeline(owner, name, number, execute) {
   }
 }
 
-function collectForcePushChains(repo, next, nextPulls, execute) {
+function collectForcePushChains(repo, previous, next, nextPulls, execute) {
   const [owner, name] = String(repo).split('/');
   const candidates = nextPulls.filter(p =>
     Number.isSafeInteger(p?.number) && p.number > 0 && p.head?.sha === next &&
@@ -903,10 +918,26 @@ function collectForcePushChains(repo, next, nextPulls, execute) {
     if (payload.number !== pr.number || payload.head_ref_oid !== next ||
         payload.has_next_page !== false || !Array.isArray(payload.nodes) ||
         payload.nodes.length === 0 || payload.nodes.length > 100) continue;
-    chains.push({
+    const entry = {
       pr_number: pr.number, merged: payload.merged, state: payload.state,
       head_ref_oid: payload.head_ref_oid, nodes: payload.nodes,
-    });
+    };
+    // When normal commits follow the PR's final force-push event, fetch one
+    // bounded comparison proving the merged head strictly descends from it.
+    if (!forcePushEventChainBinds(payload.nodes, previous, next)) {
+      const terminal = forcePushChainTerminalAfter(payload.nodes, previous);
+      if (terminal && terminal !== next) {
+        try {
+          const trailingPath = 'repos/' + repo + '/compare/' + terminal + '...' + next;
+          const trailing = boundedCompareEvidence(
+            collectGithubEvidence(trailingPath, COMPARE_EVIDENCE_JQ, execute), trailingPath);
+          entry.trailing_comparison = { base: terminal, comparison: trailing };
+        } catch {
+          // Missing/malformed trailing comparison leaves no lineage proof.
+        }
+      }
+    }
+    chains.push(entry);
   }
   return chains;
 }
@@ -959,7 +990,7 @@ export function livePrSourceSupersession(
   // keeps its existing three-call evidence contract.
   if (comparison.status === 'diverged') {
     proof.force_push_chains =
-      collectForcePushChains(repo, next, nextPulls, execute);
+      collectForcePushChains(repo, previous, next, nextPulls, execute);
   }
   return proof;
 }
@@ -2399,6 +2430,58 @@ async function selfTest() {
     { sha: exactB, hasCtx: false, prNumber: null },
     { sha: exactA, hasCtx: true, prNumber: 4188 },
   ]);
+
+  // Same-PR force-push followed by a trailing normal descendant commit (#5906):
+  // exactA --force-push--> rebaseMiddle --normal commit (ahead_by=1, behind_by=0)--> exactB.
+  const trailingNodes = [chainStep(exactA, rebaseMiddle)];
+  const trailingCompare = {
+    status: 'ahead', base_commit: { sha: rebaseMiddle },
+    merge_base_commit: { sha: rebaseMiddle }, ahead_by: 1, behind_by: 0,
+  };
+  const trailingProof = {
+    ...rebaseProof,
+    force_push_chains: [{
+      pr_number: 4188, merged: true, state: 'MERGED', head_ref_oid: exactB,
+      nodes: trailingNodes,
+      trailing_comparison: { base: rebaseMiddle, comparison: trailingCompare },
+    }],
+  };
+  assert.deepEqual(verifiedForcePushPrSourceSupersession(3843, exactA, exactB, trailingProof),
+    { pr_number: 4188 });
+  assert.equal(verifiedSamePrHeadAdvance(3843, exactA, exactB, {
+    previousQuality: previousGreen, nextQuality: qualitySucceeded, sourceProof: trailingProof,
+  })?.pr_number, 4188);
+  const trailingExecute = (args, options) => {
+    assert.equal(options?.maxBuffer, GITHUB_EVIDENCE_MAX_BUFFER);
+    if (args[1] === 'graphql') {
+      return JSON.stringify({
+        number: 4188, merged: true, state: 'MERGED', head_ref_oid: exactB,
+        has_next_page: false, nodes: trailingNodes,
+      });
+    }
+    const p = args[1];
+    if (p.includes('/compare/' + exactA + '...' + exactB)) return JSON.stringify(rebaseProof.comparison);
+    if (p.includes('/compare/' + rebaseMiddle + '...' + exactB)) return JSON.stringify(trailingCompare);
+    if (p.endsWith('/pulls?per_page=100')) return JSON.stringify(p.includes(exactA) ? [] : [forcePushedPr]);
+    throw new Error('unexpected trailing evidence path ' + p);
+  };
+  const liveTrailing = livePrSourceSupersession(3843, exactA, exactB, trailingExecute);
+  assert.equal(verifiedPrSourceSupersession(3843, exactA, exactB, liveTrailing), true);
+  // Negative fixtures: diverged trailing comparison, behind_by > 0, mismatched base,
+  // later unrelated force-push after rebaseMiddle, or closed-unmerged PR all fail closed.
+  const unrelatedHead = '8'.repeat(40);
+  const unrelatedAfter = '9'.repeat(40);
+  for (const badChain of [
+    { ...trailingProof.force_push_chains[0], trailing_comparison: { base: rebaseMiddle, comparison: { ...trailingCompare, status: 'diverged' } } },
+    { ...trailingProof.force_push_chains[0], trailing_comparison: { base: rebaseMiddle, comparison: { ...trailingCompare, behind_by: 1 } } },
+    { ...trailingProof.force_push_chains[0], trailing_comparison: { base: exactA, comparison: { ...trailingCompare, base_commit: { sha: exactA }, merge_base_commit: { sha: exactA } } } },
+    { ...trailingProof.force_push_chains[0], nodes: [...trailingNodes, chainStep(unrelatedHead, unrelatedAfter)] },
+    { ...trailingProof.force_push_chains[0], merged: false, state: 'CLOSED' },
+  ]) {
+    assert.equal(verifiedForcePushPrSourceSupersession(3843, exactA, exactB, {
+      ...rebaseProof, force_push_chains: [badChain],
+    }), null);
+  }
   const asyncSelected = await recoverAdvancedGreenPrCriteriaAsync(anchoredIssue,
     buildAcceptanceContext(anchoredIssue, 'pr', {
       targetRef: exactB, runId: 401, method: 'agent', skipAcceptedPrCriteria: true,

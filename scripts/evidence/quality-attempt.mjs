@@ -44,6 +44,33 @@ export function forcePushEventChainBinds(nodes, before, after) {
   return false;
 }
 
+// Return the PR's final force-push head when a contiguous chain of
+// HeadRefForcePushedEvent nodes runs from `before` all the way to the last
+// recorded force-push event (no later unrelated force-push). Callers may then
+// prove that trailing normal commits strictly descend from that terminal head.
+export function forcePushChainTerminalAfter(nodes, before) {
+  if (!SHA_CASE_INSENSITIVE.test(String(before || '')) ||
+      !Array.isArray(nodes) || nodes.length === 0 || nodes.length > 100) return null;
+  const steps = [];
+  for (const node of nodes) {
+    if (node?.__typename !== 'HeadRefForcePushedEvent' ||
+        !SHA_CASE_INSENSITIVE.test(String(node?.beforeCommit?.oid || '')) ||
+        !SHA_CASE_INSENSITIVE.test(String(node?.afterCommit?.oid || ''))) return null;
+    steps.push({ before: node.beforeCommit.oid, after: node.afterCommit.oid });
+  }
+  for (let start = 0; start < steps.length; start++) {
+    if (steps[start].before !== before) continue;
+    let head = before;
+    let index = start;
+    while (index < steps.length && steps[index].before === head) {
+      head = steps[index].after;
+      index += 1;
+    }
+    if (index === steps.length && head !== before) return head;
+  }
+  return null;
+}
+
 export function only(items, label) {
   assert.equal(items.length, 1, 'missing or duplicate ' + label);
   return items[0];
@@ -122,6 +149,17 @@ export function hasExactMergeBase(read, base, head) {
   // GitHub includes file patches only on the first compare page.
   return then(read('compare/'+base+'...'+head+'?per_page=1&page=2'), comparison =>
     comparison.merge_base_commit?.sha===base);
+}
+
+export function hasStrictDescendant(read, base, head) {
+  for (const revision of [base,head]) assert.match(revision,sha);
+  if (base===head) return false;
+  return then(read('compare/'+base+'...'+head+'?per_page=1&page=2'), comparison =>
+    comparison?.status==='ahead' &&
+    comparison?.base_commit?.sha===base &&
+    comparison?.merge_base_commit?.sha===base &&
+    comparison?.behind_by===0 &&
+    Number.isSafeInteger(comparison?.ahead_by) && comparison.ahead_by>0);
 }
 
 // Compare the regular blob AND Git mode. The Contents API dereferences some
@@ -773,8 +811,19 @@ async function verifyForcePushedPrQualityAttempt(run, jobs, identity, forcePushC
     ? timeline.merged === true
     : String(timeline.state || '').toUpperCase() === 'OPEN',
   'force-push timeline PR state differs');
-  assert.ok(forcePushEventChainBinds(timeline.nodes, run.head_sha, pr.head.sha),
-    'force-push timeline does not bind run head to PR head');
+  let timelineBound = forcePushEventChainBinds(timeline.nodes, run.head_sha, pr.head.sha);
+  if (!timelineBound) {
+    const terminal = forcePushChainTerminalAfter(timeline.nodes, run.head_sha);
+    if (terminal && terminal !== pr.head.sha) {
+      try {
+        timelineBound = await Promise.resolve(hasStrictDescendant(read, terminal, pr.head.sha))
+          .catch(() => false);
+      } catch {
+        timelineBound = false;
+      }
+    }
+  }
+  assert.ok(timelineBound, 'force-push timeline does not bind run head to PR head');
   const [branch, artifacts] = await Promise.all([
     read('branches/' + pr.base.ref),
     read('actions/runs/' + run.id + '/artifacts?per_page=100'),

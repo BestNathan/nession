@@ -1576,6 +1576,31 @@ test('force-pushed predecessor PR Quality recovery verifies complete GraphQL cha
   // Negative 9: tampered sealed artifact digest fails closed.
   await assert.rejects(runWith({prNumber:5800,headSha:finalHead,readTimeline:async()=>validTimeline},
     async()=>({...f.report,base:tip})),/corrupt force-pushed Quality plan/);
+
+  // Positive (#5906): force-push chain ending at `middle` followed by normal descendant `finalHead`.
+  const { forcePushChainTerminalAfter } = await import('../evidence/quality-attempt.mjs');
+  const trailingNodes=[chain[0]];
+  assert.equal(forcePushChainTerminalAfter(trailingNodes,head),middle);
+  assert.equal(forcePushChainTerminalAfter([...trailingNodes,
+    {__typename:'HeadRefForcePushedEvent',beforeCommit:{oid:id('8')},afterCommit:{oid:id('9')}}],head),null);
+  reads[compare(middle,finalHead)]={status:'ahead',base_commit:{sha:middle},
+    merge_base_commit:{sha:middle},behind_by:0,ahead_by:1};
+  const okTrailing=await runWith({prNumber:5800,headSha:finalHead,readTimeline:async()=>({
+    ...validTimeline,nodes:trailingNodes})});
+  assert.deepEqual(observedAtomicGateJobs(f.run,okTrailing.jobs).gates.map(g=>g.id),['alpha','beta']);
+
+  // Negative (#5906): diverged/non-ancestor trailing comparison or later unrelated force-push fails closed.
+  reads[compare(middle,finalHead)]={status:'diverged',base_commit:{sha:middle},
+    merge_base_commit:{sha:eventBase},behind_by:1,ahead_by:1};
+  await assert.rejects(runWith({prNumber:5800,headSha:finalHead,readTimeline:async()=>({
+    ...validTimeline,nodes:trailingNodes})}),/does not bind run head to PR head/);
+  reads[compare(middle,finalHead)]={status:'ahead',base_commit:{sha:middle},
+    merge_base_commit:{sha:middle},behind_by:0,ahead_by:1};
+  await assert.rejects(runWith({prNumber:5800,headSha:finalHead,readTimeline:async()=>({
+    ...validTimeline,nodes:[...trailingNodes,
+      {__typename:'HeadRefForcePushedEvent',beforeCommit:{oid:id('8')},afterCommit:{oid:id('9')}}]})}),
+    /does not bind run head to PR head/);
+  delete reads[compare(middle,finalHead)];
 });
 
 test('runner producer preflight admission verifies exact step, mode, repo, and fails closed on common.sh', async () => {
