@@ -250,6 +250,89 @@ describe('buildWorkRuntimeBridge', () => {
         }),
       }),
     );
+
+    codingAgentApi.statusV2.mockResolvedValueOnce({ entries: [baseEntry] });
+    codingAgentApi.submitV2.mockResolvedValueOnce({
+      receipt: {
+        transport_ack: 'admitted',
+        execution_outcome: 'pending',
+        native_submit: 'unknown',
+        request_id: 'req_v2_pty_1',
+        recorded_at_ms: 1_767_000_600_000,
+      },
+    });
+    expect(
+      await bridge.codingAgent.dispatchPrompt({
+        agentId: 'agent-1',
+        session: SESSION_V2,
+        providerId: 'claude-code',
+        prompt: 'hello pty',
+      }),
+    ).toEqual({
+      ok: true,
+      providerId: 'claude-code',
+      operationRequestId: 'req_v2_pty_1',
+      outcomeLabel: 'InputDispatched',
+      dispatchedAt: 1_767_000_600,
+    });
+
+    codingAgentApi.statusV2.mockResolvedValueOnce({ entries: [baseEntry] });
+    codingAgentApi.submitV2.mockResolvedValueOnce({
+      receipt: {
+        transport_ack: 'admitted',
+        execution_outcome: 'unknown',
+        native_submit: 'unknown',
+        request_id: 'req_v2_indet',
+        recorded_at_ms: 1_767_000_601_000,
+      },
+    });
+    expect(
+      await bridge.codingAgent.dispatchPrompt({
+        agentId: 'agent-1',
+        session: SESSION_V2,
+        providerId: 'claude-code',
+        prompt: 'indeterminate',
+      }),
+    ).toMatchObject({ ok: false, code: 'unknown' });
+
+    codingAgentApi.statusV2.mockResolvedValueOnce({ entries: [baseEntry] });
+    codingAgentApi.submitV2.mockResolvedValueOnce({
+      receipt: {
+        transport_ack: 'admitted',
+        execution_outcome: 'pending',
+        native_submit: 'unknown',
+        error: { code: 'conflict', message: 'Receipt error' },
+        request_id: 'req_v2_receipt_err',
+        recorded_at_ms: 1_767_000_602_000,
+      },
+    });
+    expect(
+      await bridge.codingAgent.dispatchPrompt({
+        agentId: 'agent-1',
+        session: SESSION_V2,
+        providerId: 'claude-code',
+        prompt: 'receipt error',
+      }),
+    ).toEqual({ ok: false, code: 'conflict', message: 'Receipt error' });
+
+    codingAgentApi.statusV2.mockResolvedValueOnce({ entries: [baseEntry] });
+    codingAgentApi.submitV2.mockResolvedValueOnce({
+      receipt: {
+        transport_ack: 'rejected',
+        execution_outcome: 'pending',
+        native_submit: 'unknown',
+        request_id: 'req_v2_rejected_ack',
+        recorded_at_ms: 1_767_000_603_000,
+      },
+    });
+    expect(
+      await bridge.codingAgent.dispatchPrompt({
+        agentId: 'agent-1',
+        session: SESSION_V2,
+        providerId: 'claude-code',
+        prompt: 'rejected ack',
+      }),
+    ).toMatchObject({ ok: false, code: 'unknown' });
   });
 
   it('handles legacy v1 dispatch outcomes cleanly', async () => {

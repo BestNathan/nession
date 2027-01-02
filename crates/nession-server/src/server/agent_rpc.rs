@@ -11,6 +11,7 @@ use nession_protocol::contracts::coding_agent::commands::{
     CancelRequestV2, CancelResponseV2, EnterRequestV2, EnterResponseV2, ExitRequestV2,
     ExitResponseV2, SubmitRequestV2, SubmitResponseV2,
 };
+use nession_protocol::contracts::coding_agent::queries::{StatusRequestV2, StatusResponseV2};
 use nession_protocol::contracts::memory::v1::{
     AgentMemoryRecordMutationResponse, AgentMemoryRecordPromotePayload,
     AgentMemoryRecordResolvePayload, AgentMemoryRecordRetractPayload,
@@ -86,6 +87,16 @@ impl ConnectionHandler {
 }
 
 // ── Coding Agent v2 (`ExtensionWrapped`) ────────────────────────────────────
+
+/// `agent.coding-agent.status` v2 specification.
+pub struct CodingAgentStatusV2Spec;
+
+impl AgentCommandSpec for CodingAgentStatusV2Spec {
+    const WIRE: &'static str = "agent.coding-agent.status";
+    const FRAMING: CommandResponseFraming = CommandResponseFraming::ExtensionWrapped;
+    type Request = StatusRequestV2;
+    type Response = StatusResponseV2;
+}
 
 /// `agent.coding-agent.enter` v2 specification.
 pub struct CodingAgentEnterV2Spec;
@@ -928,5 +939,89 @@ mod tests {
         )
         .unwrap();
         assert_eq!(decoded, retrieve);
+    }
+
+    #[tokio::test]
+    async fn call_agent_typed_extension_wrapped_round_trips_status_v2() {
+        use nession_protocol::contracts::coding_agent::common::{
+            BindingState, ObservationFreshness, RuntimeLifecycleState,
+        };
+        use nession_protocol::contracts::coding_agent::queries::RuntimeStatusEntryV2;
+
+        let (handler, broker, mut rx, _dir) = test_handler_with_agent("agent-1").await;
+        let req = StatusRequestV2 {
+            contract_version: 2,
+            agent_id: "agent-1".into(),
+            session_ref: CodingAgentSessionRef {
+                agent_id: "agent-1".into(),
+                session: "wrk-1".into(),
+                session_instance_id: Some("inst-1".into()),
+            },
+            provider_id: Some("agy".into()),
+        };
+        let fut = handler.call_agent_typed::<CodingAgentStatusV2Spec>(
+            "agent-1",
+            &req,
+            Duration::from_secs(5),
+        );
+        let reply = async move {
+            let req_id = next_request_id(&mut rx, "agent.coding-agent.status").await;
+            let payload = encode_extension_command_response(
+                &req_id,
+                "agent.coding-agent.status",
+                StatusResponseV2 {
+                    contract_version: 2,
+                    session_ref: CodingAgentSessionRef {
+                        agent_id: "agent-1".into(),
+                        session: "wrk-1".into(),
+                        session_instance_id: Some("inst-1".into()),
+                    },
+                    entries: vec![RuntimeStatusEntryV2 {
+                        provider_id: "agy".into(),
+                        runtime_ref: Some(CodingAgentRuntimeRef {
+                            session_ref: CodingAgentSessionRef {
+                                agent_id: "agent-1".into(),
+                                session: "wrk-1".into(),
+                                session_instance_id: Some("inst-1".into()),
+                            },
+                            session_instance_id: "inst-1".into(),
+                            runtime_instance_id: "rt-agy-1".into(),
+                            runtime_generation: 4,
+                            provider_id: "agy".into(),
+                        }),
+                        binding: BindingState::Unbound {
+                            reason: Some("pending_handshake".into()),
+                        },
+                        active_turn: None,
+                        state: RuntimeLifecycleState::WaitingInput,
+                        waiting_reason: None,
+                        control_mode: ControlMode::NativeManaged,
+                        control_transport: Some(ControlTransport::NativeAcp),
+                        freshness: ObservationFreshness::Current,
+                        observed_at_ms: 42,
+                        revision: 1,
+                        capabilities: Vec::new(),
+                        session_event_correlation_id: None,
+                    }],
+                    observed_at_ms: 42,
+                },
+            )
+            .unwrap();
+            broker.resolve_command("agent-1", &req_id, payload).await;
+        };
+        let (res, ()) = tokio::join!(fut, reply);
+        let status = res.unwrap();
+        assert_eq!(status.contract_version, 2);
+        assert_eq!(status.entries.len(), 1);
+        assert_eq!(status.entries[0].provider_id, "agy");
+        assert_eq!(status.entries[0].state, RuntimeLifecycleState::WaitingInput);
+        assert_eq!(
+            status.entries[0]
+                .runtime_ref
+                .as_ref()
+                .unwrap()
+                .runtime_generation,
+            4
+        );
     }
 }

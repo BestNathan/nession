@@ -8,12 +8,23 @@
 //! `launch_mode`, and automatic `#2541` `Work <-> Session` bindings apply
 //! uniformly in both Project and Direct modes.
 
-use nession_protocol::contracts::coding_agent::capabilities::CodingAgentOperation;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+
+use nession_protocol::contracts::coding_agent::capabilities::{
+    CapabilityAvailability, CodingAgentOperation,
+};
 use nession_protocol::contracts::coding_agent::commands::{
     CommandEnvelope, EnterModeV2, EnterRequestV2, ExecutionOutcome, NativeSubmitStatus,
     SubmitContentBlock, SubmitRequestV2, TransportAckStatus,
 };
-use nession_protocol::contracts::coding_agent::common::{CodingAgentSessionRef, ControlTransport};
+use nession_protocol::contracts::coding_agent::common::{
+    BindingState, CodingAgentConversationRef, CodingAgentSessionRef, ControlMode, ControlTransport,
+    RuntimeLifecycleState,
+};
+use nession_protocol::contracts::coding_agent::queries::StatusRequestV2;
+use nession_protocol::contracts::coding_agent::CodingAgentProviderId;
 use nession_protocol::contracts::env::v1::{EnvFileRef, EnvSource};
 use nession_protocol::contracts::sandbox::v1::SandboxPolicy;
 use nession_protocol::contracts::session::v1::{
@@ -57,10 +68,72 @@ pub struct ResolvedWorkerTarget {
     pub sandbox_policy: Option<SandboxPolicy>,
 }
 
+const DEFAULT_PENDING_ENTER_POLL_INTERVAL: Duration = Duration::from_millis(250);
+const DEFAULT_PENDING_ENTER_POLL_TIMEOUT_SECS: u64 = 60;
+const STATUS_POLL_RPC_MAX_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone, Copy)]
+struct PendingEnterPollPolicy {
+    timeout: Duration,
+    interval: Duration,
+}
+
+fn pending_enter_poll_overrides() -> &'static Mutex<HashMap<String, PendingEnterPollPolicy>> {
+    static OVERRIDES: OnceLock<Mutex<HashMap<String, PendingEnterPollPolicy>>> = OnceLock::new();
+    OVERRIDES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Scoped per-`worker_id` override for `Pending` enter `status_v2` polling.
+#[must_use = "dropping this guard immediately clears the scoped pending-enter poll policy"]
+pub struct PendingEnterPollGuard {
+    worker_id: String,
+}
+
+impl Drop for PendingEnterPollGuard {
+    fn drop(&mut self) {
+        if let Ok(mut map) = pending_enter_poll_overrides().lock() {
+            map.remove(&self.worker_id);
+        }
+    }
+}
+
+fn pending_enter_poll_policy(worker: &WorkerDefinition) -> (Duration, Duration) {
+    if let Ok(map) = pending_enter_poll_overrides().lock() {
+        if let Some(policy) = map.get(&worker.worker_id) {
+            return (policy.timeout, policy.interval);
+        }
+    }
+    (
+        Duration::from_secs(
+            worker
+                .default_timeout_seconds
+                .min(DEFAULT_PENDING_ENTER_POLL_TIMEOUT_SECS),
+        ),
+        DEFAULT_PENDING_ENTER_POLL_INTERVAL,
+    )
+}
+
 /// Canonical Worker launcher.
 pub struct WorkerLauncher;
 
 impl WorkerLauncher {
+    /// Install a concurrency-safe, scoped `status_v2` polling timeout and
+    /// interval override for `worker_id` (used by deterministic integration
+    /// tests without mutating process-wide environment variables).
+    pub fn scope_pending_enter_poll_policy(
+        worker_id: impl Into<String>,
+        timeout: Duration,
+        interval: Duration,
+    ) -> PendingEnterPollGuard {
+        let worker_id = worker_id.into();
+        if let Ok(mut map) = pending_enter_poll_overrides().lock() {
+            map.insert(
+                worker_id.clone(),
+                PendingEnterPollPolicy { timeout, interval },
+            );
+        }
+        PendingEnterPollGuard { worker_id }
+    }
     /// Resolve a Worker's target, ENV selection mode, and Sandbox launch
     /// barrier before any Session side effect occurs.
     pub async fn resolve_target(
@@ -722,12 +795,17 @@ async fn dispatch_provider_and_prompt(
             .and_then(|id| m.support(id))
             .is_some_and(|s| s.versions.contains(&nession_protocol::ContractVersion::V2))
     });
+    let supports_status_v2 = manifest.as_ref().is_some_and(|m| {
+        m.unit_for_wire("agent.coding-agent.status")
+            .and_then(|id| m.support(id))
+            .is_some_and(|s| s.versions.contains(&nession_protocol::ContractVersion::V2))
+    });
 
     if !supports_enter_v2 || !supports_submit_v2 {
         return (false, false, None, None);
     }
 
-    let timeout = std::time::Duration::from_secs(worker.default_timeout_seconds.min(60));
+    let timeout = Duration::from_secs(worker.default_timeout_seconds.min(60));
     let session_ref = CodingAgentSessionRef {
         agent_id: agent_id.to_string(),
         session: session_name.to_string(),
@@ -782,11 +860,47 @@ async fn dispatch_provider_and_prompt(
         return (false, false, None, Some(reason));
     }
 
-    let runtime_generation = enter_resp
-        .runtime_ref
-        .as_ref()
-        .map(|r| r.runtime_generation)
-        .or(enter_resp.receipt.runtime_generation);
+    let (runtime_generation, expected_conversation_ref) = match enter_resp.receipt.execution_outcome
+    {
+        ExecutionOutcome::Succeeded => {
+            let rt_gen = enter_resp
+                .runtime_ref
+                .as_ref()
+                .map(|r| r.runtime_generation)
+                .or(enter_resp.receipt.runtime_generation);
+            let conv_ref = extract_verified_conversation_ref(enter_resp.binding.as_ref())
+                .or(enter_resp.receipt.conversation_ref);
+            (rt_gen, conv_ref)
+        }
+        ExecutionOutcome::Pending => {
+            if !supports_status_v2 {
+                return (
+                    false,
+                    false,
+                    None,
+                    Some(
+                        "Provider enter returned pending, but agent does not advertise agent.coding-agent.status v2"
+                            .to_string(),
+                    ),
+                );
+            }
+            match await_pending_enter_ready(handler, agent_id, &session_ref, instance_id, worker)
+                .await
+            {
+                Ok(settled) => settled,
+                Err(reason) => return (false, false, None, Some(reason)),
+            }
+        }
+        other => {
+            return (
+                false,
+                false,
+                None,
+                Some(format!("Provider enter did not succeed ({other:?})")),
+            );
+        }
+    };
+
     let submit_req = SubmitRequestV2 {
         contract_version: 2,
         agent_id: agent_id.to_string(),
@@ -797,7 +911,7 @@ async fn dispatch_provider_and_prompt(
             expected_session_instance_id: instance_id.to_string(),
             provider_id: worker.provider_id.canonical(),
             expected_runtime_generation: runtime_generation,
-            expected_conversation_ref: None,
+            expected_conversation_ref,
             expected_turn_ref: None,
             expected_permission_ref: None,
             expected_revision: None,
@@ -849,6 +963,130 @@ async fn dispatch_provider_and_prompt(
     }
 
     (true, true, receipt_id, None)
+}
+
+fn extract_verified_conversation_ref(
+    binding: Option<&BindingState>,
+) -> Option<CodingAgentConversationRef> {
+    match binding {
+        Some(BindingState::Verified {
+            conversation_ref, ..
+        }) => Some(conversation_ref.clone()),
+        _ => None,
+    }
+}
+
+fn binding_failure_reason(binding: &BindingState) -> &str {
+    match binding {
+        BindingState::Unbound { reason: Some(r) } => r.as_str(),
+        BindingState::Stale { reason, .. } => reason.as_str(),
+        BindingState::Ambiguous { reason, .. } => reason.as_str(),
+        BindingState::Unsupported { reason } => reason.as_str(),
+        _ => "runtime_offline",
+    }
+}
+
+async fn await_pending_enter_ready(
+    handler: &ConnectionHandler,
+    agent_id: &str,
+    session_ref: &CodingAgentSessionRef,
+    instance_id: &str,
+    worker: &WorkerDefinition,
+) -> Result<(Option<u64>, Option<CodingAgentConversationRef>), String> {
+    let canonical_provider = worker.provider_id.canonical().as_str();
+    let (poll_timeout, poll_interval) = pending_enter_poll_policy(worker);
+    let deadline = tokio::time::Instant::now() + poll_timeout;
+    let status_req = StatusRequestV2 {
+        contract_version: 2,
+        agent_id: agent_id.to_string(),
+        session_ref: session_ref.clone(),
+        provider_id: Some(canonical_provider.to_string()),
+    };
+    let mut saw_runtime_ref = false;
+
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(format!(
+                "Timed out after {}ms waiting for provider `{canonical_provider}` enter handshake to settle",
+                poll_timeout.as_millis()
+            ));
+        }
+        let status_resp = match handler
+            .call_agent_typed::<crate::server::agent_rpc::CodingAgentStatusV2Spec>(
+                agent_id,
+                &status_req,
+                remaining.min(STATUS_POLL_RPC_MAX_TIMEOUT),
+            )
+            .await
+        {
+            Ok(resp) => resp,
+            Err(err) if err.is_timeout() && tokio::time::Instant::now() >= deadline => {
+                return Err(format!(
+                    "Timed out after {}ms waiting for provider `{canonical_provider}` enter handshake to settle",
+                    poll_timeout.as_millis()
+                ));
+            }
+            Err(err) => {
+                return Err(format!("Provider enter status poll failed: {err}"));
+            }
+        };
+
+        if let Some(entry) = status_resp.entries.iter().find(|entry| {
+            CodingAgentProviderId::normalize_or_passthrough(&entry.provider_id)
+                == canonical_provider
+        }) {
+            if entry
+                .runtime_ref
+                .as_ref()
+                .is_some_and(|r| r.session_instance_id != instance_id)
+            {
+                return Err(
+                    "Session incarnation changed while waiting for provider enter to settle"
+                        .to_string(),
+                );
+            }
+            if entry.state == RuntimeLifecycleState::Offline && entry.runtime_ref.is_some() {
+                let reason = binding_failure_reason(&entry.binding);
+                return Err(format!("Provider enter failed before ready: {reason}"));
+            }
+            if entry.state == RuntimeLifecycleState::Offline && saw_runtime_ref {
+                return Err("Provider runtime exited before enter handshake settled".to_string());
+            }
+            if entry.control_mode == ControlMode::ManualObserveOnly && entry.runtime_ref.is_some() {
+                return Err(
+                    "Provider enter settled in observe-only mode and cannot accept prompt submission"
+                        .to_string(),
+                );
+            }
+            if entry.runtime_ref.is_some() {
+                saw_runtime_ref = true;
+            }
+            let submit_available = entry.capabilities.iter().any(|cap| {
+                cap.operation == CodingAgentOperation::SubmitText
+                    && cap.availability == CapabilityAvailability::Available
+            });
+            let verified_conv = extract_verified_conversation_ref(Some(&entry.binding));
+            let binding_ready = match worker.launch_mode {
+                WorkerLaunchMode::ManagedAcp => verified_conv.is_some(),
+                WorkerLaunchMode::InteractiveTui => {
+                    !matches!(entry.binding, BindingState::Pending { .. })
+                }
+            };
+            if entry.runtime_ref.is_some() && submit_available && binding_ready {
+                return Ok((
+                    entry.runtime_ref.as_ref().map(|r| r.runtime_generation),
+                    verified_conv,
+                ));
+            }
+        }
+
+        let sleep_for =
+            poll_interval.min(deadline.saturating_duration_since(tokio::time::Instant::now()));
+        if !sleep_for.is_zero() {
+            tokio::time::sleep(sleep_for).await;
+        }
+    }
 }
 
 fn decode_session_create_reply(

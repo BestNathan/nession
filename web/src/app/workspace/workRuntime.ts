@@ -73,22 +73,25 @@ async function dispatchUnifiedV2(params: {
     },
     blocks: [{ block_kind: 'text', text: prompt }],
   });
-  if (
-    res.error
-    || res.receipt.transport_ack !== 'admitted'
-    || res.receipt.native_submit !== 'accepted'
-  ) {
+  const receiptError = res.error ?? res.receipt.error;
+  const isAccepted =
+    res.receipt.transport_ack === 'admitted' && res.receipt.native_submit === 'accepted';
+  const isInputDispatched =
+    res.receipt.transport_ack === 'admitted'
+    && res.receipt.execution_outcome === 'pending'
+    && res.receipt.native_submit === 'unknown';
+  if (receiptError || (!isAccepted && !isInputDispatched)) {
     return {
       ok: false,
-      code: res.error?.code ?? res.receipt.native_submit,
-      message: res.error?.message ?? 'Coding Agent did not accept the dispatched prompt.',
+      code: receiptError?.code ?? res.receipt.native_submit,
+      message: receiptError?.message ?? 'Coding Agent did not accept the dispatched prompt.',
     };
   }
   return {
     ok: true,
     providerId: entry.provider_id,
     operationRequestId: res.receipt.request_id,
-    outcomeLabel: 'Accepted',
+    outcomeLabel: isAccepted ? 'Accepted' : 'InputDispatched',
     dispatchedAt: Math.floor(res.receipt.recorded_at_ms / 1000),
   };
 }
