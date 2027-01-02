@@ -136,7 +136,23 @@ reason?: string | null,
 /**
  * The owner's message; never contains a credential.
  */
-message: string, };
+message: string, 
+/**
+ * Failing argument field name when refusal maps to a specific input (`#5898`).
+ */
+field?: string | null, 
+/**
+ * Stable bounded refusal condition code (`#5898`).
+ */
+condition?: string | null, 
+/**
+ * Whether retrying after reconciliation may succeed (`#5898`).
+ */
+retryable?: boolean | null, 
+/**
+ * Actionable, secret-free remediation guidance (`#5898`).
+ */
+remediation?: string | null, };
 
 // ── Operations ──
 

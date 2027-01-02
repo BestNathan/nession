@@ -17,12 +17,12 @@ request!(SubmitRequestV1, SubmitArguments, {
     provider_id: String,
     /// Observed live runtime instance ID (from `nession_coding_agent_status` or `nession_coding_agent_enter`).
     runtime_instance_id: String,
-    /// Expected bound conversation reference (from `nession_coding_agent_status`). Required on bound runtimes to prevent cross-conversation sends.
+    /// Expected bound conversation reference (from `nession_coding_agent_status`). Omit or pass `null` strictly on fresh unbound (`pre_first_turn`) runtimes; required on bound runtimes to prevent cross-conversation sends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     expected_conversation_ref: Option<ConversationRef>,
-    /// Caller-supplied idempotency key; reuse verbatim when reconciling an uncertain outcome (never blindly resend).
+    /// Caller-supplied idempotency key (1..=128 bytes); replay verbatim when reconciling an uncertain or already-accepted outcome (never duplicates delivery).
     operation_request_id: String,
-    /// Prompt text to submit to the verified idle runtime.
+    /// Prompt text to submit to the verified idle runtime. On `managed_pty`, printable UTF-8 plus `\\n`, `\\r\\n`, and `\\t` are delivered atomically via validated bracketed paste; NUL, ESC, bare CR, DEL, other C0/C1 controls, and payloads over the 16384-byte encoded budget fail closed with `field: \"prompt\"`.
     prompt: String,
 });
 

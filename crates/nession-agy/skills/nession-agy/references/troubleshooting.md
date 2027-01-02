@@ -40,7 +40,18 @@ For general MCP connection, auth, and error-kind diagnostics, see the core
   explicit operator authorization for core Capture → Input → Capture manual
   interaction. Legacy `NESSION_AGY_CONTROL_MODE` is deprecated and ignored.
 - Genuine `busy`, `waiting`, stale, ambiguous, or mismatched-ID target: returns
-  `conflict`; re-read `nession_coding_agent_status` before acting.
+  `conflict` with structured `error.{field, condition, retryable, remediation}`
+  (for example `expected_conversation_ref` with `unbound_runtime_requires_null`,
+  `bound_runtime_requires_expected_conversation_ref`, or
+  `conversation_ref_mismatch`, or `runtime_instance_id` /
+  `expected_session_instance_id` / `operation_request_id`). Re-read
+  `nession_coding_agent_status` and follow `remediation` before acting.
+- Multiline / control-byte prompt refusal on `managed_pty`: `\n`, `\r\n`
+  (normalized to `\n`), and `\t` are supported atomically via bracketed paste.
+  Empty prompts, NUL/ESC/bare CR/DEL/C0/C1 controls (`disallowed_control_char`),
+  or payloads exceeding 16384 encoded bytes (`exceeds_max_bytes`) fail closed
+  before send with `field = "prompt"`, `retryable = false`, and zero prompt
+  leakage.
 - Single-writer conflict between TUI and ACP: another live `agy` candidate
   already owns the conversation or storage scope. Observe via
   `nession_coding_agent_status` and stop rather than forcing takeover.

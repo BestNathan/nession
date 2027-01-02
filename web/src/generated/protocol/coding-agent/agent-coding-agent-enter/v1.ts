@@ -110,7 +110,7 @@ mode: EnterAction,
  */
 conversation_ref?: ConversationRef | null, 
 /**
- * Optional transport override (e.g. `managed_pty` default for AGY, or explicit `native_acp`).
+ * Optional transport override. For `provider_id = "agy"`, omitting this defaults to `managed_pty` (fresh `mode="new"` starts `unbound` / `pre_first_turn`); pass `"native_acp"` for explicit headless ACP.
  */
 control_transport?: RuntimeControlTransport | null, };
 export type EnterResponseV1 = { contract_version: number, result: EnterOutcome, };
@@ -148,7 +148,7 @@ mode: EnterAction,
  */
 conversation_ref?: ConversationRef | null, 
 /**
- * Optional transport override (e.g. `managed_pty` default for AGY, or explicit `native_acp`).
+ * Optional transport override. For `provider_id = "agy"`, omitting this defaults to `managed_pty` (fresh `mode="new"` starts `unbound` / `pre_first_turn`); pass `"native_acp"` for explicit headless ACP.
  */
 control_transport?: RuntimeControlTransport | null, };
 

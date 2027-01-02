@@ -11,7 +11,7 @@ use nession_protocol::contracts::mcp::v1::{McpToolDescriptor, McpToolRouting};
 use nession_protocol::{ProtocolHint, ProtocolHintKind};
 use serde_json::{Map, Value};
 
-use crate::{Endpoint, Refusal};
+use crate::{Endpoint, Refusal, RefusalDiagnostic};
 
 pub const OWNER: &str = crate::protocol::OWNER;
 
@@ -227,9 +227,21 @@ fn remap_alias(
     };
     if let Some(canonical_val) = arguments.get(canonical_key) {
         if canonical_val != &alias_val {
-            return Err(ToolError::invalid_argument(format!(
-                "conflicting values supplied for `{canonical_key}` and deprecated alias `{alias_key}` on `{tool_name}`"
-            )));
+            return Err(ToolError::with_reason(
+                ToolErrorKind::InvalidArgument,
+                format!("{canonical_key}_conflicting_alias"),
+                format!(
+                    "conflicting values supplied for `{canonical_key}` and deprecated alias `{alias_key}` on `{tool_name}`"
+                ),
+            )
+            .with_diagnostic(
+                Some(canonical_key.to_string()),
+                Some("conflicting_alias".to_string()),
+                Some(false),
+                Some(format!(
+                    "Provide only `{canonical_key}` on `{tool_name}` and omit deprecated alias `{alias_key}`."
+                )),
+            ));
         }
     } else {
         arguments.insert(canonical_key.to_string(), alias_val);
@@ -250,8 +262,8 @@ fn remap_alias(
     Ok(())
 }
 
-fn map_refusal_for(tool_name: &str, refusal: Refusal) -> ToolError {
-    let kind = match refusal {
+pub(super) fn map_diagnostic_for(_tool_name: &str, diagnostic: RefusalDiagnostic) -> ToolError {
+    let kind = match diagnostic.refusal {
         Refusal::InvalidArgument => ToolErrorKind::InvalidArgument,
         Refusal::NotFound => ToolErrorKind::NotFound,
         Refusal::Unavailable => ToolErrorKind::Unavailable,
@@ -259,19 +271,20 @@ fn map_refusal_for(tool_name: &str, refusal: Refusal) -> ToolError {
         Refusal::Unsupported => ToolErrorKind::Unsupported,
         Refusal::Forbidden | Refusal::BackendError => ToolErrorKind::Backend,
     };
-    let message = match refusal {
-        Refusal::Conflict => format!(
-            "{refusal}. Re-read current preconditions with `nession_coding_agent_status` (or `nession_coding_agent_permissions` for permission requests) before retrying `{tool_name}`."
-        ),
-        Refusal::StaleCursor => format!(
-            "{refusal}. Restart pagination on `{tool_name}` without `cursor`."
-        ),
-        Refusal::NotFound => format!(
-            "{refusal}. Verify target identity via `nession_coding_agent_list_providers`, `nession_coding_agent_status`, or `nession_coding_agent_list_conversations`."
-        ),
-        _ => refusal.to_string(),
-    };
-    ToolError::with_reason(kind, refusal.code(), message)
+    let reason = diagnostic.effective_reason().to_owned();
+    ToolError::with_reason(kind, reason, diagnostic.message).with_diagnostic(
+        diagnostic.field,
+        diagnostic.condition,
+        Some(diagnostic.retryable),
+        Some(diagnostic.remediation),
+    )
+}
+
+fn map_refusal_for(tool_name: &str, refusal: Refusal) -> ToolError {
+    map_diagnostic_for(
+        tool_name,
+        RefusalDiagnostic::from_refusal(tool_name, refusal),
+    )
 }
 
 #[allow(dead_code)]

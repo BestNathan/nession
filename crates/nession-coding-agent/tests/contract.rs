@@ -2295,3 +2295,432 @@ fn mcp_aliases_emit_deprecation_hints_refuse_conflicts_and_keep_ws_strict() {
         "WebSocket EnterRequestV1 must reject deprecated MCP alias `session_id`"
     );
 }
+
+#[tokio::test]
+async fn submit_mcp_refusals_emit_field_level_diagnostics_without_leakage() {
+    use nession_coding_agent::{
+        Binding, Freshness, HistoryPage, MessagePage, ObservationSource, ProcessPresence,
+        RuntimeActivity, RuntimeControlTransport, RuntimeObservation, RuntimeRef,
+    };
+    use nession_mcp::backend::{UnavailableClusterBackend, UnavailableNodeBackend};
+    use nession_mcp::provider::McpToolProvider;
+    use nession_mcp::ToolContext;
+    use serde_json::json;
+    use std::sync::atomic::Ordering;
+
+    struct EndpointHarness(Arc<CodingAgentService>);
+
+    #[async_trait]
+    impl nession_coding_agent::Endpoint for EndpointHarness {
+        async fn providers(
+            &self,
+            a: nession_coding_agent::protocol::providers::v2::ProvidersArguments,
+        ) -> Result<Vec<ProviderDescriptor>, Refusal> {
+            self.0.providers(&a.agent_id)
+        }
+        async fn status(
+            &self,
+            _: nession_coding_agent::protocol::status::v1::StatusArguments,
+        ) -> Result<Vec<nession_coding_agent::protocol::status::v1::ProviderStatus>, Refusal>
+        {
+            Err(Refusal::Unsupported)
+        }
+        async fn enter(
+            &self,
+            _: nession_coding_agent::protocol::enter::v1::EnterArguments,
+        ) -> Result<EnterOutcome, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+        async fn submit(
+            &self,
+            a: nession_coding_agent::protocol::submit::v1::SubmitArguments,
+        ) -> Result<nession_coding_agent::SubmitOutcome, Refusal> {
+            self.submit_diagnosed(a).await.map_err(|d| d.refusal)
+        }
+        async fn submit_diagnosed(
+            &self,
+            a: nession_coding_agent::protocol::submit::v1::SubmitArguments,
+        ) -> Result<nession_coding_agent::SubmitOutcome, nession_coding_agent::RefusalDiagnostic>
+        {
+            let target = GuardedRuntime {
+                runtime_ref: RuntimeRef {
+                    target: SessionRef {
+                        agent_id: a.agent_id.clone(),
+                        session: nession_coding_agent::normalize_session_target_diagnosed(
+                            &a.agent_id,
+                            &a.session,
+                        )?,
+                    },
+                    session_instance_id: a.expected_session_instance_id.clone(),
+                    runtime_instance_id: a.runtime_instance_id,
+                    provider_id: a.provider_id,
+                },
+                expected_conversation_ref: a.expected_conversation_ref,
+            };
+            let auth = nession_coding_agent::MutationAuthority {
+                caller: "owner",
+                session: &target.runtime_ref.target,
+                instance: "inst-live",
+            };
+            self.0
+                .submit_diagnosed(&auth, &target, &a.operation_request_id, &a.prompt)
+                .await
+        }
+        async fn cancel(
+            &self,
+            _: nession_coding_agent::protocol::cancel::v1::CancelArguments,
+        ) -> Result<CancelOutcome, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+        async fn exit(
+            &self,
+            _: nession_coding_agent::protocol::exit::v1::ExitArguments,
+        ) -> Result<ExitOutcome, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+        async fn conversations(
+            &self,
+            _: nession_coding_agent::protocol::conversations::v2::ConversationsArguments,
+        ) -> Result<HistoryPage, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+        async fn messages(
+            &self,
+            _: nession_coding_agent::protocol::messages::v2::MessagesArguments,
+        ) -> Result<MessagePage, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+        async fn providers_v3(
+            &self,
+            _: nession_protocol::contracts::coding_agent::ProvidersRequestV3,
+        ) -> Result<nession_protocol::contracts::coding_agent::ProvidersResponseV3, Refusal>
+        {
+            Err(Refusal::Unsupported)
+        }
+        async fn status_v2(
+            &self,
+            _: nession_protocol::contracts::coding_agent::StatusRequestV2,
+        ) -> Result<nession_protocol::contracts::coding_agent::StatusResponseV2, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+        async fn conversations_v3(
+            &self,
+            _: nession_protocol::contracts::coding_agent::ConversationsRequestV3,
+        ) -> Result<nession_protocol::contracts::coding_agent::ConversationsResponseV3, Refusal>
+        {
+            Err(Refusal::Unsupported)
+        }
+        async fn messages_v3(
+            &self,
+            _: nession_protocol::contracts::coding_agent::MessagesRequestV3,
+        ) -> Result<nession_protocol::contracts::coding_agent::MessagesResponseV3, Refusal>
+        {
+            Err(Refusal::Unsupported)
+        }
+        async fn changes_v1(
+            &self,
+            _: nession_protocol::contracts::coding_agent::ChangesRequestV1,
+        ) -> Result<nession_protocol::contracts::coding_agent::ChangesResponseV1, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+        async fn permissions_v1(
+            &self,
+            _: nession_protocol::contracts::coding_agent::PermissionsRequestV1,
+        ) -> Result<nession_protocol::contracts::coding_agent::PermissionsResponseV1, Refusal>
+        {
+            Err(Refusal::Unsupported)
+        }
+        async fn enter_v2(
+            &self,
+            _: nession_protocol::contracts::coding_agent::EnterRequestV2,
+        ) -> Result<nession_protocol::contracts::coding_agent::EnterResponseV2, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+        async fn submit_v2(
+            &self,
+            _: nession_protocol::contracts::coding_agent::SubmitRequestV2,
+        ) -> Result<nession_protocol::contracts::coding_agent::SubmitResponseV2, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+        async fn cancel_v2(
+            &self,
+            _: nession_protocol::contracts::coding_agent::CancelRequestV2,
+        ) -> Result<nession_protocol::contracts::coding_agent::CancelResponseV2, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+        async fn exit_v2(
+            &self,
+            _: nession_protocol::contracts::coding_agent::ExitRequestV2,
+        ) -> Result<nession_protocol::contracts::coding_agent::ExitResponseV2, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+        async fn permission_respond_v1(
+            &self,
+            _: nession_protocol::contracts::coding_agent::PermissionRespondRequestV1,
+        ) -> Result<nession_protocol::contracts::coding_agent::PermissionRespondResponseV1, Refusal>
+        {
+            Err(Refusal::Unsupported)
+        }
+        async fn receipt_v1(
+            &self,
+            _: nession_protocol::contracts::coding_agent::ReceiptLookupRequestV1,
+        ) -> Result<nession_protocol::contracts::coding_agent::ReceiptLookupResponseV1, Refusal>
+        {
+            Err(Refusal::Unsupported)
+        }
+        async fn events_subscribe_v1(
+            &self,
+            _: nession_protocol::contracts::coding_agent::EventsSubscribeRequestV1,
+        ) -> Result<nession_protocol::contracts::coding_agent::EventsSubscribeResponseV1, Refusal>
+        {
+            Err(Refusal::Unsupported)
+        }
+    }
+
+    let secret_prompt = "SECRET_PROMPT_LEAK_GUARD_5898";
+    let secret_scope = "SECRET_SCOPE_LEAK_GUARD_5898";
+    let session = SessionRef {
+        agent_id: "owner".into(),
+        session: "work".into(),
+    };
+    let runtime_ref = RuntimeRef {
+        target: session.clone(),
+        session_instance_id: "inst-live".into(),
+        runtime_instance_id: "rt-live".into(),
+        provider_id: "runtime".into(),
+    };
+    let fixture = Arc::new(RuntimeProvider {
+        observation: RuntimeObservation {
+            runtime_ref: runtime_ref.clone(),
+            process: ProcessPresence::Running,
+            activity: RuntimeActivity::Idle,
+            waiting_reason: None,
+            native_turn_ref: None,
+            binding: Binding::Unbound,
+            observed_at: Utc::now(),
+            source: ObservationSource::Provider,
+            freshness: Freshness::Current,
+            control_mode: None,
+            recovery_hint: None,
+            control_transport: Some(RuntimeControlTransport::ManagedPty),
+            delivery_guarantee: None,
+            binding_reason: Some("pre_first_turn".into()),
+            last_verified_conversation_ref: None,
+        },
+        observable: true.into(),
+        ambiguous: false,
+        submits: 0.into(),
+    });
+    let service = Arc::new(
+        CodingAgentService::new(
+            "owner",
+            [fixture.clone() as Arc<dyn Provider>],
+            Arc::new(FixtureScopes),
+        )
+        .unwrap(),
+    );
+    let tool = nession_coding_agent::tools::CodingAgentTools(Arc::new(EndpointHarness(service)))
+        .tools()
+        .unwrap()
+        .into_iter()
+        .find(|t| t.name() == "nession_coding_agent_submit")
+        .unwrap();
+    let ctx = ToolContext::new(
+        Arc::new(UnavailableClusterBackend::new("unused")),
+        Arc::new(UnavailableNodeBackend::new("unused")),
+    );
+    let base = json!({
+        "agent_id": "owner",
+        "session": "work",
+        "expected_session_instance_id": "inst-live",
+        "provider_id": "runtime",
+        "runtime_instance_id": "rt-live",
+        "operation_request_id": "req-diag-1",
+        "prompt": "hello"
+    });
+
+    let cases = vec![
+        (
+            "missing prompt",
+            {
+                let mut m = base.as_object().unwrap().clone();
+                m.remove("prompt");
+                m
+            },
+            "prompt",
+            "missing",
+            false,
+        ),
+        (
+            "disallowed ESC in prompt",
+            {
+                let mut m = base.as_object().unwrap().clone();
+                m.insert("prompt".into(), json!(format!("{secret_prompt}\x1b[201~")));
+                m
+            },
+            "prompt",
+            "disallowed_control_char",
+            false,
+        ),
+        (
+            "over-budget prompt",
+            {
+                let mut m = base.as_object().unwrap().clone();
+                m.insert(
+                    "prompt".into(),
+                    json!(format!("{secret_prompt}\n{}", "a".repeat(17_000))),
+                );
+                m
+            },
+            "prompt",
+            "exceeds_max_bytes",
+            false,
+        ),
+        (
+            "malformed session target",
+            {
+                let mut m = base.as_object().unwrap().clone();
+                m.insert("session".into(), json!("owner:a:b"));
+                m
+            },
+            "session",
+            "malformed_session_target",
+            false,
+        ),
+        (
+            "session instance mismatch",
+            {
+                let mut m = base.as_object().unwrap().clone();
+                m.insert("expected_session_instance_id".into(), json!("inst-stale"));
+                m
+            },
+            "expected_session_instance_id",
+            "session_instance_mismatch",
+            true,
+        ),
+        (
+            "runtime instance mismatch",
+            {
+                let mut m = base.as_object().unwrap().clone();
+                m.insert("runtime_instance_id".into(), json!("rt-mismatch"));
+                m
+            },
+            "runtime_instance_id",
+            "runtime_instance_mismatch",
+            true,
+        ),
+        (
+            "operation_request_id empty",
+            {
+                let mut m = base.as_object().unwrap().clone();
+                m.insert("operation_request_id".into(), json!(""));
+                m
+            },
+            "operation_request_id",
+            "empty",
+            false,
+        ),
+        (
+            "unbound with non-null expected_conversation_ref",
+            {
+                let mut m = base.as_object().unwrap().clone();
+                m.insert(
+                    "expected_conversation_ref".into(),
+                    json!({
+                        "scope": {
+                            "agent_id": "owner",
+                            "provider_id": "runtime",
+                            "storage_scope_id": secret_scope
+                        },
+                        "provider_conversation_id": "conv-1"
+                    }),
+                );
+                m
+            },
+            "expected_conversation_ref",
+            "unbound_runtime_requires_null",
+            true,
+        ),
+        (
+            "malformed expected_conversation_ref",
+            {
+                let mut m = base.as_object().unwrap().clone();
+                m.insert(
+                    "expected_conversation_ref".into(),
+                    json!({ "scope": { "agent_id": "owner", "storage_scope_id": secret_scope } }),
+                );
+                m
+            },
+            "expected_conversation_ref",
+            "malformed",
+            false,
+        ),
+    ];
+
+    for (idx, (label, mut args, expected_field, expected_condition, expected_retryable)) in
+        cases.into_iter().enumerate()
+    {
+        if args
+            .get("operation_request_id")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| !s.is_empty())
+        {
+            args.insert(
+                "operation_request_id".into(),
+                json!(format!("req-diag-case-{idx}")),
+            );
+        }
+        let err = tool.call_reply(&ctx, args).await.expect_err(label);
+        assert_eq!(err.field.as_deref(), Some(expected_field), "{label}");
+        assert_eq!(
+            err.condition.as_deref(),
+            Some(expected_condition),
+            "{label}"
+        );
+        assert_eq!(err.retryable, Some(expected_retryable), "{label}");
+        assert_ne!(
+            err.message.to_ascii_lowercase(),
+            "invalid argument",
+            "{label}"
+        );
+        assert!(
+            err.remediation.as_deref().is_some_and(|r| !r.is_empty()),
+            "{label}"
+        );
+        assert!(
+            !err.message.contains(secret_prompt),
+            "prompt leaked in {label}"
+        );
+        assert!(
+            !err.message.contains(secret_scope),
+            "scope leaked in {label}"
+        );
+        let rem = err.remediation.unwrap_or_default();
+        assert!(
+            !rem.contains(secret_prompt),
+            "prompt leaked in remediation {label}"
+        );
+        assert!(
+            !rem.contains(secret_scope),
+            "scope leaked in remediation {label}"
+        );
+    }
+
+    // Reusing the same operation_request_id with a different payload must report
+    // field="operation_request_id", condition="idempotency_payload_mismatch".
+    let mut mismatch_args = base.as_object().unwrap().clone();
+    mismatch_args.insert("operation_request_id".into(), json!("req-diag-case-1"));
+    mismatch_args.insert("prompt".into(), json!("different payload"));
+    let mismatch_err = tool
+        .call_reply(&ctx, mismatch_args)
+        .await
+        .expect_err("payload mismatch");
+    assert_eq!(mismatch_err.field.as_deref(), Some("operation_request_id"));
+    assert_eq!(
+        mismatch_err.condition.as_deref(),
+        Some("idempotency_payload_mismatch")
+    );
+    assert_eq!(mismatch_err.retryable, Some(false));
+
+    assert_eq!(fixture.submits.load(Ordering::SeqCst), 0);
+}

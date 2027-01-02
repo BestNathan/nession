@@ -12,7 +12,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use nession_coding_agent::{GuardedRuntime, PtyTransport, Refusal};
 use nession_protocol::contracts::session::v1::{
-    SessionInputAction, SessionInputDelivery, SessionInputPayload,
+    SessionInputAction, SessionInputDelivery, SessionInputKey, SessionInputPayload,
 };
 
 use crate::session::process_discovery::{process_start, ProcessTable};
@@ -130,6 +130,39 @@ impl ScopedPtyTransport {
         self.write_actions(target, actions, take_control).await
     }
 
+    /// Deliver a validated multiline/tab-containing prompt atomically via
+    /// bracketed paste + submit keys under canonical `ControlLease`
+    /// arbitration, only when `expected_pane_id` is currently the active pane
+    /// of the active window in the Session (`#5898`).
+    pub async fn write_bracketed_paste_and_keys_for_pane(
+        &self,
+        target: &GuardedRuntime,
+        expected_pane_id: &str,
+        normalized_text: String,
+        submit_keys: Vec<SessionInputKey>,
+        take_control: bool,
+    ) -> SessionInputDelivery {
+        if self.verify_instance(target).await.is_err() {
+            return SessionInputDelivery::Refused;
+        }
+        let session_name = &target.runtime_ref.target.session;
+        let Ok(panes) = self.tmux.list_panes().await else {
+            return SessionInputDelivery::Refused;
+        };
+        let is_active_owned_pane = panes.iter().any(|pane| {
+            pane.session_name == *session_name
+                && !pane.window_linked
+                && pane.pane_id == expected_pane_id
+                && pane.window_active
+                && pane.pane_active
+        });
+        if !is_active_owned_pane {
+            return SessionInputDelivery::Refused;
+        }
+        self.write_bracketed_paste_and_keys(target, normalized_text, submit_keys, take_control)
+            .await
+    }
+
     /// Verify that at least one surviving shell pane exists outside
     /// `exited_window_id` and no live provider executable remains in any
     /// surviving pane of the Session.
@@ -223,6 +256,30 @@ impl PtyTransport for ScopedPtyTransport {
             take_control,
         };
         match scoped_input::send_input(&self.tmux, &self.service, &self.registry, &payload).await {
+            Ok(receipt) => receipt.delivery,
+            Err(_) => SessionInputDelivery::Refused,
+        }
+    }
+
+    async fn write_bracketed_paste_and_keys(
+        &self,
+        target: &GuardedRuntime,
+        normalized_text: String,
+        submit_keys: Vec<SessionInputKey>,
+        take_control: bool,
+    ) -> SessionInputDelivery {
+        match scoped_input::send_bracketed_paste_and_keys(
+            &self.tmux,
+            &self.service,
+            &self.registry,
+            &target.runtime_ref.target.session,
+            &target.runtime_ref.session_instance_id,
+            &normalized_text,
+            &submit_keys,
+            take_control,
+        )
+        .await
+        {
             Ok(receipt) => receipt.delivery,
             Err(_) => SessionInputDelivery::Refused,
         }

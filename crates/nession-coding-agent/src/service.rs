@@ -14,16 +14,16 @@ use crate::{
         CanonicalPageOutcome,
     },
     replay::{
-        payload_sha256_hex, Admission, AttemptContext, ReceiptOperation, ReceiptOutcome,
-        ReceiptStore,
+        payload_sha256_hex, Admission, AdmitError, AttemptContext, ReceiptOperation,
+        ReceiptOutcome, ReceiptStore,
     },
     service_unified::PermissionState,
     unified::RuntimeGenerationTracker,
     Binding, CancelOutcome, CancelTarget, Discovery, EnterMode, EnterOutcome, EnterTarget,
     ExitOutcome, Freshness, GuardedRuntime, HistoryPage, HistoryQuery, HistoryScope,
     HistoryScopeResolver, HistorySelector, MessagePage, MessageQuery, ProcessPresence, Provider,
-    ProviderDescriptor, Refusal, RuntimeActivity, RuntimeControlOperation, RuntimeObservation,
-    SessionRef, SubmitOutcome,
+    ProviderDescriptor, Refusal, RefusalDiagnostic, RuntimeActivity, RuntimeControlOperation,
+    RuntimeControlTransport, RuntimeObservation, SessionRef, SubmitOutcome,
 };
 
 /// Issued by the owning Agent after authentication and acquiring Session
@@ -307,12 +307,65 @@ impl CodingAgentService {
         target: &SessionRef,
         expected_instance: &str,
     ) -> Result<(), Refusal> {
-        self.authorize_session(target)?;
+        self.authorize_mutation_diagnosed(authority, target, expected_instance)
+            .map_err(|diag| diag.refusal)
+    }
+
+    fn authorize_mutation_diagnosed(
+        &self,
+        authority: &MutationAuthority<'_>,
+        target: &SessionRef,
+        expected_instance: &str,
+    ) -> Result<(), RefusalDiagnostic> {
+        if target.agent_id != self.agent_id {
+            return Err(RefusalDiagnostic::for_field(
+                Refusal::Forbidden,
+                "agent_id",
+                "unauthorized_agent",
+                false,
+                "Field `agent_id` does not match the owning Agent for this request.",
+                "Address the call to the owning `agent_id` returned by `nession_server_list_agents`.",
+            ));
+        }
+        if target.session.is_empty() {
+            return Err(RefusalDiagnostic::for_field(
+                Refusal::InvalidArgument,
+                "session",
+                "empty",
+                false,
+                "Field `session` must be a non-empty string.",
+                "Pass `<session_name>` or `<agent_id>:<session_name>` from `nession_agent_list_sessions`.",
+            ));
+        }
         if authority.session != target || authority.caller.is_empty() {
-            return Err(Refusal::Forbidden);
+            return Err(RefusalDiagnostic::for_field(
+                Refusal::Forbidden,
+                "session",
+                "unauthorized_session",
+                false,
+                "Caller is not authorized to mutate the addressed `session`.",
+                "Verify `agent_id` and `session` match the authorized Session target.",
+            ));
+        }
+        if expected_instance.is_empty() {
+            return Err(RefusalDiagnostic::for_field(
+                Refusal::InvalidArgument,
+                "expected_session_instance_id",
+                "empty",
+                false,
+                "Field `expected_session_instance_id` must be a non-empty string.",
+                "Read the durable `instance_id` from `nession_agent_list_sessions` or `nession_session_create`.",
+            ));
         }
         if authority.instance.is_empty() || authority.instance != expected_instance {
-            return Err(Refusal::Conflict);
+            return Err(RefusalDiagnostic::for_field(
+                Refusal::Conflict,
+                "expected_session_instance_id",
+                "session_instance_mismatch",
+                true,
+                "Field `expected_session_instance_id` does not match the live Session incarnation.",
+                "Re-read the current `instance_id` via `nession_agent_list_sessions` and `nession_coding_agent_status` before retrying.",
+            ));
         }
         Ok(())
     }
@@ -454,49 +507,270 @@ impl CodingAgentService {
         request_id: &str,
         prompt: &str,
     ) -> Result<SubmitOutcome, Refusal> {
+        self.submit_diagnosed(authority, target, request_id, prompt)
+            .await
+            .map_err(|diag| diag.refusal)
+    }
+
+    /// Submit a prompt with structured, sanitized field-level refusal
+    /// diagnostics (`#5898`).
+    pub async fn submit_diagnosed(
+        &self,
+        authority: &MutationAuthority<'_>,
+        target: &GuardedRuntime,
+        request_id: &str,
+        prompt: &str,
+    ) -> Result<SubmitOutcome, RefusalDiagnostic> {
         let runtime = &target.runtime_ref;
-        self.authorize_mutation(authority, &runtime.target, &runtime.session_instance_id)?;
-        if prompt.is_empty() || prompt.len() > 16 * 1024 {
-            return Err(Refusal::InvalidArgument);
-        }
-        mutation(
-            &self.receipts,
-            ReceiptOperation::Submit,
+        self.authorize_mutation_diagnosed(
             authority,
-            &runtime.provider_id,
-            request_id,
-            &(target, prompt),
-            ReceiptOutcome::submit(Ok(SubmitOutcome::Indeterminate)),
-            ReceiptOutcome::submit,
-            ReceiptOutcome::into_submit,
-            async {
-                let provider = self.provider(&runtime.provider_id)?;
-                let observation = verified_observation(provider, target).await?;
-                provider
-                    .control_capability(&observation, RuntimeControlOperation::Submit)
-                    .await?;
-                if observation.activity != RuntimeActivity::Idle {
-                    return Err(Refusal::Conflict);
-                }
-                match provider.submit(target, prompt).await {
-                    SubmitOutcome::RefusedBeforeSend { reason } => Err(reason),
-                    SubmitOutcome::Accepted {
-                        ref conversation_ref,
-                        ..
-                    } if target
-                        .expected_conversation_ref
-                        .as_ref()
-                        .is_some_and(|expected| expected != conversation_ref)
-                        || conversation_ref.scope.agent_id != runtime.target.agent_id
-                        || conversation_ref.scope.provider_id != runtime.provider_id =>
-                    {
-                        Ok(SubmitOutcome::Indeterminate)
+            &runtime.target,
+            &runtime.session_instance_id,
+        )?;
+        if runtime.provider_id.is_empty() {
+            return Err(RefusalDiagnostic::for_field(
+                Refusal::InvalidArgument,
+                "provider_id",
+                "empty",
+                false,
+                "Field `provider_id` must be a non-empty string.",
+                "Read registered provider IDs from `nession_coding_agent_list_providers`.",
+            ));
+        }
+        if runtime.runtime_instance_id.is_empty() {
+            return Err(RefusalDiagnostic::for_field(
+                Refusal::InvalidArgument,
+                "runtime_instance_id",
+                "empty",
+                false,
+                "Field `runtime_instance_id` must be a non-empty string.",
+                "Read the live `runtime_instance_id` from `nession_coding_agent_status` or `nession_coding_agent_enter`.",
+            ));
+        }
+        if request_id.is_empty() {
+            return Err(RefusalDiagnostic::for_field(
+                Refusal::InvalidArgument,
+                "operation_request_id",
+                "empty",
+                false,
+                "Field `operation_request_id` must be a non-empty string.",
+                "Supply a unique non-empty idempotency key (<= 128 bytes) and retain it for reconciliation.",
+            ));
+        }
+        if request_id.len() > 128 {
+            return Err(RefusalDiagnostic::for_field(
+                Refusal::InvalidArgument,
+                "operation_request_id",
+                "exceeds_max_length",
+                false,
+                "Field `operation_request_id` exceeds the 128-byte maximum length.",
+                "Shorten `operation_request_id` to 1..=128 bytes (for example a UUID).",
+            ));
+        }
+        if prompt.is_empty() {
+            return Err(RefusalDiagnostic::for_field(
+                Refusal::InvalidArgument,
+                "prompt",
+                "empty",
+                false,
+                "Field `prompt` must be a non-empty string.",
+                "Provide a non-empty UTF-8 prompt before calling `nession_coding_agent_submit`.",
+            ));
+        }
+        if prompt.len() > 16 * 1024 {
+            return Err(RefusalDiagnostic::for_field(
+                Refusal::InvalidArgument,
+                "prompt",
+                "exceeds_max_bytes",
+                false,
+                "Field `prompt` exceeds the 16384-byte maximum payload size.",
+                "Shorten `prompt` so it fits within 16384 UTF-8 bytes (including framing on `managed_pty`).",
+            ));
+        }
+        if let Some(conv) = target.expected_conversation_ref.as_ref() {
+            if conv.provider_conversation_id.trim().is_empty()
+                || conv.scope.agent_id.trim().is_empty()
+                || conv.scope.provider_id.trim().is_empty()
+                || conv.scope.storage_scope_id.trim().is_empty()
+            {
+                return Err(RefusalDiagnostic::for_field(
+                    Refusal::InvalidArgument,
+                    "expected_conversation_ref",
+                    "malformed",
+                    false,
+                    "Field `expected_conversation_ref` contains empty required scope or conversation identifiers.",
+                    "Pass the exact `conversation_ref` returned by `nession_coding_agent_status`, or omit / pass `null` on a fresh unbound runtime.",
+                ));
+            }
+        }
+
+        let canonical_provider = self.canonical_provider_key(&runtime.provider_id);
+        let encoded = serde_json::to_vec(&(target, prompt)).map_err(|_| {
+            RefusalDiagnostic::from_refusal("nession_coding_agent_submit", Refusal::BackendError)
+        })?;
+        let digest = payload_sha256_hex(&encoded);
+
+        // Admit / replay BEFORE live observation checks so an exact retry of an
+        // already-accepted unbound first-turn submit replays idempotently even
+        // after the runtime binds to a conversation_ref (#5898).
+        let attempt = match self.receipts.admit_detailed(AttemptContext {
+            caller: authority.caller.to_owned(),
+            operation: ReceiptOperation::Submit,
+            operation_request_id: request_id.to_owned(),
+            payload_sha256: digest,
+            session: authority.session.clone(),
+            session_instance_id: authority.instance.to_owned(),
+            provider_id: canonical_provider.to_owned(),
+            indeterminate: ReceiptOutcome::submit(Ok(SubmitOutcome::Indeterminate)),
+        }) {
+            Ok(Admission::Replay(outcome)) => {
+                let replayed = outcome.into_submit().map_err(|r| {
+                    RefusalDiagnostic::from_refusal("nession_coding_agent_submit", r)
+                })?;
+                return match replayed {
+                    Ok(submit_outcome) => Ok(submit_outcome),
+                    Err(Refusal::InvalidArgument) => {
+                        match crate::pty::validate_managed_pty_prompt(prompt, 1) {
+                            Err(diag) => Err(diag),
+                            Ok(_) => Err(RefusalDiagnostic::from_refusal(
+                                "nession_coding_agent_submit",
+                                Refusal::InvalidArgument,
+                            )),
+                        }
                     }
-                    outcome => Ok(outcome),
+                    Err(refusal) => Err(RefusalDiagnostic::from_refusal(
+                        "nession_coding_agent_submit",
+                        refusal,
+                    )),
+                };
+            }
+            Ok(Admission::Started(attempt)) => attempt,
+            Err(AdmitError::PayloadMismatch) => {
+                return Err(RefusalDiagnostic::for_field(
+                    Refusal::Conflict,
+                    "operation_request_id",
+                    "idempotency_payload_mismatch",
+                    false,
+                    "Field `operation_request_id` was already used with a different request payload.",
+                    "Reuse the exact original request payload when reconciling this `operation_request_id`, or generate a fresh unique key for a new prompt.",
+                ));
+            }
+            Err(AdmitError::InFlight) => {
+                return Err(RefusalDiagnostic::for_field(
+                    Refusal::Conflict,
+                    "operation_request_id",
+                    "request_in_flight",
+                    true,
+                    "Field `operation_request_id` matches a submission that is currently in flight.",
+                    "Wait briefly and reconcile via `nession_coding_agent_status` and `nession_coding_agent_get_conversation` using the same `operation_request_id`.",
+                ));
+            }
+            Err(AdmitError::UnreconciledIndeterminateBarrier) => {
+                return Err(RefusalDiagnostic::for_field(
+                    Refusal::Conflict,
+                    "operation_request_id",
+                    "unreconciled_indeterminate_barrier",
+                    true,
+                    "A prior mutation for this Session incarnation and provider has an unreconciled indeterminate outcome.",
+                    "Reconcile via `nession_coding_agent_status` or `nession_coding_agent_get_conversation` before submitting a new `operation_request_id`.",
+                ));
+            }
+            Err(other) => {
+                return Err(RefusalDiagnostic::from_refusal(
+                    "nession_coding_agent_submit",
+                    other.into_refusal(),
+                ));
+            }
+        };
+
+        let outcome: Result<SubmitOutcome, RefusalDiagnostic> = async {
+            let provider = self.provider(&runtime.provider_id).map_err(|_| {
+                RefusalDiagnostic::for_field(
+                    Refusal::NotFound,
+                    "provider_id",
+                    "provider_not_found",
+                    false,
+                    "Field `provider_id` is not registered on this Agent.",
+                    "Read registered provider IDs via `nession_coding_agent_list_providers`.",
+                )
+            })?;
+            let observation = verified_observation_diagnosed(provider, target).await?;
+            provider
+                .control_capability(&observation, RuntimeControlOperation::Submit)
+                .await
+                .map_err(|r| match r {
+                    Refusal::Unsupported => RefusalDiagnostic::new(
+                        Refusal::Unsupported,
+                        "control_unsupported",
+                        false,
+                        "The observed runtime does not support programmatic `submit` (for example, an observation-only manual TUI).",
+                        "Start a managed runtime via `nession_coding_agent_enter` (`managed_pty` default for AGY or explicit `native_acp`).",
+                    ),
+                    other => RefusalDiagnostic::from_refusal("nession_coding_agent_submit", other),
+                })?;
+
+            // Validate multiline/control-byte rules & encoded transport budget
+            // BEFORE checking busy/idle or writing any bytes to a PTY runtime.
+            if matches!(
+                observation.control_transport,
+                Some(RuntimeControlTransport::ManagedPty | RuntimeControlTransport::ObservedPty)
+            ) {
+                crate::pty::validate_managed_pty_prompt(prompt, 1)?;
+            }
+
+            if observation.activity != RuntimeActivity::Idle {
+                return Err(RefusalDiagnostic::for_field(
+                    Refusal::Conflict,
+                    "runtime_instance_id",
+                    "runtime_not_idle",
+                    true,
+                    "The addressed runtime is not currently `idle` and cannot accept a new prompt.",
+                    "Inspect current activity and any `waiting_reason` via `nession_coding_agent_status` (or `nession_coding_agent_permissions` if waiting on approval) before retrying.",
+                ));
+            }
+
+            match provider.submit(target, prompt).await {
+                SubmitOutcome::RefusedBeforeSend { reason } => {
+                    if reason == Refusal::InvalidArgument {
+                        crate::pty::validate_managed_pty_prompt(prompt, 1)?;
+                    }
+                    if reason == Refusal::Conflict {
+                        return Err(RefusalDiagnostic::new(
+                            Refusal::Conflict,
+                            "provider_precondition_conflict",
+                            true,
+                            "Provider refused submission before send due to a live precondition conflict (dirty composer, held ControlLease, waiting prompt, or competing runtime).",
+                            "Re-read `nession_coding_agent_status` and verify composer readiness, lease ownership, and single-writer fences before retrying.",
+                        ));
+                    }
+                    Err(RefusalDiagnostic::from_refusal(
+                        "nession_coding_agent_submit",
+                        reason,
+                    ))
                 }
-            },
-        )
-        .await
+                SubmitOutcome::Accepted {
+                    ref conversation_ref,
+                    ..
+                } if target
+                    .expected_conversation_ref
+                    .as_ref()
+                    .is_some_and(|expected| expected != conversation_ref)
+                    || conversation_ref.scope.agent_id != runtime.target.agent_id
+                    || (conversation_ref.scope.provider_id != runtime.provider_id
+                        && conversation_ref.scope.provider_id != canonical_provider) =>
+                {
+                    Ok(SubmitOutcome::Indeterminate)
+                }
+                outcome => Ok(outcome),
+            }
+        }
+        .await;
+
+        let wrapped = ReceiptOutcome::submit(outcome.as_ref().cloned().map_err(|d| d.refusal));
+        attempt
+            .record(&wrapped)
+            .map_err(|r| RefusalDiagnostic::from_refusal("nession_coding_agent_submit", r))?;
+        outcome
     }
 }
 
@@ -541,16 +815,94 @@ async fn verified_observation(
     provider: &dyn Provider,
     target: &GuardedRuntime,
 ) -> Result<Box<RuntimeObservation>, Refusal> {
+    verified_observation_diagnosed(provider, target)
+        .await
+        .map_err(|diag| diag.refusal)
+}
+
+async fn verified_observation_diagnosed(
+    provider: &dyn Provider,
+    target: &GuardedRuntime,
+) -> Result<Box<RuntimeObservation>, RefusalDiagnostic> {
     let runtime = &target.runtime_ref;
-    let Discovery::Present { observation } = provider.status(&runtime.target).await? else {
-        return Err(Refusal::Conflict);
+    let discovery = provider
+        .status(&runtime.target)
+        .await
+        .map_err(|r| RefusalDiagnostic::from_refusal("nession_coding_agent_submit", r))?;
+    let Discovery::Present { observation } = discovery else {
+        let (condition, message) = match discovery {
+            Discovery::Absent => (
+                "runtime_not_present",
+                "No live runtime is currently present for the addressed provider and Session.",
+            ),
+            Discovery::Ambiguous { .. } => (
+                "runtime_ambiguous",
+                "Multiple candidate runtimes were observed; cannot safely target one runtime instance.",
+            ),
+            Discovery::Unknown => (
+                "runtime_unknown",
+                "Runtime presence could not be verified truthfully for this Session.",
+            ),
+            Discovery::Present { .. } => unreachable!(),
+        };
+        return Err(RefusalDiagnostic::for_field(
+            Refusal::Conflict,
+            "runtime_instance_id",
+            condition,
+            true,
+            message,
+            "Call `nession_coding_agent_status` to observe the live runtime (or launch one with `nession_coding_agent_enter`) before retrying.",
+        ));
     };
-    if runtime.runtime_instance_id.is_empty()
-        || &observation.runtime_ref != runtime
-        || observation.process != ProcessPresence::Running
-        || observation.freshness != Freshness::Current
-    {
-        return Err(Refusal::Conflict);
+    if runtime.runtime_instance_id.is_empty() {
+        return Err(RefusalDiagnostic::for_field(
+            Refusal::InvalidArgument,
+            "runtime_instance_id",
+            "empty",
+            false,
+            "Field `runtime_instance_id` must be a non-empty string.",
+            "Read the live `runtime_instance_id` from `nession_coding_agent_status` or `nession_coding_agent_enter`.",
+        ));
+    }
+    if observation.runtime_ref.session_instance_id != runtime.session_instance_id {
+        return Err(RefusalDiagnostic::for_field(
+            Refusal::Conflict,
+            "expected_session_instance_id",
+            "session_instance_mismatch",
+            true,
+            "Field `expected_session_instance_id` does not match the observed runtime's Session incarnation.",
+            "Re-read `nession_coding_agent_status` and pass the current `session_instance_id`.",
+        ));
+    }
+    if &observation.runtime_ref != runtime {
+        return Err(RefusalDiagnostic::for_field(
+            Refusal::Conflict,
+            "runtime_instance_id",
+            "runtime_instance_mismatch",
+            true,
+            "Field `runtime_instance_id` does not match the currently observed live runtime instance.",
+            "Re-read `nession_coding_agent_status` and pass the current `runtime_instance_id` before retrying.",
+        ));
+    }
+    if observation.process != ProcessPresence::Running {
+        return Err(RefusalDiagnostic::for_field(
+            Refusal::Conflict,
+            "runtime_instance_id",
+            "runtime_not_running",
+            true,
+            "The addressed runtime process is not currently running.",
+            "Re-read `nession_coding_agent_status` and launch or resume a runtime via `nession_coding_agent_enter`.",
+        ));
+    }
+    if observation.freshness != Freshness::Current {
+        return Err(RefusalDiagnostic::for_field(
+            Refusal::Conflict,
+            "runtime_instance_id",
+            "observation_stale",
+            true,
+            "The observed runtime snapshot is not fresh enough to authorize mutation.",
+            "Re-read `nession_coding_agent_status` until freshness is `current` before retrying.",
+        ));
     }
     match (&observation.binding, &target.expected_conversation_ref) {
         (Binding::Verified { conversation_ref }, Some(expected))
@@ -558,7 +910,46 @@ async fn verified_observation(
                 && expected.scope.agent_id == runtime.target.agent_id
                 && expected.scope.provider_id == runtime.provider_id => {}
         (Binding::Unbound, None) => {}
-        _ => return Err(Refusal::Conflict),
+        (Binding::Unbound, Some(_)) => {
+            return Err(RefusalDiagnostic::for_field(
+                Refusal::Conflict,
+                "expected_conversation_ref",
+                "unbound_runtime_requires_null",
+                true,
+                "Field `expected_conversation_ref` must be omitted or `null` when submitting the first turn to an unbound (`pre_first_turn`) runtime.",
+                "Re-read `nession_coding_agent_status`; if the runtime is still `unbound`, omit `expected_conversation_ref` (or pass `null`).",
+            ));
+        }
+        (Binding::Verified { .. }, None) => {
+            return Err(RefusalDiagnostic::for_field(
+                Refusal::Conflict,
+                "expected_conversation_ref",
+                "bound_runtime_requires_expected_conversation_ref",
+                true,
+                "Field `expected_conversation_ref` is required when the live runtime is already bound to a conversation.",
+                "Re-read `nession_coding_agent_status` and pass the exact verified `conversation_ref` as `expected_conversation_ref`.",
+            ));
+        }
+        (Binding::Verified { .. }, Some(_)) => {
+            return Err(RefusalDiagnostic::for_field(
+                Refusal::Conflict,
+                "expected_conversation_ref",
+                "conversation_ref_mismatch",
+                true,
+                "Field `expected_conversation_ref` does not match the conversation currently bound to this runtime.",
+                "Re-read `nession_coding_agent_status` and supply the exact current `conversation_ref` (never guess or substitute a previous conversation).",
+            ));
+        }
+        (Binding::Stale | Binding::Ambiguous | Binding::Unsupported, _) => {
+            return Err(RefusalDiagnostic::for_field(
+                Refusal::Conflict,
+                "expected_conversation_ref",
+                "binding_not_verifiable",
+                true,
+                "The live runtime's conversation binding is stale, ambiguous, or unsupported and cannot authorize `submit`.",
+                "Re-read `nession_coding_agent_status` and inspect `binding_reason` before retrying or resuming explicitly.",
+            ));
+        }
     }
     Ok(observation)
 }

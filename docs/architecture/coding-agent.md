@@ -76,11 +76,25 @@ Ambiguity blocks control until the target is verified.
 The authenticated mutation lane checks the caller-observed Session incarnation.
 The service verifies the current process, freshness and any expected exact
 conversation. A verified binding requires the caller to name it, while an
-unbound runtime can proceed with no expected conversation. The adapter must
-recheck the target and prove readiness and writer ownership where input is
-applied. Busy, waiting and unknown activity block submit. Cancel requires
-proof of the current work and confirms only observed termination. Exit
-preserves the Session shell and workspace.
+unbound (`pre_first_turn`) runtime accepts omitted or explicit `null`
+`expected_conversation_ref` for the first turn, binds and returns the
+authoritative `conversation_ref` on acceptance, and replays the exact same
+`operation_request_id` idempotently even after binding without duplicating
+delivery. Passing a non-null ref on an unbound runtime, omitting/`null` on a
+bound runtime, or passing a mismatched ref fails closed before send with
+`field = "expected_conversation_ref"`. The adapter must recheck the target and
+prove readiness and writer ownership where input is applied. Busy, waiting and
+unknown activity block submit. Cancel requires proof of the current work and
+confirms only observed termination. Exit preserves the Session shell and
+workspace.
+
+Refusals across the Coding Agent -> MCP -> Server/Standalone relay boundary
+carry [`RefusalDiagnostic`](../../crates/nession-coding-agent/src/model.rs)
+fields additively on `ToolError` / `McpToolCallError` / `tool_error_result`
+(`#5898`): backward-compatible `error.{kind, reason, message}` alongside
+`field`, `condition`, `retryable`, and `remediation` (never bare
+`"invalid argument"` and never echoing prompts, secrets, or `storage_scope_id`
+values).
 
 An applied literal PTY write reports input dispatched. Accepted requires native
 evidence associated with the addressed conversation. If a write may have crossed
@@ -108,10 +122,14 @@ upper-layer workaround or raw `tmux send-keys` fallback. Provider-owned drivers
 Agent's [`ScopedPtyTransport`](../../crates/nession-agent/src/coding_agent_pty.rs)
 under canonical `ControlLease` arbitration (`scoped_input.rs`), enforce
 fail-closed screen/composer classification and pre-send transcript baselines,
-report honest `InputDispatched` on write-only PTY delivery, upgrade to
-`Accepted` only on native hook/transcript readback confirmation, and support
-guarded `cancel`, `exit` (verifying shell retention), and in-process slash
-conversation switching.
+validate prompts before send via `validate_managed_pty_prompt` (delivering
+multiline `\n`, `\r\n` -> `\n`, and `\t` prompts atomically inside bracketed
+paste `ESC[200~ ... ESC[201~` followed by explicit submit keys, while refusing
+NUL/ESC/bare CR/DEL/C0/C1 controls and >16384 encoded-byte payloads with
+`field = "prompt"` and zero prompt leakage), report honest `InputDispatched` on
+write-only PTY delivery, upgrade to `Accepted` only on native hook/transcript
+readback confirmation, and support guarded `cancel`, `exit` (verifying shell
+retention), and in-process slash conversation switching.
 
 ## Unified protocol v2/v3/v1 runtime surface
 

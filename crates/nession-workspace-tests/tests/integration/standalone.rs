@@ -5732,7 +5732,18 @@ async fn coding_agent_routes_share_one_admission_and_receipt() {
         stale["expected_session_instance_id"] = json!("superseded");
         let receipt = call_tool(addr, token, &session, "nession_coding_agent_submit", stale).await;
         assert_eq!(receipt["isError"], true, "{receipt}");
-        assert_eq!(text_of(&receipt)["error"]["reason"], "conflict");
+        let stale_err = &text_of(&receipt)["error"];
+        assert_eq!(stale_err["kind"], "conflict");
+        assert_eq!(
+            stale_err["reason"],
+            "expected_session_instance_id_session_instance_mismatch"
+        );
+        assert_eq!(stale_err["field"], "expected_session_instance_id");
+        assert_eq!(stale_err["condition"], "session_instance_mismatch");
+        assert_eq!(stale_err["retryable"], true);
+        assert!(stale_err["remediation"]
+            .as_str()
+            .is_some_and(|r| !r.is_empty()));
 
         let unsupported = call_tool(addr, token, &session, "nession_coding_agent_list_conversations",
             json!({"agent_id": AGENT_ID, "provider_id": "generic-terminal", "storage_scope_id": "fixture"})).await;

@@ -199,6 +199,26 @@ pub(crate) struct AttemptContext {
     pub(crate) indeterminate: ReceiptOutcome,
 }
 
+pub(crate) enum AdmitError {
+    PayloadMismatch,
+    InFlight,
+    UnreconciledIndeterminateBarrier,
+    Unavailable,
+    BackendError,
+}
+
+impl AdmitError {
+    pub(crate) fn into_refusal(self) -> Refusal {
+        match self {
+            Self::PayloadMismatch | Self::InFlight | Self::UnreconciledIndeterminateBarrier => {
+                Refusal::Conflict
+            }
+            Self::Unavailable => Refusal::Unavailable,
+            Self::BackendError => Refusal::BackendError,
+        }
+    }
+}
+
 pub(crate) enum Admission<'a> {
     Replay(ReceiptOutcome),
     Started(Attempt<'a>),
@@ -647,18 +667,25 @@ impl ReceiptStore {
     }
 
     pub(crate) fn admit(&self, ctx: AttemptContext) -> Result<Admission<'_>, Refusal> {
+        self.admit_detailed(ctx).map_err(AdmitError::into_refusal)
+    }
+
+    pub(crate) fn admit_detailed(&self, ctx: AttemptContext) -> Result<Admission<'_>, AdmitError> {
         let key = (
             ctx.caller.clone(),
             ctx.operation,
             ctx.operation_request_id.clone(),
         );
         let now = now_ms();
-        let mut state = self.state.lock().map_err(|_| Refusal::BackendError)?;
+        let mut state = self.state.lock().map_err(|_| AdmitError::BackendError)?;
         self.prune_expired(&mut state.entries, now);
 
         if let Some(existing) = state.entries.get(&key) {
-            if existing.payload_sha256 != ctx.payload_sha256 || existing.in_flight {
-                return Err(Refusal::Conflict);
+            if existing.payload_sha256 != ctx.payload_sha256 {
+                return Err(AdmitError::PayloadMismatch);
+            }
+            if existing.in_flight {
+                return Err(AdmitError::InFlight);
             }
             return Ok(Admission::Replay(existing.outcome.clone()));
         }
@@ -672,7 +699,7 @@ impl ReceiptStore {
             &ctx.session_instance_id,
             &ctx.provider_id,
         ) {
-            return Err(Refusal::Conflict);
+            return Err(AdmitError::UnreconciledIndeterminateBarrier);
         }
 
         if state.entries.len() >= self.config.max_entries {
@@ -690,7 +717,7 @@ impl ReceiptStore {
                 Some(old_key) => {
                     state.entries.remove(&old_key);
                 }
-                None => return Err(Refusal::Unavailable),
+                None => return Err(AdmitError::Unavailable),
             }
         }
 
@@ -712,7 +739,10 @@ impl ReceiptStore {
         if let Err(err) = self.persist_locked(&state.entries) {
             // Failed to durably record before dispatch: do not dispatch or poison key.
             state.entries.remove(&key);
-            return Err(err);
+            return Err(match err {
+                Refusal::Unavailable => AdmitError::Unavailable,
+                _ => AdmitError::BackendError,
+            });
         }
 
         Ok(Admission::Started(Attempt {

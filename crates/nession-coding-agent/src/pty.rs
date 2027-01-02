@@ -18,17 +18,141 @@ use std::time::Duration;
 use async_trait::async_trait;
 use nession_protocol::contracts::session::v1::{
     validate_session_input_actions, SessionInputAction, SessionInputDelivery, SessionInputKey,
+    SESSION_INPUT_MAX_BYTES,
 };
 
 use crate::{
     CancelOutcome, ConversationRef, DeliveryGuarantee, EnterOutcome, ExitOutcome, GuardedRuntime,
-    RecoveryHint, Refusal, RuntimeControlTransport, SubmitOutcome,
+    RecoveryHint, Refusal, RefusalDiagnostic, RuntimeControlTransport, SubmitOutcome,
 };
 
 const DEFAULT_CAPTURE_LINES: u32 = 200;
 const DEFAULT_READBACK_ATTEMPTS: usize = 20;
 const DEFAULT_READBACK_INTERVAL: Duration = Duration::from_millis(500);
-const MAX_PROMPT_BYTES: usize = 16 * 1024;
+
+/// Maximum encoded bytes permitted for one managed PTY prompt batch (including
+/// bracketed-paste framing and trailing submit key encodings).
+pub const MAX_PTY_PROMPT_BYTES: usize = SESSION_INPUT_MAX_BYTES;
+/// Opening CSI bracketed-paste sequence (`ESC [ 200 ~`).
+pub const BRACKETED_PASTE_START: &[u8] = b"\x1b[200~";
+/// Closing CSI bracketed-paste sequence (`ESC [ 201 ~`).
+pub const BRACKETED_PASTE_END: &[u8] = b"\x1b[201~";
+
+/// Validated managed PTY prompt encoding selected prior to sending any bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ValidatedPtyPrompt {
+    /// Single-line printable UTF-8 safe for `SessionInputAction::Text`.
+    Literal(String),
+    /// Multiline / tab-containing UTF-8 normalized to `\n` and `\t`, to be
+    /// delivered atomically inside bracketed paste (`ESC[200~ ... ESC[201~`).
+    BracketedPaste(String),
+}
+
+/// Validate a prompt for safe delivery on `managed_pty` without premature
+/// Enter splitting or control-sequence injection (`#5898`).
+///
+/// Permits printable UTF-8 plus `\n`, `\r\n` (normalized to `\n`), and `\t`.
+/// Rejects empty prompts, NUL (`U+0000`), ESC (`U+001B`), bare CR (`U+000D`),
+/// DEL (`U+007F`), and all other C0/C1 control characters before any write,
+/// returning `field: "prompt"` diagnostics with zero prompt text leaked.
+pub fn validate_managed_pty_prompt(
+    prompt: &str,
+    submit_keys_count: usize,
+) -> Result<ValidatedPtyPrompt, RefusalDiagnostic> {
+    if prompt.is_empty() {
+        return Err(RefusalDiagnostic::for_field(
+            Refusal::InvalidArgument,
+            "prompt",
+            "empty",
+            false,
+            "Field `prompt` must be a non-empty string.",
+            "Provide a non-empty UTF-8 prompt before calling `nession_coding_agent_submit`.",
+        ));
+    }
+
+    let mut normalized = String::with_capacity(prompt.len());
+    let mut needs_paste = false;
+    let mut chars = prompt.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\n' => {
+                needs_paste = true;
+                normalized.push('\n');
+            }
+            '\t' => {
+                needs_paste = true;
+                normalized.push('\t');
+            }
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                    needs_paste = true;
+                    normalized.push('\n');
+                } else {
+                    return Err(RefusalDiagnostic::for_field(
+                        Refusal::InvalidArgument,
+                        "prompt",
+                        "disallowed_control_char",
+                        false,
+                        "Field `prompt` contains disallowed control character U+000D (bare CR).",
+                        "Use printable UTF-8 with `\\n`, `\\r\\n`, or `\\t` only on `managed_pty` (remove bare CR, NUL, ESC, and other C0/C1 controls).",
+                    ));
+                }
+            }
+            c if c.is_control() => {
+                return Err(RefusalDiagnostic::for_field(
+                    Refusal::InvalidArgument,
+                    "prompt",
+                    "disallowed_control_char",
+                    false,
+                    format!(
+                        "Field `prompt` contains disallowed control character U+{:04X}.",
+                        u32::from(c)
+                    ),
+                    "Use printable UTF-8 with `\\n`, `\\r\\n`, or `\\t` only on `managed_pty` (remove NUL, ESC, bare CR, DEL, and other C0/C1 controls).",
+                ));
+            }
+            other => normalized.push(other),
+        }
+    }
+
+    let key_budget = submit_keys_count.saturating_mul(4);
+    let framing_bytes = if needs_paste {
+        BRACKETED_PASTE_START.len() + BRACKETED_PASTE_END.len()
+    } else {
+        0
+    };
+    let encoded_bytes = normalized
+        .len()
+        .saturating_add(framing_bytes)
+        .saturating_add(key_budget);
+    if prompt.len() > MAX_PTY_PROMPT_BYTES || encoded_bytes > MAX_PTY_PROMPT_BYTES {
+        return Err(RefusalDiagnostic::for_field(
+            Refusal::InvalidArgument,
+            "prompt",
+            "exceeds_max_bytes",
+            false,
+            format!(
+                "Field `prompt` exceeds the {MAX_PTY_PROMPT_BYTES}-byte encoded `managed_pty` transport budget."
+            ),
+            format!(
+                "Shorten `prompt` so it fits within {MAX_PTY_PROMPT_BYTES} bytes including bracketed-paste framing and submit key encoding."
+            ),
+        ));
+    }
+
+    Ok(if needs_paste {
+        ValidatedPtyPrompt::BracketedPaste(normalized)
+    } else {
+        ValidatedPtyPrompt::Literal(normalized)
+    })
+}
+
+/// Normalize line endings (`\r\n` -> `\n`) and trim outer whitespace for
+/// comparing a submitted multiline prompt against transcript/hook readback.
+pub fn normalize_pty_prompt_for_readback(text: &str) -> String {
+    text.replace("\r\n", "\n").trim().to_string()
+}
 
 /// Classified state of a provider's interactive terminal pane.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,6 +211,19 @@ pub trait PtyTransport: Send + Sync {
         actions: Vec<SessionInputAction>,
         take_control: bool,
     ) -> SessionInputDelivery;
+
+    /// Deliver a validated multiline/tab-containing prompt atomically inside
+    /// bracketed-paste framing (`ESC[200~ ... ESC[201~`) followed by explicit
+    /// `submit_keys` under canonical `ControlLease` arbitration (`#5898`).
+    async fn write_bracketed_paste_and_keys(
+        &self,
+        _target: &GuardedRuntime,
+        _normalized_text: String,
+        _submit_keys: Vec<SessionInputKey>,
+        _take_control: bool,
+    ) -> SessionInputDelivery {
+        SessionInputDelivery::Refused
+    }
 
     async fn shell_retained_after_exit(&self, target: &GuardedRuntime) -> bool;
 }
@@ -250,29 +387,65 @@ impl InteractivePtyDriver {
             .await
     }
 
-    /// Execute the 5-step fail-closed PTY submit pipeline.
-    pub async fn submit(
+    /// Execute the 5-step fail-closed PTY submit pipeline with structured
+    /// field-level refusal diagnostics (`#5898`).
+    pub async fn submit_diagnosed(
         &self,
         target: &GuardedRuntime,
         prompt: &str,
         take_control: bool,
-    ) -> SubmitOutcome {
-        if prompt.is_empty() || prompt.len() > MAX_PROMPT_BYTES {
-            return SubmitOutcome::RefusedBeforeSend {
-                reason: Refusal::InvalidArgument,
-            };
-        }
+    ) -> Result<SubmitOutcome, RefusalDiagnostic> {
+        // Step 1: Validate prompt encoding and byte budget before touching the PTY.
+        let validated = validate_managed_pty_prompt(prompt, self.keys.submit_keys.len())?;
 
         // Step 2: Classify live screen before capturing baseline or sending bytes.
         match self.observe_screen(target).await {
             Ok(PtyScreenState::Ready) => {}
-            Ok(_) => {
-                return SubmitOutcome::RefusedBeforeSend {
-                    reason: Refusal::Conflict,
-                };
+            Ok(PtyScreenState::Dirty { .. }) => {
+                return Err(RefusalDiagnostic::for_field(
+                    Refusal::Conflict,
+                    "runtime_instance_id",
+                    "pty_composer_dirty",
+                    true,
+                    "Managed PTY composer contains unsubmitted text; refusing to overwrite draft.",
+                    "Inspect the Session terminal or wait for the draft to be cleared, then re-read `nession_coding_agent_status` before retrying.",
+                ));
+            }
+            Ok(PtyScreenState::Waiting { .. }) => {
+                return Err(RefusalDiagnostic::for_field(
+                    Refusal::Conflict,
+                    "runtime_instance_id",
+                    "pty_waiting",
+                    true,
+                    "Managed PTY runtime is waiting on an interactive prompt (auth, trust, overlay, or permission).",
+                    "Re-read `nession_coding_agent_status` and `nession_coding_agent_permissions` and resolve the prompt before retrying.",
+                ));
+            }
+            Ok(PtyScreenState::Busy) => {
+                return Err(RefusalDiagnostic::for_field(
+                    Refusal::Conflict,
+                    "runtime_instance_id",
+                    "pty_busy",
+                    true,
+                    "Managed PTY runtime is busy executing an active turn.",
+                    "Wait for the turn to finish or cancel it, then re-read `nession_coding_agent_status` before retrying.",
+                ));
+            }
+            Ok(PtyScreenState::NotRecognized) => {
+                return Err(RefusalDiagnostic::for_field(
+                    Refusal::Conflict,
+                    "runtime_instance_id",
+                    "pty_screen_not_recognized",
+                    true,
+                    "Managed PTY screen could not be classified as a ready prompt composer.",
+                    "Re-read `nession_coding_agent_status` (or inspect the Session) until the composer is ready before retrying.",
+                ));
             }
             Err(reason) => {
-                return SubmitOutcome::RefusedBeforeSend { reason };
+                return Err(RefusalDiagnostic::from_refusal(
+                    "nession_coding_agent_submit",
+                    reason,
+                ));
             }
         }
 
@@ -280,40 +453,64 @@ impl InteractivePtyDriver {
         let baseline = match self.readback.as_ref() {
             Some(verifier) => match verifier.capture_baseline(target).await {
                 Ok(b) => Some(b),
-                Err(reason) => return SubmitOutcome::RefusedBeforeSend { reason },
+                Err(reason) => {
+                    return Err(RefusalDiagnostic::from_refusal(
+                        "nession_coding_agent_submit",
+                        reason,
+                    ));
+                }
             },
             None => None,
         };
 
-        // Step 4: Build and validate atomic encoded action batch.
-        let mut actions = vec![SessionInputAction::Text {
-            text: prompt.to_string(),
-        }];
-        for key in &self.keys.submit_keys {
-            actions.push(SessionInputAction::Key { key: *key });
-        }
-        if validate_session_input_actions(&actions).is_err() {
-            return SubmitOutcome::RefusedBeforeSend {
-                reason: Refusal::InvalidArgument,
-            };
-        }
+        // Step 4 & 5: Deliver atomically under ControlLease and issue an honest receipt.
+        let delivery = match validated {
+            ValidatedPtyPrompt::Literal(text) => {
+                let mut actions = vec![SessionInputAction::Text { text }];
+                for key in &self.keys.submit_keys {
+                    actions.push(SessionInputAction::Key { key: *key });
+                }
+                if validate_session_input_actions(&actions).is_err() {
+                    return Err(RefusalDiagnostic::for_field(
+                        Refusal::InvalidArgument,
+                        "prompt",
+                        "invalid_action_batch",
+                        false,
+                        "Field `prompt` could not be encoded into a valid `managed_pty` input batch.",
+                        "Use printable UTF-8 with `\\n`, `\\r\\n`, or `\\t` only and stay within 16384 encoded bytes.",
+                    ));
+                }
+                self.transport
+                    .write_actions(target, actions, take_control)
+                    .await
+            }
+            ValidatedPtyPrompt::BracketedPaste(normalized_text) => {
+                self.transport
+                    .write_bracketed_paste_and_keys(
+                        target,
+                        normalized_text,
+                        self.keys.submit_keys.clone(),
+                        take_control,
+                    )
+                    .await
+            }
+        };
 
-        // Step 5: Write under ControlLease and issue an honest receipt.
-        match self
-            .transport
-            .write_actions(target, actions, take_control)
-            .await
-        {
-            SessionInputDelivery::Refused => SubmitOutcome::RefusedBeforeSend {
-                reason: Refusal::Conflict,
-            },
+        match delivery {
+            SessionInputDelivery::Refused => Err(RefusalDiagnostic::new(
+                Refusal::Conflict,
+                "control_lease_or_pane_refused",
+                true,
+                "Managed PTY write was refused before send (ControlLease held, inactive pane, or stale Session incarnation).",
+                "Re-read `nession_coding_agent_status` and confirm no other controller holds the Session lease before retrying.",
+            )),
             SessionInputDelivery::Partial | SessionInputDelivery::Unknown => {
-                SubmitOutcome::Indeterminate
+                Ok(SubmitOutcome::Indeterminate)
             }
             SessionInputDelivery::Applied => {
                 let (Some(verifier), Some(baseline)) = (self.readback.as_ref(), baseline.as_ref())
                 else {
-                    return SubmitOutcome::InputDispatched;
+                    return Ok(SubmitOutcome::InputDispatched);
                 };
                 let mut saw_pending = false;
                 for attempt in 0..self.readback_attempts {
@@ -325,26 +522,40 @@ impl InteractivePtyDriver {
                             conversation_ref,
                             native_turn_ref,
                         } => {
-                            return SubmitOutcome::Accepted {
+                            return Ok(SubmitOutcome::Accepted {
                                 conversation_ref,
                                 native_turn_ref,
-                            };
+                            });
                         }
                         PtyReadbackConfirmation::Pending => {
                             saw_pending = true;
                         }
                         PtyReadbackConfirmation::Unconfirmed => {
-                            return SubmitOutcome::Indeterminate;
+                            return Ok(SubmitOutcome::Indeterminate);
                         }
                     }
                 }
                 if saw_pending {
-                    SubmitOutcome::InputDispatched
+                    Ok(SubmitOutcome::InputDispatched)
                 } else {
-                    SubmitOutcome::Indeterminate
+                    Ok(SubmitOutcome::Indeterminate)
                 }
             }
         }
+    }
+
+    /// Execute the 5-step fail-closed PTY submit pipeline.
+    pub async fn submit(
+        &self,
+        target: &GuardedRuntime,
+        prompt: &str,
+        take_control: bool,
+    ) -> SubmitOutcome {
+        self.submit_diagnosed(target, prompt, take_control)
+            .await
+            .unwrap_or_else(|diag| SubmitOutcome::RefusedBeforeSend {
+                reason: diag.refusal,
+            })
     }
 
     pub async fn cancel(
@@ -453,6 +664,19 @@ mod tests {
         delivery: Mutex<SessionInputDelivery>,
         shell_retained: bool,
         writes: Mutex<Vec<Vec<SessionInputAction>>>,
+        pastes: Mutex<Vec<(String, Vec<SessionInputKey>, bool)>>,
+    }
+
+    impl MockTransport {
+        fn new(screen: &[u8], delivery: SessionInputDelivery, shell_retained: bool) -> Self {
+            Self {
+                screen: Mutex::new(screen.to_vec()),
+                delivery: Mutex::new(delivery),
+                shell_retained,
+                writes: Mutex::new(Vec::new()),
+                pastes: Mutex::new(Vec::new()),
+            }
+        }
     }
 
     #[async_trait]
@@ -472,6 +696,20 @@ mod tests {
             _take_control: bool,
         ) -> SessionInputDelivery {
             self.writes.lock().unwrap().push(actions);
+            *self.delivery.lock().unwrap()
+        }
+
+        async fn write_bracketed_paste_and_keys(
+            &self,
+            _target: &GuardedRuntime,
+            normalized_text: String,
+            submit_keys: Vec<SessionInputKey>,
+            take_control: bool,
+        ) -> SessionInputDelivery {
+            self.pastes
+                .lock()
+                .unwrap()
+                .push((normalized_text, submit_keys, take_control));
             *self.delivery.lock().unwrap()
         }
 
@@ -564,12 +802,11 @@ mod tests {
     #[tokio::test]
     async fn refuses_dirty_waiting_and_unknown_screens_without_writing() {
         for screen in [b"DIRTY".as_slice(), b"WAIT", b"UNKNOWN"] {
-            let transport = Arc::new(MockTransport {
-                screen: Mutex::new(screen.to_vec()),
-                delivery: Mutex::new(SessionInputDelivery::Applied),
-                shell_retained: true,
-                writes: Mutex::new(Vec::new()),
-            });
+            let transport = Arc::new(MockTransport::new(
+                screen,
+                SessionInputDelivery::Applied,
+                true,
+            ));
             let driver = InteractivePtyDriver::new(
                 transport.clone(),
                 Arc::new(StaticClassifier),
@@ -604,12 +841,7 @@ mod tests {
                 SubmitOutcome::InputDispatched,
             ),
         ] {
-            let transport = Arc::new(MockTransport {
-                screen: Mutex::new(b"READY".to_vec()),
-                delivery: Mutex::new(delivery),
-                shell_retained: true,
-                writes: Mutex::new(Vec::new()),
-            });
+            let transport = Arc::new(MockTransport::new(b"READY", delivery, true));
             let driver = InteractivePtyDriver::new(
                 transport,
                 Arc::new(StaticClassifier),
@@ -626,12 +858,11 @@ mod tests {
     #[tokio::test]
     async fn upgrades_to_accepted_only_with_native_readback_confirmation() {
         let conv = test_conv();
-        let transport = Arc::new(MockTransport {
-            screen: Mutex::new(b"READY".to_vec()),
-            delivery: Mutex::new(SessionInputDelivery::Applied),
-            shell_retained: true,
-            writes: Mutex::new(Vec::new()),
-        });
+        let transport = Arc::new(MockTransport::new(
+            b"READY",
+            SessionInputDelivery::Applied,
+            true,
+        ));
         let readback = Arc::new(MockReadback {
             baseline: Ok(PtyReadbackBaseline::default()),
             confirm: Mutex::new(PtyReadbackConfirmation::Confirmed {
@@ -676,12 +907,11 @@ mod tests {
 
     #[tokio::test]
     async fn cancel_exit_and_switch_enforce_readiness_and_shell_retention() {
-        let transport = Arc::new(MockTransport {
-            screen: Mutex::new(b"READY".to_vec()),
-            delivery: Mutex::new(SessionInputDelivery::Applied),
-            shell_retained: true,
-            writes: Mutex::new(Vec::new()),
-        });
+        let transport = Arc::new(MockTransport::new(
+            b"READY",
+            SessionInputDelivery::Applied,
+            true,
+        ));
         let driver = InteractivePtyDriver::new(
             transport.clone(),
             Arc::new(StaticClassifier),
@@ -710,6 +940,97 @@ mod tests {
         assert_eq!(
             driver.exit(&test_target(), false).await,
             Ok(ExitOutcome::Exited)
+        );
+    }
+
+    #[test]
+    fn validate_managed_pty_prompt_allows_multiline_and_blocks_controls_and_overbudget() {
+        assert_eq!(
+            validate_managed_pty_prompt("single line", 1),
+            Ok(ValidatedPtyPrompt::Literal("single line".into()))
+        );
+        assert_eq!(
+            validate_managed_pty_prompt("line1\n\tline2\r\nline3", 1),
+            Ok(ValidatedPtyPrompt::BracketedPaste(
+                "line1\n\tline2\nline3".into()
+            ))
+        );
+
+        let empty = validate_managed_pty_prompt("", 1).expect_err("empty refused");
+        assert_eq!(empty.field.as_deref(), Some("prompt"));
+        assert_eq!(empty.condition.as_deref(), Some("empty"));
+        assert!(!empty.retryable);
+
+        let secret_marker = "TOP_SECRET_PROMPT_SENTINEL_5898";
+        for bad in [
+            format!("{secret_marker}\0after"),
+            format!("{secret_marker}\x1b[201~injected\n"),
+            format!("{secret_marker}\ronly-cr"),
+            format!("{secret_marker}\x07bell"),
+            format!("{secret_marker}\x7fdel"),
+            format!("{secret_marker}\u{009b}31mcsi"),
+        ] {
+            let err = validate_managed_pty_prompt(&bad, 1).expect_err("control char refused");
+            assert_eq!(err.refusal, Refusal::InvalidArgument);
+            assert_eq!(err.field.as_deref(), Some("prompt"));
+            assert_eq!(err.condition.as_deref(), Some("disallowed_control_char"));
+            assert!(!err.retryable);
+            assert!(!err.message.contains(secret_marker));
+            assert!(!err.remediation.contains(secret_marker));
+        }
+
+        // Exact encoded budget: 12-byte bracketed-paste framing + 4-byte submit key budget = 16 bytes.
+        let max_multiline_len = MAX_PTY_PROMPT_BYTES - 16;
+        let fits = format!("a\n{}", "b".repeat(max_multiline_len - 2));
+        assert!(validate_managed_pty_prompt(&fits, 1).is_ok());
+
+        let overflows = format!("a\n{}", "b".repeat(max_multiline_len - 1));
+        let over_err = validate_managed_pty_prompt(&overflows, 1).expect_err("over budget refused");
+        assert_eq!(over_err.field.as_deref(), Some("prompt"));
+        assert_eq!(over_err.condition.as_deref(), Some("exceeds_max_bytes"));
+        assert!(!over_err.retryable);
+    }
+
+    #[tokio::test]
+    async fn interactive_pty_driver_delivers_multiline_atomically_and_refuses_bad_prompts_without_write(
+    ) {
+        let transport = Arc::new(MockTransport::new(
+            b"READY",
+            SessionInputDelivery::Applied,
+            true,
+        ));
+        let driver = InteractivePtyDriver::new(
+            transport.clone(),
+            Arc::new(StaticClassifier),
+            None,
+            key_profile(),
+            RuntimeControlTransport::ManagedPty,
+        )
+        .unwrap();
+
+        let err = driver
+            .submit_diagnosed(&test_target(), "ok\x1b[201~evil\n", false)
+            .await
+            .expect_err("ESC refused");
+        assert_eq!(err.field.as_deref(), Some("prompt"));
+        assert_eq!(err.condition.as_deref(), Some("disallowed_control_char"));
+        assert!(transport.writes.lock().unwrap().is_empty());
+        assert!(transport.pastes.lock().unwrap().is_empty());
+
+        let outcome = driver
+            .submit_diagnosed(&test_target(), "line1\r\n\tline2\nline3", false)
+            .await
+            .expect("multiline accepted");
+        assert_eq!(outcome, SubmitOutcome::InputDispatched);
+        assert!(transport.writes.lock().unwrap().is_empty());
+        let pastes = transport.pastes.lock().unwrap().clone();
+        assert_eq!(
+            pastes,
+            vec![(
+                "line1\n\tline2\nline3".to_string(),
+                vec![SessionInputKey::Enter],
+                false
+            )]
         );
     }
 }

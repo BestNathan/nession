@@ -997,6 +997,18 @@ fn tool_error_result(error: &ToolError) -> CallToolResult {
     if let Some(current_revision) = error.current_revision {
         error_payload.insert("current_revision".to_owned(), json!(current_revision));
     }
+    if let Some(ref field) = error.field {
+        error_payload.insert("field".to_owned(), json!(field));
+    }
+    if let Some(ref condition) = error.condition {
+        error_payload.insert("condition".to_owned(), json!(condition));
+    }
+    if let Some(retryable) = error.retryable {
+        error_payload.insert("retryable".to_owned(), json!(retryable));
+    }
+    if let Some(ref remediation) = error.remediation {
+        error_payload.insert("remediation".to_owned(), json!(remediation));
+    }
     let payload = json!({ "error": error_payload });
     let text = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| error.message.clone());
     let mut result = CallToolResult::error(vec![ContentBlock::text(text)]);
@@ -1391,5 +1403,59 @@ mod tests {
         let result = tool_reply_result(&refusal);
         assert_eq!(result.is_error, Some(true));
         assert_eq!(result.structured_content, None);
+    }
+
+    #[test]
+    fn tool_error_result_preserves_legacy_shape_and_emits_optional_diagnostics() {
+        let legacy = ToolError::with_reason(
+            crate::error::ToolErrorKind::InvalidArgument,
+            "invalid_argument",
+            "legacy message",
+        );
+        let legacy_res = tool_error_result(&legacy);
+        assert_eq!(legacy_res.is_error, Some(true));
+        let legacy_text = match legacy_res.content.first().expect("text") {
+            ContentBlock::Text(t) => t.text.as_str(),
+            other => panic!("unexpected content {other:?}"),
+        };
+        let legacy_json: serde_json::Value = serde_json::from_str(legacy_text).expect("json");
+        let legacy_obj = legacy_json["error"].as_object().expect("error");
+        assert_eq!(legacy_obj["kind"], "invalid_argument");
+        assert_eq!(legacy_obj["reason"], "invalid_argument");
+        assert_eq!(legacy_obj["message"], "legacy message");
+        assert!(!legacy_obj.contains_key("field"));
+        assert!(!legacy_obj.contains_key("condition"));
+        assert!(!legacy_obj.contains_key("retryable"));
+        assert!(!legacy_obj.contains_key("remediation"));
+
+        let diagnosed = ToolError::with_reason(
+            crate::error::ToolErrorKind::InvalidArgument,
+            "prompt_disallowed_control_char",
+            "Field `prompt` contains disallowed control character U+001B.",
+        )
+        .with_diagnostic(
+            Some("prompt".to_string()),
+            Some("disallowed_control_char".to_string()),
+            Some(false),
+            Some("Remove ESC before retrying.".to_string()),
+        );
+        let diag_res = tool_error_result(&diagnosed);
+        let diag_text = match diag_res.content.first().expect("text") {
+            ContentBlock::Text(t) => t.text.as_str(),
+            other => panic!("unexpected content {other:?}"),
+        };
+        let diag_json: serde_json::Value = serde_json::from_str(diag_text).expect("json");
+        assert_eq!(diag_json["error"]["kind"], "invalid_argument");
+        assert_eq!(
+            diag_json["error"]["reason"],
+            "prompt_disallowed_control_char"
+        );
+        assert_eq!(diag_json["error"]["field"], "prompt");
+        assert_eq!(diag_json["error"]["condition"], "disallowed_control_char");
+        assert_eq!(diag_json["error"]["retryable"], false);
+        assert_eq!(
+            diag_json["error"]["remediation"],
+            "Remove ESC before retrying."
+        );
     }
 }

@@ -16,7 +16,7 @@ use nession_coding_agent::{
     CancelOutcome, CancelTarget, CodingAgentService, Endpoint, EnterMode, EnterOutcome,
     EnterTarget, ExitOutcome, GuardedRuntime, HistoryPage, HistoryQuery, HistoryScopeResolver,
     HistorySelector, MessagePage, MessageQuery, MutationAuthority, Provider, ProviderDescriptor,
-    ReceiptStore, Refusal, RuntimeRef, SessionRef, SubmitOutcome,
+    ReceiptStore, Refusal, RefusalDiagnostic, RuntimeRef, SessionRef, SubmitOutcome,
 };
 use nession_common::extension::AgentExtension;
 use nession_protocol::{
@@ -132,9 +132,37 @@ impl CodingAgentEndpoint {
     }
 
     fn session_target(&self, agent_id: String, session: String) -> Result<SessionRef, Refusal> {
-        self.verify_owner(&agent_id)?;
-        let normalized = nession_coding_agent::normalize_session_target(&agent_id, &session)?;
-        validate_session_name(&normalized).map_err(|_| Refusal::InvalidArgument)?;
+        self.session_target_diagnosed(agent_id, session)
+            .map_err(|diag| diag.refusal)
+    }
+
+    fn session_target_diagnosed(
+        &self,
+        agent_id: String,
+        session: String,
+    ) -> Result<SessionRef, RefusalDiagnostic> {
+        if agent_id != self.agent_id {
+            return Err(RefusalDiagnostic::for_field(
+                Refusal::Forbidden,
+                "agent_id",
+                "unauthorized_agent",
+                false,
+                "Field `agent_id` does not match the owning Agent for this request.",
+                "Address the call to the owning `agent_id` returned by `nession_server_list_agents`.",
+            ));
+        }
+        let normalized =
+            nession_coding_agent::normalize_session_target_diagnosed(&agent_id, &session)?;
+        validate_session_name(&normalized).map_err(|_| {
+            RefusalDiagnostic::for_field(
+                Refusal::InvalidArgument,
+                "session",
+                "malformed_session_target",
+                false,
+                "Field `session` is not a valid Nession Session name.",
+                "Pass a valid `<session_name>` or `<agent_id>:<session_name>` from `nession_agent_list_sessions`.",
+            )
+        })?;
         Ok(SessionRef {
             agent_id,
             session: normalized,
@@ -155,6 +183,25 @@ impl CodingAgentEndpoint {
         T: Send + 'static,
         F: FnOnce(AdmittedMutation) -> Fut + Send + 'static,
         Fut: Future<Output = Result<T, Refusal>> + Send + 'static,
+    {
+        self.mutate_diagnosed(target, move |admitted| async move {
+            execute(admitted)
+                .await
+                .map_err(|r| RefusalDiagnostic::from_refusal("nession_coding_agent_submit", r))
+        })
+        .await
+        .map_err(|diag| diag.refusal)
+    }
+
+    async fn mutate_diagnosed<T, F, Fut>(
+        &self,
+        target: SessionRef,
+        execute: F,
+    ) -> Result<T, RefusalDiagnostic>
+    where
+        T: Send + 'static,
+        F: FnOnce(AdmittedMutation) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<T, RefusalDiagnostic>> + Send + 'static,
     {
         let (reply, wait) = oneshot::channel();
         let tmux = Arc::clone(&self.tmux);
@@ -179,15 +226,50 @@ impl CodingAgentEndpoint {
                             })
                             .await
                         }
-                        Ok(None) => Err(Refusal::Conflict),
-                        Err(refusal) => Err(refusal),
+                        Ok(None) => Err(RefusalDiagnostic::for_field(
+                            Refusal::Conflict,
+                            "expected_session_instance_id",
+                            "session_instance_unavailable",
+                            true,
+                            "The addressed Session does not currently expose a durable `instance_id`.",
+                            "Re-read `nession_agent_list_sessions` before retrying.",
+                        )),
+                        Err(Refusal::NotFound) => Err(RefusalDiagnostic::for_field(
+                            Refusal::NotFound,
+                            "session",
+                            "session_not_found",
+                            false,
+                            "Field `session` does not match any live Session on this Agent.",
+                            "List live Sessions via `nession_agent_list_sessions` and verify `session` matches an existing Session.",
+                        )),
+                        Err(Refusal::Unavailable) => Err(RefusalDiagnostic::new(
+                            Refusal::Unavailable,
+                            "tmux_unavailable",
+                            true,
+                            "The Agent's private tmux runtime is temporarily unavailable.",
+                            "Wait for the Agent runtime to recover and retry after checking `nession_agent_list_sessions`.",
+                        )),
+                        Err(refusal) => Err(RefusalDiagnostic::from_refusal(
+                            "nession_coding_agent_submit",
+                            refusal,
+                        )),
                     };
                     let _ = reply.send(result);
                 }),
             )
             .await
-            .map_err(|_| Refusal::Unavailable)?;
-        wait.await.map_err(|_| Refusal::BackendError)?
+            .map_err(|_| {
+                RefusalDiagnostic::new(
+                    Refusal::Unavailable,
+                    "mutation_lane_unavailable",
+                    true,
+                    "The Agent Session mutation lane is temporarily saturated or unavailable.",
+                    "Wait briefly and retry with the same `operation_request_id` after checking `nession_coding_agent_status`.",
+                )
+            })?;
+        wait.await.map_err(|_| {
+            RefusalDiagnostic::from_refusal("nession_coding_agent_submit", Refusal::BackendError)
+        })?
     }
 }
 
@@ -380,7 +462,16 @@ impl Endpoint for CodingAgentEndpoint {
     }
 
     async fn submit(&self, args: SubmitArguments) -> Result<SubmitOutcome, Refusal> {
-        let session = self.session_target(args.agent_id, args.session)?;
+        self.submit_diagnosed(args)
+            .await
+            .map_err(|diag| diag.refusal)
+    }
+
+    async fn submit_diagnosed(
+        &self,
+        args: SubmitArguments,
+    ) -> Result<SubmitOutcome, RefusalDiagnostic> {
+        let session = self.session_target_diagnosed(args.agent_id, args.session)?;
         let target = GuardedRuntime {
             runtime_ref: RuntimeRef {
                 target: session.clone(),
@@ -392,10 +483,10 @@ impl Endpoint for CodingAgentEndpoint {
         };
         let session_name = session.session.clone();
         let outcome = self
-            .mutate(session, move |admitted| async move {
+            .mutate_diagnosed(session, move |admitted| async move {
                 let outcome = admitted
                     .service
-                    .submit(
+                    .submit_diagnosed(
                         &admitted.authority(),
                         &target,
                         &args.operation_request_id,

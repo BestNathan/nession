@@ -39,6 +39,11 @@ struct FakePtyHostState {
     screen_bytes: Vec<u8>,
     next_delivery: SessionInputDelivery,
     writes: Vec<Vec<SessionInputAction>>,
+    pastes: Vec<(
+        String,
+        Vec<nession_protocol::contracts::session::v1::SessionInputKey>,
+        bool,
+    )>,
     spawned_args: Vec<Vec<String>>,
     processes: Vec<AgyObservedProcess>,
     hook_events: Vec<AgyHookEvidence>,
@@ -67,6 +72,7 @@ impl FakePtyHost {
                 screen_bytes: b"> \n".to_vec(),
                 next_delivery: SessionInputDelivery::Applied,
                 writes: Vec::new(),
+                pastes: Vec::new(),
                 spawned_args: Vec::new(),
                 processes: Vec::new(),
                 hook_events: Vec::new(),
@@ -328,6 +334,56 @@ impl AgyHost for FakePtyHost {
                     ));
                     let _ = fs::write(&st.hook_log, content);
                 }
+            }
+        }
+        delivery
+    }
+
+    async fn write_pty_bracketed_paste_and_keys(
+        &self,
+        _target: &GuardedRuntime,
+        owned: &AgyOwnedPtyIdentity,
+        normalized_text: String,
+        submit_keys: Vec<nession_protocol::contracts::session::v1::SessionInputKey>,
+        take_control: bool,
+    ) -> SessionInputDelivery {
+        assert!(!take_control, "managed PTY adapter must never steal lease");
+        let mut st = self.state.lock().await;
+        if st.marker_owner.as_ref() != Some(owned) {
+            return SessionInputDelivery::Refused;
+        }
+        let delivery = st.next_delivery;
+        if delivery == SessionInputDelivery::Refused {
+            return delivery;
+        }
+        st.pastes
+            .push((normalized_text.clone(), submit_keys, take_control));
+        if delivery == SessionInputDelivery::Applied {
+            // Write both PreInvocation hook event and transcript record so
+            // binding AND conversation readback verify the exact multiline text.
+            let mut content = fs::read_to_string(&st.hook_log).unwrap_or_default();
+            if let Ok(encoded) = serde_json::to_string(&normalized_text) {
+                content.push_str(&format!(
+                    "{{\"event\":\"PreInvocation\",\"session_instance_id\":\"{}\",\"rootConversationId\":\"{CONV_A}\",\"lastUserInput\":{encoded},\"pid\":{},\"process_start_time_ms\":{}}}\n",
+                    st.session_instance_id,
+                    owned.pid,
+                    owned.start_time_ms(),
+                ));
+                let _ = fs::write(&st.hook_log, content);
+
+                let logs = st
+                    .root
+                    .join("brain")
+                    .join(CONV_A)
+                    .join(".system_generated/logs");
+                let _ = fs::create_dir_all(&logs);
+                let transcript = logs.join("transcript.jsonl");
+                let mut existing = fs::read_to_string(&transcript).unwrap_or_default();
+                let next_step = existing.lines().count();
+                existing.push_str(&format!(
+                    "{{\"step_index\":{next_step},\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"content\":{encoded}}}\n"
+                ));
+                let _ = fs::write(&transcript, existing);
             }
         }
         delivery
@@ -1187,4 +1243,241 @@ async fn agy_1_6_6_auto_mode_placeholder_ready_vs_default_fg_dirty_refuses_submi
             native_turn_ref: None,
         }
     );
+}
+
+#[tokio::test]
+async fn fresh_managed_pty_first_turn_multiline_readback_replay_and_ref_fences() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("antigravity-cli");
+    fs::create_dir_all(&root).unwrap();
+    let hook_log = dir.path().join("hooks.jsonl");
+    let host = Arc::new(FakePtyHost::new(root, dir.path().to_path_buf(), hook_log));
+    let provider = Arc::new(AgyProvider::with_timeouts(
+        host.clone(),
+        AgyHandshakeTimeouts {
+            enter_inline_wait: Duration::from_secs(2),
+            ..AgyHandshakeTimeouts::default()
+        },
+    ));
+    let service =
+        CodingAgentService::new("agent-1", vec![provider as Arc<dyn Provider>], host.clone())
+            .unwrap();
+
+    let session = SessionRef {
+        agent_id: "agent-1".into(),
+        session: "pty-5898".into(),
+    };
+    let auth = MutationAuthority {
+        caller: "agent-1",
+        session: &session,
+        instance: "inst-1",
+    };
+
+    // 1. enter(agy, new, control_transport=None) -> defaults to managed_pty.
+    let entered = service
+        .enter(
+            &auth,
+            &EnterTarget {
+                session: session.clone(),
+                expected_session_instance_id: "inst-1".into(),
+                provider_id: AGY_PROVIDER_ID.into(),
+                mode: EnterMode::New,
+                control_transport: None,
+            },
+            "req-enter-5898",
+        )
+        .await
+        .unwrap();
+    let runtime_ref = match entered {
+        EnterOutcome::Entered {
+            runtime_ref,
+            conversation_ref: None,
+        } => *runtime_ref,
+        other => panic!("expected Entered unbound managed_pty, got {other:?}"),
+    };
+
+    // 2. status -> Present, Idle, Unbound, pre_first_turn, managed_pty.
+    let status = service
+        .status(&session, Some(AGY_PROVIDER_ID))
+        .await
+        .unwrap();
+    match &status[0].1 {
+        Discovery::Present { observation } => {
+            assert_eq!(observation.activity, RuntimeActivity::Idle);
+            assert_eq!(observation.binding, Binding::Unbound);
+            assert_eq!(
+                observation.binding_reason.as_deref(),
+                Some("pre_first_turn")
+            );
+            assert_eq!(
+                observation.control_transport,
+                Some(RuntimeControlTransport::ManagedPty)
+            );
+        }
+        other => panic!("expected Present unbound pre_first_turn, got {other:?}"),
+    }
+
+    let unbound_guard = GuardedRuntime {
+        runtime_ref: runtime_ref.clone(),
+        expected_conversation_ref: None,
+    };
+    let wrong_conv = ConversationRef {
+        scope: FakePtyHost::scope(),
+        provider_conversation_id: CONV_MISSING.into(),
+    };
+
+    // 3. Unbound + non-null expected_conversation_ref -> refused before send (0 writes).
+    let non_null_err = service
+        .submit_diagnosed(
+            &auth,
+            &GuardedRuntime {
+                runtime_ref: runtime_ref.clone(),
+                expected_conversation_ref: Some(wrong_conv.clone()),
+            },
+            "req-unbound-non-null",
+            "line1\nline2",
+        )
+        .await
+        .expect_err("non-null on unbound must fail");
+    assert_eq!(
+        non_null_err.field.as_deref(),
+        Some("expected_conversation_ref")
+    );
+    assert_eq!(
+        non_null_err.condition.as_deref(),
+        Some("unbound_runtime_requires_null")
+    );
+    assert!(host.state.lock().await.writes.is_empty());
+    assert!(host.state.lock().await.pastes.is_empty());
+
+    // 4. Disallowed ESC / NUL / bare CR and over-budget prompt -> refused before send (0 writes).
+    for bad in ["secret\x1b[201~evil", "secret\0nul", "secret\rcr"] {
+        let err = service
+            .submit_diagnosed(
+                &auth,
+                &unbound_guard,
+                &format!("req-bad-{}", bad.len()),
+                bad,
+            )
+            .await
+            .expect_err("control char refused");
+        assert_eq!(err.field.as_deref(), Some("prompt"));
+        assert_eq!(err.condition.as_deref(), Some("disallowed_control_char"));
+        assert!(!err.retryable);
+        assert!(!err.message.contains("secret"));
+    }
+    let over_err = service
+        .submit_diagnosed(
+            &auth,
+            &unbound_guard,
+            "req-over-budget",
+            &format!("a\n{}", "x".repeat(16 * 1024)),
+        )
+        .await
+        .expect_err("over budget refused");
+    assert_eq!(over_err.field.as_deref(), Some("prompt"));
+    assert_eq!(over_err.condition.as_deref(), Some("exceeds_max_bytes"));
+    assert!(!over_err.retryable);
+    assert!(host.state.lock().await.writes.is_empty());
+    assert!(host.state.lock().await.pastes.is_empty());
+
+    // 5. First-turn submit with omitted/null expected_conversation_ref + multiline (\r\n, \n, \t)
+    //    delivers atomically via bracketed paste (1 paste, 0 write_actions) and binds conversation_ref.
+    let multiline = "First line\r\n\tIndented second line\nThird line";
+    let expected_conv = ConversationRef {
+        scope: FakePtyHost::scope(),
+        provider_conversation_id: CONV_A.into(),
+    };
+    let accepted = service
+        .submit_diagnosed(&auth, &unbound_guard, "req-first-multiline", multiline)
+        .await
+        .expect("first-turn multiline submit accepted");
+    assert_eq!(
+        accepted,
+        SubmitOutcome::Accepted {
+            conversation_ref: expected_conv.clone(),
+            native_turn_ref: None,
+        }
+    );
+    {
+        let st = host.state.lock().await;
+        assert!(
+            st.writes.is_empty(),
+            "must not fall back to raw text write_actions"
+        );
+        assert_eq!(st.pastes.len(), 1, "must deliver atomically in one paste");
+        assert_eq!(
+            st.pastes[0].0,
+            "First line\n\tIndented second line\nThird line"
+        );
+        assert_eq!(
+            st.pastes[0].1,
+            vec![nession_protocol::contracts::session::v1::SessionInputKey::Enter]
+        );
+        assert!(!st.pastes[0].2);
+    }
+
+    // 6. Conversation readback returns the authoritative conversation_ref and multiline message.
+    let page = service
+        .messages(&nession_coding_agent::MessageQuery {
+            conversation_ref: expected_conv.clone(),
+            cursor: None,
+            limit: Some(10),
+        })
+        .await
+        .expect("conversation readback succeeds");
+    assert_eq!(page.conversation.conversation_ref, expected_conv);
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(
+        page.items[0].blocks,
+        vec![nession_coding_agent::MessageBlock::Text {
+            text: "First line\n\tIndented second line\nThird line".into(),
+        }]
+    );
+
+    // 7. Exact operation_request_id replay returns cached Accepted with ZERO duplicate writes.
+    let replayed = service
+        .submit_diagnosed(&auth, &unbound_guard, "req-first-multiline", multiline)
+        .await
+        .expect("idempotent replay succeeds even after binding");
+    assert_eq!(replayed, accepted);
+    assert_eq!(host.state.lock().await.pastes.len(), 1);
+
+    // 8. Bound runtime + null/omitted expected_conversation_ref -> refused before send.
+    let missing_ref_err = service
+        .submit_diagnosed(&auth, &unbound_guard, "req-bound-null", "follow up")
+        .await
+        .expect_err("null on bound runtime must fail");
+    assert_eq!(
+        missing_ref_err.field.as_deref(),
+        Some("expected_conversation_ref")
+    );
+    assert_eq!(
+        missing_ref_err.condition.as_deref(),
+        Some("bound_runtime_requires_expected_conversation_ref")
+    );
+    assert_eq!(host.state.lock().await.pastes.len(), 1);
+
+    // 9. Bound runtime + mismatched expected_conversation_ref -> refused before send.
+    let mismatch_err = service
+        .submit_diagnosed(
+            &auth,
+            &GuardedRuntime {
+                runtime_ref,
+                expected_conversation_ref: Some(wrong_conv),
+            },
+            "req-bound-mismatch",
+            "follow up",
+        )
+        .await
+        .expect_err("mismatched ref on bound runtime must fail");
+    assert_eq!(
+        mismatch_err.field.as_deref(),
+        Some("expected_conversation_ref")
+    );
+    assert_eq!(
+        mismatch_err.condition.as_deref(),
+        Some("conversation_ref_mismatch")
+    );
+    assert_eq!(host.state.lock().await.pastes.len(), 1);
 }

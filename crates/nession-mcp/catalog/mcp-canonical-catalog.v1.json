@@ -1,5 +1,5 @@
 {
-  "catalog_fingerprint": "sha256:470e5483486afb2ed9b2d85cd0398689f3481906c7716e87d6a6ac13b71cedf3",
+  "catalog_fingerprint": "sha256:b7c4f8aaea7cf97cb34f6a9d5ae8aa728a04aad1b168a56a34da2f7ab06fb11f",
   "protocol_versions": [
     "2026-07-28",
     "2025-03-26"
@@ -28459,6 +28459,7 @@
           },
           "prompt": {
             "description": "One prompt line. Newlines and carriage returns are refused.",
+            "minLength": 1,
             "type": "string"
           },
           "session_id": {
@@ -36327,7 +36328,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Enter a new or explicitly named Coding Agent conversation in a Session (<session_name> or <agent_id>:<session_name> matching agent_id). See skill://nession-coding-agent/SKILL.md.",
+      "description": "Enter a new or explicitly named Coding Agent conversation in a Session (<session_name> or <agent_id>:<session_name> matching agent_id). For `provider_id = \"agy\"`, omitting `control_transport` defaults to `managed_pty` (fresh `mode=\"new\"` starts `unbound` with `binding_reason: \"pre_first_turn\"` until the first turn binds via hook/transcript readback); pass `control_transport = \"native_acp\"` for explicit headless ACP. See skill://nession-coding-agent/SKILL.md and skill://nession-agy/SKILL.md.",
       "examples": [
         {
           "arguments": {
@@ -36335,11 +36336,24 @@
             "expected_session_instance_id": "11111111-1111-4111-8111-111111111111",
             "mode": "new",
             "operation_request_id": "req-enter-1",
-            "provider_id": "codex",
+            "provider_id": "agy",
             "session": "dev-task"
           },
-          "description": "Launch a new managed Coding Agent runtime in a Session.",
+          "description": "Launch a new managed Coding Agent runtime in a Session (defaults to managed_pty for AGY).",
           "label": "enter_new"
+        },
+        {
+          "arguments": {
+            "agent_id": "agent-1",
+            "control_transport": "native_acp",
+            "expected_session_instance_id": "11111111-1111-4111-8111-111111111111",
+            "mode": "new",
+            "operation_request_id": "req-enter-acp-1",
+            "provider_id": "agy",
+            "session": "dev-task"
+          },
+          "description": "Explicitly launch a headless AGY native_acp runtime instead of the managed_pty default.",
+          "label": "enter_agy_native_acp"
         }
       ],
       "inputSchema": {
@@ -36367,7 +36381,7 @@
                 "type": "null"
               }
             ],
-            "description": "Optional transport override (e.g. `managed_pty` default for AGY, or explicit `native_acp`)."
+            "description": "Optional transport override. For `provider_id = \"agy\"`, omitting this defaults to `managed_pty` (fresh `mode=\"new\"` starts `unbound` / `pre_first_turn`); pass `\"native_acp\"` for explicit headless ACP."
           },
           "conversation_ref": {
             "anyOf": [
@@ -39899,11 +39913,33 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Preferred prompt submission to a verified Coding Agent runtime in a Session (<session_name> or <agent_id>:<session_name> matching agent_id). Read the addressed conversation to confirm a new matching user message or correlated progress; reconcile the same operation_request_id before retrying.",
+      "description": "Preferred prompt submission to an idle Coding Agent runtime in a Session (<session_name> or <agent_id>:<session_name> matching agent_id). On fresh unbound (`pre_first_turn`) `managed_pty` runtimes, omit `expected_conversation_ref` or pass `null` to send the first turn and bind the authoritative `conversation_ref`; on bound runtimes pass the exact `conversation_ref` from `nession_coding_agent_status`. Multiline prompts with `\\n`, `\\r\\n`, and `\\t` are delivered atomically via validated bracketed paste on `managed_pty` (NUL, ESC, bare CR, DEL, other C0/C1 controls, and payloads exceeding the 16384-byte encoded budget fail closed before send with `field: \"prompt\"`). Refusals return backward-compatible `error.{kind, reason, message}` plus structured `field`, `condition`, `retryable`, and `remediation` with zero prompt, secret, or `storage_scope_id` leakage. Read the addressed conversation to confirm a new matching user message or correlated progress; replay the exact `operation_request_id` verbatim when reconciling an uncertain outcome.",
       "examples": [
         {
           "arguments": {
             "agent_id": "agent-1",
+            "expected_conversation_ref": null,
+            "expected_session_instance_id": "11111111-1111-4111-8111-111111111111",
+            "operation_request_id": "req-submit-first-1",
+            "prompt": "Line 1\n\tLine 2",
+            "provider_id": "agy",
+            "runtime_instance_id": "rt-1",
+            "session": "dev-task"
+          },
+          "description": "Submit a multiline prompt to a fresh unbound (pre_first_turn) managed_pty runtime using null expected_conversation_ref.",
+          "label": "submit_unbound_first_turn_multiline"
+        },
+        {
+          "arguments": {
+            "agent_id": "agent-1",
+            "expected_conversation_ref": {
+              "provider_conversation_id": "conv-123",
+              "scope": {
+                "agent_id": "agent-1",
+                "provider_id": "codex",
+                "storage_scope_id": "default"
+              }
+            },
             "expected_session_instance_id": "11111111-1111-4111-8111-111111111111",
             "operation_request_id": "req-submit-1",
             "prompt": "Run cargo test -p nession-mcp",
@@ -39911,8 +39947,8 @@
             "runtime_instance_id": "rt-1",
             "session": "dev-task"
           },
-          "description": "Submit a prompt to a verified idle Coding Agent runtime.",
-          "label": "submit_prompt"
+          "description": "Submit a prompt to a verified bound idle Coding Agent runtime.",
+          "label": "submit_bound_prompt"
         }
       ],
       "inputSchema": {
@@ -39971,7 +40007,7 @@
                 "type": "null"
               }
             ],
-            "description": "Expected bound conversation reference (from `nession_coding_agent_status`). Required on bound runtimes to prevent cross-conversation sends."
+            "description": "Expected bound conversation reference (from `nession_coding_agent_status`). Omit or pass `null` strictly on fresh unbound (`pre_first_turn`) runtimes; required on bound runtimes to prevent cross-conversation sends."
           },
           "expected_session_instance_id": {
             "description": "Observed durable Session incarnation ID (`instance_id` from `nession_agent_list_sessions`).",
@@ -39979,12 +40015,13 @@
             "type": "string"
           },
           "operation_request_id": {
-            "description": "Caller-supplied idempotency key; reuse verbatim when reconciling an uncertain outcome (never blindly resend).",
+            "description": "Caller-supplied idempotency key (1..=128 bytes); replay verbatim when reconciling an uncertain or already-accepted outcome (never duplicates delivery).",
             "minLength": 1,
             "type": "string"
           },
           "prompt": {
-            "description": "Prompt text to submit to the verified idle runtime.",
+            "description": "Prompt text to submit to the verified idle runtime. On `managed_pty`, printable UTF-8 plus `\\\\n`, `\\\\r\\\\n`, and `\\\\t` are delivered atomically via validated bracketed paste; NUL, ESC, bare CR, DEL, other C0/C1 controls, and payloads over the 16384-byte encoded budget fail closed with `field: \\\"prompt\\\"`.",
+            "minLength": 1,
             "type": "string"
           },
           "provider_id": {
