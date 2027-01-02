@@ -22,7 +22,7 @@ request!(EnterRequestV1, EnterArguments, {
     /// Conversation reference (from `nession_coding_agent_list_conversations`). Required when `mode="resume"`; omitted when `mode="new"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     conversation_ref: Option<ConversationRef>,
-    /// Optional transport override (e.g. `managed_pty` default for AGY, or explicit `native_acp`).
+    /// Optional transport override. For `provider_id = "agy"`, omitting this defaults to `managed_pty` (fresh `mode="new"` starts `unbound` / `pre_first_turn`); pass `"native_acp"` for explicit headless ACP.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     control_transport: Option<RuntimeControlTransport>,
 });

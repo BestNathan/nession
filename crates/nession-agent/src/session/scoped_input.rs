@@ -142,6 +142,138 @@ pub async fn send_input(
         }
     };
 
+    write_encoded_under_lease(
+        tmux,
+        registry,
+        payload,
+        &instance,
+        operation_id,
+        generation,
+        guard,
+        encoded,
+    )
+    .await
+}
+
+/// Write one validated multiline/tab-containing prompt as an atomic
+/// bracketed-paste frame (`ESC[200~ ... ESC[201~`) followed by explicit submit
+/// keys under canonical `ControlLease` arbitration (`#5898`).
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub async fn send_bracketed_paste_and_keys(
+    tmux: &SessionManager,
+    service: &SessionService,
+    registry: &SessionRegistry,
+    session_name: &str,
+    expected_instance_id: &str,
+    normalized_text: &str,
+    submit_keys: &[SessionInputKey],
+    take_control: bool,
+) -> Result<SessionInputResponse> {
+    if is_scoped_session_id(session_name) {
+        anyhow::bail!(
+            "invalid: this Tool addresses primary Sessions by name; the scoped external \
+             Session id cannot be typed into here"
+        );
+    }
+    // Fail-closed pre-validation before touching tmux or acquiring any lease.
+    let _ = encode_bracketed_paste_chunks(normalized_text, submit_keys, false)?;
+
+    let payload = SessionInputPayload {
+        name: session_name.to_string(),
+        expected_instance_id: expected_instance_id.to_string(),
+        actions: Vec::new(),
+        take_control,
+    };
+
+    let operation_id = Uuid::new_v4().to_string();
+    let identity = format!("mcp-input:{operation_id}");
+    let instance = bounded(
+        tmux.session_instance_id(&payload.name),
+        "reading the Session's instance identity",
+    )
+    .await
+    .map_err(classify_session_error)?;
+    require_instance(&instance, &payload.expected_instance_id)?;
+
+    let acquired = match acquire(tmux, service, registry, &payload, &identity).await {
+        Ok(acquired) => acquired,
+        Err(error) => {
+            if let Some(held) = error.downcast_ref::<ControlHeld>() {
+                return Ok(receipt(
+                    &payload,
+                    &instance,
+                    operation_id,
+                    None,
+                    SessionInputDelivery::Refused,
+                    0,
+                    0,
+                    Some(("conflict".to_string(), held.to_string())),
+                ));
+            }
+            return Err(error);
+        }
+    };
+    let Acquired { lease, notice } = acquired;
+    let generation = lease.generation;
+    let mut guard = LeaseGuard {
+        registry,
+        lease,
+        released: false,
+    };
+    deliver_control_notice(notice).await;
+
+    let application_cursor = if submit_keys.is_empty() {
+        false
+    } else {
+        match bounded(
+            tmux.tmux_dep().ops().pane_mode_flags(&payload.name),
+            "reading the pane's terminal modes",
+        )
+        .await
+        .map_err(classify_session_error)
+        {
+            Ok(flags) => flags.keypad_cursor,
+            Err(error) => {
+                guard.release().await;
+                return Err(error);
+            }
+        }
+    };
+
+    let encoded =
+        match encode_bracketed_paste_chunks(normalized_text, submit_keys, application_cursor) {
+            Ok(encoded) => encoded,
+            Err(error) => {
+                guard.release().await;
+                return Err(error);
+            }
+        };
+
+    write_encoded_under_lease(
+        tmux,
+        registry,
+        &payload,
+        &instance,
+        operation_id,
+        generation,
+        guard,
+        encoded,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn write_encoded_under_lease(
+    tmux: &SessionManager,
+    registry: &SessionRegistry,
+    payload: &SessionInputPayload,
+    instance: &str,
+    operation_id: String,
+    generation: u64,
+    mut guard: LeaseGuard<'_>,
+    encoded: Vec<Vec<u8>>,
+) -> Result<SessionInputResponse> {
     // The incarnation must still be the caller's at the write boundary. The
     // runtime being scoped keeps it alive; this proves the tmux Session under
     // that name was not replaced externally in the meantime.
@@ -180,7 +312,7 @@ pub async fn send_input(
                 guard.release().await;
                 return Ok(failure_receipt(
                     payload,
-                    &instance,
+                    instance,
                     operation_id,
                     generation,
                     applied_actions,
@@ -193,7 +325,7 @@ pub async fn send_input(
                 guard.release().await;
                 return Ok(receipt(
                     payload,
-                    &instance,
+                    instance,
                     operation_id,
                     Some(generation),
                     if applied_actions == 0 {
@@ -219,7 +351,7 @@ pub async fn send_input(
     guard.release().await;
     Ok(receipt(
         payload,
-        &instance,
+        instance,
         operation_id,
         Some(generation),
         SessionInputDelivery::Applied,
@@ -418,6 +550,59 @@ async fn encode_actions(
         }
         encoded.push(bytes);
     }
+    Ok(encoded)
+}
+
+const BRACKETED_PASTE_START: &[u8] = b"\x1b[200~";
+const BRACKETED_PASTE_END: &[u8] = b"\x1b[201~";
+
+/// Validate and encode a normalized multiline/tab-containing prompt into a
+/// single atomic bracketed-paste frame followed by encoded submit keys.
+fn encode_bracketed_paste_chunks(
+    normalized_text: &str,
+    submit_keys: &[SessionInputKey],
+    application_cursor: bool,
+) -> Result<Vec<Vec<u8>>> {
+    if normalized_text.is_empty() {
+        anyhow::bail!("invalid: prompt must not be empty");
+    }
+    if let Some(control) = normalized_text
+        .chars()
+        .find(|ch| ch.is_control() && !matches!(ch, '\n' | '\t'))
+    {
+        anyhow::bail!(
+            "invalid: prompt contains disallowed control character U+{:04X}",
+            u32::from(control)
+        );
+    }
+
+    let mut paste_frame = Vec::with_capacity(
+        BRACKETED_PASTE_START.len() + normalized_text.len() + BRACKETED_PASTE_END.len(),
+    );
+    paste_frame.extend_from_slice(BRACKETED_PASTE_START);
+    paste_frame.extend_from_slice(normalized_text.as_bytes());
+    paste_frame.extend_from_slice(BRACKETED_PASTE_END);
+
+    let mut total = paste_frame.len();
+    let mut encoded = Vec::with_capacity(1 + submit_keys.len());
+    if total > SESSION_INPUT_MAX_BYTES {
+        anyhow::bail!(
+            "invalid: bracketed-paste prompt exceeds the {SESSION_INPUT_MAX_BYTES}-byte limit"
+        );
+    }
+    encoded.push(paste_frame);
+
+    for (index, key) in submit_keys.iter().enumerate() {
+        let bytes = encode_key(*key, application_cursor).to_vec();
+        total = total.saturating_add(bytes.len());
+        if total > SESSION_INPUT_MAX_BYTES {
+            anyhow::bail!(
+                "invalid: bracketed-paste batch encodes to more than {SESSION_INPUT_MAX_BYTES} bytes at submit key {index}"
+            );
+        }
+        encoded.push(bytes);
+    }
+
     Ok(encoded)
 }
 
@@ -718,5 +903,36 @@ mod tests {
             }
         }
         let _writer: Box<dyn TmuxSession> = Box::new(Fake);
+    }
+
+    #[test]
+    fn bracketed_paste_encoding_frames_atomically_and_rejects_controls_and_overflow() {
+        let chunks =
+            encode_bracketed_paste_chunks("line1\n\tline2", &[SessionInputKey::Enter], false)
+                .expect("valid multiline paste");
+        assert_eq!(
+            chunks,
+            vec![b"\x1b[200~line1\n\tline2\x1b[201~".to_vec(), b"\r".to_vec()]
+        );
+
+        for bad in [
+            "",
+            "a\0b",
+            "a\x1bb",
+            "a\rb",
+            "a\x07b",
+            "a\x7fb",
+            "a\u{009b}b",
+        ] {
+            assert!(
+                encode_bracketed_paste_chunks(bad, &[SessionInputKey::Enter], false).is_err(),
+                "expected refusal for {bad:?}"
+            );
+        }
+
+        let too_long = "x".repeat(SESSION_INPUT_MAX_BYTES - 12);
+        assert!(
+            encode_bracketed_paste_chunks(&too_long, &[SessionInputKey::Enter], false).is_err()
+        );
     }
 }

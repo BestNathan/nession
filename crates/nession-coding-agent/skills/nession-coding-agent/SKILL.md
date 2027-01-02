@@ -42,15 +42,34 @@ Read provider-specific Skills only when operating genuine provider differences:
    `nession_coding_agent_get_conversation`. Nession's Agent maintains
    observation automatically via `CodingAgentObserver` without client polling.
 3. **Enter or resume**: call `nession_coding_agent_enter` to start a new
-   interactive runtime or resume an explicit `conversation_ref`. Assign a
-   unique `operation_request_id` and retain it for reconciliation if a call
-   times out.
+   interactive runtime or resume an explicit `conversation_ref`. For
+   `provider_id = "agy"`, omitting `control_transport` defaults to
+   `managed_pty` (fresh `mode = "new"` starts `unbound` with
+   `binding_reason = "pre_first_turn"` until the first turn binds via
+   hook/transcript readback); pass `control_transport = "native_acp"` for
+   explicit headless ACP. Assign a unique `operation_request_id` and retain it
+   for reconciliation if a call times out.
 4. **Submit, cancel, or exit**: address `nession_coding_agent_submit`,
    `nession_coding_agent_cancel`, and `nession_coding_agent_exit` with the
-   verified Session incarnation, runtime instance, provider, and conversation
-   (for `nession_coding_agent_exit`, pass `expected_conversation_ref` whenever
-   the runtime is bound — omitting it on a bound runtime returns `conflict`;
-   omit only when the runtime is unbound).
+   verified Session incarnation, runtime instance, provider, and conversation:
+   - **Fresh unbound first-turn rule (`submit`)**: on an `unbound`
+     (`pre_first_turn`) `managed_pty` runtime, omit
+     `expected_conversation_ref` or pass `null` to send the first turn and bind
+     the authoritative `conversation_ref` returned in `accepted`. Passing a
+     non-null ref while unbound, or omitting/`null` once bound, refuses before
+     send with `field = "expected_conversation_ref"`. Replaying the exact same
+     `operation_request_id` and payload returns the recorded outcome without
+     duplicating delivery even after binding occurs.
+   - **Multiline prompts on `managed_pty`**: prompts containing `\n`, `\r\n`
+     (normalized to `\n`), and `\t` are delivered atomically via validated
+     bracketed paste (`ESC[200~ ... ESC[201~`) followed by explicit Enter — no
+     premature Enter splitting. NUL, raw ESC, bare CR, DEL, other C0/C1
+     controls, and payloads exceeding the 16384-byte encoded transport budget
+     are refused before send with `field = "prompt"`, `retryable = false`, and
+     zero prompt leakage.
+   - **Exit**: for `nession_coding_agent_exit`, pass `expected_conversation_ref`
+     whenever the runtime is bound — omitting it on a bound runtime returns
+     `conflict`; omit only when the runtime is unbound.
    Handle `unsupported` directly if the active provider adapter cannot perform
    an operation.
 4b. **Inspect and respond to permissions**:
@@ -88,8 +107,14 @@ Read provider-specific Skills only when operating genuine provider differences:
   `nession_coding_agent_get_conversation` (or Project/Agent Session lists for
   Session creation) before deciding whether to retry. Never blindly resend a
   prompt.
-- **Refusal, conflict, or unbound runtime**: a refusal changes nothing. Re-read
-  status and conversation state rather than retrying with stale identities.
+- **Refusal, conflict, or unbound runtime**: a refusal changes nothing. Read
+  the structured `error.{kind, reason, message, field, condition, retryable,
+  remediation}` envelope (prompts, secrets, and `storage_scope_id` values are
+  never echoed). Fix the named `field` (for example `prompt`,
+  `expected_conversation_ref`, `runtime_instance_id`,
+  `expected_session_instance_id`, `operation_request_id`, or `session`) or
+  follow `remediation` to re-read status/conversation state rather than retrying
+  with stale identities.
 - **Authorized terminal fallback**: prefer native submit and conversation read-back
   whenever supported. When native control is unsupported and manual terminal
   interaction is explicitly authorized, follow **Capture → Input → Capture** in

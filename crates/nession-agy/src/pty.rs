@@ -13,10 +13,11 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use nession_coding_agent::{
-    CancelOutcome, ConversationRef, DeliveryGuarantee, EnterOutcome, ExitOutcome, GuardedRuntime,
-    HistoryScope, InteractivePtyDriver, MessageBlock, MessageKind, NativePermissionResponseOutcome,
-    NativePermissionSnapshot, PtyKeyProfile, PtyReadbackBaseline, PtyReadbackConfirmation,
-    PtyReadbackVerifier, PtyScreenClassifier, PtyScreenState, PtyTransport, RecoveryHint, Refusal,
+    normalize_pty_prompt_for_readback, CancelOutcome, ConversationRef, DeliveryGuarantee,
+    EnterOutcome, ExitOutcome, GuardedRuntime, HistoryScope, InteractivePtyDriver, MessageBlock,
+    MessageKind, NativePermissionResponseOutcome, NativePermissionSnapshot, PtyKeyProfile,
+    PtyReadbackBaseline, PtyReadbackConfirmation, PtyReadbackVerifier, PtyScreenClassifier,
+    PtyScreenState, PtyTransport, RecoveryHint, Refusal, RefusalDiagnostic,
     RuntimeControlTransport, SubmitOutcome,
 };
 use nession_protocol::contracts::coding_agent::{
@@ -748,6 +749,8 @@ impl PtyReadbackVerifier for AgyTranscriptReadbackVerifier {
     ) -> PtyReadbackConfirmation {
         let skip_events = usize::try_from(baseline.byte_offset.unwrap_or(0)).unwrap_or(usize::MAX);
 
+        let normalized_prompt = normalize_pty_prompt_for_readback(prompt);
+
         if let Some(conv_ref) = target.expected_conversation_ref.clone() {
             // 1. Check canonical transcript readback (exact newest USER_INPUT beyond baseline).
             if let Ok(LatestUserSnapshot {
@@ -756,7 +759,7 @@ impl PtyReadbackVerifier for AgyTranscriptReadbackVerifier {
             }) = self.user_message_ids_and_latest(target)
             {
                 if !baseline.known_user_message_ids.contains(&msg_id)
-                    && text.trim() == prompt.trim()
+                    && normalize_pty_prompt_for_readback(&text) == normalized_prompt
                 {
                     return PtyReadbackConfirmation::Confirmed {
                         conversation_ref: conv_ref,
@@ -781,7 +784,12 @@ impl PtyReadbackVerifier for AgyTranscriptReadbackVerifier {
                         && ev.event == AgyHookEventKind::PreInvocation
                         && ev.top_level_conversation_id()
                             == Some(conv_ref.provider_conversation_id.as_str())
-                        && ev.last_user_input.as_deref().map(str::trim) == Some(prompt.trim())
+                        && ev
+                            .last_user_input
+                            .as_deref()
+                            .map(normalize_pty_prompt_for_readback)
+                            .as_deref()
+                            == Some(normalized_prompt.as_str())
                 });
                 if matched {
                     return PtyReadbackConfirmation::Confirmed {
@@ -809,7 +817,12 @@ impl PtyReadbackVerifier for AgyTranscriptReadbackVerifier {
                 || ev.is_subagent_event()
                 || !self.hook_matches_owner(ev)
                 || ev.event != AgyHookEventKind::PreInvocation
-                || ev.last_user_input.as_deref().map(str::trim) != Some(prompt.trim())
+                || ev
+                    .last_user_input
+                    .as_deref()
+                    .map(normalize_pty_prompt_for_readback)
+                    .as_deref()
+                    != Some(normalized_prompt.as_str())
             {
                 return None;
             }
@@ -875,6 +888,17 @@ impl AgyPtyDriver {
 
     pub async fn observe_screen(&self, target: &GuardedRuntime) -> Result<PtyScreenState, Refusal> {
         self.inner.observe_screen(target).await
+    }
+
+    pub async fn submit_diagnosed(
+        &self,
+        target: &GuardedRuntime,
+        prompt: &str,
+        take_control: bool,
+    ) -> Result<SubmitOutcome, RefusalDiagnostic> {
+        self.inner
+            .submit_diagnosed(target, prompt, take_control)
+            .await
     }
 
     pub async fn submit(

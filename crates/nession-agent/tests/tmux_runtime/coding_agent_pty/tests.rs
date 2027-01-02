@@ -174,3 +174,110 @@ async fn scoped_pty_transport_exact_pane_capture_write_and_shell_retention() {
 
     let _ = tmux.kill_session(&sess).await;
 }
+
+#[tokio::test]
+async fn scoped_pty_transport_bracketed_paste_enforces_fences_and_controls() {
+    use nession_protocol::contracts::session::v1::SessionInputKey;
+
+    let tmux = Arc::new(SessionManager::new());
+    let service = Arc::new(SessionService::new(
+        Arc::clone(&tmux),
+        AttachMode::default(),
+    ));
+    let registry = Arc::new(SessionRegistry::new());
+    let transport = ScopedPtyTransport::new(
+        Arc::clone(&tmux),
+        service,
+        registry,
+        Arc::new(nession_agy::process::is_agy_command),
+    );
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let sess = format!(
+        "pty-bp-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() % 1_000_000)
+    );
+    tmux.create_session(&sess, 80, 24, &dir.path().to_string_lossy(), &[])
+        .await
+        .expect("create session");
+    let inst = tmux.session_instance_id(&sess).await.expect("instance id");
+    let panes = tmux.list_panes().await.expect("list panes");
+    let shell_pane = panes
+        .iter()
+        .find(|p| p.session_name == sess && !p.window_linked)
+        .expect("shell pane")
+        .clone();
+
+    let target = GuardedRuntime {
+        runtime_ref: RuntimeRef {
+            target: SessionRef {
+                agent_id: "agent-1".to_string(),
+                session: sess.clone(),
+            },
+            session_instance_id: inst,
+            runtime_instance_id: "rt-bp-1".to_string(),
+            provider_id: "agy".to_string(),
+        },
+        expected_conversation_ref: None,
+    };
+    let wrong_target = GuardedRuntime {
+        runtime_ref: RuntimeRef {
+            session_instance_id: "wrong-inst".to_string(),
+            ..target.runtime_ref.clone()
+        },
+        expected_conversation_ref: None,
+    };
+
+    assert_eq!(
+        transport
+            .write_bracketed_paste_and_keys_for_pane(
+                &wrong_target,
+                &shell_pane.pane_id,
+                "line1\nline2".to_string(),
+                vec![SessionInputKey::Enter],
+                false,
+            )
+            .await,
+        SessionInputDelivery::Refused
+    );
+    assert_eq!(
+        transport
+            .write_bracketed_paste_and_keys_for_pane(
+                &target,
+                "%999999",
+                "line1\nline2".to_string(),
+                vec![SessionInputKey::Enter],
+                false,
+            )
+            .await,
+        SessionInputDelivery::Refused
+    );
+    assert_eq!(
+        transport
+            .write_bracketed_paste_and_keys_for_pane(
+                &target,
+                &shell_pane.pane_id,
+                "line1\x1b[201~evil".to_string(),
+                vec![SessionInputKey::Enter],
+                false,
+            )
+            .await,
+        SessionInputDelivery::Refused
+    );
+
+    let delivery = transport
+        .write_bracketed_paste_and_keys_for_pane(
+            &target,
+            &shell_pane.pane_id,
+            "printf ok\n\t# line2".to_string(),
+            vec![SessionInputKey::Enter],
+            false,
+        )
+        .await;
+    assert_eq!(delivery, SessionInputDelivery::Applied);
+
+    let _ = tmux.kill_session(&sess).await;
+}

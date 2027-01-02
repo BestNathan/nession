@@ -397,6 +397,20 @@ pub trait AgyHost: Send + Sync {
         SessionInputDelivery::Refused
     }
 
+    /// Deliver a validated multiline/tab-containing prompt atomically via
+    /// bracketed paste + explicit submit keys to the exact owned PTY pane
+    /// under canonical `ControlLease` arbitration (`#5898`).
+    async fn write_pty_bracketed_paste_and_keys(
+        &self,
+        _target: &GuardedRuntime,
+        _owned: &AgyOwnedPtyIdentity,
+        _normalized_text: String,
+        _submit_keys: Vec<nession_protocol::contracts::session::v1::SessionInputKey>,
+        _take_control: bool,
+    ) -> SessionInputDelivery {
+        SessionInputDelivery::Refused
+    }
+
     /// Verify that the owning Session shell survived after closing `owned_window_id`.
     async fn pty_shell_retained(&self, _target: &GuardedRuntime, _owned_window_id: &str) -> bool {
         false
@@ -516,6 +530,24 @@ impl PtyTransport for BoundAgyPtyTransport {
     ) -> SessionInputDelivery {
         self.host
             .write_pty_actions(target, &self.owned, actions, take_control)
+            .await
+    }
+
+    async fn write_bracketed_paste_and_keys(
+        &self,
+        target: &GuardedRuntime,
+        normalized_text: String,
+        submit_keys: Vec<nession_protocol::contracts::session::v1::SessionInputKey>,
+        take_control: bool,
+    ) -> SessionInputDelivery {
+        self.host
+            .write_pty_bracketed_paste_and_keys(
+                target,
+                &self.owned,
+                normalized_text,
+                submit_keys,
+                take_control,
+            )
             .await
     }
 

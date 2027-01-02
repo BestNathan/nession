@@ -627,15 +627,25 @@ impl McpToolCallReply {
         reason: Option<impl Into<String>>,
         message: impl Into<String>,
     ) -> Self {
+        Self::failure_with_error(McpToolCallError {
+            kind: kind.into(),
+            reason: reason.map(Into::into),
+            message: message.into(),
+            field: None,
+            condition: None,
+            retryable: None,
+            remediation: None,
+        })
+    }
+
+    /// A refusal carrying a full [`McpToolCallError`] including optional
+    /// structured field-level diagnostics (`#5898`).
+    pub fn failure_with_error(error: McpToolCallError) -> Self {
         Self {
             success: false,
             result: None,
             content: Vec::new(),
-            error: Some(McpToolCallError {
-                kind: kind.into(),
-                reason: reason.map(Into::into),
-                message: message.into(),
-            }),
+            error: Some(error),
             hints: Vec::new(),
         }
     }
@@ -666,6 +676,18 @@ pub struct McpToolCallError {
     pub reason: Option<String>,
     /// The owner's message; never contains a credential.
     pub message: String,
+    /// Failing argument field name when refusal maps to a specific input (`#5898`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
+    /// Stable bounded refusal condition code (`#5898`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition: Option<String>,
+    /// Whether retrying after reconciliation may succeed (`#5898`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retryable: Option<bool>,
+    /// Actionable, secret-free remediation guidance (`#5898`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remediation: Option<String>,
 }
 
 /// One approved file of a product Skill package in transit (`#4768`).
@@ -780,6 +802,10 @@ impl McpSkillPackageReply {
                 kind: kind.into(),
                 reason: None,
                 message: message.into(),
+                field: None,
+                condition: None,
+                retryable: None,
+                remediation: None,
             }),
         }
     }
@@ -974,5 +1000,54 @@ mod tests {
         assert_eq!(wire["deprecation"]["deprecated"], true);
         let round_trip: McpToolDescriptor = serde_json::from_value(wire).expect("deserialize");
         assert_eq!(round_trip.deprecation, Some(notice));
+    }
+
+    #[test]
+    fn mcp_tool_call_error_omits_absent_diagnostics_and_round_trips_present() {
+        let base = McpToolCallReply::failure_with_reason(
+            "invalid_argument",
+            Some("prompt_empty"),
+            "Field `prompt` must be a non-empty string.",
+        );
+        let bare = serde_json::to_value(&base).expect("serialize");
+        let bare_err = bare["error"].as_object().expect("error object");
+        assert!(bare_err.get("field").is_none());
+        assert!(bare_err.get("condition").is_none());
+        assert!(bare_err.get("retryable").is_none());
+        assert!(bare_err.get("remediation").is_none());
+
+        let legacy: McpToolCallReply = serde_json::from_value(serde_json::json!({
+            "success": false,
+            "error": {
+                "kind": "invalid_argument",
+                "reason": "invalid_argument",
+                "message": "legacy error"
+            }
+        }))
+        .expect("deserialize legacy");
+        let legacy_err = legacy.error.expect("error");
+        assert!(legacy_err.field.is_none());
+        assert!(legacy_err.condition.is_none());
+        assert!(legacy_err.retryable.is_none());
+        assert!(legacy_err.remediation.is_none());
+
+        let full = McpToolCallReply::failure_with_error(McpToolCallError {
+            kind: "invalid_argument".to_string(),
+            reason: Some("prompt_disallowed_control_char".to_string()),
+            message: "Field `prompt` contains disallowed control character U+001B.".to_string(),
+            field: Some("prompt".to_string()),
+            condition: Some("disallowed_control_char".to_string()),
+            retryable: Some(false),
+            remediation: Some(
+                "Remove ESC and use printable UTF-8 with \\n, \\r\\n, or \\t.".to_string(),
+            ),
+        });
+        let wire = serde_json::to_value(&full).expect("serialize");
+        assert_eq!(wire["error"]["field"], "prompt");
+        assert_eq!(wire["error"]["condition"], "disallowed_control_char");
+        assert_eq!(wire["error"]["retryable"], false);
+        assert!(wire["error"]["remediation"].is_string());
+        let decoded: McpToolCallReply = serde_json::from_value(wire).expect("deserialize");
+        assert_eq!(decoded, full);
     }
 }

@@ -76,6 +76,14 @@ pub struct ToolError {
     /// Current authoritative revision reported on an optimistic-concurrency
     /// conflict (`#5820`).
     pub current_revision: Option<u64>,
+    /// Failing argument field name when refusal maps to a specific input (`#5898`).
+    pub field: Option<String>,
+    /// Stable bounded refusal condition code (`#5898`).
+    pub condition: Option<String>,
+    /// Whether retrying after reconciliation may succeed (`#5898`).
+    pub retryable: Option<bool>,
+    /// Actionable, secret-free remediation guidance (`#5898`).
+    pub remediation: Option<String>,
     /// Non-business protocol envelope hints carried outside business `data`
     /// (`#5677`).
     pub hints: Vec<ProtocolHint>,
@@ -91,6 +99,10 @@ impl ToolError {
             reason: None,
             candidate_project_ids: Vec::new(),
             current_revision: None,
+            field: None,
+            condition: None,
+            retryable: None,
+            remediation: None,
             hints: Vec::new(),
             message: message.into(),
         }
@@ -107,9 +119,52 @@ impl ToolError {
             reason: Some(reason.into()),
             candidate_project_ids: Vec::new(),
             current_revision: None,
+            field: None,
+            condition: None,
+            retryable: None,
+            remediation: None,
             hints: Vec::new(),
             message: message.into(),
         }
+    }
+
+    /// Attach the failing argument field name.
+    pub fn with_field(mut self, field: impl Into<String>) -> Self {
+        self.field = Some(field.into());
+        self
+    }
+
+    /// Attach the bounded refusal condition code.
+    pub fn with_condition(mut self, condition: impl Into<String>) -> Self {
+        self.condition = Some(condition.into());
+        self
+    }
+
+    /// Attach whether retrying after reconciliation may succeed.
+    pub fn with_retryable(mut self, retryable: bool) -> Self {
+        self.retryable = Some(retryable);
+        self
+    }
+
+    /// Attach actionable, sanitized remediation text.
+    pub fn with_remediation(mut self, remediation: impl Into<String>) -> Self {
+        self.remediation = Some(remediation.into());
+        self
+    }
+
+    /// Attach structured field-level refusal diagnostics (`#5898`).
+    pub fn with_diagnostic(
+        mut self,
+        field: Option<String>,
+        condition: Option<String>,
+        retryable: Option<bool>,
+        remediation: Option<String>,
+    ) -> Self {
+        self.field = field;
+        self.condition = condition;
+        self.retryable = retryable;
+        self.remediation = remediation;
+        self
     }
 
     /// Attach the authoritative `current_revision` observed during a CAS conflict.

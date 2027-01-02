@@ -85,10 +85,16 @@ impl ConnectionHandler {
                 McpToolCallReply::success_with_content(reply.structured, content)
                     .with_hints(reply.hints)
             }
-            Err(error) => McpToolCallReply::failure_with_reason(
-                error.kind.as_str(),
-                error.reason,
-                error.message,
+            Err(error) => McpToolCallReply::failure_with_error(
+                nession_protocol::contracts::mcp::v1::McpToolCallError {
+                    kind: error.kind.as_str().to_string(),
+                    reason: error.reason,
+                    message: error.message,
+                    field: error.field,
+                    condition: error.condition,
+                    retryable: error.retryable,
+                    remediation: error.remediation,
+                },
             )
             .with_hints(error.hints),
         }

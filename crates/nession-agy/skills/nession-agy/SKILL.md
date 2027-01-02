@@ -84,8 +84,17 @@ persistent history run through the shared `nession-coding-agent` Tools with
   prompt-fingerprint verification and bounded readback (ambiguous prompts expose
   read-only Terminal handoff with zero remote writes). Fresh unbound runtimes
   report `present` / `unbound` (`pre_first_turn`) until post-baseline
-  hook/transcript readback confirms `rootConversationId`. Safe `exit` preserves
-  the Session shell.
+  hook/transcript readback confirms `rootConversationId`. Submit the first turn
+  with `expected_conversation_ref` omitted or `null`; once bound, pass the
+  exact returned `conversation_ref` (mismatches refuse before send with
+  `field = "expected_conversation_ref"`). Replaying the exact same
+  `operation_request_id` and payload never duplicates delivery. Multiline
+  prompts containing `\n`, `\r\n` (normalized to `\n`), and `\t` are delivered
+  atomically via validated bracketed paste (NUL, ESC, bare CR, DEL, other
+  C0/C1 controls, and payloads over the 16384-byte encoded budget fail closed
+  before send with `field = "prompt"` and zero prompt leakage). All refusals
+  return `error.{kind, reason, message}` plus structured `field`, `condition`,
+  `retryable`, and `remediation`. Safe `exit` preserves the Session shell.
 - **Managed ACP (explicit `control_transport = "native_acp"`)**: launches one
   headless owned `agy acp --stdio --process-per-session` child over bounded
   stdio JSON-RPC with stdout/stderr separation, single-writer fencing across

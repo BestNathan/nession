@@ -25,7 +25,7 @@ use crate::protocol::{
 
 use crate::{
     CancelOutcome, EnterOutcome, ExitOutcome, HistoryPage, MessagePage, ProviderDescriptor,
-    Refusal, SubmitOutcome,
+    Refusal, RefusalDiagnostic, SubmitOutcome,
 };
 use status::ProviderStatus;
 
@@ -42,6 +42,14 @@ pub trait Endpoint: Send + Sync {
     ) -> Result<Vec<ProviderStatus>, Refusal>;
     async fn enter(&self, arguments: enter::EnterArguments) -> Result<EnterOutcome, Refusal>;
     async fn submit(&self, arguments: submit::SubmitArguments) -> Result<SubmitOutcome, Refusal>;
+    async fn submit_diagnosed(
+        &self,
+        arguments: submit::SubmitArguments,
+    ) -> Result<SubmitOutcome, RefusalDiagnostic> {
+        self.submit(arguments)
+            .await
+            .map_err(|r| RefusalDiagnostic::from_refusal("nession_coding_agent_submit", r))
+    }
     async fn cancel(&self, arguments: cancel::CancelArguments) -> Result<CancelOutcome, Refusal>;
     async fn exit(&self, arguments: exit::ExitArguments) -> Result<ExitOutcome, Refusal>;
     async fn conversations(

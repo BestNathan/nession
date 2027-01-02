@@ -67,6 +67,7 @@ const NON_EMPTY_STRING_FIELDS: &[&str] = &[
     "alias",
     "storage_scope_id",
     "provider_conversation_id",
+    "prompt",
     "working_dir",
     "branch",
     "worktree_path",
@@ -1334,35 +1335,67 @@ pub fn metadata_for_tool(name: &str) -> Option<ToolContractMetadata> {
         "nession_coding_agent_enter" => meta(
             name,
             &["nession_agent_list_sessions", "nession_coding_agent_status"],
-            vec![ex(
-                "enter_new",
-                "Launch a new managed Coding Agent runtime in a Session.",
-                json!({
-                    "agent_id": EXAMPLE_AGENT_ID,
-                    "session": "dev-task",
-                    "expected_session_instance_id": EXAMPLE_UUID,
-                    "provider_id": "codex",
-                    "operation_request_id": "req-enter-1",
-                    "mode": "new"
-                }),
-            )],
+            vec![
+                ex(
+                    "enter_new",
+                    "Launch a new managed Coding Agent runtime in a Session (defaults to managed_pty for AGY).",
+                    json!({
+                        "agent_id": EXAMPLE_AGENT_ID,
+                        "session": "dev-task",
+                        "expected_session_instance_id": EXAMPLE_UUID,
+                        "provider_id": "agy",
+                        "operation_request_id": "req-enter-1",
+                        "mode": "new"
+                    }),
+                ),
+                ex(
+                    "enter_agy_native_acp",
+                    "Explicitly launch a headless AGY native_acp runtime instead of the managed_pty default.",
+                    json!({
+                        "agent_id": EXAMPLE_AGENT_ID,
+                        "session": "dev-task",
+                        "expected_session_instance_id": EXAMPLE_UUID,
+                        "provider_id": "agy",
+                        "operation_request_id": "req-enter-acp-1",
+                        "mode": "new",
+                        "control_transport": "native_acp"
+                    }),
+                ),
+            ],
         ),
         "nession_coding_agent_submit" => meta(
             name,
             &["nession_coding_agent_status"],
-            vec![ex(
-                "submit_prompt",
-                "Submit a prompt to a verified idle Coding Agent runtime.",
-                json!({
-                    "agent_id": EXAMPLE_AGENT_ID,
-                    "session": "dev-task",
-                    "expected_session_instance_id": EXAMPLE_UUID,
-                    "provider_id": "codex",
-                    "runtime_instance_id": "rt-1",
-                    "operation_request_id": "req-submit-1",
-                    "prompt": "Run cargo test -p nession-mcp"
-                }),
-            )],
+            vec![
+                ex(
+                    "submit_unbound_first_turn_multiline",
+                    "Submit a multiline prompt to a fresh unbound (pre_first_turn) managed_pty runtime using null expected_conversation_ref.",
+                    json!({
+                        "agent_id": EXAMPLE_AGENT_ID,
+                        "session": "dev-task",
+                        "expected_session_instance_id": EXAMPLE_UUID,
+                        "provider_id": "agy",
+                        "runtime_instance_id": "rt-1",
+                        "expected_conversation_ref": null,
+                        "operation_request_id": "req-submit-first-1",
+                        "prompt": "Line 1\n\tLine 2"
+                    }),
+                ),
+                ex(
+                    "submit_bound_prompt",
+                    "Submit a prompt to a verified bound idle Coding Agent runtime.",
+                    json!({
+                        "agent_id": EXAMPLE_AGENT_ID,
+                        "session": "dev-task",
+                        "expected_session_instance_id": EXAMPLE_UUID,
+                        "provider_id": "codex",
+                        "runtime_instance_id": "rt-1",
+                        "expected_conversation_ref": coding_agent_conversation_ref(),
+                        "operation_request_id": "req-submit-1",
+                        "prompt": "Run cargo test -p nession-mcp"
+                    }),
+                ),
+            ],
         ),
         "nession_coding_agent_cancel" => meta(
             name,

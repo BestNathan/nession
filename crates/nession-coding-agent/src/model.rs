@@ -221,6 +221,64 @@ pub struct RuntimeObservation {
     pub last_verified_conversation_ref: Option<ConversationRef>,
 }
 
+/// Normalize a caller-supplied Session target for Coding Agent operations with
+/// structured field-level refusal diagnostics.
+///
+/// Accepts either a short primary Session name (`<session_name>`) or a
+/// canonical composite reference (`<agent_id>:<session_name>`) matching the
+/// owning `agent_id`. Never echoes `raw_session` or sensitive values.
+pub fn normalize_session_target_diagnosed(
+    agent_id: &str,
+    raw_session: &str,
+) -> Result<String, RefusalDiagnostic> {
+    if agent_id.is_empty() {
+        return Err(RefusalDiagnostic::for_field(
+            Refusal::InvalidArgument,
+            "agent_id",
+            "empty",
+            false,
+            "Field `agent_id` must be a non-empty string.",
+            "Pass the owning `agent_id` from `nession_server_list_agents`.",
+        ));
+    }
+    if raw_session.is_empty() {
+        return Err(RefusalDiagnostic::for_field(
+            Refusal::InvalidArgument,
+            "session",
+            "empty",
+            false,
+            "Field `session` must be a non-empty string.",
+            "Pass `<session_name>` or `<agent_id>:<session_name>` from `nession_agent_list_sessions`.",
+        ));
+    }
+    match raw_session.split_once(':') {
+        Some((prefix, rest)) => {
+            if prefix != agent_id {
+                return Err(RefusalDiagnostic::for_field(
+                    Refusal::Forbidden,
+                    "session",
+                    "cross_agent_prefix",
+                    false,
+                    "Field `session` uses a composite prefix belonging to a different Agent.",
+                    "Pass a bare `<session_name>` or `<agent_id>:<session_name>` whose prefix matches `agent_id`.",
+                ));
+            }
+            if rest.is_empty() || rest.contains(':') {
+                return Err(RefusalDiagnostic::for_field(
+                    Refusal::InvalidArgument,
+                    "session",
+                    "malformed_session_target",
+                    false,
+                    "Field `session` must be `<session_name>` or `<agent_id>:<session_name>` with a single non-empty session segment.",
+                    "Remove extra colons and provide a valid session name from `nession_agent_list_sessions`.",
+                ));
+            }
+            Ok(rest.to_string())
+        }
+        None => Ok(raw_session.to_string()),
+    }
+}
+
 /// Normalize a caller-supplied Session target for Coding Agent operations.
 ///
 /// Accepts either a short primary Session name (`<session_name>`) or a
@@ -229,21 +287,7 @@ pub struct RuntimeObservation {
 /// closed with [`Refusal::Forbidden`]; malformed or multi-colon targets fail
 /// with [`Refusal::InvalidArgument`].
 pub fn normalize_session_target(agent_id: &str, raw_session: &str) -> Result<String, Refusal> {
-    if agent_id.is_empty() || raw_session.is_empty() {
-        return Err(Refusal::InvalidArgument);
-    }
-    match raw_session.split_once(':') {
-        Some((prefix, rest)) => {
-            if prefix != agent_id {
-                return Err(Refusal::Forbidden);
-            }
-            if rest.is_empty() || rest.contains(':') {
-                return Err(Refusal::InvalidArgument);
-            }
-            Ok(rest.to_string())
-        }
-        None => Ok(raw_session.to_string()),
-    }
+    normalize_session_target_diagnosed(agent_id, raw_session).map_err(|diag| diag.refusal)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -590,6 +634,150 @@ impl Refusal {
             Self::Conflict => "conflict",
             Self::StaleCursor => "stale_cursor",
             Self::BackendError => "backend_error",
+        }
+    }
+}
+
+/// Structured, sanitized refusal diagnostic carrying field-level context,
+/// retryability, and actionable remediation without echoing prompts, secrets,
+/// or `storage_scope_id` values (`#5898`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RefusalDiagnostic {
+    pub refusal: Refusal,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition: Option<String>,
+    pub retryable: bool,
+    pub remediation: String,
+    pub message: String,
+}
+
+impl RefusalDiagnostic {
+    pub fn new(
+        refusal: Refusal,
+        condition: impl Into<String>,
+        retryable: bool,
+        message: impl Into<String>,
+        remediation: impl Into<String>,
+    ) -> Self {
+        Self {
+            refusal,
+            reason: None,
+            field: None,
+            condition: Some(condition.into()),
+            retryable,
+            remediation: remediation.into(),
+            message: message.into(),
+        }
+    }
+
+    pub fn for_field(
+        refusal: Refusal,
+        field: impl Into<String>,
+        condition: impl Into<String>,
+        retryable: bool,
+        message: impl Into<String>,
+        remediation: impl Into<String>,
+    ) -> Self {
+        let field = field.into();
+        let condition = condition.into();
+        let reason = format!("{field}_{condition}");
+        Self {
+            refusal,
+            reason: Some(reason),
+            field: Some(field),
+            condition: Some(condition),
+            retryable,
+            remediation: remediation.into(),
+            message: message.into(),
+        }
+    }
+
+    pub fn with_reason(mut self, reason: impl Into<String>) -> Self {
+        self.reason = Some(reason.into());
+        self
+    }
+
+    pub fn with_field(mut self, field: impl Into<String>) -> Self {
+        self.field = Some(field.into());
+        self
+    }
+
+    pub fn effective_reason(&self) -> &str {
+        self.reason
+            .as_deref()
+            .filter(|reason| !reason.trim().is_empty())
+            .unwrap_or_else(|| self.refusal.code())
+    }
+
+    /// Map a bare [`Refusal`] to a descriptive, actionable diagnostic without
+    /// ever emitting bare `"invalid argument"`.
+    pub fn from_refusal(tool_name: &str, refusal: Refusal) -> Self {
+        match refusal {
+            Refusal::InvalidArgument => Self::new(
+                refusal,
+                "invalid_request",
+                false,
+                format!("Request arguments for `{tool_name}` failed validation."),
+                format!(
+                    "Check the required fields and constraints in `tools/list` for `{tool_name}` before retrying."
+                ),
+            ),
+            Refusal::NotFound => Self::new(
+                refusal,
+                "target_not_found",
+                false,
+                format!("Requested target for `{tool_name}` was not found."),
+                "Verify target identity via `nession_coding_agent_list_providers`, `nession_coding_agent_status`, or `nession_coding_agent_list_conversations`.",
+            ),
+            Refusal::Forbidden => Self::new(
+                refusal,
+                "authorized_scope_denied",
+                false,
+                format!("Target for `{tool_name}` is outside the authorized scope."),
+                "Verify `agent_id`, `session`, and authorized scope identifiers match the owning Agent.",
+            ),
+            Refusal::Unsupported => Self::new(
+                refusal,
+                "operation_unsupported",
+                false,
+                format!("Operation `{tool_name}` is unsupported for the current provider or runtime mode."),
+                "Inspect `nession_coding_agent_status` to check runtime control mode and transport; start a managed runtime via `nession_coding_agent_enter` when needed.",
+            ),
+            Refusal::Unavailable => Self::new(
+                refusal,
+                "provider_unavailable",
+                true,
+                format!("Provider or Agent backend for `{tool_name}` is temporarily unavailable."),
+                format!("Wait for recovery and re-read `nession_coding_agent_status` before retrying `{tool_name}`."),
+            ),
+            Refusal::Conflict => Self::new(
+                refusal,
+                "state_conflict",
+                true,
+                format!("Target or request conflicts with observed state for `{tool_name}`."),
+                format!(
+                    "Re-read current preconditions with `nession_coding_agent_status` (or `nession_coding_agent_permissions` for permission requests) before retrying `{tool_name}`."
+                ),
+            ),
+            Refusal::StaleCursor => Self::new(
+                refusal,
+                "stale_cursor",
+                true,
+                format!("Pagination cursor for `{tool_name}` no longer matches the authorized snapshot."),
+                format!("Restart pagination on `{tool_name}` without `cursor`."),
+            ),
+            Refusal::BackendError => Self::new(
+                refusal,
+                "backend_error",
+                true,
+                format!("Provider response for `{tool_name}` was unavailable or invalid."),
+                format!("Re-read `nession_coding_agent_status` and conversation state before retrying `{tool_name}`."),
+            ),
         }
     }
 }

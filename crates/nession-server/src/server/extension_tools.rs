@@ -1330,14 +1330,24 @@ impl ExtensionToolCatalog {
                     kind: "backend".to_string(),
                     reason: None,
                     message: "the owning Agent refused the call without a reason".to_string(),
+                    field: None,
+                    condition: None,
+                    retryable: None,
+                    remediation: None,
                 });
         let kind = ToolErrorKind::from_wire(&error.kind);
-        match error.reason {
-            Some(reason) => {
-                Err(ToolError::with_reason(kind, reason, error.message).with_hints(reply.hints))
-            }
-            None => Err(ToolError::new(kind, error.message).with_hints(reply.hints)),
-        }
+        let mapped = match error.reason {
+            Some(reason) => ToolError::with_reason(kind, reason, error.message),
+            None => ToolError::new(kind, error.message),
+        };
+        Err(mapped
+            .with_diagnostic(
+                error.field,
+                error.condition,
+                error.retryable,
+                error.remediation,
+            )
+            .with_hints(reply.hints))
     }
 }
 

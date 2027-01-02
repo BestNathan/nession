@@ -1394,6 +1394,39 @@ impl AgyHost for AgySessionHost {
             .await
     }
 
+    async fn write_pty_bracketed_paste_and_keys(
+        &self,
+        target: &GuardedRuntime,
+        owned: &AgyOwnedPtyIdentity,
+        normalized_text: String,
+        submit_keys: Vec<nession_protocol::contracts::session::v1::SessionInputKey>,
+        take_control: bool,
+    ) -> SessionInputDelivery {
+        let Some(transport) = self.pty_transport.get() else {
+            return SessionInputDelivery::Refused;
+        };
+        let verified = self
+            .verify_pty_owner(
+                &target.runtime_ref.target,
+                &target.runtime_ref.session_instance_id,
+                owned,
+            )
+            .await
+            .unwrap_or(false);
+        if !verified {
+            return SessionInputDelivery::Refused;
+        }
+        transport
+            .write_bracketed_paste_and_keys_for_pane(
+                target,
+                &owned.pane_id,
+                normalized_text,
+                submit_keys,
+                take_control,
+            )
+            .await
+    }
+
     async fn pty_shell_retained(&self, target: &GuardedRuntime, owned_window_id: &str) -> bool {
         let Some(transport) = self.pty_transport.get() else {
             return false;

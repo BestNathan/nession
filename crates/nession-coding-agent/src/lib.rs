@@ -25,8 +25,10 @@ pub use model::*;
 pub use nession_protocol::contracts::coding_agent::CodingAgentProviderId;
 pub use provider::{HistorySnapshot, MessageSnapshot, Provider, RuntimeControlOperation};
 pub use pty::{
-    InteractivePtyDriver, PtyKeyProfile, PtyReadbackBaseline, PtyReadbackConfirmation,
-    PtyReadbackVerifier, PtyScreenClassifier, PtyScreenState, PtyTransport,
+    normalize_pty_prompt_for_readback, validate_managed_pty_prompt, InteractivePtyDriver,
+    PtyKeyProfile, PtyReadbackBaseline, PtyReadbackConfirmation, PtyReadbackVerifier,
+    PtyScreenClassifier, PtyScreenState, PtyTransport, ValidatedPtyPrompt, BRACKETED_PASTE_END,
+    BRACKETED_PASTE_START, MAX_PTY_PROMPT_BYTES,
 };
 pub use replay::{
     is_transient_infrastructure_refusal, PermissionDecisionOutcome, ReceiptClassification,
