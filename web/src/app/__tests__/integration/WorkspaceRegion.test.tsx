@@ -8,6 +8,7 @@ import {
 import type { DomainState } from '@/product/session/model/domainState';
 import { emptyProjectShell } from '@/product/project/types';
 import { emptyAgentShell } from '@/product/agent/types';
+import { sessionsApi } from '@/product/session';
 import type { Agent, Session } from '@/types';
 
 const agent: Agent = {
@@ -415,6 +416,60 @@ describe('WorkspaceRegion app layer composition', () => {
 
     await user.click(screen.getByTestId('app-header-sessions'));
     expect(screen.getByTestId('app-agent-detail')).toBeInTheDocument();
+  });
+
+  it('opens SessionProjectDialog from row actions and saves project binding', async () => {
+    const setProjectBindingSpy = vi
+      .spyOn(sessionsApi, 'setProjectBinding')
+      .mockResolvedValueOnce({ success: true, revision: 2 });
+    const user = userEvent.setup();
+    const project = {
+      project_id: 'project-1',
+      name: 'Nession',
+      locations: [],
+      created_at: 1,
+      updated_at: 1,
+    };
+    const projectShell = {
+      ...emptyProjectShell(),
+      projects: [project],
+    };
+
+    render(
+      <WorkspaceRegion
+        {...baseProps({
+          isWide: true,
+          selectedId: sess.session_id,
+          selectedSession: sess,
+          selectedAgent: agent,
+          sessions: [sess],
+          domain,
+          projectShell,
+        })}
+      />,
+    );
+
+    await user.click(screen.getByTestId(`session-actions-${sess.session_id}`));
+    const projectAction = await screen.findByTestId(`session-actions-project-${sess.session_id}`);
+    await waitFor(() => expect(projectAction).not.toHaveStyle({ pointerEvents: 'none' }));
+    await user.click(projectAction);
+
+    expect(await screen.findByTestId('session-project-dialog')).toBeInTheDocument();
+    await user.click(screen.getByTestId('session-project-trigger'));
+    await user.click(await screen.findByRole('option', { name: /Nession/i }));
+    await user.click(screen.getByTestId('session-project-save'));
+
+    await waitFor(() => {
+      expect(setProjectBindingSpy).toHaveBeenCalledWith(
+        sess.session_id,
+        'project-1',
+        { revision: undefined, instanceId: undefined },
+      );
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId('session-project-dialog')).not.toBeInTheDocument();
+    });
+    setProjectBindingSpy.mockRestore();
   });
 
   // Capsule V2 (#1347): removed test that navigated to Claude Code via disclosure menu.
