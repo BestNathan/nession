@@ -21,7 +21,9 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::{CancelOutcome, EnterOutcome, ExitOutcome, Refusal, SessionRef, SubmitOutcome};
+use crate::{
+    CancelOutcome, EnterOutcome, ExitOutcome, Refusal, RefusalDetail, SessionRef, SubmitOutcome,
+};
 
 pub const DEFAULT_TTL: Duration = Duration::from_secs(300);
 pub const DEFAULT_MAX_ENTRIES: usize = 2048;
@@ -158,6 +160,9 @@ pub struct ReceiptRecord {
     pub recorded_at_ms: i64,
     pub in_flight: bool,
     pub reconciled: bool,
+    /// Optional structured refusal diagnostic preserved across terminal receipt replay (`#5899`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal_detail: Option<RefusalDetail>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -220,7 +225,7 @@ impl AdmitError {
 }
 
 pub(crate) enum Admission<'a> {
-    Replay(ReceiptOutcome),
+    Replay(ReceiptOutcome, Option<RefusalDetail>),
     Started(Attempt<'a>),
 }
 
@@ -562,6 +567,7 @@ impl ReceiptStore {
             recorded_at_ms: now,
             in_flight: false,
             reconciled,
+            refusal_detail: None,
         };
         state.entries.insert(record_key(&record), record.clone());
         let _ = self.persist_locked(&state.entries);
@@ -687,7 +693,10 @@ impl ReceiptStore {
             if existing.in_flight {
                 return Err(AdmitError::InFlight);
             }
-            return Ok(Admission::Replay(existing.outcome.clone()));
+            return Ok(Admission::Replay(
+                existing.outcome.clone(),
+                existing.refusal_detail.clone(),
+            ));
         }
 
         // SC-02 barrier: refuse a new mutation key until an unresolved
@@ -734,6 +743,7 @@ impl ReceiptStore {
             recorded_at_ms: now,
             in_flight: true,
             reconciled: false,
+            refusal_detail: None,
         };
         state.entries.insert(key.clone(), record);
         if let Err(err) = self.persist_locked(&state.entries) {
@@ -754,7 +764,15 @@ impl ReceiptStore {
 }
 
 impl Attempt<'_> {
-    pub(crate) fn record(mut self, outcome: &ReceiptOutcome) -> Result<(), Refusal> {
+    pub(crate) fn record(self, outcome: &ReceiptOutcome) -> Result<(), Refusal> {
+        self.record_with_detail(outcome, None)
+    }
+
+    pub(crate) fn record_with_detail(
+        mut self,
+        outcome: &ReceiptOutcome,
+        detail: Option<RefusalDetail>,
+    ) -> Result<(), Refusal> {
         let mut state = self.store.state.lock().map_err(|_| Refusal::BackendError)?;
         if let Some(refusal) = outcome.refusal() {
             if is_transient_infrastructure_refusal(refusal) {
@@ -772,6 +790,7 @@ impl Attempt<'_> {
         entry.in_flight = false;
         entry.recorded_at_ms = now_ms();
         entry.outcome = outcome.clone();
+        entry.refusal_detail = detail;
         if outcome.is_indeterminate() {
             entry.classification = ReceiptClassification::Indeterminate;
             entry.reconciled = false;

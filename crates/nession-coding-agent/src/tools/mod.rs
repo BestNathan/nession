@@ -11,7 +11,7 @@ use nession_protocol::contracts::mcp::v1::{McpToolDescriptor, McpToolRouting};
 use nession_protocol::{ProtocolHint, ProtocolHintKind};
 use serde_json::{Map, Value};
 
-use crate::{Endpoint, Refusal, RefusalDiagnostic};
+use crate::{Endpoint, Refusal, RefusalDetail, RefusalDiagnostic};
 
 pub const OWNER: &str = crate::protocol::OWNER;
 
@@ -285,6 +285,42 @@ fn map_refusal_for(tool_name: &str, refusal: Refusal) -> ToolError {
         tool_name,
         RefusalDiagnostic::from_refusal(tool_name, refusal),
     )
+}
+
+fn map_refusal_detail_for(tool_name: &str, detail: RefusalDetail) -> ToolError {
+    let kind = if matches!(
+        detail.reason.as_str(),
+        "acp_handshake_timeout" | "boot_timeout" | "probe_timeout"
+    ) {
+        ToolErrorKind::Timeout
+    } else {
+        match detail.refusal {
+            Refusal::InvalidArgument => ToolErrorKind::InvalidArgument,
+            Refusal::NotFound => ToolErrorKind::NotFound,
+            Refusal::Unavailable => ToolErrorKind::Unavailable,
+            Refusal::Conflict | Refusal::StaleCursor => ToolErrorKind::Conflict,
+            Refusal::Unsupported => ToolErrorKind::Unsupported,
+            Refusal::Forbidden | Refusal::BackendError => ToolErrorKind::Backend,
+        }
+    };
+    let message = detail.message.unwrap_or_else(|| match detail.refusal {
+        Refusal::Conflict => format!(
+            "{}. Re-read current preconditions with `nession_coding_agent_status` (or `nession_coding_agent_permissions` for permission requests) before retrying `{tool_name}`.",
+            detail.refusal
+        ),
+        Refusal::StaleCursor => format!(
+            "{}. Restart pagination on `{tool_name}` without `cursor`.",
+            detail.refusal
+        ),
+        Refusal::NotFound => format!(
+            "{}. Verify target identity via `nession_coding_agent_list_providers`, `nession_coding_agent_status`, or `nession_coding_agent_list_conversations`.",
+            detail.refusal
+        ),
+        other => other.to_string(),
+    });
+    ToolError::with_reason(kind, detail.reason, message)
+        .with_retryable(detail.retryable)
+        .with_remediation(detail.remediation)
 }
 
 #[allow(dead_code)]

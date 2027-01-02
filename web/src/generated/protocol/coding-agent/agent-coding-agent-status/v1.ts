@@ -29,7 +29,58 @@ provider_id: string,
 /**
  * Observed runtime presence and binding discovery state for this provider.
  */
-discovery: Discovery, };
+discovery: Discovery, 
+/**
+ * Optional bounded, non-mutating readiness probe diagnostic for this Session (populated when `discovery.state` is `absent` or `unknown`).
+ */
+readiness?: ProviderReadiness | null, };
+export type ProviderReadiness = { 
+/**
+ * High-level readiness state from the bounded non-mutating probe.
+ */
+state: ProviderReadinessState, 
+/**
+ * Exact environment boundary probed (`session_tmux_inherited_env` or `session_required`).
+ */
+probe_scope: string, 
+/**
+ * Probed provider CLI version string when available (e.g. `1.6.3`).
+ */
+version?: string | null, 
+/**
+ * Machine-readable diagnostic reason code when not cleanly ready.
+ */
+reason?: string | null, 
+/**
+ * Whether retrying the probe or enter may succeed once preconditions settle.
+ */
+retryable?: boolean | null, 
+/**
+ * Actionable, credential-free remediation guidance.
+ */
+remediation?: string | null, 
+/**
+ * Probed per-transport and history capability summary.
+ */
+capabilities?: ProviderProbeCapabilities | null, 
+/**
+ * Observed non-fatal capability limitations (bounded, credential-free).
+ */
+limitations?: Array<string>, };
+export type ProviderReadinessState = "ready" | "absent" | "unsupported" | "unobservable" | "blocked" | "error";
+export type ProviderProbeCapabilities = { 
+/**
+ * Observed readiness of the default interactive Managed PTY transport (`available`, `unsupported`, `unobservable`, `absent`).
+ */
+managed_pty?: string | null, 
+/**
+ * Observed readiness of explicit headless `native_acp` transport (`available`, `unsupported`, `unobservable`, `absent`).
+ */
+native_acp?: string | null, 
+/**
+ * Observed readiness of native conversation listing (`available`, `unsupported`, `unobservable`, `absent`).
+ */
+conversations_list?: string | null, };
 export type Discovery = { "state": "absent" } | { "state": "present", 
 /**
  * The observed live runtime state.

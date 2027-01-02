@@ -21,7 +21,7 @@ export const VERSION = 2;
 
 // ── Shapes ──
 
-export type ProviderDescriptor = { 
+export type ProviderEntry = { 
 /**
  * Stable provider identifier passed as `provider_id`.
  */
@@ -29,13 +29,68 @@ provider_id: string,
 /**
  * Human-readable display name for this provider.
  */
-display_name: string, };
+display_name: string, 
+/**
+ * Optional bounded, non-mutating readiness probe diagnostic for this provider.
+ */
+readiness?: ProviderReadiness | null, };
+export type ProviderReadiness = { 
+/**
+ * High-level readiness state from the bounded non-mutating probe.
+ */
+state: ProviderReadinessState, 
+/**
+ * Exact environment boundary probed (`session_tmux_inherited_env` or `session_required`).
+ */
+probe_scope: string, 
+/**
+ * Probed provider CLI version string when available (e.g. `1.6.3`).
+ */
+version?: string | null, 
+/**
+ * Machine-readable diagnostic reason code when not cleanly ready.
+ */
+reason?: string | null, 
+/**
+ * Whether retrying the probe or enter may succeed once preconditions settle.
+ */
+retryable?: boolean | null, 
+/**
+ * Actionable, credential-free remediation guidance.
+ */
+remediation?: string | null, 
+/**
+ * Probed per-transport and history capability summary.
+ */
+capabilities?: ProviderProbeCapabilities | null, 
+/**
+ * Observed non-fatal capability limitations (bounded, credential-free).
+ */
+limitations?: Array<string>, };
+export type ProviderReadinessState = "ready" | "absent" | "unsupported" | "unobservable" | "blocked" | "error";
+export type ProviderProbeCapabilities = { 
+/**
+ * Observed readiness of the default interactive Managed PTY transport (`available`, `unsupported`, `unobservable`, `absent`).
+ */
+managed_pty?: string | null, 
+/**
+ * Observed readiness of explicit headless `native_acp` transport (`available`, `unsupported`, `unobservable`, `absent`).
+ */
+native_acp?: string | null, 
+/**
+ * Observed readiness of native conversation listing (`available`, `unsupported`, `unobservable`, `absent`).
+ */
+conversations_list?: string | null, };
 export type ProvidersRequestV2 = { contract_version: number, 
 /**
  * Target Agent identifier (from `nession_server_list_agents`).
  */
-agent_id: string, };
-export type ProvidersResponseV2 = { contract_version: number, result: Array<ProviderDescriptor>, };
+agent_id: string, 
+/**
+ * Optional target Session (`<session_name>` or matching `<agent_id>:<session_name>`) to run bounded, non-mutating Session-scoped readiness probes strictly inside that Session's tmux inherited environment.
+ */
+session?: string | null, };
+export type ProvidersResponseV2 = { contract_version: number, result: Array<ProviderEntry>, };
 
 // ── Operations ──
 
@@ -44,8 +99,12 @@ export type ProvidersRequest = { contract_version: number,
 /**
  * Target Agent identifier (from `nession_server_list_agents`).
  */
-agent_id: string, };
+agent_id: string, 
+/**
+ * Optional target Session (`<session_name>` or matching `<agent_id>:<session_name>`) to run bounded, non-mutating Session-scoped readiness probes strictly inside that Session's tmux inherited environment.
+ */
+session?: string | null, };
 
 /** The payload the provider answers with. */
-export type ProvidersResponse = { contract_version: number, result: Array<ProviderDescriptor>, };
+export type ProvidersResponse = { contract_version: number, result: Array<ProviderEntry>, };
 

@@ -21,8 +21,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use nession_coding_agent::{
-    CancelOutcome, ConversationRef, NativePermissionResponseOutcome, Refusal, RuntimeActivity,
-    SubmitOutcome,
+    CancelOutcome, ConversationRef, NativePermissionResponseOutcome, Refusal, RefusalDetail,
+    RuntimeActivity, SubmitOutcome,
 };
 use nession_protocol::contracts::coding_agent::{SafeParameterEntry, SafeValueKind};
 use serde_json::{json, Value};
@@ -31,7 +31,11 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{oneshot, Mutex, Notify};
 
 use crate::acp::{parse_acp_initialize_response, AcpNegotiatedCapabilities};
-use crate::security::{is_full_conversation_id, redact_secrets};
+use crate::compat::{
+    looks_like_auth_failed, looks_like_auth_required, looks_like_permission_denied,
+    looks_like_workspace_trust_refused,
+};
+use crate::security::{is_full_conversation_id, redact_secrets, sanitize_error_message};
 
 const MAX_JSONRPC_LINE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PENDING_REQUESTS: usize = 32;
@@ -46,10 +50,11 @@ const PROMPT_ACK_WAIT: Duration = Duration::from_millis(250);
 /// Explicit classification of ACP handshake RPC failures so callers can
 /// distinguish handshake timeouts from auth (`Forbidden`) or provider
 /// unavailability (`Unavailable`) without losing diagnostics.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AcpHandshakeError {
     TimedOut,
     Refusal(Refusal),
+    Detailed(RefusalDetail),
 }
 
 impl AcpHandshakeError {
@@ -57,8 +62,151 @@ impl AcpHandshakeError {
         match self {
             Self::TimedOut => Refusal::Unavailable,
             Self::Refusal(refusal) => refusal,
+            Self::Detailed(detail) => detail.refusal,
         }
     }
+
+    pub fn into_refusal_detail(self) -> RefusalDetail {
+        match self {
+            Self::TimedOut => RefusalDetail::new(
+                Refusal::Unavailable,
+                "acp_handshake_timeout",
+                true,
+                "The `agy acp --stdio` handshake timed out; verify host load, Session auth state, and retry (or omit `control_transport` to use `managed_pty`).",
+            )
+            .with_message("ACP handshake timed out"),
+            Self::Refusal(refusal) => RefusalDetail::from(refusal),
+            Self::Detailed(detail) => detail,
+        }
+    }
+}
+
+/// Deterministic, secret-free classifier for ACP spawn, EOF, stderr, JSON-RPC,
+/// and timeout failures (`#5899`).
+pub fn classify_acp_failure(
+    stderr: &str,
+    jsonrpc_error: Option<&Value>,
+    is_timeout: bool,
+) -> RefusalDetail {
+    if is_timeout {
+        return AcpHandshakeError::TimedOut.into_refusal_detail();
+    }
+
+    let code = jsonrpc_error
+        .and_then(|err| err.get("code"))
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let rpc_msg = jsonrpc_error
+        .and_then(|err| err.get("message"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let rpc_data = jsonrpc_error
+        .and_then(|err| err.get("data"))
+        .map(Value::to_string)
+        .unwrap_or_default();
+
+    let combined_raw = [stderr, rpc_msg, &rpc_data]
+        .into_iter()
+        .filter(|s| !s.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join(" | ");
+    let sanitized = sanitize_error_message(&combined_raw);
+    let lower = sanitized.to_ascii_lowercase();
+
+    let make = |refusal: Refusal, reason: &str, retryable: bool, remediation: &str| {
+        let mut detail = RefusalDetail::new(refusal, reason, retryable, remediation);
+        if !sanitized.is_empty() {
+            detail = detail.with_message(sanitized.clone());
+        }
+        detail
+    };
+
+    if code == -32601
+        || lower.contains("unknown subcommand")
+        || lower.contains("unknown command")
+        || lower.contains("unrecognized subcommand")
+        || lower.contains("unknown flag")
+            && (lower.contains("stdio") || lower.contains("process-per-session"))
+        || lower.contains("flag provided but not defined")
+            && (lower.contains("stdio") || lower.contains("process-per-session"))
+        || lower.contains("acp is not supported")
+        || lower.contains("does not support acp")
+    {
+        return make(
+            Refusal::Unsupported,
+            "acp_subcommand_unsupported",
+            false,
+            "This `agy` build does not support `agy acp --stdio --process-per-session`; omit `control_transport` to use default `managed_pty` or upgrade `agy`.",
+        );
+    }
+    if lower.contains("unsupported protocol version")
+        || lower.contains("protocolversion")
+        || lower.contains("minimum version")
+        || lower.contains("requires agy")
+        || lower.contains("unsupported version")
+    {
+        return make(
+            Refusal::Unsupported,
+            "version_unsupported",
+            false,
+            "The installed `agy` version is incompatible with Nession's ACP protocol v1; upgrade `agy` in the Session's tmux inherited PATH.",
+        );
+    }
+    if looks_like_auth_required(&lower) {
+        return make(
+            Refusal::Forbidden,
+            "auth_required",
+            false,
+            "AGY is not signed in for this Session environment; run `agy login` natively (or activate a managed account) before calling enter.",
+        );
+    }
+    if looks_like_auth_failed(&lower) {
+        return make(
+            Refusal::Forbidden,
+            "auth_failed",
+            false,
+            "AGY authentication failed or expired; refresh native credentials via `agy login` (or reactivate the account) before retrying enter.",
+        );
+    }
+    if looks_like_workspace_trust_refused(&lower) {
+        return make(
+            Refusal::Forbidden,
+            "workspace_trust_refused",
+            false,
+            "AGY refused the Session working directory due to workspace trust; review and trust the workspace explicitly before retrying enter.",
+        );
+    }
+    if looks_like_permission_denied(&lower) {
+        return make(
+            Refusal::Forbidden,
+            "permission_denied",
+            false,
+            "Permission was denied launching or accessing AGY in this Session; verify executable mode, OS user ownership, and directory permissions.",
+        );
+    }
+    if lower.contains("not found") {
+        return make(
+            Refusal::NotFound,
+            "acp_conversation_not_found",
+            false,
+            "The requested AGY conversation was not found in the authorized storage scope; list conversations again before retrying resume.",
+        );
+    }
+    if code == -32602 {
+        return make(
+            Refusal::InvalidArgument,
+            "invalid_argument",
+            false,
+            "Verify the enter request parameters and conversation reference format, then retry.",
+        );
+    }
+
+    make(
+        Refusal::Unavailable,
+        "acp_handshake_failed",
+        true,
+        "The `agy acp --stdio` child exited or failed before completing the handshake; inspect AGY readiness via `nession_coding_agent_status` and retry (or omit `control_transport` to use `managed_pty`).",
+    )
 }
 
 /// Environment specification for spawning a managed ACP child in the exact
@@ -200,7 +348,12 @@ impl AcpClient {
     /// the `initialize` RPC yet. Fails fast with `Refusal::Unavailable` if the
     /// binary cannot be spawned.
     pub fn spawn(spec: &AcpLaunchSpec) -> Result<Self, Refusal> {
-        let mut cmd = Command::new(&spec.binary);
+        Self::spawn_detailed(spec).map_err(|detail| detail.refusal)
+    }
+
+    /// Variant of [`Self::spawn`] returning structured [`RefusalDetail`] diagnostics (`#5899`).
+    pub fn spawn_detailed(spec: &AcpLaunchSpec) -> Result<Self, RefusalDetail> {
+        let mut cmd = Command::new(&spec.binary); // not-tmux: spawns the native agy acp --stdio child directly
         cmd.arg("acp").arg("--stdio");
         if spec.process_per_session {
             cmd.arg("--process-per-session");
@@ -216,11 +369,49 @@ impl AcpClient {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
 
-        let mut child = cmd.spawn().map_err(|_| Refusal::Unavailable)?;
-        let pid = child.id().ok_or(Refusal::Unavailable)?;
-        let stdin = child.stdin.take().ok_or(Refusal::BackendError)?;
-        let stdout = child.stdout.take().ok_or(Refusal::BackendError)?;
-        let stderr = child.stderr.take().ok_or(Refusal::BackendError)?;
+        let mut child = cmd.spawn().map_err(|err| match err.kind() {
+            std::io::ErrorKind::NotFound => RefusalDetail::new(
+                Refusal::Unavailable,
+                "executable_not_found_in_session_path",
+                false,
+                "The `agy` executable was not found in the Session's tmux inherited PATH (note: tmux inherited PATH differs from interactive shell PATH; Nession never falls back to Agent daemon PATH/HOME). Install `agy` in the Session's tmux PATH or recreate the Session.",
+            )
+            .with_message("agy executable could not be spawned from Session tmux inherited PATH"),
+            std::io::ErrorKind::PermissionDenied => RefusalDetail::new(
+                Refusal::Forbidden,
+                "permission_denied",
+                false,
+                "Permission was denied executing `agy` in this Session; verify execute bits, OS user ownership, and directory permissions.",
+            )
+            .with_message("permission denied spawning agy executable"),
+            _ => RefusalDetail::new(
+                Refusal::Unavailable,
+                "acp_handshake_failed",
+                true,
+                "Failed to spawn `agy acp --stdio` inside the Session environment; verify the binary and retry.",
+            )
+            .with_message(format!("failed to spawn agy acp: {}", sanitize_error_message(&err.to_string()))),
+        })?;
+        let pid = child.id().ok_or_else(|| {
+            RefusalDetail::new(
+                Refusal::Unavailable,
+                "acp_handshake_failed",
+                true,
+                "Spawned `agy acp --stdio` exited before exposing a process ID; retry enter.",
+            )
+        })?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or(RefusalDetail::from(Refusal::BackendError))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or(RefusalDetail::from(Refusal::BackendError))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or(RefusalDetail::from(Refusal::BackendError))?;
 
         let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>> =
             Arc::new(Mutex::new(HashMap::new()));
@@ -346,13 +537,40 @@ impl AcpClient {
             .await?;
 
         if let Some(err) = init_resp.get("error") {
-            return Err(AcpHandshakeError::Refusal(map_jsonrpc_error(err)));
+            return Err(AcpHandshakeError::Detailed(classify_acp_failure(
+                "",
+                Some(err),
+                false,
+            )));
         }
 
         let raw_line = serde_json::to_string(&init_resp)
             .map_err(|_| AcpHandshakeError::Refusal(Refusal::BackendError))?;
-        let caps = parse_acp_initialize_response(&raw_line)
-            .map_err(|_| AcpHandshakeError::Refusal(Refusal::BackendError))?;
+        let caps = parse_acp_initialize_response(&raw_line).map_err(|parse_err| {
+            let clean = sanitize_error_message(&parse_err);
+            let lower = clean.to_ascii_lowercase();
+            if lower.contains("protocol") || lower.contains("version") {
+                AcpHandshakeError::Detailed(
+                    RefusalDetail::new(
+                        Refusal::Unsupported,
+                        "version_unsupported",
+                        false,
+                        "The installed `agy` ACP server reported an unsupported protocol version (requires protocolVersion 1); upgrade `agy` in the Session's tmux inherited PATH.",
+                    )
+                    .with_message(clean),
+                )
+            } else {
+                AcpHandshakeError::Detailed(
+                    RefusalDetail::new(
+                        Refusal::BackendError,
+                        "acp_handshake_failed",
+                        true,
+                        "The `agy acp --stdio` initialize response could not be parsed; verify the installed `agy` version and retry.",
+                    )
+                    .with_message(clean),
+                )
+            }
+        })?;
 
         let mut guard = self
             .caps
@@ -678,7 +896,7 @@ impl AcpClient {
                 timeout,
             )
             .await?;
-        extract_session_id(&resp).map_err(AcpHandshakeError::Refusal)
+        extract_session_id_detailed(&resp).map_err(AcpHandshakeError::Detailed)
     }
 
     /// Restore an exact existing conversation via `session/load` (or
@@ -727,7 +945,11 @@ impl AcpClient {
             .await?;
 
         if let Some(err) = resp.get("error") {
-            return Err(AcpHandshakeError::Refusal(map_jsonrpc_error(err)));
+            return Err(AcpHandshakeError::Detailed(classify_acp_failure(
+                "",
+                Some(err),
+                false,
+            )));
         }
 
         // `session/load` may return `{}` or `{ "sessionId": "..." }`.
@@ -1039,16 +1261,18 @@ impl AcpClient {
         }
     }
 
-    async fn classify_eof_failure(&self) -> Refusal {
+    async fn classify_eof_failure_detailed(&self) -> RefusalDetail {
+        let notified = self.stderr_notify.notified();
         if !self.stderr_done.load(Ordering::SeqCst) {
-            let _ = tokio::time::timeout(STDERR_DRAIN_WAIT, self.stderr_notify.notified()).await;
+            let _ = tokio::time::timeout(STDERR_DRAIN_WAIT, notified).await;
         }
-        let stderr_text = self.stderr_buf.lock().await.to_ascii_lowercase();
-        if looks_like_auth_failure(&stderr_text) {
-            Refusal::Forbidden
-        } else {
-            Refusal::Unavailable
-        }
+        let stderr_text = self.stderr_buf.lock().await.clone();
+        classify_acp_failure(&stderr_text, None, false)
+    }
+
+    #[allow(dead_code)]
+    async fn classify_eof_failure(&self) -> Refusal {
+        self.classify_eof_failure_detailed().await.refusal
     }
 
     async fn reset_idle_if_id(&self, rpc_id: u64) {
@@ -1079,8 +1303,8 @@ impl AcpClient {
         timeout: Duration,
     ) -> Result<Value, AcpHandshakeError> {
         if !self.is_alive() {
-            return Err(AcpHandshakeError::Refusal(
-                self.classify_eof_failure().await,
+            return Err(AcpHandshakeError::Detailed(
+                self.classify_eof_failure_detailed().await,
             ));
         }
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
@@ -1088,7 +1312,12 @@ impl AcpClient {
         {
             let mut pending = self.pending.lock().await;
             if pending.len() >= MAX_PENDING_REQUESTS {
-                return Err(AcpHandshakeError::Refusal(Refusal::Unavailable));
+                return Err(AcpHandshakeError::Detailed(RefusalDetail::new(
+                    Refusal::Unavailable,
+                    "acp_handshake_failed",
+                    true,
+                    "Too many concurrent ACP RPC requests are pending; retry shortly.",
+                )));
             }
             pending.insert(id, tx);
         }
@@ -1102,15 +1331,15 @@ impl AcpClient {
 
         if self.write_frame(&payload).await.is_err() {
             self.pending.lock().await.remove(&id);
-            return Err(AcpHandshakeError::Refusal(
-                self.classify_eof_failure().await,
+            return Err(AcpHandshakeError::Detailed(
+                self.classify_eof_failure_detailed().await,
             ));
         }
 
         match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(val)) => Ok(val),
-            Ok(Err(_)) => Err(AcpHandshakeError::Refusal(
-                self.classify_eof_failure().await,
+            Ok(Err(_)) => Err(AcpHandshakeError::Detailed(
+                self.classify_eof_failure_detailed().await,
             )),
             Err(_) => {
                 self.pending.lock().await.remove(&id);
@@ -1410,17 +1639,29 @@ fn extract_safe_permission_parameters(params: Option<&Value>) -> Vec<SafeParamet
     out
 }
 
-fn extract_session_id(resp: &Value) -> Result<String, Refusal> {
+fn extract_session_id_detailed(resp: &Value) -> Result<String, RefusalDetail> {
     if let Some(err) = resp.get("error") {
-        return Err(map_jsonrpc_error(err));
+        return Err(classify_acp_failure("", Some(err), false));
     }
     let id = resp
         .get("result")
         .and_then(|r| r.get("sessionId").or_else(|| r.get("session_id")))
         .and_then(Value::as_str)
-        .ok_or(Refusal::BackendError)?;
+        .ok_or_else(|| {
+            RefusalDetail::new(
+                Refusal::BackendError,
+                "acp_handshake_failed",
+                true,
+                "ACP `session/new` response omitted `sessionId`; verify the installed `agy` build and retry.",
+            )
+        })?;
     if !is_full_conversation_id(id) {
-        return Err(Refusal::BackendError);
+        return Err(RefusalDetail::new(
+            Refusal::BackendError,
+            "acp_handshake_failed",
+            true,
+            "ACP `session/new` returned an invalid conversation identifier; verify the installed `agy` build and retry.",
+        ));
     }
     Ok(id.to_string())
 }

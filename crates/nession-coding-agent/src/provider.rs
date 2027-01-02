@@ -3,8 +3,8 @@ use async_trait::async_trait;
 use crate::{
     CancelOutcome, CancelTarget, Completeness, ConversationRef, ConversationSummary, Discovery,
     EnterOutcome, EnterTarget, ExitOutcome, GuardedRuntime, HistoryScope, MessageRecord,
-    NativePermissionResponseOutcome, NativePermissionSnapshot, ProviderDescriptor, Refusal,
-    RuntimeObservation, SessionRef, SubmitOutcome,
+    NativePermissionResponseOutcome, NativePermissionSnapshot, ProviderDescriptor,
+    ProviderReadiness, Refusal, RefusalDetail, RuntimeObservation, SessionRef, SubmitOutcome,
 };
 
 /// Provider-neutral runtime control operations evaluated at the service
@@ -40,6 +40,21 @@ pub trait Provider: Send + Sync {
 
     async fn status(&self, session: &SessionRef) -> Result<Discovery, Refusal>;
     async fn enter(&self, target: &EnterTarget) -> Result<EnterOutcome, Refusal>;
+
+    /// Variant of [`Self::enter`] returning a structured, credential-free
+    /// [`RefusalDetail`] (`reason`, `retryable`, `remediation`) on refusal (`#5899`).
+    async fn enter_detailed(&self, target: &EnterTarget) -> Result<EnterOutcome, RefusalDetail> {
+        self.enter(target).await.map_err(RefusalDetail::from)
+    }
+
+    /// Bounded, non-mutating readiness probe for `session` (`#5899`).
+    ///
+    /// Never falls back to the Agent daemon's `PATH` or `HOME` when `session`
+    /// is `None` or unobservable. Default returns `None` for providers without
+    /// a dedicated readiness probe.
+    async fn probe_readiness(&self, _session: Option<&SessionRef>) -> Option<ProviderReadiness> {
+        None
+    }
 
     /// Check whether this provider supports native control `operation` for the
     /// verified runtime observation (for example, returning

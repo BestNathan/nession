@@ -1893,6 +1893,7 @@ async fn indeterminate_receipt_persists_blocks_new_keys_and_unlocks_after_readba
             recorded_at_ms: Utc::now().timestamp_millis(),
             in_flight: true,
             reconciled: true,
+            refusal_detail: None,
         }]
     });
     std::fs::write(&crash_path, serde_json::to_vec(&crash_envelope).unwrap()).unwrap();
@@ -2315,8 +2316,20 @@ async fn submit_mcp_refusals_emit_field_level_diagnostics_without_leakage() {
         async fn providers(
             &self,
             a: nession_coding_agent::protocol::providers::v2::ProvidersArguments,
-        ) -> Result<Vec<ProviderDescriptor>, Refusal> {
-            self.0.providers(&a.agent_id)
+        ) -> Result<Vec<nession_coding_agent::protocol::providers::v2::ProviderEntry>, Refusal>
+        {
+            Ok(self
+                .0
+                .providers(&a.agent_id)?
+                .into_iter()
+                .map(
+                    |d| nession_coding_agent::protocol::providers::v2::ProviderEntry {
+                        provider_id: d.provider_id,
+                        display_name: d.display_name,
+                        readiness: None,
+                    },
+                )
+                .collect())
         }
         async fn status(
             &self,

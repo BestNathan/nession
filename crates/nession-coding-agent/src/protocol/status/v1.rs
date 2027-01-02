@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::Discovery;
+use crate::{Discovery, ProviderReadiness};
 
 pub const WIRE: &str = "agent.coding-agent.status";
 
@@ -34,4 +34,7 @@ pub struct ProviderStatus {
     pub provider_id: String,
     /// Observed runtime presence and binding discovery state for this provider.
     pub discovery: Discovery,
+    /// Optional bounded, non-mutating readiness probe diagnostic for this Session (populated when `discovery.state` is `absent` or `unknown`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub readiness: Option<ProviderReadiness>,
 }

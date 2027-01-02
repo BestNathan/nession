@@ -244,6 +244,18 @@ pub fn redact_secrets(input: &str) -> String {
             remaining = skip_token_chars(rest);
             continue;
         }
+        // OAuth / authorization URLs that may carry codes, states, or tokens.
+        if let Some((placeholder, rest)) = redact_oauth_url(remaining) {
+            out.push_str(placeholder);
+            remaining = rest;
+            continue;
+        }
+        // Raw credential/token/key file paths.
+        if let Some((placeholder, rest)) = redact_credential_path_token(remaining) {
+            out.push_str(placeholder);
+            remaining = rest;
+            continue;
+        }
         // Google API keys (AIza...), OAuth access tokens (ya29...), refresh tokens (1//...),
         // Anthropic/OpenAI-style keys (sk-...), GitHub tokens (ghp_/gho_/github_pat_).
         if remaining.starts_with("AIza")
@@ -339,6 +351,8 @@ fn redact_secret_assignment(s: &str) -> Option<(&str, &str)> {
         "refresh_token:",
         "id_token=",
         "client_secret=",
+        "storage_scope_id=",
+        "storage_scope_id:",
         "authorization:",
     ];
     for key in SECRET_KEYS {
@@ -350,6 +364,64 @@ fn redact_secret_assignment(s: &str) -> Option<(&str, &str)> {
         }
     }
     None
+}
+
+fn redact_oauth_url(s: &str) -> Option<(&'static str, &str)> {
+    if !(strip_ascii_prefix_ignore_case(s, "https://").is_some()
+        || strip_ascii_prefix_ignore_case(s, "http://").is_some())
+    {
+        return None;
+    }
+    let url_len = s
+        .bytes()
+        .take_while(|b| {
+            !b.is_ascii_whitespace()
+                && !matches!(
+                    b,
+                    b'"' | b'\'' | b',' | b';' | b')' | b']' | b'}' | b'>' | b'\\'
+                )
+        })
+        .count();
+    let candidate = s.get(..url_len)?;
+    let lower = candidate.to_ascii_lowercase();
+    let is_oauth = lower.starts_with("https://accounts.google.com/")
+        || lower.starts_with("http://accounts.google.com/")
+        || lower.contains("oauth")
+        || lower.contains("/authorize")
+        || lower.contains("code=")
+        || lower.contains("token=")
+        || lower.contains("state=")
+        || lower.contains("client_secret=");
+    is_oauth.then_some(("[REDACTED_URL]", &s[url_len..]))
+}
+
+fn redact_credential_path_token(s: &str) -> Option<(&'static str, &str)> {
+    let starts_like_path = s.starts_with('/') || s.starts_with("~/") || s.starts_with("./");
+    if !starts_like_path {
+        return None;
+    }
+    let tok_len = s
+        .bytes()
+        .take_while(|b| {
+            !b.is_ascii_whitespace()
+                && !matches!(
+                    b,
+                    b'"' | b'\'' | b',' | b';' | b')' | b']' | b'}' | b'>' | b':' | b'\\'
+                )
+        })
+        .count();
+    let candidate = s.get(..tok_len)?;
+    let lower = candidate.to_ascii_lowercase();
+    let sensitive = lower.contains("antigravity-oauth-token")
+        || lower.contains("oauth_creds.json")
+        || lower.contains("application_default_credentials.json")
+        || lower.contains("credentials.json")
+        || lower.contains("agy-scope-key")
+        || lower.contains(".netrc")
+        || lower.ends_with(".pem")
+        || lower.ends_with(".key")
+        || lower.ends_with(".p12");
+    sensitive.then_some(("[REDACTED_PATH]", &s[tok_len..]))
 }
 
 #[cfg(test)]
@@ -388,6 +460,22 @@ mod tests {
             escaped_redacted,
             r#"<SYSTEM_MESSAGE>\nBearer [REDACTED]\n</SYSTEM_MESSAGE>"#
         );
+    }
+
+    #[test]
+    fn redacts_oauth_urls_credential_paths_and_storage_scope_id() {
+        let raw =
+            "visit https://accounts.google.com/o/oauth2/v2/auth?client_id=abc&code=secretcode \
+                   token file /Users/test/.gemini/antigravity-cli/antigravity-oauth-token-unified \
+                   storage_scope_id=opaque-scope-secret-12345";
+        let redacted = redact_secrets(raw);
+        assert!(!redacted.contains("accounts.google.com"));
+        assert!(!redacted.contains("secretcode"));
+        assert!(!redacted.contains("antigravity-oauth-token-unified"));
+        assert!(!redacted.contains("opaque-scope-secret-12345"));
+        assert!(redacted.contains("[REDACTED_URL]"));
+        assert!(redacted.contains("[REDACTED_PATH]"));
+        assert!(redacted.contains("storage_scope_id=[REDACTED]"));
     }
 
     #[test]

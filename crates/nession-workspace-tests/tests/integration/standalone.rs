@@ -5699,9 +5699,11 @@ async fn coding_agent_routes_share_one_admission_and_receipt() {
             .find(|tool| tool["name"] == "nession_coding_agent_list_providers")
             .expect("published discovery tool");
         assert_eq!(discovery["inputSchema"]["required"], json!(["agent_id"]));
+        // Optional `session` enables bounded tmux-inherited readiness probing (#5899)
+        // while keeping `agent_id` as the sole required argument.
         assert!(discovery["inputSchema"]["properties"]
             .get("session")
-            .is_none());
+            .is_some());
         let registry_receipt = call_tool(
             addr,
             token,

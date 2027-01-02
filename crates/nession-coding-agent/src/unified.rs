@@ -436,10 +436,19 @@ pub fn receipt_record_to_command_receipt(
                 NativeSubmitStatus::NotSent,
                 ExecutionOutcome::Failed,
                 None,
-                Some(refusal_to_coding_agent_error(
-                    *refusal,
-                    &refusal.to_string(),
-                )),
+                Some(if let Some(detail) = record.refusal_detail.as_ref() {
+                    let msg = format!(
+                        "{}: {} (remediation: {})",
+                        detail.reason,
+                        detail.message.as_deref().unwrap_or(&refusal.to_string()),
+                        detail.remediation
+                    );
+                    let mut err = refusal_to_coding_agent_error(*refusal, &msg);
+                    err.retryable = detail.retryable;
+                    err
+                } else {
+                    refusal_to_coding_agent_error(*refusal, &refusal.to_string())
+                }),
             ),
         };
 

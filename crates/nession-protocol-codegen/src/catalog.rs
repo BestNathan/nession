@@ -651,7 +651,10 @@ pub fn units(cfg: &ts_rs::Config) -> Vec<Unit> {
             "ProvidersRequest",
             "ProvidersResponse",
             vec![
-                decl_of::<nession_coding_agent::ProviderDescriptor>(cfg),
+                decl_of::<nession_coding_agent::protocol::providers::v2::ProviderEntry>(cfg),
+                decl_of::<nession_coding_agent::ProviderReadiness>(cfg),
+                decl_of::<nession_coding_agent::ProviderReadinessState>(cfg),
+                decl_of::<nession_coding_agent::ProviderProbeCapabilities>(cfg),
             ],
         ),
         coding_agent_unit::<nession_coding_agent::protocol::status::v1::StatusRequestV1, nession_coding_agent::protocol::status::v1::StatusResponseV1>(
@@ -662,6 +665,9 @@ pub fn units(cfg: &ts_rs::Config) -> Vec<Unit> {
             "StatusResponse",
             vec![
                 decl_of::<nession_coding_agent::protocol::status::v1::ProviderStatus>(cfg),
+                decl_of::<nession_coding_agent::ProviderReadiness>(cfg),
+                decl_of::<nession_coding_agent::ProviderReadinessState>(cfg),
+                decl_of::<nession_coding_agent::ProviderProbeCapabilities>(cfg),
                 decl_of::<nession_coding_agent::Discovery>(cfg),
                 decl_of::<nession_coding_agent::RuntimeObservation>(cfg),
                 decl_of::<nession_coding_agent::RuntimeRef>(cfg),
