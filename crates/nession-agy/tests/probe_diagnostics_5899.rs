@@ -39,10 +39,14 @@ const FAKE_SCOPE_ID: &str = "scope-secret-5899-do-not-leak";
 
 fn write_exec_script(dir: &Path, name: &str, body: &str) -> PathBuf {
     let path = dir.join(name);
-    fs::write(&path, body).expect("write script");
-    let mut perms = fs::metadata(&path).expect("stat script").permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(&path, perms).expect("chmod script");
+    let tmp_path = dir.join(format!(".tmp-{}-{name}", std::process::id()));
+    {
+        fs::write(&tmp_path, body).expect("write script");
+        let mut perms = fs::metadata(&tmp_path).expect("stat script").permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&tmp_path, perms).expect("chmod script");
+    }
+    fs::rename(&tmp_path, &path).expect("rename script");
     path
 }
 
@@ -287,7 +291,11 @@ exit 1
     let ready_ctx = make_ctx(Some(external_bin.to_string_lossy().to_string()), &work);
     let ready_report = probe_session_runtime_with_timeout(&ready_ctx, Duration::from_secs(3)).await;
     assert_eq!(ready_report.availability, AvailabilityState::Available);
-    assert_eq!(ready_report.version.as_deref(), Some("1.6.3"));
+    assert_eq!(
+        ready_report.version.as_deref(),
+        Some("1.6.3"),
+        "report: {ready_report:?}"
+    );
     let ready = readiness_from_compatibility_report(&ready_report);
     assert_eq!(ready.state, ProviderReadinessState::Ready);
     assert_eq!(ready.probe_scope, PROBE_SCOPE_SESSION_TMUX);

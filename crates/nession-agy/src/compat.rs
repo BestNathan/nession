@@ -526,6 +526,17 @@ pub async fn run_bounded_probe(
     run_bounded_probe_with_timeout(binary, args, ctx, PROBE_TIMEOUT).await
 }
 
+fn is_executable_file_busy(err: &std::io::Error) -> bool {
+    if err.kind() == std::io::ErrorKind::ExecutableFileBusy {
+        return true;
+    }
+    #[cfg(unix)]
+    if err.raw_os_error() == Some(26) {
+        return true;
+    }
+    false
+}
+
 /// Variant of [`run_bounded_probe`] with an explicit timeout.
 pub async fn run_bounded_probe_with_timeout(
     binary: &Path,
@@ -533,30 +544,47 @@ pub async fn run_bounded_probe_with_timeout(
     ctx: &SessionExecutionContext,
     timeout: Duration,
 ) -> Result<String, String> {
-    let mut cmd = Command::new(binary); // not-tmux: probes the Session's native agy executable directly
-    cmd.args(args);
-    cmd.env_clear();
-    if let Some(path) = &ctx.effective_path {
-        cmd.env("PATH", path);
-    }
-    if let Some(home) = &ctx.effective_home {
-        cmd.env("HOME", home);
-    }
-    if let Some(user) = &ctx.effective_os_user {
-        cmd.env("USER", user);
-    }
-    if let Some(cwd) = &ctx.effective_cwd {
-        if cwd.is_dir() {
-            cmd.current_dir(cwd);
-        }
-    }
-    cmd.stdin(std::process::Stdio::null());
-    cmd.kill_on_drop(true);
+    let deadline = tokio::time::Instant::now() + timeout;
+    let output = {
+        let mut attempt = 0u32;
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return Err("probe_timeout".to_string());
+            }
+            let mut cmd = Command::new(binary); // not-tmux: probes the Session's native agy executable directly
+            cmd.args(args);
+            cmd.env_clear();
+            if let Some(path) = &ctx.effective_path {
+                cmd.env("PATH", path);
+            }
+            if let Some(home) = &ctx.effective_home {
+                cmd.env("HOME", home);
+            }
+            if let Some(user) = &ctx.effective_os_user {
+                cmd.env("USER", user);
+            }
+            if let Some(cwd) = &ctx.effective_cwd {
+                if cwd.is_dir() {
+                    cmd.current_dir(cwd);
+                }
+            }
+            cmd.stdin(std::process::Stdio::null());
+            cmd.kill_on_drop(true);
 
-    let output = tokio::time::timeout(timeout, cmd.output())
-        .await
-        .map_err(|_| "probe_timeout".to_string())?
-        .map_err(|e| format!("probe_spawn_failed: {e}"))?;
+            match tokio::time::timeout(remaining, cmd.output())
+                .await
+                .map_err(|_| "probe_timeout".to_string())?
+            {
+                Ok(out) => break out,
+                Err(e) if is_executable_file_busy(&e) && attempt < 5 => {
+                    attempt += 1;
+                    tokio::time::sleep(Duration::from_millis(15)).await;
+                }
+                Err(e) => return Err(format!("probe_spawn_failed: {e}")),
+            }
+        }
+    };
 
     if !output.status.success() {
         let cap = output.stderr.len().min(PROBE_MAX_OUTPUT_BYTES);
@@ -839,19 +867,33 @@ async fn run_diag_probe_cmd(
     args: &[&str],
     timeout: Duration,
 ) -> Option<(bool, String, String)> {
-    let mut cmd = Command::new(binary); // not-tmux: failure-path diagnostic probe in exact Session env
-    cmd.args(args);
-    cmd.env_clear();
-    cmd.envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
-    if cwd.is_dir() {
-        cmd.current_dir(cwd);
-    }
-    cmd.stdin(std::process::Stdio::null());
-    cmd.kill_on_drop(true);
-    let output = tokio::time::timeout(timeout, cmd.output())
-        .await
-        .ok()?
-        .ok()?;
+    let deadline = tokio::time::Instant::now() + timeout;
+    let output = {
+        let mut attempt = 0u32;
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return None;
+            }
+            let mut cmd = Command::new(binary); // not-tmux: failure-path diagnostic probe in exact Session env
+            cmd.args(args);
+            cmd.env_clear();
+            cmd.envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+            if cwd.is_dir() {
+                cmd.current_dir(cwd);
+            }
+            cmd.stdin(std::process::Stdio::null());
+            cmd.kill_on_drop(true);
+            match tokio::time::timeout(remaining, cmd.output()).await.ok()? {
+                Ok(out) => break out,
+                Err(e) if is_executable_file_busy(&e) && attempt < 5 => {
+                    attempt += 1;
+                    tokio::time::sleep(Duration::from_millis(15)).await;
+                }
+                Err(_) => return None,
+            }
+        }
+    };
     let out_cap = output.stdout.len().min(PROBE_MAX_OUTPUT_BYTES);
     let err_cap = output.stderr.len().min(PROBE_MAX_OUTPUT_BYTES);
     let stdout =
