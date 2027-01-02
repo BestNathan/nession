@@ -113,6 +113,8 @@ impl ConnectionHandler {
                 worker_name: worker.name,
                 worker_revision: worker.revision,
                 project_id: target.project_id,
+                location_id: target.location_id,
+                checkout_mode: target.checkout_mode,
                 agent_id: target.agent_id,
                 working_dir: target.working_dir.unwrap_or_default(),
                 env_files,
