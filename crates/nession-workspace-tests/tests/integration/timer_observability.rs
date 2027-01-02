@@ -43,7 +43,14 @@ impl SessionRuntimeAdapter for ObsMockAdapter {
             instance_id: "inst-obs".into(),
             runtime_instance_id: Some("rt-obs".into()),
             provider_id: Some("claude-code".into()),
-            conversation_id: Some("conv-obs".into()),
+            conversation_ref: Some(nession_coding_agent::ConversationRef {
+                scope: nession_coding_agent::HistoryScope {
+                    agent_id: "agent-obs".into(),
+                    provider_id: "claude".into(),
+                    storage_scope_id: "scope-obs".into(),
+                },
+                provider_conversation_id: "conv-obs".into(),
+            }),
             busy: false,
             manually_controlled: false,
             open_attention_reason: None,
@@ -69,14 +76,24 @@ impl SessionRuntimeAdapter for ObsMockAdapter {
 
     async fn enter_provider(
         &self,
-        _agent_id: &str,
+        agent_id: &str,
         _session_name: &str,
         _instance_id: &str,
-        _provider_id: &str,
+        provider_id: &str,
         _operation_request_id: &str,
         _control_transport: Option<RuntimeControlTransport>,
-    ) -> Result<(String, Option<String>), String> {
-        Ok(("rt-obs".into(), Some("conv-obs".into())))
+    ) -> Result<(String, Option<nession_coding_agent::ConversationRef>), String> {
+        Ok((
+            "rt-obs".into(),
+            Some(nession_coding_agent::ConversationRef {
+                scope: nession_coding_agent::HistoryScope {
+                    agent_id: agent_id.into(),
+                    provider_id: provider_id.into(),
+                    storage_scope_id: "scope-obs".into(),
+                },
+                provider_conversation_id: "conv-obs".into(),
+            }),
+        ))
     }
 
     async fn submit_prompt(
@@ -86,7 +103,7 @@ impl SessionRuntimeAdapter for ObsMockAdapter {
         _instance_id: &str,
         _runtime_instance_id: &str,
         _provider_id: &str,
-        _expected_conversation_id: Option<&str>,
+        _expected_conversation_ref: Option<&nession_coding_agent::ConversationRef>,
         _prompt: &str,
         _operation_request_id: &str,
     ) -> Result<AdapterSubmitResult, String> {
@@ -242,6 +259,8 @@ async fn worker_run_records_full_8_stage_timeline_env_keys_only_and_collapsed_qu
             worker_name: "Obs".into(),
             worker_revision: 3,
             project_id: Some("p1".into()),
+            location_id: None,
+            checkout_mode: None,
             agent_id: "agent-obs".into(),
             working_dir: "/srv/obs".into(),
             env_files: vec!["obs.env".into()],

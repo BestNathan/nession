@@ -14,7 +14,10 @@
 //!   auto-reclaimed.
 
 use std::collections::BTreeMap;
+use std::path::Path;
+use std::process::Stdio;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use nession_coding_agent::protocol::cancel::v1::CancelArguments;
@@ -22,22 +25,30 @@ use nession_coding_agent::protocol::enter::v1::{EnterAction, EnterArguments};
 use nession_coding_agent::protocol::status::v1::StatusArguments;
 use nession_coding_agent::protocol::submit::v1::SubmitArguments;
 use nession_coding_agent::{
-    Binding, CancelOutcome, ConversationRef, Discovery, Endpoint, EnterOutcome, Refusal,
-    RuntimeActivity, RuntimeControlMode, RuntimeControlTransport, SubmitOutcome,
+    Binding, CancelOutcome, ConversationRef, Discovery, Endpoint, EnterOutcome, Freshness,
+    ProcessPresence, Refusal, RuntimeActivity, RuntimeControlMode, RuntimeControlTransport,
+    SubmitOutcome,
 };
 use nession_protocol::contracts::env::v1::EnvSnapshot;
+use nession_protocol::contracts::project::v1::{
+    is_valid_location_id, AgentLocationWorktreeCreatePayload, AgentLocationWorktreeRemovePayload,
+    LocationCheckoutMode, LocationCheckoutPolicy, WorktreeOwnership,
+};
 use nession_protocol::contracts::sandbox::v1::SandboxPolicy;
 use nession_protocol::contracts::session::events_v1::{SessionEventDetail, SessionEventType};
 use nession_protocol::contracts::session::v1::SessionInitialMetadata;
 use nession_protocol::contracts::timer::v1::{
-    supported_provider_capabilities, validate_session_executor_config, SessionCleanupPolicy,
-    SessionExecutorConfig, SessionExecutorMode, SessionOrigin, SessionPermissionScope,
-    TimerExecutorAvailability, TimerExecutorDescriptor, TimerExecutorSideEffect,
-    TimerSessionCleanupStatus, TimerSessionProvenance, SESSION_EXECUTOR_PERMISSION,
-    SESSION_EXECUTOR_TYPE, SESSION_EXECUTOR_VERSION,
+    redact_secret_patterns, supported_provider_capabilities, validate_session_executor_config,
+    SessionCleanupPolicy, SessionExecutorConfig, SessionExecutorMode, SessionOrigin,
+    SessionPermissionScope, TimerExecutorAvailability, TimerExecutorDescriptor,
+    TimerExecutorSideEffect, TimerSessionCleanupStatus, TimerSessionProvenance,
+    SESSION_EXECUTOR_PERMISSION, SESSION_EXECUTOR_TYPE, SESSION_EXECUTOR_VERSION,
 };
 use nession_protocol::contracts::worker::prompt_composer::ResolvedWorkContext;
-use nession_protocol::contracts::worker::v1::{WorkerLaunchMode, WorkerWorkRef};
+use nession_protocol::contracts::worker::v1::{
+    parse_github_issue_ref, validate_worker_work_ref, WorkerLaunchMode, WorkerWorkRef,
+    WorkerWorkRefKind,
+};
 use serde_json::{json, Value};
 
 use super::executor::{
@@ -59,7 +70,8 @@ pub struct SessionInspection {
     /// Real Coding Agent runtime incarnation (distinct from tmux `instance_id`, #5771).
     pub runtime_instance_id: Option<String>,
     pub provider_id: Option<String>,
-    pub conversation_id: Option<String>,
+    /// Full verified conversation reference preserving sealed [`nession_coding_agent::HistoryScope`] (#5909).
+    pub conversation_ref: Option<ConversationRef>,
     pub busy: bool,
     pub manually_controlled: bool,
     pub open_attention_reason: Option<String>,
@@ -67,11 +79,24 @@ pub struct SessionInspection {
     pub history_persisted: bool,
 }
 
+impl SessionInspection {
+    /// Convenience accessor for the provider-issued conversation identifier.
+    pub fn conversation_id(&self) -> Option<&str> {
+        self.conversation_ref
+            .as_ref()
+            .map(|c| c.provider_conversation_id.as_str())
+    }
+}
+
 /// Request handed to [`SessionRuntimeAdapter::create_managed_session`].
 #[derive(Debug, Clone)]
 pub struct ManagedSessionCreateRequest {
     pub session_name: String,
     pub project_id: String,
+    /// Optional Project Location identifier for worktree isolation (#5909).
+    pub location_id: Option<String>,
+    /// Optional checkout mode (`worktree` creates an isolated worktree via `location_worktree::create_worktree`, #5909).
+    pub checkout_mode: Option<LocationCheckoutMode>,
     /// Real absolute working directory (#5771 — never hardcoded `"."`).
     pub working_dir: String,
     pub env_snapshots: Vec<EnvSnapshot>,
@@ -195,7 +220,7 @@ pub trait SessionRuntimeAdapter: Send + Sync {
         provider_id: &str,
         operation_request_id: &str,
         control_transport: Option<RuntimeControlTransport>,
-    ) -> Result<(String, Option<String>), String>;
+    ) -> Result<(String, Option<ConversationRef>), String>;
 
     /// Capture the current `#5581` event cursor before submitting a prompt so
     /// subsequent `poll_session_events` calls observe only events for this run.
@@ -224,7 +249,7 @@ pub trait SessionRuntimeAdapter: Send + Sync {
         instance_id: &str,
         runtime_instance_id: &str,
         provider_id: &str,
-        expected_conversation_id: Option<&str>,
+        expected_conversation_ref: Option<&ConversationRef>,
         prompt: &str,
         operation_request_id: &str,
     ) -> Result<AdapterSubmitResult, String>;
@@ -263,6 +288,12 @@ pub trait SessionRuntimeAdapter: Send + Sync {
     ) -> Result<(), String>;
 }
 
+const DEFAULT_ENTER_PENDING_TIMEOUT: Duration = Duration::from_secs(30);
+const DEFAULT_ENTER_PENDING_POLL_INTERVAL: Duration = Duration::from_millis(250);
+const DEFAULT_GITHUB_RESOLVE_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_GH_STDOUT_BYTES: usize = 256 * 1024;
+const MAX_GH_STDERR_CHARS: usize = 256;
+
 /// Production adapter delegating strictly to Nession's canonical
 /// [`SessionManager`], [`CodingAgentEndpoint`], and [`SessionEventOutbox`].
 pub struct LiveSessionRuntimeAdapter {
@@ -271,6 +302,11 @@ pub struct LiveSessionRuntimeAdapter {
     event_outbox: Arc<SessionEventOutbox>,
     session_metadata: Option<Arc<SessionMetadataStore>>,
     terminal_cols: u16,
+    enter_pending_timeout: Duration,
+    enter_pending_poll_interval: Duration,
+    gh_bin: String,
+    github_resolve_timeout: Duration,
+    worktree_checkout_policy_override: Option<LocationCheckoutPolicy>,
 }
 
 impl LiveSessionRuntimeAdapter {
@@ -285,6 +321,11 @@ impl LiveSessionRuntimeAdapter {
             event_outbox,
             session_metadata: None,
             terminal_cols: 120,
+            enter_pending_timeout: DEFAULT_ENTER_PENDING_TIMEOUT,
+            enter_pending_poll_interval: DEFAULT_ENTER_PENDING_POLL_INTERVAL,
+            gh_bin: "gh".to_string(),
+            github_resolve_timeout: DEFAULT_GITHUB_RESOLVE_TIMEOUT,
+            worktree_checkout_policy_override: None,
         }
     }
 
@@ -297,6 +338,154 @@ impl LiveSessionRuntimeAdapter {
         self.terminal_cols = cols.max(40);
         self
     }
+
+    #[cfg(test)]
+    fn with_enter_polling(mut self, timeout: Duration, poll_interval: Duration) -> Self {
+        self.enter_pending_timeout = timeout;
+        self.enter_pending_poll_interval = poll_interval;
+        self
+    }
+
+    #[cfg(test)]
+    fn with_gh_bin(mut self, bin: impl Into<String>, timeout: Duration) -> Self {
+        self.gh_bin = bin.into();
+        self.github_resolve_timeout = timeout;
+        self
+    }
+
+    #[cfg(test)]
+    fn with_worktree_checkout_policy(mut self, policy: LocationCheckoutPolicy) -> Self {
+        self.worktree_checkout_policy_override = Some(policy);
+        self
+    }
+}
+
+fn agent_github_token() -> Option<String> {
+    ["GITHUB_TOKEN", "GH_TOKEN"].into_iter().find_map(|key| {
+        std::env::var(key)
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    })
+}
+
+fn parse_github_issue_parts(ref_key: &str) -> Result<(String, String, String, u64), String> {
+    let trimmed = ref_key.trim();
+    if let Ok(canonical) =
+        nession_protocol::contracts::work::v1::canonicalize_github_issue_key(trimmed)
+    {
+        let Some((repo_path, num_str)) = canonical.split_once('#') else {
+            return Err(format!("malformed github_issue work_ref `{ref_key}`"));
+        };
+        let mut parts = repo_path.split('/');
+        let (Some(host), Some(owner), Some(repo)) = (parts.next(), parts.next(), parts.next())
+        else {
+            return Err(format!("malformed github_issue work_ref `{ref_key}`"));
+        };
+        let number: u64 = num_str
+            .parse()
+            .map_err(|_| format!("invalid issue number in github_issue work_ref `{ref_key}`"))?;
+        if number == 0 {
+            return Err(format!(
+                "invalid issue number 0 in github_issue work_ref `{ref_key}`"
+            ));
+        }
+        return Ok((
+            host.to_string(),
+            owner.to_string(),
+            repo.to_string(),
+            number,
+        ));
+    }
+    let Some((owner, repo, number)) = parse_github_issue_ref(trimmed) else {
+        return Err(format!("malformed github_issue work_ref `{ref_key}`"));
+    };
+    if number == 0 {
+        return Err(format!(
+            "invalid issue number 0 in github_issue work_ref `{ref_key}`"
+        ));
+    }
+    Ok(("github.com".to_string(), owner, repo, number))
+}
+
+fn sanitize_gh_stderr(stderr: &[u8]) -> String {
+    let raw = String::from_utf8_lossy(stderr);
+    let redacted = redact_secret_patterns(raw.trim());
+    let mut chars = redacted.chars();
+    let truncated: String = chars.by_ref().take(MAX_GH_STDERR_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{truncated}...")
+    } else {
+        truncated
+    }
+}
+
+fn parse_gh_issue_view_json(
+    work_ref: &WorkerWorkRef,
+    expected_number: u64,
+    stdout: &[u8],
+) -> Result<ResolvedWorkContext, String> {
+    let val: Value = serde_json::from_slice(stdout).map_err(|e| {
+        format!(
+            "failed to parse `gh issue view` JSON for `{}`: {e}",
+            work_ref.canonical_string()
+        )
+    })?;
+    let got_number = val.get("number").and_then(Value::as_u64).unwrap_or(0);
+    if got_number != expected_number {
+        return Err(format!(
+            "GitHub Issue number mismatch for `{}`: expected #{expected_number}, got #{got_number}",
+            work_ref.canonical_string()
+        ));
+    }
+    let title = val
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            format!(
+                "GitHub Issue `{}` returned an empty title",
+                work_ref.canonical_string()
+            )
+        })?
+        .to_string();
+    let status = val
+        .get("state")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    let url = val
+        .get("url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let labels = val
+        .get("labels")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    item.get("name")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(ResolvedWorkContext {
+        work_ref: work_ref.clone(),
+        title,
+        status,
+        url,
+        labels,
+        summary: None,
+        body: None,
+    })
 }
 
 fn is_human_blocking_waiting_reason(reason: Option<&str>) -> bool {
@@ -328,7 +517,7 @@ impl SessionRuntimeAdapter for LiveSessionRuntimeAdapter {
 
         let mut runtime_instance_id = None;
         let mut provider_id = None;
-        let mut conversation_id = None;
+        let mut conversation_ref = None;
         let mut busy = false;
         let mut manually_controlled = observed.attached_clients > 0;
         let mut open_attention_reason = None;
@@ -349,10 +538,8 @@ impl SessionRuntimeAdapter for LiveSessionRuntimeAdapter {
                     runtime_instance_id = Some(observation.runtime_ref.runtime_instance_id);
                     provider_id = Some(st.provider_id);
                     history_persisted = matches!(observation.binding, Binding::Verified { .. });
-                    conversation_id = match observation.binding {
-                        Binding::Verified { conversation_ref } => {
-                            Some(conversation_ref.provider_conversation_id)
-                        }
+                    conversation_ref = match observation.binding {
+                        Binding::Verified { conversation_ref } => Some(conversation_ref),
                         _ => None,
                     };
                     if matches!(
@@ -388,7 +575,7 @@ impl SessionRuntimeAdapter for LiveSessionRuntimeAdapter {
             instance_id,
             runtime_instance_id,
             provider_id,
-            conversation_id,
+            conversation_ref,
             busy,
             manually_controlled,
             open_attention_reason,
@@ -417,8 +604,71 @@ impl SessionRuntimeAdapter for LiveSessionRuntimeAdapter {
         req: &ManagedSessionCreateRequest,
     ) -> Result<String, String> {
         let session_name = req.session_name.clone();
-        let working_dir = SessionManager::validate_initial_working_dir(&req.working_dir)
-            .map_err(|e| format!("invalid working_dir `{}`: {e}", req.working_dir))?;
+        let mut rollback_worktree: Option<AgentLocationWorktreeRemovePayload> = None;
+        let effective_working_dir = if req.checkout_mode == Some(LocationCheckoutMode::Worktree) {
+            let loc_path = req.working_dir.trim();
+            if loc_path.is_empty() {
+                return Err(
+                    "checkout_mode=worktree requires a non-empty working_dir (Managed Locations do not support Git worktrees)"
+                        .to_string(),
+                );
+            }
+            let location_id = req
+                .location_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|id| is_valid_location_id(id))
+                .ok_or_else(|| {
+                    "checkout_mode=worktree requires a valid location_id (`loc-<uuid>`)".to_string()
+                })?;
+            let checkout_policy = self
+                .worktree_checkout_policy_override
+                .clone()
+                .unwrap_or_default();
+            let branch = format!("timer/{session_name}");
+            let created =
+                crate::location_worktree::create_worktree(&AgentLocationWorktreeCreatePayload {
+                    request_id: format!("timer-wt-{}", req.provenance.run_id),
+                    location_id: location_id.to_string(),
+                    location_path: loc_path.to_string(),
+                    branch: branch.clone(),
+                    base_ref: None,
+                    slug: None,
+                    checkout_policy: checkout_policy.clone(),
+                })
+                .await
+                .map_err(|e| {
+                    format!("failed to create isolated worktree for Timer session: {e}")
+                })?;
+            let wt_path = created.worktree.path.clone();
+            rollback_worktree = Some(AgentLocationWorktreeRemovePayload {
+                request_id: format!("timer-wt-rollback-{}", req.provenance.run_id),
+                location_id: location_id.to_string(),
+                location_path: loc_path.to_string(),
+                worktree_path: wt_path.clone(),
+                ownership: WorktreeOwnership::NessionManaged,
+                checkout_policy,
+                active_sibling_session_count: 0,
+                rollback_empty_create: true,
+                rollback_branch: Some(branch),
+                base_sha: Some(created.base_sha),
+            });
+            wt_path
+        } else {
+            req.working_dir.clone()
+        };
+        let working_dir = match SessionManager::validate_initial_working_dir(&effective_working_dir)
+        {
+            Ok(dir) => dir,
+            Err(e) => {
+                if let Some(rb) = &rollback_worktree {
+                    let _ = crate::location_worktree::remove_worktree(rb, None).await;
+                }
+                return Err(format!(
+                    "invalid working_dir `{effective_working_dir}`: {e}"
+                ));
+            }
+        };
         let profiles = profiles_from_snapshots(&req.env_snapshots, "timer");
         let binding = if req.env_snapshots.is_empty() {
             None
@@ -464,7 +714,7 @@ impl SessionRuntimeAdapter for LiveSessionRuntimeAdapter {
                 store: store.as_ref(),
                 metadata,
             });
-        let outcome = self
+        let outcome = match self
             .tmux
             .create_session_with_options(
                 &session_name,
@@ -477,7 +727,17 @@ impl SessionRuntimeAdapter for LiveSessionRuntimeAdapter {
                 None,
             )
             .await
-            .map_err(|e| format!("failed to create managed session `{session_name}`: {e}"))?;
+        {
+            Ok(outcome) => outcome,
+            Err(e) => {
+                if let Some(rb) = &rollback_worktree {
+                    let _ = crate::location_worktree::remove_worktree(rb, None).await;
+                }
+                return Err(format!(
+                    "failed to create managed session `{session_name}`: {e}"
+                ));
+            }
+        };
         let instance_id = match outcome.instance_id {
             Some(iid) => iid,
             None => self
@@ -517,7 +777,7 @@ impl SessionRuntimeAdapter for LiveSessionRuntimeAdapter {
         provider_id: &str,
         operation_request_id: &str,
         control_transport: Option<RuntimeControlTransport>,
-    ) -> Result<(String, Option<String>), String> {
+    ) -> Result<(String, Option<ConversationRef>), String> {
         let provider_id = nession_protocol::contracts::coding_agent::CodingAgentProviderId::normalize_or_passthrough(provider_id);
         let args = EnterArguments {
             agent_id: agent_id.to_string(),
@@ -533,12 +793,238 @@ impl SessionRuntimeAdapter for LiveSessionRuntimeAdapter {
             Ok(EnterOutcome::Entered {
                 runtime_ref,
                 conversation_ref,
-            }) => Ok((
-                runtime_ref.runtime_instance_id,
-                conversation_ref.map(|c| c.provider_conversation_id),
-            )),
+            }) => Ok((runtime_ref.runtime_instance_id, conversation_ref)),
+            Ok(EnterOutcome::Pending) => {
+                let deadline = tokio::time::Instant::now() + self.enter_pending_timeout;
+                loop {
+                    let last_state: String;
+                    match self
+                        .coding_agent
+                        .status(StatusArguments {
+                            agent_id: agent_id.to_string(),
+                            session: session_name.to_string(),
+                            provider_id: Some(provider_id.to_string()),
+                        })
+                        .await
+                    {
+                        Ok(statuses) => {
+                            let matching = statuses.into_iter().find(|st| {
+                                nession_protocol::contracts::coding_agent::CodingAgentProviderId::normalize_or_passthrough(
+                                    &st.provider_id,
+                                ) == provider_id
+                            });
+                            if let Some(st) = matching {
+                                match st.discovery {
+                                    Discovery::Present { observation } => {
+                                        if observation.runtime_ref.session_instance_id
+                                            != instance_id
+                                        {
+                                            return Err(format!(
+                                                "session instance changed while waiting for provider enter: expected `{instance_id}`, observed `{}`",
+                                                observation.runtime_ref.session_instance_id
+                                            ));
+                                        }
+                                        if observation.process == ProcessPresence::Running
+                                            && observation.freshness == Freshness::Current
+                                            && observation.activity == RuntimeActivity::Idle
+                                        {
+                                            match observation.binding {
+                                                Binding::Verified { conversation_ref } => {
+                                                    return Ok((
+                                                        observation.runtime_ref.runtime_instance_id,
+                                                        Some(conversation_ref),
+                                                    ));
+                                                }
+                                                Binding::Unbound => {
+                                                    return Ok((
+                                                        observation.runtime_ref.runtime_instance_id,
+                                                        None,
+                                                    ));
+                                                }
+                                                other_binding => {
+                                                    last_state = format!(
+                                                        "present idle with binding={other_binding:?}"
+                                                    );
+                                                }
+                                            }
+                                        } else {
+                                            last_state = format!(
+                                                "process={:?} freshness={:?} activity={:?} binding={:?}",
+                                                observation.process,
+                                                observation.freshness,
+                                                observation.activity,
+                                                observation.binding
+                                            );
+                                        }
+                                    }
+                                    other => {
+                                        last_state = format!("discovery={other:?}");
+                                    }
+                                }
+                            } else {
+                                last_state = format!("provider `{provider_id}` absent from status");
+                            }
+                        }
+                        Err(refusal)
+                            if matches!(
+                                refusal,
+                                Refusal::Forbidden
+                                    | Refusal::InvalidArgument
+                                    | Refusal::NotFound
+                                    | Refusal::Unsupported
+                            ) =>
+                        {
+                            return Err(format!(
+                                "provider enter pending status poll refused: {}",
+                                refusal.code()
+                            ));
+                        }
+                        Err(refusal) => {
+                            last_state = format!("status error: {}", refusal.code());
+                        }
+                    }
+
+                    let now = tokio::time::Instant::now();
+                    if now >= deadline {
+                        return Err(format!(
+                            "provider enter stayed Pending past {:?} (last state: {last_state})",
+                            self.enter_pending_timeout
+                        ));
+                    }
+                    let remaining = deadline.saturating_duration_since(now);
+                    tokio::time::sleep(self.enter_pending_poll_interval.min(remaining)).await;
+                }
+            }
             Ok(other) => Err(format!("provider enter did not succeed: {other:?}")),
             Err(refusal) => Err(format!("provider enter refused: {}", refusal.code())),
+        }
+    }
+
+    async fn resolve_work_context(
+        &self,
+        work_ref: &WorkerWorkRef,
+        working_dir: &str,
+    ) -> Result<ResolvedWorkContext, String> {
+        validate_worker_work_ref(work_ref).map_err(|e| e.message)?;
+        match work_ref.kind {
+            WorkerWorkRefKind::Native => Err(format!(
+                "cannot resolve native work_ref `{}` without live Server context",
+                work_ref.canonical_string()
+            )),
+            WorkerWorkRefKind::GithubIssue => {
+                let (host, owner, repo, number) = parse_github_issue_parts(&work_ref.ref_key)?;
+                let repo_slug = if host.eq_ignore_ascii_case("github.com") {
+                    format!("{owner}/{repo}")
+                } else {
+                    format!("{host}/{owner}/{repo}")
+                };
+                let mut cmd = tokio::process::Command::new(&self.gh_bin); // not-tmux: invokes GitHub CLI (`gh issue view`) for ephemeral Work context resolution
+                cmd.args([
+                    "issue",
+                    "view",
+                    &number.to_string(),
+                    "--repo",
+                    &repo_slug,
+                    "--json",
+                    "number,title,state,url,labels",
+                ])
+                .env("GH_PROMPT_DISABLED", "1")
+                .env("NO_COLOR", "1")
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
+                let trimmed_dir = working_dir.trim();
+                if !trimmed_dir.is_empty() && Path::new(trimmed_dir).is_dir() {
+                    cmd.current_dir(trimmed_dir);
+                }
+
+                let output = match tokio::time::timeout(self.github_resolve_timeout, cmd.output())
+                    .await
+                {
+                    Ok(Ok(out)) => out,
+                    Ok(Err(err))
+                        if err.kind() == std::io::ErrorKind::NotFound
+                            && self.gh_bin == "gh"
+                            && host.eq_ignore_ascii_case("github.com") =>
+                    {
+                        let client = nession_github::runtime::client::GithubClient::api_transport()
+                            .with_token(agent_github_token());
+                        let identity =
+                            nession_github::runtime::remote::GithubIdentity { host, owner, repo };
+                        let detail = client.issue_detail(&identity, number).await.map_err(|e| {
+                            format!(
+                                "failed to resolve github_issue `{}` via GitHub API fallback: {}",
+                                work_ref.canonical_string(),
+                                e.message
+                            )
+                        })?;
+                        if detail.issue.number != number {
+                            return Err(format!(
+                                "GitHub Issue number mismatch for `{}`: expected #{number}, got #{}",
+                                work_ref.canonical_string(),
+                                detail.issue.number
+                            ));
+                        }
+                        let title = detail.issue.title.trim().to_string();
+                        if title.is_empty() {
+                            return Err(format!(
+                                "GitHub Issue `{}` returned an empty title",
+                                work_ref.canonical_string()
+                            ));
+                        }
+                        return Ok(ResolvedWorkContext {
+                            work_ref: work_ref.clone(),
+                            title,
+                            status: Some(detail.issue.state.trim().to_ascii_lowercase())
+                                .filter(|s| !s.is_empty()),
+                            url: Some(detail.issue.url.trim().to_string())
+                                .filter(|s| !s.is_empty()),
+                            labels: detail
+                                .issue
+                                .labels
+                                .into_iter()
+                                .map(|l| l.name)
+                                .filter(|n| !n.trim().is_empty())
+                                .collect(),
+                            summary: None,
+                            body: None,
+                        });
+                    }
+                    Ok(Err(err)) => {
+                        return Err(format!(
+                            "failed to invoke `{}` for github_issue `{}`: {err}",
+                            self.gh_bin,
+                            work_ref.canonical_string()
+                        ));
+                    }
+                    Err(_) => {
+                        return Err(format!(
+                            "timed out after {:?} resolving github_issue `{}` via `{}`",
+                            self.github_resolve_timeout,
+                            work_ref.canonical_string(),
+                            self.gh_bin
+                        ));
+                    }
+                };
+
+                if !output.status.success() {
+                    let stderr = sanitize_gh_stderr(&output.stderr);
+                    return Err(format!(
+                        "`gh issue view` failed for `{}` (exit {:?}): {stderr}",
+                        work_ref.canonical_string(),
+                        output.status.code()
+                    ));
+                }
+                if output.stdout.len() > MAX_GH_STDOUT_BYTES {
+                    return Err(format!(
+                        "`gh issue view` response for `{}` exceeded {} bytes",
+                        work_ref.canonical_string(),
+                        MAX_GH_STDOUT_BYTES
+                    ));
+                }
+                parse_gh_issue_view_json(work_ref, number, &output.stdout)
+            }
         }
     }
 
@@ -553,26 +1039,18 @@ impl SessionRuntimeAdapter for LiveSessionRuntimeAdapter {
         instance_id: &str,
         runtime_instance_id: &str,
         provider_id: &str,
-        expected_conversation_id: Option<&str>,
+        expected_conversation_ref: Option<&ConversationRef>,
         prompt: &str,
         operation_request_id: &str,
     ) -> Result<AdapterSubmitResult, String> {
         let provider_id = nession_protocol::contracts::coding_agent::CodingAgentProviderId::normalize_or_passthrough(provider_id);
-        let expected_conversation_ref = expected_conversation_id.map(|id| ConversationRef {
-            scope: nession_coding_agent::HistoryScope {
-                agent_id: agent_id.to_string(),
-                provider_id: provider_id.to_string(),
-                storage_scope_id: String::new(),
-            },
-            provider_conversation_id: id.to_string(),
-        });
         let args = SubmitArguments {
             agent_id: agent_id.to_string(),
             session: session_name.to_string(),
             expected_session_instance_id: instance_id.to_string(),
             runtime_instance_id: runtime_instance_id.to_string(),
             provider_id: provider_id.to_string(),
-            expected_conversation_ref,
+            expected_conversation_ref: expected_conversation_ref.cloned(),
             prompt: prompt.to_string(),
             operation_request_id: operation_request_id.to_string(),
         };
@@ -1349,7 +1827,7 @@ impl SessionExecutor {
             )));
         }
         if let Some(expected_conv) = cfg.expected_conversation_id.as_deref() {
-            if insp.conversation_id.as_deref() != Some(expected_conv) {
+            if insp.conversation_id() != Some(expected_conv) {
                 return Err(ExecutorError::blocked(format!(
                     "conversation identity mismatch for `{target_session}`: expected `{expected_conv}`"
                 )));
@@ -1366,6 +1844,7 @@ impl SessionExecutor {
             )));
         }
 
+        let inspected_conv_id = insp.conversation_id().map(str::to_string);
         let provider_id = cfg
             .provider_id
             .or(insp.provider_id)
@@ -1389,7 +1868,7 @@ impl SessionExecutor {
                 &insp.instance_id,
                 &runtime_instance_id,
                 &provider_id,
-                cfg.expected_conversation_id.as_deref(),
+                insp.conversation_ref.as_ref(),
                 &cfg.prompt,
                 &ctx.idempotency_key,
             )
@@ -1402,7 +1881,7 @@ impl SessionExecutor {
                 native_turn_ref,
                 conversation_id,
             } => {
-                let conv = conversation_id.or(insp.conversation_id);
+                let conv = conversation_id.or(inspected_conv_id);
                 if let Ok(mut guard) = self.managed.lock() {
                     guard.insert(
                         ctx.run_id.clone(),
@@ -1444,7 +1923,7 @@ impl SessionExecutor {
                         session_instance_id: Some(insp.instance_id),
                         runtime_instance_id: Some(runtime_instance_id),
                         provider_id: Some(provider_id),
-                        conversation_id: insp.conversation_id,
+                        conversation_id: inspected_conv_id,
                         cleanup_status: Some(TimerSessionCleanupStatus::NotApplicable),
                         keep_session: Some(true),
                         ..Default::default()
@@ -1492,6 +1971,8 @@ impl SessionExecutor {
             .create_managed_session(&ManagedSessionCreateRequest {
                 session_name: session_name.clone(),
                 project_id,
+                location_id: cfg.location_id.clone(),
+                checkout_mode: cfg.checkout_mode,
                 working_dir: std::env::current_dir()
                     .map(|p| p.to_string_lossy().into_owned())
                     .unwrap_or_else(|_| "/tmp".into()),
@@ -1514,7 +1995,7 @@ impl SessionExecutor {
             .await
             .map_err(ExecutorError::failed)?;
 
-        let (runtime_instance_id, entered_conv_id) = self
+        let (runtime_instance_id, entered_conv_ref) = self
             .adapter
             .enter_provider(
                 &ctx.agent_id,
@@ -1526,6 +2007,9 @@ impl SessionExecutor {
             )
             .await
             .map_err(ExecutorError::failed)?;
+        let entered_conv_id = entered_conv_ref
+            .as_ref()
+            .map(|c| c.provider_conversation_id.clone());
 
         let submit = self
             .adapter
@@ -1535,7 +2019,7 @@ impl SessionExecutor {
                 &instance_id,
                 &runtime_instance_id,
                 &provider_id,
-                entered_conv_id.as_deref(),
+                entered_conv_ref.as_ref(),
                 &cfg.prompt,
                 &ctx.idempotency_key,
             )
@@ -1699,7 +2183,14 @@ mod tests {
                     instance_id: inst.clone(),
                     runtime_instance_id: Some(format!("rt-{inst}")),
                     provider_id: Some(req.provider_id.clone()),
-                    conversation_id: Some("conv-new".into()),
+                    conversation_ref: Some(ConversationRef {
+                        scope: nession_coding_agent::HistoryScope {
+                            agent_id: "agent-a".into(),
+                            provider_id: req.provider_id.clone(),
+                            storage_scope_id: "scope-new".into(),
+                        },
+                        provider_conversation_id: "conv-new".into(),
+                    }),
                     busy: false,
                     manually_controlled: false,
                     open_attention_reason: None,
@@ -1712,14 +2203,24 @@ mod tests {
 
         async fn enter_provider(
             &self,
-            _agent_id: &str,
+            agent_id: &str,
             _session_name: &str,
             instance_id: &str,
-            _provider_id: &str,
+            provider_id: &str,
             _operation_request_id: &str,
             _control_transport: Option<RuntimeControlTransport>,
-        ) -> Result<(String, Option<String>), String> {
-            Ok((format!("rt-{instance_id}"), Some("conv-new".into())))
+        ) -> Result<(String, Option<ConversationRef>), String> {
+            Ok((
+                format!("rt-{instance_id}"),
+                Some(ConversationRef {
+                    scope: nession_coding_agent::HistoryScope {
+                        agent_id: agent_id.into(),
+                        provider_id: provider_id.into(),
+                        storage_scope_id: "scope-new".into(),
+                    },
+                    provider_conversation_id: "conv-new".into(),
+                }),
+            ))
         }
 
         async fn submit_prompt(
@@ -1729,7 +2230,7 @@ mod tests {
             _instance_id: &str,
             _runtime_instance_id: &str,
             _provider_id: &str,
-            _expected_conversation_id: Option<&str>,
+            _expected_conversation_ref: Option<&ConversationRef>,
             _prompt: &str,
             _operation_request_id: &str,
         ) -> Result<AdapterSubmitResult, String> {
@@ -1818,7 +2319,14 @@ mod tests {
                 instance_id: "inst-live".into(),
                 runtime_instance_id: Some("rt-live".into()),
                 provider_id: Some("claude-code".into()),
-                conversation_id: Some("conv-1".into()),
+                conversation_ref: Some(ConversationRef {
+                    scope: nession_coding_agent::HistoryScope {
+                        agent_id: "agent-a".into(),
+                        provider_id: "claude".into(),
+                        storage_scope_id: "scope-1".into(),
+                    },
+                    provider_conversation_id: "conv-1".into(),
+                }),
                 busy: false,
                 manually_controlled: false,
                 open_attention_reason: None,
@@ -2034,5 +2542,677 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.possible_external_side_effect);
+    }
+
+    struct PendingTestProvider {
+        provider_id: String,
+        status_calls: AtomicUsize,
+        status_script: Mutex<Vec<Discovery>>,
+        enter_outcome: Mutex<EnterOutcome>,
+    }
+
+    #[async_trait]
+    impl nession_coding_agent::Provider for PendingTestProvider {
+        fn descriptor(&self) -> nession_coding_agent::ProviderDescriptor {
+            nession_coding_agent::ProviderDescriptor {
+                provider_id: self.provider_id.clone(),
+                display_name: "Test Provider".into(),
+            }
+        }
+
+        async fn status(
+            &self,
+            _target: &nession_coding_agent::SessionRef,
+        ) -> Result<Discovery, Refusal> {
+            let idx = self.status_calls.fetch_add(1, Ordering::SeqCst);
+            let script = self.status_script.lock().unwrap();
+            Ok(script
+                .get(idx)
+                .or_else(|| script.last())
+                .cloned()
+                .unwrap_or(Discovery::Absent))
+        }
+
+        async fn enter(
+            &self,
+            _target: &nession_coding_agent::EnterTarget,
+        ) -> Result<EnterOutcome, Refusal> {
+            Ok(self.enter_outcome.lock().unwrap().clone())
+        }
+
+        async fn submit(
+            &self,
+            target: &nession_coding_agent::GuardedRuntime,
+            _prompt: &str,
+        ) -> SubmitOutcome {
+            let conv = target
+                .expected_conversation_ref
+                .clone()
+                .expect("bound submit must receive verified conversation_ref");
+            SubmitOutcome::Accepted {
+                conversation_ref: conv,
+                native_turn_ref: Some("turn-5909".into()),
+            }
+        }
+
+        async fn cancel(
+            &self,
+            _target: &nession_coding_agent::CancelTarget,
+        ) -> Result<CancelOutcome, Refusal> {
+            Ok(CancelOutcome::Confirmed)
+        }
+
+        async fn exit(
+            &self,
+            _target: &nession_coding_agent::GuardedRuntime,
+        ) -> Result<nession_coding_agent::ExitOutcome, Refusal> {
+            Ok(nession_coding_agent::ExitOutcome::Exited)
+        }
+
+        async fn conversations(
+            &self,
+            _scope: &nession_coding_agent::HistoryScope,
+        ) -> Result<nession_coding_agent::HistorySnapshot, Refusal> {
+            Ok(nession_coding_agent::HistorySnapshot {
+                generation: "g1".into(),
+                completeness: nession_coding_agent::Completeness::Complete,
+                items: vec![],
+            })
+        }
+
+        async fn messages(
+            &self,
+            _conversation_ref: &ConversationRef,
+        ) -> Result<nession_coding_agent::MessageSnapshot, Refusal> {
+            Err(Refusal::NotFound)
+        }
+    }
+
+    struct FixedScopeResolver;
+    #[async_trait]
+    impl nession_coding_agent::HistoryScopeResolver for FixedScopeResolver {
+        async fn resolve(
+            &self,
+            agent_id: &str,
+            provider_id: &str,
+            _selector: nession_coding_agent::HistorySelector<'_>,
+        ) -> Result<nession_coding_agent::HistoryScope, Refusal> {
+            Ok(nession_coding_agent::HistoryScope {
+                agent_id: agent_id.into(),
+                provider_id: provider_id.into(),
+                storage_scope_id: "sealed-scope-5909".into(),
+            })
+        }
+    }
+
+    fn make_live_observation(
+        agent_id: &str,
+        session: &str,
+        session_instance_id: &str,
+        runtime_instance_id: &str,
+        provider_id: &str,
+        activity: RuntimeActivity,
+        binding: Binding,
+    ) -> Discovery {
+        Discovery::Present {
+            observation: Box::new(nession_coding_agent::RuntimeObservation {
+                runtime_ref: nession_coding_agent::RuntimeRef {
+                    target: nession_coding_agent::SessionRef {
+                        agent_id: agent_id.into(),
+                        session: session.into(),
+                    },
+                    session_instance_id: session_instance_id.into(),
+                    runtime_instance_id: runtime_instance_id.into(),
+                    provider_id: provider_id.into(),
+                },
+                process: ProcessPresence::Running,
+                activity,
+                waiting_reason: None,
+                native_turn_ref: None,
+                binding,
+                observed_at: chrono::Utc::now(),
+                source: nession_coding_agent::ObservationSource::Provider,
+                freshness: Freshness::Current,
+                control_mode: Some(RuntimeControlMode::NativeManaged),
+                recovery_hint: None,
+                control_transport: Some(RuntimeControlTransport::NativeAcp),
+                delivery_guarantee: None,
+                binding_reason: None,
+                last_verified_conversation_ref: None,
+            }),
+        }
+    }
+
+    #[cfg(unix)]
+    fn build_fake_tmux_for_session(
+        dir: &Path,
+        session_name: &str,
+        instance_id: &str,
+    ) -> (crate::test_support::FakeTmux, Arc<SessionManager>) {
+        let script = format!(
+            "case \"$1\" in\n\
+             list-sessions) echo \"{session_name}|{instance_id}|||1000|1|0|120|40|/tmp|zsh\" ;;\n\
+             new-session) exit 0 ;;\n\
+             set-option) exit 0 ;;\n\
+             display-message) echo \"{instance_id}\" ;;\n\
+             *) exit 0 ;;\n\
+             esac"
+        );
+        let fake = crate::test_support::FakeTmux::new(dir, &script);
+        let mgr = Arc::new(crate::test_support::manager_with_fake(&fake));
+        (fake, mgr)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn live_adapter_polls_pending_enter_and_round_trips_sealed_storage_scope_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_fake, tmux) = build_fake_tmux_for_session(dir.path(), "s-5909", "inst-5909");
+        let conv_ref = ConversationRef {
+            scope: nession_coding_agent::HistoryScope {
+                agent_id: "agent-a".into(),
+                provider_id: "claude".into(),
+                storage_scope_id: "sealed-scope-5909".into(),
+            },
+            provider_conversation_id: "conv-5909".into(),
+        };
+        let provider = Arc::new(PendingTestProvider {
+            provider_id: "claude".into(),
+            status_calls: AtomicUsize::new(0),
+            // First status (enter's initial check): Absent; second: Absent; third: Present+Idle+Verified.
+            status_script: Mutex::new(vec![
+                Discovery::Absent,
+                Discovery::Absent,
+                make_live_observation(
+                    "agent-a",
+                    "s-5909",
+                    "inst-5909",
+                    "rt-5909",
+                    "claude",
+                    RuntimeActivity::Idle,
+                    Binding::Verified {
+                        conversation_ref: conv_ref.clone(),
+                    },
+                ),
+            ]),
+            enter_outcome: Mutex::new(EnterOutcome::Pending),
+        });
+        let endpoint = Arc::new(
+            CodingAgentEndpoint::new(
+                "agent-a",
+                Arc::clone(&tmux),
+                crate::execution::mutation_scheduler(),
+                vec![provider as Arc<dyn nession_coding_agent::Provider>],
+                Arc::new(FixedScopeResolver),
+            )
+            .unwrap(),
+        );
+        let outbox = SessionEventOutbox::in_memory("agent-a");
+        let adapter = LiveSessionRuntimeAdapter::new(tmux, endpoint, outbox)
+            .with_enter_polling(Duration::from_secs(2), Duration::from_millis(10));
+
+        // 1. enter_provider must poll status on Pending and preserve full sealed ConversationRef.
+        let (rt_id, entered_conv) = adapter
+            .enter_provider(
+                "agent-a",
+                "s-5909",
+                "inst-5909",
+                "claude",
+                "op-enter-5909",
+                Some(RuntimeControlTransport::NativeAcp),
+            )
+            .await
+            .expect("Pending enter must converge via status polling");
+        assert_eq!(rt_id, "rt-5909");
+        assert_eq!(entered_conv.as_ref(), Some(&conv_ref));
+
+        // 2. inspect_session must preserve exact sealed ConversationRef.
+        let insp = adapter
+            .inspect_session("agent-a", "s-5909")
+            .await
+            .expect("inspect_session succeeds");
+        assert_eq!(insp.conversation_ref.as_ref(), Some(&conv_ref));
+
+        // 3. submit_prompt with real ConversationRef succeeds through real CodingAgentService.
+        let submit_ok = adapter
+            .submit_prompt(
+                "agent-a",
+                "s-5909",
+                "inst-5909",
+                "rt-5909",
+                "claude",
+                insp.conversation_ref.as_ref(),
+                "hello",
+                "op-submit-ok",
+            )
+            .await
+            .expect("submit with sealed storage_scope_id succeeds");
+        assert!(matches!(
+            submit_ok,
+            AdapterSubmitResult::Accepted {
+                conversation_id: Some(ref id),
+                ..
+            } if id == "conv-5909"
+        ));
+
+        // 4. Empty fabricated storage_scope_id is rejected by CodingAgentService (InvalidArgument).
+        let empty_scope = ConversationRef {
+            scope: nession_coding_agent::HistoryScope {
+                agent_id: "agent-a".into(),
+                provider_id: "claude".into(),
+                storage_scope_id: String::new(),
+            },
+            provider_conversation_id: "conv-5909".into(),
+        };
+        let err_empty = adapter
+            .submit_prompt(
+                "agent-a",
+                "s-5909",
+                "inst-5909",
+                "rt-5909",
+                "claude",
+                Some(&empty_scope),
+                "hello",
+                "op-submit-empty",
+            )
+            .await
+            .unwrap_err();
+        assert!(err_empty.contains("invalid_argument"), "got: {err_empty}");
+
+        // 5. Omitting conversation_ref on bound runtime returns Conflict.
+        let res_none = adapter
+            .submit_prompt(
+                "agent-a",
+                "s-5909",
+                "inst-5909",
+                "rt-5909",
+                "claude",
+                None,
+                "hello",
+                "op-submit-none",
+            )
+            .await
+            .expect("Conflict maps to RefusedBeforeSend");
+        assert!(matches!(
+            res_none,
+            AdapterSubmitResult::RefusedBeforeSend { .. }
+        ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn live_adapter_pending_enter_times_out_and_fails_fast_on_instance_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_fake, tmux) = build_fake_tmux_for_session(dir.path(), "s-to", "inst-expected");
+
+        // Timeout case: stays Absent forever.
+        let provider_absent = Arc::new(PendingTestProvider {
+            provider_id: "claude".into(),
+            status_calls: AtomicUsize::new(0),
+            status_script: Mutex::new(vec![Discovery::Absent]),
+            enter_outcome: Mutex::new(EnterOutcome::Pending),
+        });
+        let endpoint_absent = Arc::new(
+            CodingAgentEndpoint::new(
+                "agent-a",
+                Arc::clone(&tmux),
+                crate::execution::mutation_scheduler(),
+                vec![provider_absent as Arc<dyn nession_coding_agent::Provider>],
+                Arc::new(FixedScopeResolver),
+            )
+            .unwrap(),
+        );
+        let adapter_absent = LiveSessionRuntimeAdapter::new(
+            Arc::clone(&tmux),
+            endpoint_absent,
+            SessionEventOutbox::in_memory("agent-a"),
+        )
+        .with_enter_polling(Duration::from_millis(80), Duration::from_millis(15));
+        let err_timeout = adapter_absent
+            .enter_provider("agent-a", "s-to", "inst-expected", "claude", "op-to", None)
+            .await
+            .unwrap_err();
+        assert!(
+            err_timeout.contains("stayed Pending"),
+            "expected timeout error, got: {err_timeout}"
+        );
+
+        // Instance-change case: fails closed immediately without waiting for timeout.
+        let provider_replaced = Arc::new(PendingTestProvider {
+            provider_id: "claude".into(),
+            status_calls: AtomicUsize::new(0),
+            status_script: Mutex::new(vec![
+                Discovery::Absent,
+                make_live_observation(
+                    "agent-a",
+                    "s-to",
+                    "inst-REPLACED",
+                    "rt-replaced",
+                    "claude",
+                    RuntimeActivity::Idle,
+                    Binding::Unbound,
+                ),
+            ]),
+            enter_outcome: Mutex::new(EnterOutcome::Pending),
+        });
+        let endpoint_replaced = Arc::new(
+            CodingAgentEndpoint::new(
+                "agent-a",
+                Arc::clone(&tmux),
+                crate::execution::mutation_scheduler(),
+                vec![provider_replaced as Arc<dyn nession_coding_agent::Provider>],
+                Arc::new(FixedScopeResolver),
+            )
+            .unwrap(),
+        );
+        let adapter_replaced = LiveSessionRuntimeAdapter::new(
+            tmux,
+            endpoint_replaced,
+            SessionEventOutbox::in_memory("agent-a"),
+        )
+        .with_enter_polling(Duration::from_secs(5), Duration::from_millis(15));
+        let started = tokio::time::Instant::now();
+        let err_replaced = adapter_replaced
+            .enter_provider("agent-a", "s-to", "inst-expected", "claude", "op-rep", None)
+            .await
+            .unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(
+            err_replaced.contains("session instance changed"),
+            "expected instance change error, got: {err_replaced}"
+        );
+    }
+
+    #[cfg(unix)]
+    fn init_temp_git_repo(repo_dir: &Path) {
+        std::fs::create_dir_all(repo_dir).unwrap();
+        let run = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(repo_dir)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .status()
+                .expect("git must succeed");
+            assert!(status.success(), "git {args:?} failed");
+        };
+        run(&["init", "-b", "main"]);
+        std::fs::write(repo_dir.join("README.md"), "hello\n").unwrap();
+        run(&["add", "README.md"]);
+        run(&["commit", "-m", "initial"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn live_adapter_create_managed_session_creates_isolated_worktree_and_validates_inputs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo_dir = tmp.path().join("repo");
+        let wt_base = tmp.path().join("wt-base");
+        init_temp_git_repo(&repo_dir);
+
+        let marker = tmp.path().join("session-created");
+        let fake_script = format!(
+            "case \"$1\" in\n\
+             has-session) [ -f \"{}\" ] && exit 0 || exit 1 ;;\n\
+             list-sessions) [ -f \"{}\" ] && echo \"timer-run-wt|inst-wt|||1000|1|0|120|40|/tmp|zsh\" ; exit 0 ;;\n\
+             new-session) touch \"{}\" && exit 0 ;;\n\
+             set-option) exit 0 ;;\n\
+             show-option) echo \"inst-wt\" ;;\n\
+             display-message) echo \"inst-wt\" ;;\n\
+             *) exit 0 ;;\n\
+             esac",
+            marker.display(),
+            marker.display(),
+            marker.display(),
+        );
+        let fake = crate::test_support::FakeTmux::new(tmp.path(), &fake_script);
+        let tmux = Arc::new(crate::test_support::manager_with_fake(&fake));
+        let endpoint = Arc::new(
+            CodingAgentEndpoint::new(
+                "agent-a",
+                Arc::clone(&tmux),
+                crate::execution::mutation_scheduler(),
+                vec![],
+                Arc::new(FixedScopeResolver),
+            )
+            .unwrap(),
+        );
+        let adapter = LiveSessionRuntimeAdapter::new(
+            tmux,
+            endpoint,
+            SessionEventOutbox::in_memory("agent-a"),
+        )
+        .with_worktree_checkout_policy(LocationCheckoutPolicy {
+            worktree_base_dir: Some(wt_base.to_string_lossy().into_owned()),
+            default_base_ref: Some("main".to_string()),
+            fetch_before_worktree: false,
+            ..LocationCheckoutPolicy::default()
+        });
+
+        let base_req = ManagedSessionCreateRequest {
+            session_name: "timer-run-wt".into(),
+            project_id: "proj-1".into(),
+            location_id: Some("loc-59095909-5909-4909-8909-590959095909".into()),
+            checkout_mode: Some(LocationCheckoutMode::Worktree),
+            working_dir: repo_dir.to_string_lossy().into_owned(),
+            env_snapshots: vec![],
+            sandbox_policy: None,
+            workspace_template: None,
+            provider_id: "claude".into(),
+            launch_mode: WorkerLaunchMode::ManagedAcp,
+            model: None,
+            account_ref: None,
+            env_profile: None,
+            sandbox_profile: None,
+            permission_scope: SessionPermissionScope::ReadOnly,
+            provenance: TimerSessionProvenance {
+                origin: SessionOrigin::Timer,
+                owner_ref: "timer-wt".into(),
+                timer_id: "timer-wt".into(),
+                run_id: "run-wt".into(),
+                managed_policy: SessionCleanupPolicy::ReclaimOnSuccess,
+                managed_revision: 1,
+                keep_session: false,
+            },
+            worker_id: Some("worker-wt".into()),
+            worker_revision: Some(1),
+            worker_name: Some("WT Worker".into()),
+            work_ref: None,
+        };
+
+        // Missing location_id fails closed before calling tmux.
+        let mut missing_loc = base_req.clone();
+        missing_loc.location_id = None;
+        assert!(adapter.create_managed_session(&missing_loc).await.is_err());
+
+        // Empty working_dir (Managed Location) fails closed before calling tmux.
+        let mut empty_dir = base_req.clone();
+        empty_dir.working_dir = String::new();
+        assert!(adapter.create_managed_session(&empty_dir).await.is_err());
+        assert!(fake.calls().is_empty());
+
+        // Valid request creates isolated worktree and launches tmux inside it (not repo root).
+        let _inst = adapter
+            .create_managed_session(&base_req)
+            .await
+            .expect("create_managed_session with Worktree succeeds");
+        let stdins = fake.stdins();
+        let new_session_line = stdins
+            .iter()
+            .flat_map(|s| s.lines())
+            .find(|line| line.contains("new-session"))
+            .unwrap_or_else(|| {
+                panic!("new-session must be submitted via source-file stdin; stdins: {stdins:?}")
+            });
+        let canon_wt_base = std::fs::canonicalize(&wt_base).unwrap();
+        let canon_repo = std::fs::canonicalize(&repo_dir).unwrap();
+        let wt_entries: Vec<std::path::PathBuf> = std::fs::read_dir(&canon_wt_base)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(
+            wt_entries.len(),
+            1,
+            "expected exactly one isolated worktree in {canon_wt_base:?}, got {wt_entries:?}"
+        );
+        let launched_dir = std::fs::canonicalize(&wt_entries[0]).unwrap();
+        assert!(launched_dir.starts_with(&canon_wt_base));
+        assert_ne!(launched_dir, canon_repo);
+        assert!(launched_dir.join(".git").is_file());
+        assert!(
+            new_session_line.contains(&launched_dir.to_string_lossy().into_owned()),
+            "expected new-session command to target worktree {launched_dir:?}, got: {new_session_line}"
+        );
+        assert!(
+            !new_session_line.contains(&format!("-c {}", canon_repo.display()))
+                && !new_session_line.contains(&format!("-c '{}'", canon_repo.display()))
+                && !new_session_line.contains(&format!("-c \"{}\"", canon_repo.display())),
+            "new-session must not launch in repo root {canon_repo:?}: {new_session_line}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn live_adapter_resolve_work_context_handles_success_offline_timeout_bad_json_and_native()
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_fake, tmux) = build_fake_tmux_for_session(tmp.path(), "s-gh", "inst-gh");
+        let endpoint = Arc::new(
+            CodingAgentEndpoint::new(
+                "agent-a",
+                Arc::clone(&tmux),
+                crate::execution::mutation_scheduler(),
+                vec![],
+                Arc::new(FixedScopeResolver),
+            )
+            .unwrap(),
+        );
+        let outbox = SessionEventOutbox::in_memory("agent-a");
+        let gh_ref = WorkerWorkRef {
+            kind: WorkerWorkRefKind::GithubIssue,
+            ref_key: "github.com/BestNathan/nession#5909".into(),
+        };
+
+        // 1. Valid gh output returns title/status/url/labels and NEVER caches body.
+        let gh_ok = tmp.path().join("gh-ok");
+        crate::test_support::install_via_a_child(
+            &gh_ok,
+            "#!/bin/sh\nprintf '%s' '{\"number\":5909,\"title\":\"Fix scope\",\"state\":\"OPEN\",\"url\":\"https://github.com/BestNathan/nession/issues/5909\",\"labels\":[{\"name\":\"bug\"}],\"body\":\"must not cache\"}'\n",
+        )
+        .unwrap();
+        let adapter_ok = LiveSessionRuntimeAdapter::new(
+            Arc::clone(&tmux),
+            Arc::clone(&endpoint),
+            Arc::clone(&outbox),
+        )
+        .with_gh_bin(gh_ok.to_string_lossy().into_owned(), Duration::from_secs(2));
+        let resolved = adapter_ok.resolve_work_context(&gh_ref, "").await.unwrap();
+        assert_eq!(resolved.title, "Fix scope");
+        assert_eq!(resolved.status.as_deref(), Some("open"));
+        assert_eq!(
+            resolved.url.as_deref(),
+            Some("https://github.com/BestNathan/nession/issues/5909")
+        );
+        assert_eq!(resolved.labels, vec!["bug".to_string()]);
+        assert_eq!(resolved.body, None);
+        assert_eq!(resolved.summary, None);
+
+        // 2. Non-zero exit (offline / auth error) fails closed without fabricating context.
+        let gh_fail = tmp.path().join("gh-fail");
+        crate::test_support::install_via_a_child(
+            &gh_fail,
+            "#!/bin/sh\necho 'network unreachable token=ghp_secret123' >&2\nexit 1\n",
+        )
+        .unwrap();
+        let adapter_fail = LiveSessionRuntimeAdapter::new(
+            Arc::clone(&tmux),
+            Arc::clone(&endpoint),
+            Arc::clone(&outbox),
+        )
+        .with_gh_bin(
+            gh_fail.to_string_lossy().into_owned(),
+            Duration::from_secs(2),
+        );
+        let err_fail = adapter_fail
+            .resolve_work_context(&gh_ref, "")
+            .await
+            .unwrap_err();
+        assert!(
+            !err_fail.contains("ghp_secret123"),
+            "stderr leaked secret: {err_fail}"
+        );
+
+        // 3. Timeout fails closed.
+        let gh_slow = tmp.path().join("gh-slow");
+        crate::test_support::install_via_a_child(&gh_slow, "#!/bin/sh\nsleep 2\n").unwrap();
+        let adapter_slow = LiveSessionRuntimeAdapter::new(
+            Arc::clone(&tmux),
+            Arc::clone(&endpoint),
+            Arc::clone(&outbox),
+        )
+        .with_gh_bin(
+            gh_slow.to_string_lossy().into_owned(),
+            Duration::from_millis(80),
+        );
+        let err_slow = adapter_slow
+            .resolve_work_context(&gh_ref, "")
+            .await
+            .unwrap_err();
+        assert!(err_slow.contains("timed out"), "got: {err_slow}");
+
+        // 4. Mismatched issue number fails closed.
+        let gh_mismatch = tmp.path().join("gh-mismatch");
+        crate::test_support::install_via_a_child(
+            &gh_mismatch,
+            "#!/bin/sh\nprintf '%s' '{\"number\":9999,\"title\":\"Wrong\"}'\n",
+        )
+        .unwrap();
+        let adapter_mismatch = LiveSessionRuntimeAdapter::new(
+            Arc::clone(&tmux),
+            Arc::clone(&endpoint),
+            Arc::clone(&outbox),
+        )
+        .with_gh_bin(
+            gh_mismatch.to_string_lossy().into_owned(),
+            Duration::from_secs(2),
+        );
+        assert!(adapter_mismatch
+            .resolve_work_context(&gh_ref, "")
+            .await
+            .is_err());
+
+        // 5. Empty title fails closed.
+        let gh_empty = tmp.path().join("gh-empty");
+        crate::test_support::install_via_a_child(
+            &gh_empty,
+            "#!/bin/sh\nprintf '%s' '{\"number\":5909,\"title\":\"   \"}'\n",
+        )
+        .unwrap();
+        let adapter_empty = LiveSessionRuntimeAdapter::new(
+            Arc::clone(&tmux),
+            Arc::clone(&endpoint),
+            Arc::clone(&outbox),
+        )
+        .with_gh_bin(
+            gh_empty.to_string_lossy().into_owned(),
+            Duration::from_secs(2),
+        );
+        assert!(adapter_empty
+            .resolve_work_context(&gh_ref, "")
+            .await
+            .is_err());
+
+        // 6. Native work_ref fails closed without live Server context.
+        let native_ref = WorkerWorkRef {
+            kind: WorkerWorkRefKind::Native,
+            ref_key: "work-11111111-1111-4111-8111-111111111111".into(),
+        };
+        assert!(adapter_ok
+            .resolve_work_context(&native_ref, "")
+            .await
+            .is_err());
     }
 }

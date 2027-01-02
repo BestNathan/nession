@@ -597,6 +597,8 @@ impl TimerExecutorHandler for WorkerExecutionHandler {
             .create_managed_session(&ManagedSessionCreateRequest {
                 session_name: session_name.clone(),
                 project_id: mat.project_id.clone().unwrap_or_default(),
+                location_id: mat.location_id.clone(),
+                checkout_mode: mat.checkout_mode,
                 working_dir: mat.working_dir.clone(),
                 env_snapshots: mat.env_snapshots.clone(),
                 sandbox_policy,
@@ -618,7 +620,7 @@ impl TimerExecutorHandler for WorkerExecutionHandler {
             .map_err(ExecutorError::failed)?;
 
         let transport = runtime_control_transport_for(mat.provider_id, mat.launch_mode);
-        let (runtime_instance_id, entered_conv_id) = self
+        let (runtime_instance_id, entered_conv_ref) = self
             .adapter
             .enter_provider(
                 &ctx.agent_id,
@@ -630,6 +632,9 @@ impl TimerExecutorHandler for WorkerExecutionHandler {
             )
             .await
             .map_err(ExecutorError::failed)?;
+        let entered_conv_id = entered_conv_ref
+            .as_ref()
+            .map(|c| c.provider_conversation_id.clone());
 
         let submit = self
             .adapter
@@ -639,7 +644,7 @@ impl TimerExecutorHandler for WorkerExecutionHandler {
                 &instance_id,
                 &runtime_instance_id,
                 canonical_provider_id,
-                entered_conv_id.as_deref(),
+                entered_conv_ref.as_ref(),
                 &composed_prompt,
                 &ctx.idempotency_key,
             )
@@ -706,7 +711,7 @@ impl TimerExecutorHandler for WorkerExecutionHandler {
                             session_name: session_name.clone(),
                             session_instance_id: instance_id.clone(),
                             runtime_instance_id: runtime_instance_id.clone(),
-                            provider_id: mat.provider_id.as_str().to_string(),
+                            provider_id: canonical_provider_id.to_string(),
                             cleanup_policy,
                             keep_session: false,
                             cleaned_up: false,
@@ -720,7 +725,7 @@ impl TimerExecutorHandler for WorkerExecutionHandler {
                         session_name: Some(session_name),
                         session_instance_id: Some(instance_id),
                         runtime_instance_id: Some(runtime_instance_id),
-                        provider_id: Some(mat.provider_id.as_str().to_string()),
+                        provider_id: Some(canonical_provider_id.to_string()),
                         conversation_id: entered_conv_id,
                         event_cursor: initial_cursor,
                         cleanup_status: Some(TimerSessionCleanupStatus::Pending),
@@ -923,7 +928,7 @@ impl TimerExecutorHandler for SessionSubmitExecutionHandler {
             )));
         }
         if let Some(expected_conv) = cfg.expected_conversation_id.as_deref() {
-            if insp.conversation_id.as_deref() != Some(expected_conv) {
+            if insp.conversation_id() != Some(expected_conv) {
                 return Err(ExecutorError::blocked(format!(
                     "conversation identity mismatch for `{}`: expected `{expected_conv}`",
                     cfg.target_session
@@ -942,6 +947,7 @@ impl TimerExecutorHandler for SessionSubmitExecutionHandler {
                 cfg.target_session
             )));
         }
+        let inspected_conv_id = insp.conversation_id().map(str::to_string);
         let runtime_instance_id = insp.runtime_instance_id.ok_or_else(|| {
             ExecutorError::blocked(format!(
                 "target Session `{}` has no active Coding Agent runtime_instance_id (refusing tmux instance_id fallback)",
@@ -986,7 +992,7 @@ impl TimerExecutorHandler for SessionSubmitExecutionHandler {
                 &insp.instance_id,
                 &runtime_instance_id,
                 &provider_id,
-                cfg.expected_conversation_id.as_deref(),
+                insp.conversation_ref.as_ref(),
                 &composed_prompt,
                 &ctx.idempotency_key,
             )
@@ -1023,7 +1029,7 @@ impl TimerExecutorHandler for SessionSubmitExecutionHandler {
                         session_instance_id: Some(insp.instance_id),
                         runtime_instance_id: Some(runtime_instance_id),
                         provider_id: Some(provider_id),
-                        conversation_id: conversation_id.or(insp.conversation_id),
+                        conversation_id: conversation_id.or(inspected_conv_id),
                         native_turn_ref,
                         event_cursor: initial_cursor,
                         cleanup_status: Some(TimerSessionCleanupStatus::NotApplicable),
@@ -1059,7 +1065,7 @@ impl TimerExecutorHandler for SessionSubmitExecutionHandler {
                         session_instance_id: Some(insp.instance_id),
                         runtime_instance_id: Some(runtime_instance_id),
                         provider_id: Some(provider_id),
-                        conversation_id: insp.conversation_id,
+                        conversation_id: inspected_conv_id,
                         event_cursor: initial_cursor,
                         cleanup_status: Some(TimerSessionCleanupStatus::NotApplicable),
                         keep_session: Some(true),
@@ -1146,12 +1152,18 @@ mod tests {
     struct TestAdapter {
         sessions: Mutex<BTreeMap<String, SessionInspection>>,
         last_create_dir: Mutex<Option<String>>,
+        last_create_location_id: Mutex<Option<String>>,
+        last_create_checkout_mode:
+            Mutex<Option<nession_protocol::contracts::project::v1::LocationCheckoutMode>>,
         last_create_provider: Mutex<Option<String>>,
         last_enter_provider: Mutex<Option<String>>,
         last_submit_provider: Mutex<Option<String>>,
         last_submit_rt_id: Mutex<Option<String>>,
+        last_submit_conv_ref: Mutex<Option<nession_coding_agent::ConversationRef>>,
+        last_cancel_provider: Mutex<Option<String>>,
         last_prompt: Mutex<Option<String>>,
         last_transport: Mutex<Option<RuntimeControlTransport>>,
+        submit_result: Mutex<AdapterSubmitResult>,
         terminate_calls: AtomicUsize,
         poll_events: Mutex<SessionEventPollResult>,
     }
@@ -1161,12 +1173,21 @@ mod tests {
             Self {
                 sessions: Mutex::new(BTreeMap::new()),
                 last_create_dir: Mutex::new(None),
+                last_create_location_id: Mutex::new(None),
+                last_create_checkout_mode: Mutex::new(None),
                 last_create_provider: Mutex::new(None),
                 last_enter_provider: Mutex::new(None),
                 last_submit_provider: Mutex::new(None),
                 last_submit_rt_id: Mutex::new(None),
+                last_submit_conv_ref: Mutex::new(None),
+                last_cancel_provider: Mutex::new(None),
                 last_prompt: Mutex::new(None),
                 last_transport: Mutex::new(None),
+                submit_result: Mutex::new(AdapterSubmitResult::Accepted {
+                    submission_receipt: "rcpt-1".into(),
+                    native_turn_ref: Some("turn-1".into()),
+                    conversation_id: Some("conv-w1".into()),
+                }),
                 terminate_calls: AtomicUsize::new(0),
                 poll_events: Mutex::new(SessionEventPollResult::Events {
                     events: vec![ObservedSessionEvent::QuietTerminal],
@@ -1204,6 +1225,8 @@ mod tests {
             req: &ManagedSessionCreateRequest,
         ) -> Result<String, String> {
             *self.last_create_dir.lock().unwrap() = Some(req.working_dir.clone());
+            *self.last_create_location_id.lock().unwrap() = req.location_id.clone();
+            *self.last_create_checkout_mode.lock().unwrap() = req.checkout_mode;
             *self.last_create_provider.lock().unwrap() = Some(req.provider_id.clone());
             let inst = format!("inst-{}", req.provenance.run_id);
             self.sessions.lock().unwrap().insert(
@@ -1212,7 +1235,14 @@ mod tests {
                     instance_id: inst.clone(),
                     runtime_instance_id: Some(format!("rt-{inst}")),
                     provider_id: Some(req.provider_id.clone()),
-                    conversation_id: Some("conv-w1".into()),
+                    conversation_ref: Some(nession_coding_agent::ConversationRef {
+                        scope: nession_coding_agent::HistoryScope {
+                            agent_id: "agent-a".into(),
+                            provider_id: req.provider_id.clone(),
+                            storage_scope_id: "sealed-scope-w1".into(),
+                        },
+                        provider_conversation_id: "conv-w1".into(),
+                    }),
                     busy: false,
                     manually_controlled: false,
                     open_attention_reason: None,
@@ -1225,16 +1255,26 @@ mod tests {
 
         async fn enter_provider(
             &self,
-            _agent_id: &str,
+            agent_id: &str,
             _session_name: &str,
             instance_id: &str,
             provider_id: &str,
             _operation_request_id: &str,
             control_transport: Option<RuntimeControlTransport>,
-        ) -> Result<(String, Option<String>), String> {
+        ) -> Result<(String, Option<nession_coding_agent::ConversationRef>), String> {
             *self.last_enter_provider.lock().unwrap() = Some(provider_id.to_string());
             *self.last_transport.lock().unwrap() = control_transport;
-            Ok((format!("rt-{instance_id}"), Some("conv-w1".into())))
+            Ok((
+                format!("rt-{instance_id}"),
+                Some(nession_coding_agent::ConversationRef {
+                    scope: nession_coding_agent::HistoryScope {
+                        agent_id: agent_id.into(),
+                        provider_id: provider_id.into(),
+                        storage_scope_id: "sealed-scope-w1".into(),
+                    },
+                    provider_conversation_id: "conv-w1".into(),
+                }),
+            ))
         }
 
         #[allow(clippy::too_many_arguments)]
@@ -1245,18 +1285,15 @@ mod tests {
             _instance_id: &str,
             runtime_instance_id: &str,
             provider_id: &str,
-            _expected_conversation_id: Option<&str>,
+            expected_conversation_ref: Option<&nession_coding_agent::ConversationRef>,
             prompt: &str,
             _operation_request_id: &str,
         ) -> Result<AdapterSubmitResult, String> {
             *self.last_submit_provider.lock().unwrap() = Some(provider_id.to_string());
             *self.last_submit_rt_id.lock().unwrap() = Some(runtime_instance_id.to_string());
+            *self.last_submit_conv_ref.lock().unwrap() = expected_conversation_ref.cloned();
             *self.last_prompt.lock().unwrap() = Some(prompt.to_string());
-            Ok(AdapterSubmitResult::Accepted {
-                submission_receipt: "rcpt-1".into(),
-                native_turn_ref: Some("turn-1".into()),
-                conversation_id: Some("conv-w1".into()),
-            })
+            Ok(self.submit_result.lock().unwrap().clone())
         }
 
         async fn poll_session_events(
@@ -1287,10 +1324,11 @@ mod tests {
             _session_name: &str,
             _instance_id: &str,
             _runtime_instance_id: &str,
-            _provider_id: &str,
+            provider_id: &str,
             _native_turn_ref: Option<&str>,
             _operation_request_id: &str,
         ) -> Result<ExecutorCancelOutcome, String> {
+            *self.last_cancel_provider.lock().unwrap() = Some(provider_id.to_string());
             Ok(ExecutorCancelOutcome::Stopped {
                 reason: Some("stopped".into()),
             })
@@ -1319,6 +1357,8 @@ mod tests {
             worker_name: "Audit".into(),
             worker_revision: 2,
             project_id: None,
+            location_id: None,
+            checkout_mode: None,
             agent_id: "agent-a".into(),
             working_dir: "/real/repo/path".into(),
             env_files: vec!["audit.env".into()],
@@ -1446,7 +1486,14 @@ mod tests {
                 instance_id: "tmux-inst-1".into(),
                 runtime_instance_id: Some("coding-agent-rt-99".into()),
                 provider_id: Some("codex".into()),
-                conversation_id: Some("conv-42".into()),
+                conversation_ref: Some(nession_coding_agent::ConversationRef {
+                    scope: nession_coding_agent::HistoryScope {
+                        agent_id: "agent-a".into(),
+                        provider_id: "codex".into(),
+                        storage_scope_id: "sealed-scope-42".into(),
+                    },
+                    provider_conversation_id: "conv-42".into(),
+                }),
                 busy: false,
                 manually_controlled: false,
                 open_attention_reason: None,
@@ -1528,7 +1575,14 @@ mod tests {
                 instance_id: "tmux-inst-2".into(),
                 runtime_instance_id: Some("coding-agent-rt-100".into()),
                 provider_id: Some("claude-code".into()),
-                conversation_id: Some("conv-99".into()),
+                conversation_ref: Some(nession_coding_agent::ConversationRef {
+                    scope: nession_coding_agent::HistoryScope {
+                        agent_id: "agent-a".into(),
+                        provider_id: "claude".into(),
+                        storage_scope_id: "sealed-scope-99".into(),
+                    },
+                    provider_conversation_id: "conv-99".into(),
+                }),
                 busy: false,
                 manually_controlled: false,
                 open_attention_reason: None,
@@ -1568,5 +1622,157 @@ mod tests {
             Some("claude")
         );
         assert_eq!(session_meta.unwrap().provider_id.as_deref(), Some("claude"));
+    }
+
+    #[tokio::test]
+    async fn worker_input_dispatched_uses_canonical_provider_id_and_threads_conv_ref_and_worktree()
+    {
+        let adapter = Arc::new(TestAdapter::new());
+        *adapter.submit_result.lock().unwrap() = AdapterSubmitResult::InputDispatched {
+            submission_receipt: "disp-5909".into(),
+        };
+        let handler = WorkerExecutionHandler::new(adapter.clone());
+        let loc_id = "loc-59095909-5909-4909-8909-590959095909".to_string();
+        let mat = MaterializedWorkerExecution {
+            worker_id: "worker-disp-5909".into(),
+            worker_name: "Disp".into(),
+            worker_revision: 1,
+            project_id: Some("proj-1".into()),
+            location_id: Some(loc_id.clone()),
+            checkout_mode: Some(
+                nession_protocol::contracts::project::v1::LocationCheckoutMode::Worktree,
+            ),
+            agent_id: "agent-a".into(),
+            working_dir: "/real/repo".into(),
+            env_files: vec![],
+            env_snapshots: vec![],
+            sandbox_profile: None,
+            sandbox_policy: None,
+            permission_scope: WorkerPermissionScope::ReadOnly,
+            provider_id: WorkerProviderId::ClaudeCode,
+            launch_mode: WorkerLaunchMode::InteractiveTui,
+            base_prompt: "Ping".into(),
+            extra_prompt: None,
+            work_ref: None,
+            cleanup_policy: WorkerCleanupPolicy::ReclaimOnSuccess,
+            default_timeout_seconds: 120,
+            materialized_at_ms: 100,
+        };
+        let ctx = ExecutorInvocationContext {
+            run_id: "run-disp-5909".into(),
+            timer_id: "timer-disp-5909".into(),
+            agent_id: "agent-a".into(),
+            epoch: 1,
+            desired_revision: 1,
+            config_revision: 1,
+            planned_slot_ms: 100,
+            attempt: 1,
+            idempotency_key: "idem-disp-5909".into(),
+            config: json!({
+                "worker_id": "worker-disp-5909",
+                "version_mode": "follow_latest"
+            }),
+            granted_permissions: vec![WORKER_EXECUTOR_PERMISSION.into()],
+            fencing_token: "agent-a:1:1".into(),
+            materialized: Some(MaterializedExecution::Worker(mat)),
+            resolved_work_context: None,
+        };
+        let ExecutorStartReceipt::InFlight { session_meta, .. } =
+            handler.start(&ctx).await.unwrap()
+        else {
+            panic!("expected InFlight");
+        };
+        let meta = session_meta.unwrap();
+        assert_eq!(meta.provider_id.as_deref(), Some("claude"));
+        assert_eq!(
+            adapter.last_create_location_id.lock().unwrap().as_deref(),
+            Some(loc_id.as_str())
+        );
+        assert_eq!(
+            *adapter.last_create_checkout_mode.lock().unwrap(),
+            Some(nession_protocol::contracts::project::v1::LocationCheckoutMode::Worktree)
+        );
+        let sent_conv = adapter
+            .last_submit_conv_ref
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap();
+        assert_eq!(sent_conv.scope.storage_scope_id, "sealed-scope-w1");
+        assert_eq!(sent_conv.scope.provider_id, "claude");
+        assert_eq!(sent_conv.provider_conversation_id, "conv-w1");
+
+        // Cancel also proves ManagedWorkerRun stored canonical "claude", not "claude-code".
+        let _ = handler
+            .cancel(&ExecutorCancelContext {
+                run_id: "run-disp-5909".into(),
+                timer_id: "timer-disp-5909".into(),
+                submission_receipt: Some("disp-5909".into()),
+                reason: "test cancel".into(),
+                session_name: Some("timer-run-disp-5909".into()),
+                session_instance_id: Some("inst-run-disp-5909".into()),
+                runtime_instance_id: Some("rt-inst-run-disp-5909".into()),
+                provider_id: Some("claude".into()),
+                native_turn_ref: Some("turn-1".into()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            adapter.last_cancel_provider.lock().unwrap().as_deref(),
+            Some("claude")
+        );
+    }
+
+    #[tokio::test]
+    async fn session_submit_threads_inspected_sealed_conversation_ref_when_config_omits_it() {
+        let adapter = Arc::new(TestAdapter::new());
+        let expected_conv = nession_coding_agent::ConversationRef {
+            scope: nession_coding_agent::HistoryScope {
+                agent_id: "agent-a".into(),
+                provider_id: "claude".into(),
+                storage_scope_id: "sealed-scope-session-5909".into(),
+            },
+            provider_conversation_id: "conv-session-5909".into(),
+        };
+        adapter.sessions.lock().unwrap().insert(
+            "bound-sess".into(),
+            SessionInspection {
+                instance_id: "tmux-inst-b".into(),
+                runtime_instance_id: Some("rt-b".into()),
+                provider_id: Some("claude".into()),
+                conversation_ref: Some(expected_conv.clone()),
+                busy: false,
+                manually_controlled: false,
+                open_attention_reason: None,
+                active_dependent_work: false,
+                history_persisted: true,
+            },
+        );
+        let handler = SessionSubmitExecutionHandler::new(adapter.clone());
+        let ctx = ExecutorInvocationContext {
+            run_id: "run-s-5909".into(),
+            timer_id: "timer-s-5909".into(),
+            agent_id: "agent-a".into(),
+            epoch: 1,
+            desired_revision: 1,
+            config_revision: 1,
+            planned_slot_ms: 100,
+            attempt: 1,
+            idempotency_key: "idem-s-5909".into(),
+            config: json!({
+                "target_session": "bound-sess",
+                "target_instance_id": "tmux-inst-b",
+                "prompt": "Continue"
+            }),
+            granted_permissions: vec![SESSION_SUBMIT_EXECUTOR_PERMISSION.into()],
+            fencing_token: "agent-a:1:1".into(),
+            materialized: None,
+            resolved_work_context: None,
+        };
+        let _ = handler.start(&ctx).await.unwrap();
+        assert_eq!(
+            adapter.last_submit_conv_ref.lock().unwrap().as_ref(),
+            Some(&expected_conv)
+        );
     }
 }

@@ -1286,6 +1286,10 @@ pub struct MaterializedWorkerExecution {
     pub worker_revision: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkout_mode: Option<crate::contracts::project::v1::LocationCheckoutMode>,
     pub agent_id: String,
     pub working_dir: String,
     #[serde(default)]

@@ -68,7 +68,7 @@ exactly_once_guaranteed: boolean, local_log_retained: boolean, next_due_at_ms?: 
 export type WorkerVersionMode = "follow_latest" | "pinned";
 export type WorkerExecutionConfig = { worker_id: string, version_mode: WorkerVersionMode, pinned_revision?: number | null, work_ref?: WorkerWorkRef | null, extra_prompt?: string | null, cleanup_policy_override?: WorkerCleanupPolicy | null, };
 export type SessionSubmitExecutionConfig = { target_session: string, target_instance_id: string, provider_id?: WorkerProviderId | null, expected_conversation_id?: string | null, prompt: string, work_ref?: WorkerWorkRef | null, };
-export type MaterializedWorkerExecution = { worker_id: string, worker_name: string, worker_revision: number, project_id?: string | null, agent_id: string, working_dir: string, env_files: Array<string>, env_snapshots: Array<EnvSnapshot>, sandbox_profile?: string | null, 
+export type MaterializedWorkerExecution = { worker_id: string, worker_name: string, worker_revision: number, project_id?: string | null, location_id?: string | null, checkout_mode?: LocationCheckoutMode | null, agent_id: string, working_dir: string, env_files: Array<string>, env_snapshots: Array<EnvSnapshot>, sandbox_profile?: string | null, 
 /**
  * Serialized `SandboxPolicy` JSON (typed as `unknown` in Web codegen
  * because native cgroup keys like `memory.max` are dot-separated).

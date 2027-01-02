@@ -135,7 +135,14 @@ impl SessionRuntimeAdapter for MockRuntime {
                     instance_id: inst.clone(),
                     runtime_instance_id: Some(format!("rt-{inst}")),
                     provider_id: Some(req.provider_id.clone()),
-                    conversation_id: Some("conv-managed-1".into()),
+                    conversation_ref: Some(nession_coding_agent::ConversationRef {
+                        scope: nession_coding_agent::HistoryScope {
+                            agent_id: "agent-a".into(),
+                            provider_id: req.provider_id.clone(),
+                            storage_scope_id: "scope-managed-1".into(),
+                        },
+                        provider_conversation_id: "conv-managed-1".into(),
+                    }),
                     busy: false,
                     manually_controlled: false,
                     open_attention_reason: None,
@@ -148,14 +155,24 @@ impl SessionRuntimeAdapter for MockRuntime {
 
     async fn enter_provider(
         &self,
-        _agent_id: &str,
+        agent_id: &str,
         _session_name: &str,
         instance_id: &str,
-        _provider_id: &str,
+        provider_id: &str,
         _operation_request_id: &str,
         _control_transport: Option<nession_coding_agent::RuntimeControlTransport>,
-    ) -> Result<(String, Option<String>), String> {
-        Ok((format!("rt-{instance_id}"), Some("conv-managed-1".into())))
+    ) -> Result<(String, Option<nession_coding_agent::ConversationRef>), String> {
+        Ok((
+            format!("rt-{instance_id}"),
+            Some(nession_coding_agent::ConversationRef {
+                scope: nession_coding_agent::HistoryScope {
+                    agent_id: agent_id.into(),
+                    provider_id: provider_id.into(),
+                    storage_scope_id: "scope-managed-1".into(),
+                },
+                provider_conversation_id: "conv-managed-1".into(),
+            }),
+        ))
     }
 
     async fn submit_prompt(
@@ -165,7 +182,7 @@ impl SessionRuntimeAdapter for MockRuntime {
         _instance_id: &str,
         _runtime_instance_id: &str,
         _provider_id: &str,
-        _expected_conversation_id: Option<&str>,
+        _expected_conversation_ref: Option<&nession_coding_agent::ConversationRef>,
         _prompt: &str,
         _operation_request_id: &str,
     ) -> Result<AdapterSubmitResult, String> {
@@ -504,7 +521,14 @@ async fn timer_5675_sc02_existing_session_borrow_skip_and_no_reclaim() {
                 instance_id: "inst-live-1".into(),
                 runtime_instance_id: Some("rt-live-1".into()),
                 provider_id: Some("claude-code".into()),
-                conversation_id: Some("conv-1".into()),
+                conversation_ref: Some(nession_coding_agent::ConversationRef {
+                    scope: nession_coding_agent::HistoryScope {
+                        agent_id: "agent-a".into(),
+                        provider_id: "claude".into(),
+                        storage_scope_id: "scope-live-1".into(),
+                    },
+                    provider_conversation_id: "conv-1".into(),
+                }),
                 busy: false,
                 manually_controlled: false,
                 open_attention_reason: None,

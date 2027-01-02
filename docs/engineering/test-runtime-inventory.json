@@ -5,7 +5,7 @@
   "summary": {
     "crates": 24,
     "entries": 2527,
-    "references": 1603,
+    "references": 1604,
     "unresolved": 0
   },
   "crates": [
@@ -507,7 +507,7 @@
       "file": "crates/nession-agent/src/timer/executors_v2.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1138
+      "line": 1144
     },
     {
       "file": "crates/nession-agent/src/timer/mod.rs",
@@ -537,7 +537,7 @@
       "file": "crates/nession-agent/src/timer/session_executor.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1620
+      "line": 2104
     },
     {
       "file": "crates/nession-agent/src/timer/trigger.rs",
@@ -14300,6 +14300,15 @@
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {
+      "file": "crates/nession-agent/src/timer/session_executor.rs",
+      "line": 2930,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let status = std::process::Command::new(\"git\")",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
       "file": "crates/nession-agent/src/tmux/cmd.rs",
       "line": 359,
       "kind": "fixed-tmp-path",
@@ -21906,7 +21915,7 @@
     },
     {
       "file": "crates/nession-workspace-tests/tests/integration/timer_multi_execution.rs",
-      "line": 280,
+      "line": 297,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -21915,7 +21924,7 @@
     },
     {
       "file": "crates/nession-workspace-tests/tests/integration/timer_session_executor.rs",
-      "line": 279,
+      "line": 296,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",

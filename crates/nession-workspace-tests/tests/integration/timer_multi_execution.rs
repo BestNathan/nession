@@ -123,7 +123,14 @@ impl SessionRuntimeAdapter for MockRuntime {
                     instance_id: inst.clone(),
                     runtime_instance_id: Some(format!("rt-{inst}")),
                     provider_id: Some(req.provider_id.clone()),
-                    conversation_id: Some("conv-managed".into()),
+                    conversation_ref: Some(nession_coding_agent::ConversationRef {
+                        scope: nession_coding_agent::HistoryScope {
+                            agent_id: "agent-a".into(),
+                            provider_id: req.provider_id.clone(),
+                            storage_scope_id: "scope-managed".into(),
+                        },
+                        provider_conversation_id: "conv-managed".into(),
+                    }),
                     busy: false,
                     manually_controlled: false,
                     open_attention_reason: None,
@@ -136,14 +143,24 @@ impl SessionRuntimeAdapter for MockRuntime {
 
     async fn enter_provider(
         &self,
-        _agent_id: &str,
+        agent_id: &str,
         _session_name: &str,
         instance_id: &str,
-        _provider_id: &str,
+        provider_id: &str,
         _operation_request_id: &str,
         _control_transport: Option<RuntimeControlTransport>,
-    ) -> Result<(String, Option<String>), String> {
-        Ok((format!("rt-{instance_id}"), Some("conv-managed".into())))
+    ) -> Result<(String, Option<nession_coding_agent::ConversationRef>), String> {
+        Ok((
+            format!("rt-{instance_id}"),
+            Some(nession_coding_agent::ConversationRef {
+                scope: nession_coding_agent::HistoryScope {
+                    agent_id: agent_id.into(),
+                    provider_id: provider_id.into(),
+                    storage_scope_id: "scope-managed".into(),
+                },
+                provider_conversation_id: "conv-managed".into(),
+            }),
+        ))
     }
 
     async fn resolve_work_context(
@@ -165,7 +182,7 @@ impl SessionRuntimeAdapter for MockRuntime {
         _instance_id: &str,
         runtime_instance_id: &str,
         _provider_id: &str,
-        _expected_conversation_id: Option<&str>,
+        _expected_conversation_ref: Option<&nession_coding_agent::ConversationRef>,
         prompt: &str,
         _operation_request_id: &str,
     ) -> Result<AdapterSubmitResult, String> {
@@ -734,7 +751,14 @@ async fn timer_5771_session_submit_affinity_runtime_id_guards_and_no_reclaim() {
                 instance_id: "inst-tmux-1".into(),
                 runtime_instance_id: None,
                 provider_id: Some("claude-code".into()),
-                conversation_id: Some("conv-1".into()),
+                conversation_ref: Some(nession_coding_agent::ConversationRef {
+                    scope: nession_coding_agent::HistoryScope {
+                        agent_id: "agent-a".into(),
+                        provider_id: "claude".into(),
+                        storage_scope_id: "scope-1".into(),
+                    },
+                    provider_conversation_id: "conv-1".into(),
+                }),
                 busy: false,
                 manually_controlled: false,
                 open_attention_reason: None,
@@ -1126,4 +1150,132 @@ async fn legacy_claude_code_worker_resolves_to_canonical_claude_end_to_end() {
                     if attention_ref == "claude:input_required"
             )
     }));
+}
+
+#[tokio::test]
+async fn timer_5909_materialize_preserves_location_id_and_worktree_checkout_mode(
+) -> anyhow::Result<()> {
+    let srv = TestServer::start().await?;
+    let mut agent_ws = srv.register_agent("agent-a").await?;
+    let mut client = srv.auth_client().await?;
+
+    // 1. Create a Project with one Existing Location.
+    send_msg(
+        &mut client,
+        "server.project.create",
+        json!({
+            "name": "Worktree Timer Project",
+            "locations": [{ "agent_id": "agent-a", "path": "/srv/repo" }]
+        }),
+    )
+    .await?;
+    let proj_reply = recv_for_type(&mut client, "server.project.create").await?;
+    assert_eq!(
+        proj_reply
+            .pointer("/payload/success")
+            .and_then(Value::as_bool),
+        Some(true),
+        "project create failed: {proj_reply}"
+    );
+    let project_id = proj_reply
+        .pointer("/payload/project/project_id")
+        .and_then(Value::as_str)
+        .expect("project_id missing")
+        .to_string();
+    let location_id = proj_reply
+        .pointer("/payload/project/locations/0/location_id")
+        .and_then(Value::as_str)
+        .expect("location_id missing")
+        .to_string();
+
+    // 2. Create a Project Worker with checkout_mode = "worktree".
+    send_msg(
+        &mut client,
+        "server.worker.create",
+        json!({
+            "worker_id": "worker-wt-5909",
+            "name": "Worktree Worker",
+            "description": "Runs in isolated worktree",
+            "target": {
+                "kind": "project",
+                "project_id": project_id,
+                "location_id": location_id,
+                "checkout_mode": "worktree"
+            },
+            "env_selection": { "kind": "replace", "env_files": [] },
+            "permission_scope": "read_only",
+            "provider_id": "codex",
+            "launch_mode": "managed_acp",
+            "base_prompt": "Inspect isolated worktree.",
+            "cleanup_policy": "reclaim_on_success",
+            "default_timeout_seconds": 120
+        }),
+    )
+    .await?;
+    let worker_reply = recv_for_type(&mut client, "server.worker.create").await?;
+    assert_eq!(
+        worker_reply
+            .pointer("/payload/success")
+            .and_then(Value::as_bool),
+        Some(true),
+        "worker create failed: {worker_reply}"
+    );
+
+    // 3. Create a Timer targeting that Worker and verify materialized fields on agent.timer.apply.
+    send_msg(
+        &mut client,
+        "server.timer.create",
+        json!({
+            "timer_id": "t-wt-5909",
+            "owner": { "kind": "user", "owner_id": "owner" },
+            "name": "Worktree Timer",
+            "schedule": { "kind": "interval", "every_seconds": 3600 },
+            "executor": {
+                "executor_type": WORKER_EXECUTOR_TYPE,
+                "executor_version": WORKER_EXECUTOR_VERSION,
+                "config_revision": 1,
+                "config": {
+                    "worker_id": "worker-wt-5909",
+                    "version_mode": "follow_latest"
+                }
+            },
+            "placement_policy": { "kind": "agent", "agent_id": "agent-a" },
+            "execution_policy": {
+                "connectivity_mode": { "kind": "offline_allowed", "lease_ttl_seconds": 600 },
+                "overlap": { "kind": "skip" },
+                "timeout_seconds": 120,
+                "max_retries": 0,
+                "missed_slot": "skip",
+                "missing_target": "block"
+            },
+            "enabled": true
+        }),
+    )
+    .await?;
+    let timer_reply = recv_for_type(&mut client, "server.timer.create").await?;
+    assert_eq!(
+        timer_reply
+            .pointer("/payload/success")
+            .and_then(Value::as_bool),
+        Some(true),
+        "timer create failed: {timer_reply}"
+    );
+
+    let apply = recv_for_type(&mut agent_ws, "agent.timer.apply").await?;
+    let desired: TimerDesiredItem =
+        serde_json::from_value(apply.pointer("/payload/desired").cloned().unwrap())?;
+    match desired.materialized.as_ref() {
+        Some(MaterializedExecution::Worker(mat)) => {
+            assert_eq!(mat.location_id.as_deref(), Some(location_id.as_str()));
+            assert_eq!(
+                mat.checkout_mode,
+                Some(nession_protocol::contracts::project::v1::LocationCheckoutMode::Worktree)
+            );
+            assert_eq!(mat.working_dir, "/srv/repo");
+        }
+        other => {
+            anyhow::bail!("expected materialized worker with worktree checkout_mode, got {other:?}")
+        }
+    }
+    Ok(())
 }
